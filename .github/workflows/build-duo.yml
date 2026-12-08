@@ -68,7 +68,34 @@ jobs:
         working-directory: source
         run: |
           set -euo pipefail
-          bash tools/build_foxlet.sh
+          # Foxlet is built as a local AAR, not published to Maven.
+          export FOXLET_DIR="$PWD/../foxlet-translate"
+          git clone https://github.com/yinvoke/foxlet-translate "$FOXLET_DIR"
+          git -C "$FOXLET_DIR" checkout 3e6b7b0
+          test "$(git -C "$FOXLET_DIR" rev-parse --short=7 HEAD)" = 3e6b7b0
+          git -C "$FOXLET_DIR" apply "$PWD/tools/foxlet-overrides.patch"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ["FOXLET_DIR"])
+          p = root / "build.gradle.kts"
+          s = p.read_text()
+          lines = s.splitlines(keepends=True)
+          assert any('id("com.vanniktech.maven.publish")' in line for line in lines)
+          p.write_text("".join(line for line in lines if 'id("com.vanniktech.maven.publish")' not in line and 'id("org.jetbrains.dokka")' not in line))
+          p = root / "foxlet/build.gradle.kts"
+          s = p.read_text()
+          assert '\ndokka {' in s and '\nmavenPublishing {' in s
+          # The remaining tail contains only Dokka and Maven publication configuration.
+          s = s.split("\ndokka {", 1)[0] + "\n"
+          s = "".join(line for line in s.splitlines(keepends=True) if 'id("com.vanniktech.maven.publish")' not in line and 'id("org.jetbrains.dokka")' not in line)
+          p.write_text(s)
+          PY
+          # Keep the original translation implementation and license packaging.
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$FOXLET_DIR/local.properties"
+          (cd "$FOXLET_DIR" && PYTHONUTF8=1 bash gradlew --no-daemon :foxlet:assembleRelease)
+          mkdir -p app/libs
+          cp "$FOXLET_DIR/foxlet/build/outputs/aar/foxlet-release.aar" app/libs/
           bash gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest --tests '*MotionTrackTest'
           mkdir -p ../output
           cp app/build/outputs/apk/debug/app-debug.apk ../output/Nightmare-Duo.apk
