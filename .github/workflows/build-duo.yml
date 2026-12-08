@@ -31,6 +31,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v3
       - name: Install build prerequisites on runner
         run: |
           set -euo pipefail
@@ -40,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/build_foxlet.sh
-          bash gradlew --no-daemon :app:assembleDebug
+          bash gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest --tests '*MotionTrackTest'
           mkdir -p ../output
           cp app/build/outputs/apk/debug/app-debug.apk ../output/Nightmare-Duo.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose ../output/Nightmare-Duo.apk
