@@ -55,6 +55,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            source/**/*.gradle.kts
+            source/**/gradle-wrapper.properties
       - name: Set up Android command-line tools
         uses: android-actions/setup-android@v3
         with:
@@ -64,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
-      - name: Build translation dependency and APK
+      - name: Build Foxlet translation library
         working-directory: source
         run: |
           set -euo pipefail
@@ -96,7 +100,11 @@ jobs:
           (cd "$FOXLET_DIR" && PYTHONUTF8=1 bash gradlew --no-daemon :foxlet:assembleRelease)
           mkdir -p app/libs
           cp "$FOXLET_DIR/foxlet/build/outputs/aar/foxlet-release.aar" app/libs/
-          bash gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest --tests '*MotionTrackTest'
+      - name: Assemble and verify APK
+        working-directory: source
+        run: |
+          set -euo pipefail
+          bash gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p ../output
           cp app/build/outputs/apk/debug/app-debug.apk ../output/Nightmare-Duo.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose ../output/Nightmare-Duo.apk
@@ -110,4 +118,28 @@ jobs:
           name: Nightmare-Duo-V2-APK
           path: output/
           if-no-files-found: error
+          retention-days: 7
+      - name: Run tracking tests (retry transient downloads)
+        working-directory: source
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Tracking test attempt $attempt"
+            if bash gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests '*MotionTrackTest' -x :app:testResultsFullscreen 2>&1 | tee /tmp/duo-tests.log; then
+              exit 0
+            fi
+            if ! grep -Eqi '429|Too Many Requests|Read timed out|Connection reset|status code 50[234]' /tmp/duo-tests.log; then
+              exit 1
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep $((30 * attempt)); fi
+          done
+          exit 1
+      - name: Upload tracking test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nightmare-Duo-V2-Test-Reports
+          path: source/app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
           retention-days: 7
