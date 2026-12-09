@@ -893,7 +893,7 @@ jobs:
                               pairFrames.add(poses)
                               points.add(poses.filterNotNull())
           '''+s[end:]
-          start=s.index('            if (pairTracker != null) {')
+          start=s.index('\n            if (pairTracker != null) {')+1
           end=s.index('            return Track(srcW, srcH, boxes, points)',start)
           s=s[:start]+'''            if (pairTracker != null) {
                           val padded=DynamicTracker.pad(pairFrames)
@@ -944,7 +944,7 @@ jobs:
                   } } }
                   track.pairControl=corrected
                   track.pairLog={ i,row -> DuoTrackingReport.control(c,i,row) }
-                  DuoTrackingReport.note(c,"invalid_control_frames",0,"0")
+                  DuoTrackingReport.note(c,"invalid_control_frames",0,corrected.count { row -> row.filterNotNull().any { p -> p.size<51 || p.size%3!=0 || p.any { !it.isFinite() } } }.toString())
                   savePreview(c,photo,corrected,w,h)
                   saveAnimation(c,corrected,w,h,fps)
                   if(previewArmed(c)) corrected.forEachIndexed { i,row -> DuoTrackingReport.control(c,i,row) }
