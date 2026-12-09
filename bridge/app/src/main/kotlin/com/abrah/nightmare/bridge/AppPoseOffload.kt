@@ -3,42 +3,86 @@ package com.abrah.nightmare.bridge
 import android.content.Context
 import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
-/** Clip-local offload client. One bounded request at a time; no identity state
- * leaves the phone. A failed peer is disabled for the remainder of this clip. */
-internal class AppPoseOffload(private val context:Context) {
+/** One prefetched frame at most. Encode before leaving the decoder thread;
+ * the worker never retains or reads a recycled DriverFrames bitmap.
+ * All identity/temporal state stays on the ordered controller thread. */
+internal class AppPoseOffload(private val context:Context):AutoCloseable {
     private val selected=AndroidBridgeSession.selected(context)
-    private var failed=false
     private val allocator=BridgeAdaptiveAllocator()
-    fun localMeasurement(nanos:Long){allocator.observe(BridgeAdaptiveAllocator.Lane.LOCAL,nanos)}
-    fun allocationReport():String=allocator.summary()
-    private var descriptor:PipelinePlanner.Adapter?=null
-    private var verified=false
     private val controller by lazy { AndroidBridgeController(AndroidBridgeIdentity(context)) }
-    fun frame(bitmap:Bitmap,limit:Int):BridgePoseFrame.Result? {
-        if(selected==null || failed || !BridgeImageResize.validSize(bitmap.width,bitmap.height))return null
-        if(AndroidBridgeSession.selected(context)!=selected)return null
-        if(allocator.choose(true)==BridgeAdaptiveAllocator.Lane.LOCAL)return null
-        val start=System.nanoTime()
-        return try {
-            check(!Thread.currentThread().isInterrupted)
-            if(!verified) {
-                val local=AppPoseFrameAdapter.descriptor(context) ?: return null
-                val peer=controller.query(selected.address)
-                require(peer.thermalReady && local in peer.adapters) { "Worker not ready with matching pose models" }
-                descriptor=local;verified=true
-            }
-            val out=ByteArrayOutputStream()
-            check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out))
-            if(out.size()>BridgeImageResize.MAX_ENCODED)return null
-            val result=controller.pose(selected.address,BridgePoseFrame.Request(limit,requireNotNull(descriptor).fingerprint,out.toByteArray()))
-            require(result.width==bitmap.width && result.height==bitmap.height)
-            allocator.observe(BridgeAdaptiveAllocator.Lane.REMOTE,System.nanoTime()-start)
-            result
-        } catch(e:Exception) {
-            failed=true;allocator.disableRemote()
-            android.util.Log.w("DuoBridge","Pose offload failed; using local inference",e)
-            null
+    private val executor=Executors.newSingleThreadExecutor()
+    @Volatile private var failed=false
+    private var descriptor:PipelinePlanner.Adapter?=null
+    private var pending:Future<BridgePoseFrame.Result?>?=null
+    private var pendingIndex=-1
+    private var signal:BridgeStreamSession.Cancellation?=null
+    private var overlaps=0
+    private var consumed=0
+    fun localMeasurement(nanos:Long){allocator.observe(BridgeAdaptiveAllocator.Lane.LOCAL,nanos)}
+    fun allocationReport():String=allocator.summary()+";prefetches="+overlaps+";prefetch_consumed="+consumed
+
+    fun frame(index:Int,bitmap:Bitmap,limit:Int,next:Bitmap?,isCancelled:()->Boolean):BridgePoseFrame.Result? {
+        if(selected==null || failed || AndroidBridgeSession.selected(context)!=selected) {
+            cancelPending();return null
         }
+        val future=pending
+        if(future!=null) {
+            if(pendingIndex!=index){cancelPending();return null}
+            try {
+                while(true) {
+                    if(isCancelled() || Thread.currentThread().isInterrupted) {
+                        cancelPending();throw java.io.IOException("cancelled")
+                    }
+                    try {
+                        val result=future.get(100,TimeUnit.MILLISECONDS)
+                        if(result!=null && result.width==bitmap.width && result.height==bitmap.height) {
+                            consumed++;return result
+                        }
+                        return null
+                    } catch(_:TimeoutException) { /* poll cancellation */ }
+                }
+            } catch(e:java.io.IOException) { throw e }
+            catch(e:Exception) { failed=true;allocator.disableRemote();return null }
+            finally {pending=null;pendingIndex=-1;signal=null}
+        }
+        if(next==null || !BridgeImageResize.validSize(next.width,next.height) ||
+            !allocator.shouldOverlap())return null
+        val start=System.nanoTime()
+        val out=ByteArrayOutputStream()
+        if(!next.compress(Bitmap.CompressFormat.PNG,100,out) || out.size()>BridgeImageResize.MAX_ENCODED)return null
+        val bytes=out.toByteArray()
+        val w=next.width;val h=next.height
+        val cancellation=BridgeStreamSession.Cancellation()
+        signal=cancellation;pendingIndex=index+1
+        pending=executor.submit<BridgePoseFrame.Result?> {
+            try {
+                check(!cancellation.cancelled && AndroidBridgeSession.selected(context)==selected)
+                if(descriptor==null) {
+                    val local=requireNotNull(AppPoseFrameAdapter.descriptor(context))
+                    val peer=controller.query(selected.address,cancellation)
+                    require(peer.thermalReady && local in peer.adapters)
+                    descriptor=local
+                }
+                val result=controller.pose(selected.address,BridgePoseFrame.Request(limit,requireNotNull(descriptor).fingerprint,bytes),cancellation)
+                require(result.width==w && result.height==h && !cancellation.cancelled)
+                allocator.observe(BridgeAdaptiveAllocator.Lane.REMOTE,System.nanoTime()-start)
+                result
+            } catch(e:Exception) {
+                failed=true;allocator.disableRemote()
+                android.util.Log.w("DuoBridge","Parallel pose offload failed; local fallback",e)
+                null
+            }
+        }
+        overlaps++
+        return null // current frame always uses the local detector/pose lane
     }
+    private fun cancelPending(){
+        signal?.close();pending?.cancel(true);pending=null;pendingIndex=-1;signal=null
+    }
+    override fun close(){cancelPending();executor.shutdownNow()}
 }
