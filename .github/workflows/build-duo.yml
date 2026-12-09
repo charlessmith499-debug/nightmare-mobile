@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.5"')
-          edit(p,'versionCode = 682','versionCode = 704')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.6"')
+          edit(p,'versionCode = 682','versionCode = 705')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.5')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.6')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2957,6 +2957,112 @@ jobs:
           """,encoding='utf-8')
           print('V12.5 adaptive MoveNet input and verified full-range EdgeTAM model assets staged')
           PY
+      - name: V12.6 reject disputed masks before updating identity memory
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          (npu/'DuoMaskOwnership.kt').write_text("""package com.abrah.nightmare.npu
+          internal class DuoMaskOwnership {
+              private val masks=mutableMapOf<Int,FloatArray>()
+              private val disputed=mutableSetOf<Int>()
+              private val pending=mutableMapOf<Int,()->Unit>()
+              fun clear(){masks.clear();disputed.clear();pending.clear()}
+              fun claim(id:Int,mask:FloatArray):Boolean {
+                  val rivals=masks.filter{(other,m)->other!=id && DuoOcclusion.maskIoU(mask,m)>.50f}.keys
+                  if(rivals.isNotEmpty()){disputed.add(id);disputed.addAll(rivals)}
+                  masks[id]=mask
+                  return id !in disputed
+              }
+              fun defer(id:Int,action:()->Unit){pending[id]=action}
+              fun finish():Set<Int>{
+                  val conflicts=disputed.toSet()
+                  pending.forEach{(id,action)->if(id !in conflicts)action()}
+                  clear()
+                  return conflicts
+              }
+          }
+          """,encoding='utf-8')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'private val maskClaims=mutableMapOf<Int,FloatArray>()\n    fun beginFrame(){maskClaims.clear();lastMask=null}', '''private val maskOwnership=DuoMaskOwnership()
+              fun beginFrame(){maskOwnership.clear();lastMask=null}
+              fun finishFrame():Set<Int> = maskOwnership.finish()''')
+          edit(p,'if(subjectId!=null && maskClaims.any { (id,other)->id!=subjectId && DuoOcclusion.maskIoU(acceptedMask,other)>.75f })return null\n            if(subjectId!=null)maskClaims[subjectId]=acceptedMask',
+              'if(subjectId!=null && !maskOwnership.claim(subjectId,acceptedMask))return null')
+          edit(p,'saveAnchor(makeAnchor(values(eo[0],e.getOutputTensor(0)),values(out[0],mask),values(out[2],d.getOutputTensor(2)),anchor==null))',
+              '''val next=makeAnchor(values(eo[0],e.getOutputTensor(0)),values(out[0],mask),values(out[2],d.getOutputTensor(2)),anchor==null)
+                          if(subjectId==null)saveAnchor(next) else maskOwnership.defer(subjectId){
+                              try { saveAnchor(next) } catch(e:Exception) {
+                                  com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_anchor_error",0,e.javaClass.simpleName)
+                              }
+                          }''')
+          p=npu/'MotionTrack.kt'
+          edit(p,'val assigned=temporalAssigned.toMutableList()','''val assigned=temporalAssigned.toMutableList()
+                          val pendingRecovery=mutableListOf<Triple<Int,DynamicTracker.Detection,Boolean>>()''')
+          edit(p,'if(pairTracker.acceptRecovery(p.id,recovered,anchored=anchor!=null)) {\n    assigned[p.id]=recovered\n    observations.add(recovered)\n    com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_detector_recovery",i,"track $\u007bp.id+1}; visual mask and pose confirmed")\n}',
+              'pendingRecovery.add(Triple(p.id,recovered,anchor!=null))')
+          edit(p,'diagnostic?.sample(i,src,assigned)','''val maskConflicts=edgeMask.finishFrame()
+                          for(id in maskConflicts) {
+                              if(id !in assigned.indices)continue
+                              val current=assigned[id];val original=rawAssigned.getOrNull(id)
+                              if(current!==original && current!=null){
+                                  val idx=observations.indexOfFirst{it===current}
+                                  if(idx>=0){
+                                      if(original==null) observations.removeAt(idx) else observations[idx]=original
+                                  }
+                                  assigned[id]=original
+                              }
+                              com.abrah.nightmare.DuoTrackingReport.note(context,"v126_disputed_mask",i,"track "+(id+1)+"; mask refinement and memory update rejected")
+                          }
+                          for((id,recovered,anchored) in pendingRecovery){
+                              if(id in maskConflicts || assigned.getOrNull(id)!=null)continue
+                              if(assigned.any{it!=null && !DuoV12Quality.distinct(recovered.pose,it.pose,minOf(recovered.box[3]-recovered.box[1],it.box[3]-it.box[1]))})continue
+                              if(pairTracker.acceptRecovery(id,recovered,anchored=anchored)){
+                                  assigned[id]=recovered;observations.add(recovered)
+                                  com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_detector_recovery",i,"track "+(id+1)+"; visual mask and pose confirmed")
+                              }
+                          }
+                          diagnostic?.sample(i,src,assigned)''')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V126OwnershipMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V126OwnershipMotionTrackTest {
+              private fun mask(a:Int,b:Int)=FloatArray(65536){if(it%256 in a..b)1f else -1f}
+              @Test fun bothDisputedMasksLosePendingMemoryWrites(){
+                  val t=DuoMaskOwnership()
+                  var committed=0
+                  assertTrue(t.claim(0,mask(0,159)));t.defer(0){committed++}
+                  assertFalse(t.claim(1,mask(40,199)));t.defer(1){committed++}
+                  assertTrue(t.claim(2,mask(200,255)));t.defer(2){committed++}
+                  assertEquals(setOf(0,1),t.finish())
+                  assertEquals(1,committed)
+              }
+              @Test fun modestContactAndNextFrameRemainIndependent(){
+                  val t=DuoMaskOwnership()
+                  var committed=0
+                  assertTrue(t.claim(0,mask(0,127)));t.defer(0){committed++}
+                  assertTrue(t.claim(1,mask(96,223)));t.defer(1){committed++}
+                  assertTrue(t.finish().isEmpty())
+                  assertEquals(2,committed)
+                  assertTrue(t.claim(0,mask(96,223)));t.defer(0){committed++}
+                  assertTrue(t.finish().isEmpty())
+                  assertEquals(3,committed)
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.6 reject both disputed masks before memory commits and recovered identity updates')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -3117,13 +3223,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-704.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-705.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='704' versionName='1.6.364-two-person.12.5'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='705' versionName='1.6.364-two-person.12.6'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3144,7 +3250,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-704.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-705.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
