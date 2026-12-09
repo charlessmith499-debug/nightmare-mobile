@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.11"')
-          edit(p,'versionCode = 682','versionCode = 710')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.12"')
+          edit(p,'versionCode = 682','versionCode = 711')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.11')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.12')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3493,6 +3493,302 @@ jobs:
           """,encoding='utf-8')
           print('V12.11 separate validated mask descriptors for offline singleton reassociation')
           PY
+      - name: V12.12 persistent articulated body reconstruction and guided reverse recovery
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          (npu/'DuoArticulated.kt').write_text("""package com.abrah.nightmare.npu
+          
+          import kotlin.math.hypot
+          
+          /** Per-identity body reconstruction, operating on a single camera shot.
+           * Measured joints are immutable. Inferred joints are output-only and cannot
+           * become detection observations, identity descriptors or memory anchors. */
+          internal object DuoArticulated {
+              private val bones=arrayOf(5 to 6,5 to 7,7 to 9,6 to 8,8 to 10,5 to 11,6 to 12,11 to 12,11 to 13,13 to 15,12 to 14,14 to 16,0 to 5,0 to 6)
+              private val torso=intArrayOf(5,6,11,12)
+              fun visible(p:FloatArray?,k:Int):Boolean=p!=null&&p.size>=k*3+3&&p[k*3].isFinite()&&p[k*3+1].isFinite()&&p[k*3+2].isFinite()&&p[k*3+2]>=.45f
+              fun bodyCount(p:FloatArray?):Int=(0..16).count{visible(p,it)}
+              fun torsoCount(p:FloatArray?):Int=torso.count{visible(p,it)}
+              fun reliable(p:FloatArray?):Boolean=bodyCount(p)>=8&&torsoCount(p)>=2
+              private fun distance(p:FloatArray,a:Int,b:Int)=hypot(p[a*3]-p[b*3],p[a*3+1]-p[b*3+1])
+              private fun median(v:List<Float>)=v.sorted().let{if(it.isEmpty())null else it[it.size/2]}
+              private fun scale(p:FloatArray):Float?=median(listOf(5 to 11,6 to 12).mapNotNull{(a,b)->if(visible(p,a)&&visible(p,b))distance(p,a,b).takeIf{it>=8f}else null})
+              private fun set(p:FloatArray,k:Int,x:Float,y:Float){p[k*3]=x;p[k*3+1]=y;p[k*3+2]=.47f}
+              // Recovery poses must already have been independently mask-validated.
+              // Keep all measured joints, accepting only missing body joints.
+              fun combine(original:FloatArray?,recovery:FloatArray?):FloatArray? {
+                  if(recovery==null)return original
+                  if(original==null){
+                      if(!reliable(recovery))return null
+                      return FloatArray(recovery.size).also{p->
+                          for(k in 0..16)if(visible(recovery,k)){
+                              p[k*3]=recovery[k*3];p[k*3+1]=recovery[k*3+1];p[k*3+2]=minOf(recovery[k*3+2],.49f)
+                          }
+                      }
+                  }
+                  if(original.size!=recovery.size)return original
+                  val p=original.copyOf()
+                  for(k in 0..16)if(!visible(original,k)&&visible(recovery,k)){
+                      p[k*3]=recovery[k*3];p[k*3+1]=recovery[k*3+1];p[k*3+2]=minOf(recovery[k*3+2],.49f)
+                  }
+                  return p
+              }
+              fun reconstruct(rows:List<List<FloatArray?>>,fps:Int,w:Int,h:Int,cancelled:()->Boolean={false}):List<List<FloatArray?>> {
+                  if(rows.isEmpty()||w<=0||h<=0)return rows
+                  val legacy=DuoOcclusion.bridge(rows,(fps/2).coerceIn(1,18),cancelled)
+                  val out=legacy.map{row->row.map{it?.copyOf()}.toMutableList()}
+                  val slots=rows.maxOf{it.size};val horizon=(fps*2).coerceIn(1,120)
+                  for(id in 0 until slots){
+                      if(cancelled())throw java.io.IOException("cancelled")
+                      val original=rows.map{it.getOrNull(id)};val anchors=original.indices.filter{reliable(original[it])}
+                      if(anchors.size<3)continue
+                      val typical=median(anchors.mapNotNull{scale(original[it]!!)})?:continue
+                      // Learn projected bone lengths per subject and shot, allowing foreshortening.
+                      val limits=bones.map{(a,b)->median(anchors.mapNotNull{f->val p=original[f]!!;val s=scale(p);if(s!=null&&visible(p,a)&&visible(p,b)) (distance(p,a,b)/s).takeIf{it>.02f}else null})}
+                      for(k in 0..16){
+                          var i=0
+                          while(i<rows.size){
+                              if(cancelled())throw java.io.IOException("cancelled")
+                              if(visible(original[i],k)){i++;continue};val first=i
+                              while(i<rows.size&&!visible(original[i],k))i++
+                              if(first==0||i==rows.size||i-first>horizon)continue
+                              val a=original[first-1]?:continue;val b=original[i]?:continue
+                              if(!reliable(a)||!reliable(b)||a.size!=b.size)continue
+                              val sa=scale(a)?:continue;val sb=scale(b)?:continue
+                              if(maxOf(sa,sb)>minOf(sa,sb)*1.6f||hypot(a[k*3]-b[k*3],a[k*3+1]-b[k*3+1])>maxOf(sa,sb)*2.5f)continue
+                              for(f in first until i){
+                                  // Long gaps require partial observation or existing short-gap evidence.
+                                  val p=out[f][id]?:continue
+                                  if(p.size!=a.size)continue
+                                  val t=(f-first+1).toFloat()/(i-first+1)
+                                  val x=a[k*3]*(1-t)+b[k*3]*t;val y=a[k*3+1]*(1-t)+b[k*3+1]*t
+                                  val neighbors=bones.mapNotNull{(u,v)->if(u==k)v else if(v==k)u else null}.filter{visible(original[f],it)&&visible(a,it)&&visible(b,it)}
+                                  val dx=median(neighbors.map{j->original[f]!![j*3]-(a[j*3]*(1-t)+b[j*3]*t)})?:0f
+                                  val dy=median(neighbors.map{j->original[f]!![j*3+1]-(a[j*3+1]*(1-t)+b[j*3+1]*t)})?:0f
+                                  val qx=x+dx.coerceIn(-sa*.5f,sa*.5f);val qy=y+dy.coerceIn(-sa*.5f,sa*.5f)
+                                  if(qx>=0f&&qx<w&&qy>=0f&&qy<h)set(p,k,qx,qy)
+                              }
+                          }
+                      }
+                      for(f in out.indices){
+                          val p=out[f][id]?:continue
+                          val s=(scale(original[f]?:p)?:typical).coerceIn(typical*.65f,typical*1.5f)
+                          repeat(3){for(j in bones.indices){
+                              val (a,b)=bones[j];val expected=limits[j]?:continue
+                              if(!visible(p,a)||!visible(p,b))continue
+                              val len=distance(p,a,b);val upper=expected*s*1.35f
+                              if(len<=upper||len<1e-4f)continue
+                              val fixedA=visible(original[f],a);val fixedB=visible(original[f],b);if(fixedA&&fixedB)continue
+                              val dx=(p[b*3]-p[a*3])*(len-upper)/len;val dy=(p[b*3+1]-p[a*3+1])*(len-upper)/len
+                              if(!fixedA)set(p,a,p[a*3]+dx*(if(fixedB)1f else .5f),p[a*3+1]+dy*(if(fixedB)1f else .5f))
+                              if(!fixedB)set(p,b,p[b*3]-dx*(if(fixedA)1f else .5f),p[b*3+1]-dy*(if(fixedA)1f else .5f))
+                          }}
+                      }
+                  }
+                  return out
+              }
+          }
+          """,encoding='utf-8')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'supportPose:FloatArray?=null):FloatArray? {',
+              'supportPose:FloatArray?=null,prompt:FloatArray?=null,looseTemporal:Boolean=false):FloatArray? {')
+          edit(p,'val coords=if(anchor==null) floatArrayOf(x,y1,x,y2) else FloatArray(4)',
+              'val coords=if(anchor==null) (prompt?.takeIf{it.size==4 && it.all{v->v.isFinite() && v in 0f..1f}} ?: floatArrayOf(x,y1,x,y2)) else FloatArray(4)')
+          edit(p,'if(DuoOfflineLinker.iou(box,refined)<(if(recovery).25f else .50f))return null',
+              '''if(looseTemporal){
+                          // Used only by the offline articulated pair pass, which
+                          // subsequently validates each subject and both masks.
+                          if(total>65536*.65f)return null
+                      }else if(DuoOfflineLinker.iou(box,refined)<(if(recovery).25f else .50f))return null''')
+          edit(p,'fun isolatedPose(frame:Bitmap,box:FloatArray):FloatArray? {',
+              '''fun maskSnapshot():FloatArray?=lastMask?.copyOf()
+              fun isolatedPose(frame:Bitmap,box:FloatArray):FloatArray? {''')
+          (npu/'DuoArticulatedRecovery.kt').write_text("""package com.abrah.nightmare.npu
+          
+          import android.graphics.Bitmap
+          
+          /** Bounded, shot-local image-evidence pass. It can look in both time
+           * directions for a known subject's visible joints without requiring a
+           * fresh detector box. No new IDs and no writes into the live tracker. */
+          internal object DuoArticulatedRecovery {
+              private val prompts=arrayOf(5 to 6,0 to 11,0 to 12,5 to 11,6 to 12,11 to 12,11 to 13,12 to 14)
+              private data class Seed(val mask:FloatArray,val anchor:DuoTemporalAttention.Anchor,val score:Float)
+              private data class Part(val mask:FloatArray,val pose:FloatArray,val next:DuoTemporalAttention.Anchor?)
+              private fun owns(mask:FloatArray,w:Int,h:Int,x:Float,y:Float):Boolean {
+                  if(mask.size!=65536||w<=0||h<=0||!x.isFinite()||!y.isFinite()||x<0f||y<0f||x>=w||y>=h)return false
+                  return mask[(y*256/h).toInt()*256+(x*256/w).toInt()]>0f
+              }
+              private fun gated(p:FloatArray,m:FloatArray,w:Int,h:Int)=p.copyOf().also{out->
+                  for(k in 0 until out.size/3)if(!owns(m,w,h,out[k*3],out[k*3+1])){
+                      out[k*3]=0f;out[k*3+1]=0f;out[k*3+2]=0f
+                  }
+              }
+              private fun seed(engine:DuoEdgeMask,im:Bitmap,p:FloatArray,rival:FloatArray,cancelled:()->Boolean):Seed? {
+                  val w=im.width;val h=im.height;val full=floatArrayOf(0f,0f,w.toFloat(),h.toFloat())
+                  var best:Seed?=null
+                  for((a,b) in prompts){
+                      if(cancelled())throw java.io.IOException("cancelled")
+                      if(!DuoArticulated.visible(p,a)||!DuoArticulated.visible(p,b))continue
+                      val coords=floatArrayOf(p[a*3]/w,p[a*3+1]/h,p[b*3]/w,p[b*3+1]/h)
+                      if(coords.any{!it.isFinite()||it !in 0f..1f})continue
+                      var anchor:DuoTemporalAttention.Anchor?=null
+                      if(engine.refine(im,full,saveAnchor={anchor=it},recovery=true,prompt=coords,looseTemporal=true)==null)continue
+                      val mask=engine.maskSnapshot()?:continue;val next=anchor?:continue
+                      val own=gated(p,mask,w,h);val other=gated(rival,mask,w,h)
+                      val n=DuoArticulated.bodyCount(own);val nr=DuoArticulated.bodyCount(other)
+                      if(n<8||DuoArticulated.torsoCount(own)<2||nr>3)continue
+                      val score=n-1.5f*nr
+                      if(best==null||score>best.score)best=Seed(mask,next,score)
+                  }
+                  return best
+              }
+              private fun propagate(engine:DuoEdgeMask,im:Bitmap,root:DuoMemoryHistory.Sample<DuoTemporalAttention.Anchor>,
+                                    history:List<DuoMemoryHistory.Sample<DuoTemporalAttention.Anchor>>,step:Int):Part? {
+                  val recent=history.filter{step-it.step in 1..6}.takeLast(6)
+                  val window=DuoMemoryHistory.Window(root,listOf(root)+recent,intArrayOf(6,*recent.map{step-it.step-1}.toIntArray()),listOf(root)+history.takeLast(15))
+                  var next:DuoTemporalAttention.Anchor?=null
+                  val save:((DuoTemporalAttention.Anchor)->Unit)?=if(step==1||step%3==0){a->next=a}else null
+                  val b=engine.refine(im,floatArrayOf(0f,0f,im.width.toFloat(),im.height.toFloat()),root.data,
+                      saveAnchor=save,history=window,recovery=true,looseTemporal=true)?:return null
+                  val mask=engine.maskSnapshot()?:return null
+                  val raw=engine.isolatedPose(im,b)?:return null
+                  val p=gated(raw,mask,im.width,im.height)
+                  if(!DuoArticulated.reliable(p))return null
+                  return Part(mask,p,next)
+              }
+              fun recoverShot(engine:DuoEdgeMask,rows:List<List<FloatArray?>>,fps:Int,frame:(Int)->Bitmap?,cancelled:()->Boolean):List<List<FloatArray?>> {
+                  if(rows.isEmpty())return rows
+                  val slots=rows.maxOf{it.size}
+                  val ids=(0 until slots).filter{id->rows.count{DuoArticulated.reliable(it.getOrNull(id))}>=3}
+                  // This specialized path is only for an established pair, not
+                  // for unknown entrants or shots with other observed subjects.
+                  if(ids.size!=2 || rows.any{r->r.indices.any{it !in ids && r[it]!=null}})return rows
+                  val out=rows.map{r->MutableList(slots){r.getOrNull(it)}}
+                  val horizon=(fps*2).coerceIn(1,120)
+                  val gaps=mutableListOf<Pair<Int,Int>>()
+                  var f=0
+                  while(f<rows.size){
+                      if(ids.all{DuoArticulated.reliable(rows[f].getOrNull(it))}){f++;continue}
+                      val a=f
+                      while(f<rows.size && ids.any{!DuoArticulated.reliable(rows[f].getOrNull(it))})f++
+                      if(f-a>=3 && (a until f).any{i->ids.any{DuoArticulated.bodyCount(rows[i].getOrNull(it))>=4}})gaps.add(a to f)
+                  }
+                  // Bound expensive segmentation work to the four longest
+                  // missing/weak-pose runs in each shot; never block cancellation.
+                  for((a,b) in gaps.sortedByDescending{it.second-it.first}.take(4))for(direction in intArrayOf(-1,1)){
+                      if(cancelled())throw java.io.IOException("cancelled")
+                      val edge=if(direction==1)a-1 else b
+                      var anchorFrame=-1;var pair:List<Seed>?=null
+                      for(offset in 0..3){
+                          val at=edge-offset*direction
+                          if(at !in rows.indices)continue
+                          val p=rows[at].getOrNull(ids[0]);val q=rows[at].getOrNull(ids[1])
+                          if(!DuoArticulated.reliable(p)||!DuoArticulated.reliable(q))continue
+                          val im=frame(at)?:continue
+                          val x=seed(engine,im,p!!,q!!,cancelled)?:continue
+                          val y=seed(engine,im,q,p,cancelled)?:continue
+                          if(DuoOcclusion.maskIoU(x.mask,y.mask)>.25f)continue
+                          anchorFrame=at;pair=listOf(x,y);break
+                      }
+                      val start=pair?:continue
+                      val roots=start.map{DuoMemoryHistory.Sample(0,0,it.anchor)}
+                      val history=List(2){mutableListOf<DuoMemoryHistory.Sample<DuoTemporalAttention.Anchor>>()}
+                      var at=anchorFrame+direction;var step=1
+                      while(at in rows.indices && (if(direction==1)at<b else at>=a) && step<=horizon){
+                          if(cancelled())throw java.io.IOException("cancelled")
+                          val im=frame(at)?:break
+                          val x=propagate(engine,im,roots[0],history[0],step)
+                          val y=propagate(engine,im,roots[1],history[1],step)
+                          if(x!=null&&y!=null&&DuoOcclusion.maskIoU(x.mask,y.mask)<=.25f&&
+                              DuoV12Quality.distinct(x.pose,y.pose,minOf(im.width,im.height).toFloat())){
+                              if(at in a until b){
+                                  out[at][ids[0]]=DuoArticulated.combine(out[at][ids[0]],x.pose)
+                                  out[at][ids[1]]=DuoArticulated.combine(out[at][ids[1]],y.pose)
+                              }
+                              // Both masks and independently supported bodies must
+                              // pass before either temporal memory is updated.
+                              val nx=x.next;val ny=y.next
+                              if(nx!=null&&ny!=null){
+                                  history[0].add(DuoMemoryHistory.Sample(step,step,nx))
+                                  history[1].add(DuoMemoryHistory.Sample(step,step,ny))
+                                  history.forEach{if(it.size>15)it.removeAt(0)}
+                              }
+                          }
+                          at+=direction;step++
+                      }
+                  }
+                  return out
+              }
+          }
+          """,encoding='utf-8')
+          p=npu/'MotionTrack.kt'
+          edit(p,'val repaired=boundaries.zipWithNext().flatMap { (a,b) -> DuoOcclusion.bridge(padded.subList(a,b),(fps/2).coerceIn(1,18),isCancelled) }',
+              '''val repaired=if(bidirectional){
+                          DuoEdgeMask(context).use{postMask->
+                              boundaries.zipWithNext().flatMap{(a,b)->
+                                  val shot=padded.subList(a,b)
+                                  val evidence=if(segment)DuoArticulatedRecovery.recoverShot(postMask,shot,fps,
+                                      {i->driver.at(startMs+(a+i)*1000L/fps)},isCancelled) else shot
+                                  DuoArticulated.reconstruct(evidence,fps,srcW,srcH,isCancelled)
+                              }
+                          }
+                      }else boundaries.zipWithNext().flatMap{(a,b)->DuoOcclusion.bridge(padded.subList(a,b),(fps/2).coerceIn(1,18),isCancelled)}
+                      val repairedBodyJoints=repaired.indices.sumOf{i->
+                          repaired[i].indices.sumOf{id->(0..16).count{k->
+                              !DuoArticulated.visible(padded[i].getOrNull(id),k)&&DuoArticulated.visible(repaired[i][id],k)
+                          }}
+                      }
+                      com.abrah.nightmare.DuoTrackingReport.note(context,"articulated_recovery",0,"added body joints="+repairedBodyJoints)''')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V1212ArticulatedMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V1212ArticulatedMotionTrackTest {
+              private fun pose(dx:Float):FloatArray {
+                  val p=FloatArray(51)
+                  val xy=arrayOf(50 to 20,48 to 19,52 to 19,46 to 20,54 to 20,38 to 40,62 to 40,30 to 60,70 to 60,24 to 78,76 to 78,42 to 90,58 to 90,38 to 130,62 to 130,35 to 170,65 to 170)
+                  for(k in xy.indices){p[k*3]=xy[k].first+dx;p[k*3+1]=xy[k].second.toFloat();p[k*3+2]=.9f}
+                  return p
+              }
+              @Test fun preservesVisibleJointsAndRestoresLongHiddenLimb(){
+                  val rows=List(32){i->listOf(pose(i.toFloat()).also{if(i in 3..26)it[7*3+2]=0f})}
+                  val out=DuoArticulated.reconstruct(rows,24,240,240)
+                  for(i in 3..26){
+                      val p=out[i][0]!!
+                      assertEquals(30f+i,p[7*3],.01f)
+                      assertEquals(.47f,p[7*3+2],.001f)
+                      for(k in 0..16)if(k!=7)for(j in 0..2)assertEquals(rows[i][0][k*3+j],p[k*3+j],0f)
+                  }
+              }
+              @Test fun doesNotCreateEntirePersonInUnobservedLongGap(){
+                  val rows=List(32){i->listOf(if(i in 3..26)null else pose(i.toFloat()))}
+                  val out=DuoArticulated.reconstruct(rows,24,240,240)
+                  for(i in 3..26)assertNull(out[i][0])
+              }
+              @Test fun validatedPartialEvidenceCannotOverwriteMeasuredJoint(){
+                  val p=pose(0f);p[7*3+2]=0f
+                  val other=pose(5f)
+                  val r=DuoArticulated.combine(p,other)!!
+                  assertEquals(p[5*3],r[5*3],0f)
+                  assertEquals(other[7*3],r[7*3],0f)
+                  assertEquals(.49f,r[7*3+2],.001f)
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.12 persistent articulated joint reconstruction and bounded pose-guided offline pair recovery staged')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -3660,13 +3956,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-710.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-711.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='710' versionName='1.6.364-two-person.12.11'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='711' versionName='1.6.364-two-person.12.12'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3687,7 +3983,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-710.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-711.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
