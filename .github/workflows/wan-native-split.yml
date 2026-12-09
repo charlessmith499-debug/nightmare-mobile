@@ -1,0 +1,43 @@
+name: Wan native split compile probe
+on:
+  push:
+    branches: [nightmare-duo-v11]
+    paths: ['bridge/native/**', '.github/workflows/wan-native-split.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact upstream SDCPP revision
+        run: |
+          git init sdcpp
+          git -C sdcpp remote add origin https://github.com/happyyzy/stable-diffusion.cpp.git
+          git -C sdcpp fetch --depth 1 origin 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git -C sdcpp checkout --detach FETCH_HEAD
+          git -C sdcpp submodule update --init --recursive --depth 1
+      - name: Apply experimental native stage interfaces
+        run: |
+          python3 bridge/native/apply_wan_split.py sdcpp
+          git -C sdcpp diff --check
+      - name: Configure CPU-only compile probe
+        run: cmake -S sdcpp -B native-build -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Compile modified native translation units
+        run: |
+          python3 - <<'PY'
+          import json, shlex, subprocess
+          from pathlib import Path
+          entries=json.loads(Path('native-build/compile_commands.json').read_text())
+          for suffix in ('/src/pipeline/video.cpp','/src/stable-diffusion.cpp'):
+              matches=[x for x in entries if x['file'].endswith(suffix)]
+              assert len(matches)==1, (suffix,len(matches))
+              e=matches[0]
+              args=e.get('arguments') or shlex.split(e['command'])
+              print('Compiling',suffix,flush=True)
+              subprocess.run(args,cwd=e['directory'],check=True)
+          PY
+      - name: Record scope
+        run: echo "CPU translation-unit compile only; no Android ABI integration or real inference." >> "$GITHUB_STEP_SUMMARY"
