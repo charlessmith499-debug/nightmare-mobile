@@ -14,8 +14,8 @@ import com.abrah.nightmare.RunLock
 import java.io.File
 
 /** Conservative first supported configuration: self-contained built-in packages,
- * no shared/donor weights, imports or implicit LoRA. Exact device runtime match
- * is intentionally restrictive until cross-backend equivalence is measured. */
+ * no shared/donor weights, imports or implicit LoRA. Exact model bytes are required; whole-job execution may use a different
+ * supported device runtime. This does not authorize tensor interchange. */
 internal class AppGenerationSafety(private val context:Context) {
     fun fingerprintFor(modelId:String):String? = try {
         val spec=ModelCatalog.byId(modelId) ?: error("Unknown model")
@@ -35,18 +35,31 @@ internal class AppGenerationSafety(private val context:Context) {
         }
         val entries=BridgeModelManifest.files(root,"model").toMutableList()
         require(!File(root,"custom-dit").exists())
-        val runtime=BackendProcess.runtimeDir(context)
-        entries.addAll(BridgeModelManifest.files(runtime,"runtime"))
-        val exe=File(context.applicationInfo.nativeLibraryDir,BackendProcess.EXECUTABLE)
-        entries.add(BridgeModelManifest.Entry("native/backend",exe))
-        if(spec.isDit)require(DitEngine.file(context).isFile)
-        // Exclude user embeddings and other external runtime inputs rather than
-        // silently allow a worker's independent personalization.
+        // Whole jobs exchange media, not device-native tensors. The logical
+        // model contract must match; each worker validates its OWN runtime.
         require(BackendProcess.embeddingsDir(context).listFiles().isNullOrEmpty())
-        val caps=DeviceProbe.caps()
-        BridgeModelManifest.fingerprint(listOf(BuildConfig.VERSION_NAME,spec.id,spec.backendType,
-            caps.arch.toString(),Build.SUPPORTED_ABIS.joinToString(",")),entries)
+        BridgeModelManifest.fingerprint(listOf("duo-whole-job-v2",BuildConfig.VERSION_NAME,
+            spec.id,spec.family.name,spec.backendType),entries)
     } catch(e:Exception) { null }
+
+    /** Validate the actual worker's installed executable and device support.
+     * This runtime identity is deliberately NOT compared to the controller's
+     * chipset-specific binary; it is recorded locally for diagnostics only. */
+    fun workerRuntimeFingerprint(modelId:String):String {
+        val spec=requireNotNull(ModelCatalog.byId(modelId))
+        val caps=DeviceProbe.caps()
+        require(!spec.chipBlocked(caps)){"Worker chipset is unsupported for this model"}
+        require(spec.installed(context))
+        val exe=File(context.applicationInfo.nativeLibraryDir,BackendProcess.EXECUTABLE)
+        require(exe.isFile && exe.length()>0)
+        val entries=mutableListOf(BridgeModelManifest.Entry("native/backend",exe))
+        if(spec.isDit) {
+            require(DitEngine.isInstalled(context)){"Compatible worker DiT engine is not installed"}
+            entries.add(BridgeModelManifest.Entry("runtime/dit-engine",DitEngine.file(context)))
+        }
+        return BridgeModelManifest.fingerprint(listOf("duo-worker-runtime-v1",BuildConfig.VERSION_NAME,
+            spec.id,spec.backendType,caps.arch.toString(),Build.SUPPORTED_ABIS.joinToString(",")),entries)
+    }
 
     fun <T> exclusiveRun(block:()->T):T {
         val owner="duo-remote-generation"
