@@ -31,6 +31,12 @@ class AndroidBridgeActivity : Activity() {
     private val executor=Executors.newSingleThreadExecutor()
     private var generation=0
     private var visible=false
+    private var renderCancellation:BridgeStreamSession.Cancellation?=null
+    private var pendingOutput:java.io.File?=null
+    private var pendingKind:BridgeGenerateJob.Kind?=null
+    private val approvalHandler=android.os.Handler(android.os.Looper.getMainLooper())
+    private var approvalDialog:AlertDialog?=null
+    private var approvalToken:Long?=null
     private fun message(s:String) { status.text=s }
     private fun safe(action:()->Unit) {
         try { action() } catch(e:Exception) { message(e.message ?: e.javaClass.simpleName) }
@@ -119,8 +125,26 @@ class AndroidBridgeActivity : Activity() {
             val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
             testResize(address)
         }
+        label("Experimental remote generation")
+        button("Arm tablet for individual generation requests") {
+            require(AndroidBridgeService.running) { "Enable the local worker first" }
+            AndroidGenerationApproval.arm()
+            message("Individual approvals enabled. Keep this screen open to review requests.")
+        }
+        button("Disarm generation approvals") {
+            AndroidGenerationApproval.disarm();message("Generation approvals disabled.")
+        }
+        button("Submit remote generation job") {
+            val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
+            generationDialog(address)
+        }
+        button("Cancel remote generation") {
+            renderCancellation?.close();message("Cancellation requested.")
+        }
+        button("Import verified result") { importResult() }
+        button("Discard verified result") { pendingOutput?.delete();pendingOutput=null;pendingKind=null;message("Result discarded.") }
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;root.addView(this) }
-        label("Experimental: CPU image resize and optional pose offload. No remote generative AI or model uploads.")
+        label("Experimental: remote text-to-image and Wan text-to-video require individual tablet approval and exact model/runtime fingerprints. No model uploads.")
         setContentView(ScrollView(this).apply { addView(root) })
         safe { fingerprint.text="This device: "+identity.fingerprint();showPair() }
     }
@@ -141,6 +165,7 @@ class AndroidBridgeActivity : Activity() {
         message("Worker starting. Use Refresh worker status or the stop notification.")
     }
     private fun stopWorker() {
+        AndroidGenerationApproval.disarm()
         stopService(Intent(this,AndroidBridgeService::class.java))
     }
     private fun testResize(address:java.net.InetSocketAddress) {
@@ -201,12 +226,128 @@ class AndroidBridgeActivity : Activity() {
     }
     private fun stopSession() {
         generation++
+        renderCancellation?.close();renderCancellation=null
+        AndroidBridgeSession.disable()
         discovery?.close();discovery=null
         selectedWorker=null
         devices.removeAllViews()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
-    override fun onStart() { super.onStart();visible=true;if(AndroidBridgeService.running)message(AndroidBridgeService.status) }
-    override fun onStop() { visible=false;stopSession();super.onStop() }
+    override fun onStart() { super.onStart();visible=true;approvalHandler.post(approvalPoll);if(AndroidBridgeService.running)message(AndroidBridgeService.status) }
+    override fun onStop() {
+        visible=false;approvalHandler.removeCallbacks(approvalPoll)
+        approvalDialog?.dismiss();approvalDialog=null;approvalToken=null
+        AndroidGenerationApproval.disarm()
+        // The document picker may temporarily cover this activity during import.
+        stopSession();super.onStop()
+    }
     override fun onDestroy() { executor.shutdownNow();super.onDestroy() }
+    private val approvalPoll=object:Runnable {
+        override fun run() {
+            if(!visible)return
+            val pending=AndroidGenerationApproval.queue.current()
+            if(pending==null && approvalDialog!=null) {
+                approvalDialog?.dismiss();approvalDialog=null;approvalToken=null
+            } else if(pending!=null && pending.token!=approvalToken) {
+                approvalDialog?.dismiss();approvalToken=pending.token
+                val r=pending.request
+                approvalDialog=AlertDialog.Builder(this@AndroidBridgeActivity)
+                    .setTitle("Approve paired generation job?")
+                    .setMessage("Peer: "+pending.peer+"\nModel: "+r.modelId+"\nFingerprint: "+r.fingerprint+
+                        "\nType: "+r.kind+"\nSize: "+r.width+" × "+r.height+"\nSteps: "+r.steps+
+                        "\nSeconds: "+r.seconds+"\nSeed: "+r.seed+"\nPrompt: "+r.prompt+"\nNegative: "+r.negative)
+                    .setPositiveButton("Approve once"){_,_->AndroidGenerationApproval.queue.decide(pending.token,true)}
+                    .setNegativeButton("Deny"){_,_->AndroidGenerationApproval.queue.decide(pending.token,false)}
+                    .setOnCancelListener{AndroidGenerationApproval.queue.decide(pending.token,false)}
+                    .show()
+            }
+            approvalHandler.postDelayed(this,500)
+        }
+    }
+    private fun generationDialog(address:java.net.InetSocketAddress) {
+        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        fun field(hint:String,value:String=""):EditText=EditText(this).apply{
+            this.hint=hint;setText(value);layout.addView(this)
+        }
+        val kind=android.widget.Spinner(this).apply {
+            adapter=android.widget.ArrayAdapter(this@AndroidBridgeActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Text to image","Wan text to video"))
+            layout.addView(this)
+        }
+        val model=field("Exact installed model ID")
+        val hash=field("64-character model/runtime fingerprint")
+        val prompt=field("Prompt")
+        val negative=field("Negative prompt")
+        val seed=field("Seed","42")
+        val width=field("Width","512");val height=field("Height","512")
+        val steps=field("Steps","4");val seconds=field("Video seconds","1")
+        AlertDialog.Builder(this).setTitle("Remote generation job")
+            .setView(ScrollView(this).apply{addView(layout)})
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Submit"){_,_->safe {
+                val type=if(kind.selectedItemPosition==0)BridgeGenerateJob.Kind.IMAGE else BridgeGenerateJob.Kind.VIDEO
+                val r=BridgeGenerateJob.Request(type,model.text.toString().trim(),hash.text.toString().trim(),
+                    prompt.text.toString(),negative.text.toString(),seed.text.toString().toLong(),
+                    width.text.toString().toInt(),height.text.toString().toInt(),steps.text.toString().toInt(),
+                    if(type==BridgeGenerateJob.Kind.IMAGE)0 else seconds.text.toString().toInt())
+                BridgeGenerateJob.encode(r)
+                submitGeneration(address,r)
+            }}.show()
+    }
+    private fun submitGeneration(address:java.net.InetSocketAddress,request:BridgeGenerateJob.Request) {
+        check(renderCancellation==null){"A remote generation job is already active"}
+        check(pendingOutput==null){"Import or discard the previous verified result first"}
+        val signal=BridgeStreamSession.Cancellation()
+        renderCancellation=signal
+        val epoch=++generation
+        message("Submitting encrypted generation request…")
+        executor.submit {
+            val result=runCatching {
+                val dir=java.io.File(cacheDir,"duo-received").apply{mkdirs()}
+                AndroidBridgeController(identity).generate(address,request,dir,signal){phase->
+                    runOnUiThread{if(visible && epoch==generation)message(phase)}
+                }
+            }
+            runOnUiThread {
+                if(epoch!=generation || !visible || signal.cancelled) {
+                    result.getOrNull()?.delete()
+                    if(renderCancellation===signal)renderCancellation=null
+                    if(visible && epoch==generation)message("Generation cancelled.")
+                    return@runOnUiThread
+                }
+                renderCancellation=null
+                result.fold({file->
+                    pendingOutput=file;pendingKind=request.kind
+                    message("Verified result ready: "+file.length()+" bytes. Tap Import verified result.")
+                },{e->message("Remote generation failed: "+(e.message ?: e.javaClass.simpleName))})
+            }
+        }
+    }
+    private fun importResult() {
+        val file=requireNotNull(pendingOutput){"No verified result available"}
+        require(file.isFile)
+        val kind=requireNotNull(pendingKind)
+        val mime=if(kind==BridgeGenerateJob.Kind.IMAGE)"image/png" else "video/mp4"
+        val name="Nightmare-Duo-"+System.currentTimeMillis()+if(kind==BridgeGenerateJob.Kind.IMAGE)".png" else ".mp4"
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime)
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,name),4911)
+    }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=4911 || resultCode!=RESULT_OK)return
+        val uri=data?.data ?: return
+        val file=pendingOutput ?: return
+        executor.submit {
+            val saved=runCatching {
+                val out=requireNotNull(contentResolver.openOutputStream(uri,"w"))
+                out.use{dest->file.inputStream().use{it.copyTo(dest,256*1024)}}
+            }
+            runOnUiThread {
+                saved.fold({
+                    file.delete();pendingOutput=null;pendingKind=null
+                    message("Verified remote result imported to selected destination.")
+                },{message("Import failed; verified source retained: "+it.message)})
+            }
+        }
+    }
+
 }
