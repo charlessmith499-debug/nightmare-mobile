@@ -1,0 +1,37 @@
+name: Bridge standalone verification
+on:
+  push:
+    branches: [nightmare-duo-bridge]
+    paths: ['bridge/**', '.github/workflows/bridge-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and test bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v kotlinc >/dev/null; then
+            curl --fail --location --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.1.21/kotlin-compiler-2.1.21.zip -o "$RUNNER_TEMP/kotlin.zip"
+            unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/kotlinc/bin:$PATH"
+          fi
+          kotlinc $(find bridge/src -name '*.kt' -print) -include-runtime -d "$RUNNER_TEMP/bridge.jar"
+          java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.BridgePlannerSmokeKt
+          java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.PipelinePlannerSmoke
+          cd "$RUNNER_TEMP"
+          for alias in phone tablet; do
+            keytool -genkeypair -alias "$alias" -keyalg EC -groupname secp256r1 -dname "CN=$alias" -validity 2 -storetype PKCS12 -keystore "$alias.p12" -storepass bridge-test-only -keypass bridge-test-only -noprompt
+            keytool -exportcert -alias "$alias" -keystore "$alias.p12" -storepass bridge-test-only -file "$alias.cer"
+            keytool -importcert -alias "$alias" -file "$alias.cer" -keystore trust.p12 -storetype PKCS12 -storepass bridge-test-only -noprompt
+          done
+          java -cp bridge.jar com.abrah.nightmare.bridge.BridgeNetworkSmoke phone.p12 tablet.p12 trust.p12
