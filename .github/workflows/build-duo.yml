@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V4 Stable APK
+name: Build Nightmare Duo V5 Stable APK
 on:
   workflow_dispatch:
   push:
@@ -64,7 +64,7 @@ jobs:
           printf '%s' 'ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBzeXMsIHppcGZpbGUsIGhhc2hsaWIKcm9vdD1QYXRoLmN3ZCgpCmFwaz1QYXRoKHN5cy5hcmd2WzFdKQpleHBlY3RlZD0iMWIzMjI5NDdiYWIzMDc2NTgyOWVjNTBiYWY4NWNiOGEwNTVmMTQxYWYxMGI3YmE2YmQyYTE1NGVlZjFhOGM4MCIKYXNzZXJ0IGhhc2hsaWIuc2hhMjU2KGFway5yZWFkX2J5dGVzKCkpLmhleGRpZ2VzdCgpPT1leHBlY3RlZCwgIk9yaWdpbmFsIEFQSyBoYXNoIG1pc21hdGNoIgpwPXJvb3QvImFwcC9idWlsZC5ncmFkbGUua3RzIgpzPXAucmVhZF90ZXh0KGVuY29kaW5nPSJ1dGYtOC1zaWciKQphc3NlcnQgJ2FwcGxpY2F0aW9uSWQgPSAiY29tLmFicmFoLm5pZ2h0bWFyZSInIGluIHMKcz1zLnJlcGxhY2UoJ2FwcGxpY2F0aW9uSWQgPSAiY29tLmFicmFoLm5pZ2h0bWFyZSInLCdhcHBsaWNhdGlvbklkID0gImNvbS5hYnJhaC5uaWdodG1hcmUudHdvcGVyc29uIicsMSkucmVwbGFjZSgndmVyc2lvbk5hbWUgPSAiMS42LjM2NCInLCd2ZXJzaW9uTmFtZSA9ICIxLjYuMzY0LXR3by1wZXJzb24uMSInLDEpCiMgRGlzYWJsZSBvbmx5IG5hdGl2ZSBjb21waWxhdGlvbjogdGhlIGV4aXN0aW5nIGJpbmFyeSBpbnRlcmZhY2VzIGFyZSB1bmNoYW5nZWQuCmE9JyAgICAgICAgZXh0ZXJuYWxOYXRpdmVCdWlsZCB7XG4gICAgICAgICAgICBjbWFrZSB7IGFyZ3VtZW50cyArPSAiLURBTkRST0lEX1NUTD1jKytfc3RhdGljIiB9XG4gICAgICAgIH0nCmI9JyAgICBleHRlcm5hbE5hdGl2ZUJ1aWxkIHtcbiAgICAgICAgY21ha2Uge1xuICAgICAgICAgICAgcGF0aCA9IGZpbGUoInNyYy9tYWluL2NwcC9DTWFrZUxpc3RzLnR4dCIpXG4gICAgICAgICAgICB2ZXJzaW9uID0gIjMuMjIuMSJcbiAgICAgICAgfVxuICAgIH0nCmFzc2VydCBhIGluIHMgYW5kIGIgaW4gcwpzPXMucmVwbGFjZShhLCIiLDEpLnJlcGxhY2UoYiwiIiwxKQpwLndyaXRlX3RleHQocyxlbmNvZGluZz0idXRmLTgiKQpmb3IgcCBpbiAocm9vdC8iYXBwL3NyYy9tYWluL3JlcyIpLmdsb2IoInZhbHVlcyovc3RyaW5ncy54bWwiKToKICAgIHM9cC5yZWFkX3RleHQoZW5jb2Rpbmc9InV0Zi04LXNpZyIpCiAgICBzPXMucmVwbGFjZSgnPHN0cmluZyBuYW1lPSJhcHBfbmFtZSI+TmlnaHRtYXJlPC9zdHJpbmc+JywnPHN0cmluZyBuYW1lPSJhcHBfbmFtZSI+TmlnaHRtYXJlIER1bzwvc3RyaW5nPicpCiAgICBpZiBwLnBhcmVudC5uYW1lPT0idmFsdWVzIjoKICAgICAgICBhc3NlcnQgJ25hbWU9Indhbl9tb3Rpb25fcG9zZV9wYWlyIicgbm90IGluIHMKICAgICAgICBzPXMucmVwbGFjZSgiPC9yZXNvdXJjZXM+IiwgJyAgICA8c3RyaW5nIG5hbWU9Indhbl9tb3Rpb25fcG9zZV9wYWlyIj5Qb3NlICh0d28gcGVvcGxlKTwvc3RyaW5nPlxuICAgIDxzdHJpbmcgbmFtZT0ibW90aW9uX2luZm9fcG9zZV9wYWlyIj5EZXRlY3RzIHVwIHRvIHR3byBwZW9wbGUgaW4gZWFjaCBmcmFtZSBhbmQgZHJhd3MgYm90aCBza2VsZXRvbnMuIFVzZSBhIHdpZGUgZml4ZWQgY3JvcCBhbmQgZGlzYWJsZSBBbGlnbiBmb3IgYSByZWZlcmVuY2UgcGljdHVyZSB3aXRoIHR3byBkYW5jZXJzLjwvc3RyaW5nPlxuPC9yZXNvdXJjZXM+JykKICAgIHAud3JpdGVfdGV4dChzLGVuY29kaW5nPSJ1dGYtOCIpCndpdGggemlwZmlsZS5aaXBGaWxlKGFwaykgYXMgejoKICAgIHNlbGVjdGVkPVsibGliL2FybTY0LXY4YS8iK25hbWUgZm9yIG5hbWUgaW4gKCJsaWJzdGFibGVfZGlmZnVzaW9uX2NvcmUuc28iLCJsaWJubXFubi5zbyIsImxpYm5tanMuc28iKV0KICAgIHNlbGVjdGVkICs9IFtuIGZvciBuIGluIHoubmFtZWxpc3QoKSBpZiBuLnN0YXJ0c3dpdGgoKCJhc3NldHMvZGl0bGlicy8iLCJhc3NldHMvbnB1LyIpKSBhbmQgbm90IG4uZW5kc3dpdGgoIi8iKV0KICAgIGZvciBuIGluIHNlbGVjdGVkOgogICAgICAgIGRzdD1yb290LyJhcHAvc3JjL21haW4iLyhuLnJlcGxhY2UoImxpYi8iLCJqbmlMaWJzLyIsMSkgaWYgbi5zdGFydHN3aXRoKCJsaWIvIikgZWxzZSBuKQogICAgICAgIGRzdC5wYXJlbnQubWtkaXIocGFyZW50cz1UcnVlLGV4aXN0X29rPVRydWUpCiAgICAgICAgZHN0LndyaXRlX2J5dGVzKHoucmVhZChuKSkKICAgICAgICBwcmludCgic3RhZ2VkIixkc3QucmVsYXRpdmVfdG8ocm9vdCkpCnByaW50KCJJbmRlcGVuZGVudCBhcHBsaWNhdGlvbiBJRCBjb25maWd1cmVkOyBuYXRpdmUgbGlicmFyaWVzIHJldXNlZC4iKQo=' | base64 -d > /tmp/prepare-duo.py
           python3 /tmp/prepare-duo.py /tmp/original.apk
           sed -i 's/1\.6\.364-two-person\.1/1.6.364-two-person.2/g' app/build.gradle.kts
-      - name: Add Duo V4 version badge and opt-in tracking report
+      - name: Add Duo V5 version badge and opt-in tracking report
         working-directory: source
         run: |
           set -euo pipefail
@@ -77,25 +77,25 @@ jobs:
               assert s.count(old) == 1, f'Expected one anchor in {p}: {old[:100]}'
               p.write_text(s.replace(old, new, 1), encoding='utf-8')
           gradle = Path('app/build.gradle.kts')
-          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.4"')
-          edit(gradle, 'versionCode = 671', 'versionCode = 675')
+          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.5"')
+          edit(gradle, 'versionCode = 671', 'versionCode = 676')
           # A stable separate package protects all data in the old debug-signed edition.
           edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
           strings = base / 'res/values/strings.xml'
           edit(strings, '<string name="app_name">Nightmare Duo</string>', '<string name="app_name">Nightmare Duo Stable</string>')
           drawable = base / 'res/drawable'
           drawable.mkdir(parents=True, exist_ok=True)
-          (drawable / 'duo_v4_badge.xml').write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-              <path android:fillColor="#FF6945B8" android:pathData="M0,0h48v48h-48z"/>
-              <path android:fillColor="#FFFFFFFF" android:pathData="M26,8h8v22h6v6h-6v6h-7v-6h-17v-6z M27,17l-10,13h10z"/>
+          (drawable / 'duo_v5_badge.xml').write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#FF136F63" android:pathData="M0,0h48v48h-48z"/>
+              <path android:fillColor="#FFFFFFFF" android:pathData="M12,8h25v7H19v8h8c7,0 12,4 12,10s-5,10 -13,10H12v-7h14c4,0 6,-1 6,-4s-2,-4 -6,-4H12z"/>
           </vector>''', encoding='utf-8')
-          (drawable / 'duo_v4_launcher.xml').write_text('''<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+          (drawable / 'duo_v5_launcher.xml').write_text('''<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
               <item android:drawable="@mipmap/ic_launcher"/>
-              <item android:gravity="bottom|end" android:width="24dp" android:height="24dp" android:drawable="@drawable/duo_v4_badge"/>
+              <item android:gravity="bottom|end" android:width="24dp" android:height="24dp" android:drawable="@drawable/duo_v5_badge"/>
           </layer-list>''', encoding='utf-8')
           manifest = base / 'AndroidManifest.xml'
-          edit(manifest, 'android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/duo_v4_launcher"')
-          edit(manifest, 'android:roundIcon="@mipmap/ic_launcher_round"', 'android:roundIcon="@drawable/duo_v4_launcher"')
+          edit(manifest, 'android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/duo_v5_launcher"')
+          edit(manifest, 'android:roundIcon="@mipmap/ic_launcher_round"', 'android:roundIcon="@drawable/duo_v5_launcher"')
           (java / 'DuoTrackingReport.kt').write_text('''package com.abrah.nightmare
 
           import android.content.Context
@@ -116,7 +116,7 @@ jobs:
                         follow: Boolean, align: Boolean, w: Int, h: Int) {
                   runCatching {
                       report(context).writeText(JSONObject().put("event", "start")
-                          .put("schema", 2).put("build", "Duo V4 / 1.6.364-two-person.4")
+                          .put("schema", 2).put("build", "Duo V5 / 1.6.364-two-person.5")
                           .put("mode", mode).put("fps", fps).put("frames_requested", count)
                           .put("start_ms", startMs).put("follow", follow).put("align", align)
                           .put("output_width", w).put("output_height", h).toString() + "\\n")
@@ -198,9 +198,9 @@ jobs:
           node = java / 'npu/WanVideoNode.kt'
           edit(node, '        val pair = m.mode == WanFun.Mode.POSE_PAIR', '''        val pair = m.mode == WanFun.Mode.POSE_PAIR
                   com.abrah.nightmare.DuoTrackingReport.start(app, m.mode.id, m.fps, count, m.startMs, m.follow, m.align, w, h)''')
-          print('Duo V4 local diagnostics and launcher badge installed')
+          print('Duo V5 local diagnostics and launcher badge installed')
           PY
-      - name: Install Duo V4 pair alignment and output preview
+      - name: Install Duo V5 pair alignment and output preview
         working-directory: source
         run: |
           set -euo pipefail
@@ -209,14 +209,14 @@ jobs:
           base = Path('app/src/main/java/com/abrah/nightmare')
           def edit(p, old, new):
               s = p.read_text(encoding='utf-8')
-              assert s.count(old) == 1, f'V4 patch anchor {p}: {old[:100]}'
+              assert s.count(old) == 1, f'V5 patch anchor {p}: {old[:100]}'
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           track = base / 'npu/MotionTrack.kt'
-          edit(track, 'val rawPairFrames: Int? = null) {', '''val rawPairFrames: Int? = null, val pairSlots: List<List<FloatArray?>>? = null) {
+          edit(track, 'val rawPairFrames: Int? = null) {', '''val rawPairFrames: Int? = null, val pairSlots: List<List<FloatArray?>>? = null, val pairRaw: List<List<FloatArray?>>? = null) {
                   var pairControl: List<List<FloatArray?>>? = null
                   var pairLog: ((Int, List<FloatArray?>) -> Unit)? = null''')
           edit(track, 'PairTracker.bridge(pairFrames, (fps / 3).coerceIn(1, 8))', 'PairTracker.bridge(pairFrames, (fps * 3 / 4).coerceIn(1, 24))')
-          edit(track, 'return Track(srcW, srcH, boxes, repaired.map { it.filterNotNull() }, raw)', 'return Track(srcW, srcH, boxes, repaired.map { it.filterNotNull() }, raw, repaired)')
+          edit(track, 'return Track(srcW, srcH, boxes, repaired.map { it.filterNotNull() }, raw)', 'return Track(srcW, srcH, boxes, repaired.map { it.filterNotNull() }, raw, repaired, pairFrames)')
           edit(track, 'val people = track.points[i].map { inWindow(it, win, w, h) }', '''val slots = track.pairControl?.get(i)
                           val people = slots?.filterNotNull() ?: track.points[i].map { inWindow(it, win, w, h) }
                           if (slots != null) track.pairLog?.invoke(i, slots)''')
@@ -238,53 +238,69 @@ jobs:
           node = base / 'npu/WanVideoNode.kt'
           edit(node, 'val aligned = if (motion?.align == true && plan != null)', 'val aligned = if (motion?.align == true && motion.mode != WanFun.Mode.POSE_PAIR && plan != null)')
           edit(node, '            ByteArrayOutputStream().also { framed.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()', '''            if (motion?.mode == WanFun.Mode.POSE_PAIR && plan != null) {
-                          val pairTrack = plan.track ?: error("Duo V4: no pair tracking data")
-                          DuoV4.prepare(android, framed, pairTrack, { i -> plan.windowAt(i, pairTrack.srcW, pairTrack.srcH) }, w, h)
-                          if (DuoV4.consumePreview(android)) {
-                              ctx.say("Duo V4: pose-only preview ready. Open Output > View pose preview.")
-                              throw IllegalStateException("Duo V4 pose-only preview ready; no video generated. Open Output > View pose preview.")
+                          val pairTrack = plan.track ?: error("Duo V5: no pair tracking data")
+                          DuoV5.prepare(android, framed, pairTrack, { i -> plan.windowAt(i, pairTrack.srcW, pairTrack.srcH) }, w, h, motion.fps)
+                          if (DuoV5.consumePreview(android)) {
+                              ctx.say("Duo V5: pose-only preview ready. Open Output > View pose preview.")
+                              throw IllegalStateException("Duo V5 pose-only preview ready; no video generated. Open Output > View pose preview.")
                           }
                       }
                       ByteArrayOutputStream().also { framed.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()''')
           ui = base / 'canvas/NodeInspector.kt'
           edit(ui, '        // ⭐ Face edit’s page:'.replace('’',"'") if False else '        // ⭐ Face edit\'s page: the picture (above, once it has run), what is changed, Edit face ([FaceEditControls]).', '''        if (node.type == com.abrah.nightmare.MediaOutputNode.name) {
-                      DuoV4OutputControls()
+                      DuoV5OutputControls()
                   }
                   // ⭐ Face edit's page: the picture (above, once it has run), what is changed, Edit face ([FaceEditControls]).''')
           with ui.open('a',encoding='utf-8') as f:
               f.write("""
           @Composable
-          private fun DuoV4OutputControls() {
+          private fun DuoV5OutputControls() {
               val context = LocalContext.current
-              var previewOnly by remember { mutableStateOf(com.abrah.nightmare.npu.DuoV4.previewArmed(context)) }
+              var previewOnly by remember { mutableStateOf(com.abrah.nightmare.npu.DuoV5.previewArmed(context)) }
               var preview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
               Column {
-                  Text("Duo V4 • tracking tools", style = MaterialTheme.typography.labelMedium)
+                  Text("Duo V5 • tracking tools", style = MaterialTheme.typography.labelMedium)
                   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                       TextButton(onClick = { com.abrah.nightmare.DuoTrackingReport.share(context) }) {
                           Text("T  Share tracking")
                       }
                       TextButton(onClick = {
-                          preview = com.abrah.nightmare.npu.DuoV4.loadPreview(context)
+                          preview = com.abrah.nightmare.npu.DuoV5.loadPreview(context)
                           if (preview == null) android.widget.Toast.makeText(context, "No preview yet. Arm preview-only and run Duo Pose.", android.widget.Toast.LENGTH_LONG).show()
                       }) { Text("View pose preview") }
                   }
                   Row(verticalAlignment = Alignment.CenterVertically) {
                       Checkbox(checked = previewOnly, onCheckedChange = {
                           previewOnly = it
-                          com.abrah.nightmare.npu.DuoV4.armPreview(context, it)
+                          com.abrah.nightmare.npu.DuoV5.armPreview(context, it)
                       })
                       Text(if (previewOnly) "Next Duo run: tracking only" else "Preview only (no video generation)")
                   }
               }
               preview?.let { bitmap ->
-                  AlertDialog(onDismissRequest = { preview = null }, title = { Text("Duo V4 pose preview") },
-                      text = { Image(bitmap.asImageBitmap(), contentDescription = "Corrected pose contact sheet", modifier = Modifier.fillMaxWidth()) },
-                      confirmButton = { TextButton(onClick = { preview = null; previewOnly = com.abrah.nightmare.npu.DuoV4.previewArmed(context) }) { Text("Close") } })
+                  AlertDialog(onDismissRequest = { preview = null }, title = { Text("Duo V5 pose preview") },
+                      text = {
+                          val count=remember(bitmap) { com.abrah.nightmare.npu.DuoV5.previewCount(context) }
+                          val fps=remember(bitmap) { com.abrah.nightmare.npu.DuoV5.previewFps(context) }
+                          var frame by remember(bitmap) { mutableStateOf(0) }
+                          var playing by remember(bitmap) { mutableStateOf(false) }
+                          androidx.compose.runtime.LaunchedEffect(playing,count) {
+                              while(playing && count>1) { kotlinx.coroutines.delay(1000L/fps); frame=(frame+1)%count }
+                          }
+                          val current=remember(bitmap,frame) { com.abrah.nightmare.npu.DuoV5.loadPreviewFrame(context,frame) }
+                          Column {
+                              Image((current ?: bitmap).asImageBitmap(),contentDescription="Pair pose preview",modifier=Modifier.fillMaxWidth())
+                              Text("Frame "+(frame+1)+" / "+count+" | Cyan: 1  Magenta: 2")
+                              androidx.compose.material3.Slider(value=frame.toFloat(),onValueChange={ playing=false; frame=it.toInt() },
+                                  valueRange=0f..maxOf(1,count-1).toFloat(),enabled=count>1)
+                              TextButton(onClick={ playing=!playing },enabled=count>1) { Text(if(playing) "Pause" else "Play") }
+                          }
+                      },
+                      confirmButton = { TextButton(onClick = { preview = null; previewOnly = com.abrah.nightmare.npu.DuoV5.previewArmed(context) }) { Text("Close") } })
               }
           }
           """)
-          (base / 'npu/DuoV4.kt').write_text('''package com.abrah.nightmare.npu
+          (base / 'npu/DuoV5.kt').write_text('''package com.abrah.nightmare.npu
           
           import android.content.Context
           import android.graphics.Bitmap
@@ -300,17 +316,17 @@ jobs:
           import kotlin.math.hypot
           
           /** Pair-only alignment. The input picture stays unchanged; control poses are mapped into its coordinate space. */
-          internal object DuoV4 {
+          internal object DuoV5 {
               private fun prefs(c: Context) = c.getSharedPreferences("duo_v4", Context.MODE_PRIVATE)
               fun previewArmed(c: Context) = prefs(c).getBoolean("preview_only", false)
               fun armPreview(c: Context, armed: Boolean) { prefs(c).edit().putBoolean("preview_only", armed).apply() }
               fun consumePreview(c: Context): Boolean = previewArmed(c).also { if (it) armPreview(c, false) }
-              private fun previewFile(c: Context) = File(c.filesDir, "duo-v4-pose-preview.png")
+              private fun previewFile(c: Context) = File(c.filesDir, "duo-v5-pose-preview.png")
               fun loadPreview(c: Context): Bitmap? = BitmapFactory.decodeFile(previewFile(c).absolutePath)
           
               internal data class Anchor(val x: Float, val y: Float, val h: Float)
               private fun anchor(p: FloatArray): Anchor? {
-                  if (p.size < 51) return null
+                  if (p.size < 51 || p.size % 3 != 0 || p.any { !it.isFinite() }) return null
                   val torso = listOf(5,6,11,12).filter { p[it*3+2] >= 0.3f }
                   val body = (0..16).filter { p[it*3+2] >= 0.3f }
                   if (torso.size < 2 || body.size < 8) return null
@@ -338,7 +354,7 @@ jobs:
                               val currentX = g.x*scale+dx; val currentY = g.y*scale+dy
                               val ratio = g.h*scale/previous.h
                               val jump = hypot((currentX-previous.x).toDouble(),(currentY-previous.y).toDouble())/previous.h
-                              if (jump > 0.55 || ratio < 0.70f || ratio > 1.43f) {
+                              if (jump > 0.55 || ratio < 0.70f || ratio > 1.43f || (jump > 0.19 && (ratio < 0.82f || ratio > 1.22f))) {
                                   scale = (previous.h/g.h).coerceIn(0.25f,4f)
                                   dx = previous.x-g.x*scale; dy = previous.y-g.y*scale
                                   DuoTrackingReport.note(c,"camera_discontinuity",i,"shared scale and translation compensation")
@@ -350,17 +366,24 @@ jobs:
                   }
               }
               fun prepare(c: Context, photo: Bitmap, track: MotionTrack.Track,
-                          window: (Int)->MotionTrack.Window, w: Int, h: Int) {
-                  previewFile(c).delete()
-                  val slots = track.pairSlots ?: error("Duo V4: pair slots missing")
-                  val raw = slots.mapIndexed { i, pair -> pair.map { p -> p?.let { MotionTrack.inWindow(it,window(i),w,h) } } }
-                  val stable = stabilize(c,raw)
+                          window: (Int)->MotionTrack.Window, w: Int, h: Int, fps: Int) {
+                  previewFile(c).delete(); animationFile(c).delete()
+                  val slots = track.pairRaw ?: error("Duo V5: raw pair slots missing")
+                  val raw = slots.mapIndexed { i, pair -> pair.mapIndexed { j,p ->
+                          if(p != null && anchor(p) == null) {
+                              DuoTrackingReport.note(c,"invalid_pose",i,"slot "+j+" insufficient reliable landmarks")
+                              null
+                          } else p?.let { MotionTrack.inWindow(it,window(i),w,h) }
+                      } }
+                  val checked = validateContinuity(c,stabilize(c,raw))
+                  val stable = PairTracker.bridge(checked,(fps*3/4).coerceIn(1,24))
+                  DuoTrackingReport.note(c,"validated_pair_frames",0,checked.count { it.count { p -> p != null } == 2 }.toString())
                   val start = stable.firstOrNull()?.map { it?.let(::anchor) }
-                      ?: error("Duo V4: empty pair reference")
-                  val sourceA = start.getOrNull(0) ?: error("Duo V4: first reference frame needs both dancers")
-                  val sourceB = start.getOrNull(1) ?: error("Duo V4: first reference frame needs both dancers")
+                      ?: error("Duo V5: empty pair reference")
+                  val sourceA = start.getOrNull(0) ?: error("Duo V5: first reference frame needs both dancers")
+                  val sourceB = start.getOrNull(1) ?: error("Duo V5: first reference frame needs both dancers")
                   val boxes = PoseDetector.personBoxes(c,photo,2).sortedBy { (it[0]+it[2])/2f }
-                  require(boxes.size == 2) { "Duo V4: starting image needs two detected people" }
+                  require(boxes.size == 2) { "Duo V5: starting image needs two detected people" }
                   val targets = boxes.map { box ->
                       val pose = com.abrah.nightmare.pose.WholeBodyPose.points(c,photo,box)
                       pose?.let(::anchor) ?: Anchor((box[0]+box[2])/2,(box[1]+box[3])/2,(box[3]-box[1]).coerceAtLeast(1f))
@@ -370,9 +393,9 @@ jobs:
                   val targetSpacing = abs(targets[1].x-targets[0].x)
                   val xScale = (targetSpacing/sourceSpacing).coerceIn(0.25f,4f)
                   val yScale = ((targets[0].h+targets[1].h)/(sourceA.h+sourceB.h)).coerceIn(0.25f,4f)
-                  val corrected = stable.map { pair -> pair.mapIndexed { j,p ->
+                  val mapped = stable.map { pair -> pair.mapIndexed { j,p ->
                       p?.let {
-                          val from = initial[j]; val to = targets[j]; val now = anchor(it) ?: from
+                          val from = initial[j]; val to = targets[j]; val now = anchor(it) ?: return@let null
                           val local = (to.h/from.h).coerceIn(0.25f,4f)
                           FloatArray(it.size) { k -> when(k%3) {
                               0 -> to.x+(now.x-from.x)*xScale+(it[k]-now.x)*local
@@ -381,15 +404,127 @@ jobs:
                           } }
                       }
                   } }
+                  val corrected = mapped.mapIndexed { i,pair ->
+                      val fit=fitPair(pair,w,h)
+                      if(fit.second) DuoTrackingReport.note(c,"canvas_fit",i,"shared full-body transform")
+                      fit.first
+                  }
                   track.pairControl = corrected
                   track.pairLog = { index, pair -> DuoTrackingReport.control(c,index,pair) }
                   DuoTrackingReport.note(c,"pair_alignment",0,"two independent picture anchors; shared trajectory scaling")
                   val missing = corrected.count { it.count { p -> p != null } != 2 }
                   DuoTrackingReport.note(c,"unrecovered_frames",0,missing.toString())
+                  val invalid = corrected.count { !inBounds(it,w,h) }
+                  DuoTrackingReport.note(c,"invalid_control_frames",0,invalid.toString())
                   savePreview(c,photo,corrected,w,h)
+                  saveAnimation(c,corrected,w,h,fps)
+                  if (!previewArmed(c)) require(invalid == 0) { "Duo V5: $invalid invalid control frames; review preview." }
                   if (previewArmed(c)) corrected.forEachIndexed { i, pair -> DuoTrackingReport.control(c,i,pair) }
-                  else require(missing == 0) { "Duo V4: $missing frames still lack a dancer. Review pose preview before rendering." }
+                  else require(missing == 0) { "Duo V5: $missing frames still lack a dancer. Review pose preview before rendering." }
               }
+              private fun validateContinuity(c: Context, frames: List<List<FloatArray?>>): List<List<FloatArray?>> {
+                  val previous = arrayOfNulls<Anchor>(2)
+                  val before = arrayOfNulls<Anchor>(2)
+                  val last = intArrayOf(-1,-1)
+                  val earlier = intArrayOf(-1,-1)
+                  fun cost(a: Anchor,j: Int,i: Int): Float {
+                      val old=previous[j] ?: return 0f
+                      val dt=(i-last[j]).coerceIn(1,4)
+                      val b=before[j]
+                      val elapsed=(last[j]-earlier[j]).coerceAtLeast(1)
+                      val dx=if(b==null) 0f else ((old.x-b.x)*dt/elapsed).coerceIn(-old.h*0.2f,old.h*0.2f)
+                      val dy=if(b==null) 0f else ((old.y-b.y)*dt/elapsed).coerceIn(-old.h*0.2f,old.h*0.2f)
+                      return hypot((a.x-old.x-dx).toDouble(),(a.y-old.y-dy).toDouble()).toFloat()/old.h+0.3f*abs(a.h/old.h-1f)
+                  }
+                  return frames.mapIndexed { i,pair ->
+                      val p=pair.toMutableList()
+                      val a=p[0]?.let(::anchor); val b=p[1]?.let(::anchor)
+                      if(a!=null && b!=null && previous.all { it!=null } && last.all { i-it<=4 }) {
+                          val normal=cost(a,0,i)+cost(b,1,i)
+                          val swap=cost(b,0,i)+cost(a,1,i)
+                          if(swap+0.18f<normal && swap<0.65f) {
+                              val temp=p[0]; p[0]=p[1]; p[1]=temp
+                              DuoTrackingReport.note(c,"identity_reassigned",i,"predicted torso association")
+                          }
+                      }
+                      for(j in 0..1) {
+                          val q=p[j]?.let(::anchor); val prior=previous[j]
+                          if(q==null || (prior!=null && i-last[j]<=4 && (cost(q,j,i)>0.72f || q.h/prior.h !in 0.45f..2.2f))) {
+                              if(p[j]!=null) DuoTrackingReport.note(c,"trajectory_rejected",i,"slot "+j+" abnormal pose jump")
+                              p[j]=null
+                          } else {
+                              before[j]=prior; earlier[j]=last[j]; previous[j]=q; last[j]=i
+                          }
+                      }
+                      p.toList()
+                  }
+              }
+
+              // A single pair-wide transform retains relative spacing and limb geometry.
+              internal fun fitPair(pair: List<FloatArray?>, w: Int,h: Int): Pair<List<FloatArray?>,Boolean> {
+                  val reliable=pair.filterNotNull().flatMap { p ->
+                      (0 until p.size/3).filter { k -> p[k*3+2]>=0.3f && p[k*3].isFinite() && p[k*3+1].isFinite() }
+                          .map { k -> p[k*3] to p[k*3+1] }
+                  }
+                  if(reliable.isEmpty()) return pair to false
+                  val x0=reliable.minOf { it.first }; val x1=reliable.maxOf { it.first }
+                  val y0=reliable.minOf { it.second }; val y1=reliable.maxOf { it.second }
+                  val m=4f
+                  val scale=minOf(1f,(w-2*m-2)/(x1-x0).coerceAtLeast(1f),(h-2*m-2)/(y1-y0).coerceAtLeast(1f)).coerceAtLeast(0.0001f)
+                  val dx=((1-scale)*(x0+x1)/2).coerceIn(m-x0*scale,w-1-m-x1*scale)
+                  val dy=((1-scale)*(y0+y1)/2).coerceIn(m-y0*scale,h-1-m-y1*scale)
+                  val adjusted=pair.map { p -> p?.let {
+                      val out=shift(it,scale,dx,dy)
+                      for(k in 0 until out.size/3) {
+                          val j=k*3
+                          if(out[j+2]<0.3f && (out[j]<0f || out[j]>=w || out[j+1]<0f || out[j+1]>=h)) {
+                              out[j]=0f; out[j+1]=0f; out[j+2]=0f
+                          }
+                      }
+                      out
+                  } }
+                  return adjusted to (scale<0.9999f || abs(dx)>0.01f || abs(dy)>0.01f)
+              }
+              internal fun inBounds(pair: List<FloatArray?>,w: Int,h: Int): Boolean =
+                  pair.size==2 && pair.all { p -> p!=null && p.size>=51 && p.size%3==0 && p.all { it.isFinite() } &&
+                      (0 until p.size/3).all { k -> p[k*3+2]<0.3f ||
+                          (p[k*3]>=0f && p[k*3]<w && p[k*3+1]>=0f && p[k*3+1]<h) } }
+
+              private const val VALUES=399
+              private fun animationFile(c: Context)=File(c.filesDir,"duo-v5-preview.bin")
+              private fun saveAnimation(c: Context,frames: List<List<FloatArray?>>,w: Int,h: Int,fps: Int) {
+                  java.io.DataOutputStream(java.io.BufferedOutputStream(animationFile(c).outputStream())).use { out ->
+                      out.writeInt(frames.size); out.writeInt(w); out.writeInt(h); out.writeInt(fps)
+                      for(pair in frames) for(j in 0..1) for(k in 0 until VALUES)
+                          out.writeFloat(pair.getOrNull(j)?.getOrNull(k) ?: 0f)
+                  }
+              }
+              fun previewCount(c: Context): Int = runCatching {
+                  java.io.RandomAccessFile(animationFile(c),"r").use { it.readInt() }
+              }.getOrDefault(0)
+              fun previewFps(c: Context): Int = runCatching {
+                  java.io.RandomAccessFile(animationFile(c),"r").use { it.seek(12); it.readInt().coerceIn(1,60) }
+              }.getOrDefault(24)
+              fun loadPreviewFrame(c: Context,index: Int): Bitmap? = runCatching {
+                  java.io.RandomAccessFile(animationFile(c),"r").use { input ->
+                      val count=input.readInt(); val w=input.readInt(); val h=input.readInt(); input.readInt()
+                      require(index in 0 until count && w>0 && h>0)
+                      input.seek(16L+index.toLong()*2*VALUES*4)
+                      val tw=minOf(w,416); val th=(h.toFloat()*tw/w).toInt().coerceAtLeast(1)
+                      val bitmap=Bitmap.createBitmap(tw,th,Bitmap.Config.ARGB_8888)
+                      val canvas=Canvas(bitmap); canvas.drawColor(Color.BLACK)
+                      val paint=Paint(Paint.ANTI_ALIAS_FLAG); paint.strokeWidth=2f
+                      val edges=arrayOf(5 to 6,5 to 7,7 to 9,6 to 8,8 to 10,5 to 11,6 to 12,11 to 12,11 to 13,13 to 15,12 to 14,14 to 16,15 to 17,15 to 18,15 to 19,16 to 20,16 to 21,16 to 22)
+                      for(j in 0..1) {
+                          val p=FloatArray(VALUES) { input.readFloat() }
+                          paint.color=if(j==0) Color.CYAN else Color.MAGENTA
+                          for((a,b) in edges) if(p[a*3+2]>=0.3f && p[b*3+2]>=0.3f)
+                              canvas.drawLine(p[a*3]*tw/w,p[a*3+1]*th/h,p[b*3]*tw/w,p[b*3+1]*th/h,paint)
+                          for(k in 0..22) if(p[k*3+2]>=0.3f) canvas.drawCircle(p[k*3]*tw/w,p[k*3+1]*th/h,2f,paint)
+                      }
+                      bitmap
+                  }
+              }.getOrNull()
               private fun savePreview(c: Context, photo: Bitmap, frames: List<List<FloatArray?>>, w: Int, h: Int) {
                   val tw = minOf(w,416); val th = (h.toFloat()*tw/w).toInt().coerceAtLeast(1)
                   val out = Bitmap.createBitmap(tw*2,(th+22)*2,Bitmap.Config.ARGB_8888)
@@ -418,7 +553,40 @@ jobs:
               }
           }
           ''',encoding='utf-8')
-          print('V4 pair anchors, bounded recovery, preview-only output controls and final control diagnostics installed')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests / 'DuoV5MotionTrackTest.kt').write_text('''package com.abrah.nightmare.npu
+
+          import org.junit.Assert.*
+          import org.junit.Test
+
+          class DuoV5MotionTrackTest {
+              private fun pose(x:Float,y:Float)=FloatArray(399) { k ->
+                  when(k%3) { 0 -> x+(k/3%5)*5; 1 -> y+(k/3%17)*15; else -> 0.9f }
+              }
+              @Test fun fitsOffscreenPair() {
+                  val a=pose(1085f,85f); val b=pose(480f,90f)
+                  val fit=DuoV5.fitPair(listOf(a,b),832,480)
+                  assertTrue(fit.second)
+                  assertTrue(DuoV5.inBounds(fit.first,832,480))
+                  val p=fit.first[0]!!; val q=fit.first[1]!!
+                  val scale=(p[3]-p[0])/(a[3]-a[0])
+                  assertEquals((a[0]-b[0])*scale,p[0]-q[0],0.02f)
+              }
+              @Test fun fitsZoomedFinalFrame() {
+                  assertTrue(DuoV5.inBounds(DuoV5.fitPair(listOf(pose(220f,440f),pose(920f,-17f)),832,480).first,832,480))
+              }
+              @Test fun missingDancerFailsValidation() {
+                  assertFalse(DuoV5.inBounds(listOf(pose(100f,100f),null),832,480))
+              }
+              @Test fun safePairUnchanged() {
+                  val pair=listOf(pose(100f,50f),pose(500f,60f))
+                  val fit=DuoV5.fitPair(pair,832,480)
+                  assertFalse(fit.second)
+                  assertArrayEquals(pair[0],fit.first[0]!!,0.001f)
+              }
+          }
+          ''',encoding='utf-8')
+          print('V5 tracking validation, pair canvas fit, animated preview and regression tests installed')
           
           PY
       - uses: actions/setup-java@v4
@@ -476,25 +644,25 @@ jobs:
           set -euo pipefail
           bash gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V4-Stable-1.6.364-675.apk
+          apk=../output/Nightmare-Duo-V5-Stable-1.6.364-676.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='675' versionName='1.6.364-two-person.4'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='676' versionName='1.6.364-two-person.5'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
-          grep -F "res/drawable/duo_v4_launcher.xml" ../output/package-info.txt
+          grep -F "res/drawable/duo_v5_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V4', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV4', b'View pose preview', b'final_output_keypoints_xy_score'):
+              for marker in (b'Duo V5', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV5', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v5-preview.bin', b'trajectory_rejected'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V4-Stable-1.6.364-675.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V5-Stable-1.6.364-676.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -514,7 +682,7 @@ jobs:
       - name: Upload signed APK and verification output
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V4-Stable-APK
+          name: Nightmare-Duo-V5-Stable-APK
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -522,7 +690,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V4-Test-Reports
+          name: Nightmare-Duo-V5-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
