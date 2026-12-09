@@ -1,0 +1,39 @@
+name: Publish signed V10 device-test APK
+on:
+  push:
+    branches: [nightmare-duo-v10]
+    paths: ['.github/workflows/duo-v10-install-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Retrieve existing verified build 32 without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          gh run download 48314664639 --repo "$GITHUB_REPOSITORY" --name Nightmare-Duo-V10-INTERNAL-integration-candidate --dir candidate
+          cd candidate
+          sha256sum -c SHA256.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='682'" package-info.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f' signing-info.txt
+          cp Nightmare-Duo-V10-Stable-1.6.364-682.apk NightmareDuoV10.apk
+          echo 'f05905f6f03f46b480ce9e686d762633561dd8fba417d0ca70ab60d1174cb4ec  NightmareDuoV10.apk' | sha256sum -c -
+          unzip -tq NightmareDuoV10.apk
+      - name: Publish direct APK as clearly labeled device-testing prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=nightmare-duo-v10-device-test-build32
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" candidate/NightmareDuoV10.apk --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" candidate/NightmareDuoV10.apk --repo "$GITHUB_REPOSITORY" --target ec5127de446bb6c36d9cac0231eee0c21a2dfdfd --title "Nightmare Duo V10 - build 32 device test" --notes "Signed device-validation candidate, not a final release. Existing APK from successful build 32; no new compilation. Android runtime and real footage tracking still require verification. No user images, videos, or model downloads included." --prerelease --latest=false
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,url --jq '.url, (.assets[] | {name,url,size,contentType})'
