@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.1"')
-          edit(p,'versionCode = 682','versionCode = 684')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.2"')
+          edit(p,'versionCode = 682','versionCode = 685')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.1')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.2')
           edit(report,'duo-tracking-v10-','duo-tracking-v11-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2146,6 +2146,11 @@ jobs:
           for permission in ('android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE'):
               if permission not in m:
                   assert m.count('</manifest>')==1
+                  m=m.replace('</manifest>','<uses-permission android:name="'+permission+'" />\n</manifest>',1)
+          assert 'AndroidBridgeService' not in m
+          m=m.replace('</application>','<service android:name="com.abrah.nightmare.bridge.AndroidBridgeService" android:exported="false" android:foregroundServiceType="connectedDevice" />\n    </application>',1)
+          for permission in ('android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE','android.permission.CHANGE_NETWORK_STATE','android.permission.POST_NOTIFICATIONS'):
+              if permission not in m:
                   m=m.replace('</manifest>','<uses-permission android:name="'+permission+'" />\n</manifest>',1)
           manifest.write_text(m,encoding='utf-8')
           edit(ui,'Text("Duo V11 • visual tracking tools", style = MaterialTheme.typography.labelMedium)','''Text("Duo V11 • visual tracking tools", style = MaterialTheme.typography.labelMedium)
@@ -2319,20 +2324,20 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-684.apk
+          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-685.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='684' versionName='1.6.364-two-person.11.1'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='685' versionName='1.6.364-two-person.11.2'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AndroidBridgeActivity', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test tablet image processing', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
               import hashlib
               temporal=[n for n in z.namelist() if n.endswith('/edgetam_single_anchor_attention.onnx')]
@@ -2346,7 +2351,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-684.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-685.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
