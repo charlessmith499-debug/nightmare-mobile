@@ -43,6 +43,23 @@ internal object ParallelPipelineSmoke {
         check(runCatching{BridgeGenerateJob.encode(r.copy(modelId="../model"))}.isFailure)
         check(runCatching{BridgeGenerateJob.decode(BridgeGenerateJob.encode(r)+byteArrayOf(0))}.isFailure)
         check(!BridgeGenerateJob.validResult(BridgeGenerateJob.Kind.VIDEO,ByteArray(32)))
-        println("Concurrent device execution and typed generation protocol tests passed")
+        val latent=java.io.File.createTempFile("wan-latent-",".bin")
+        try {
+            val dims=listOf(2L,3L,1L,2L)
+            val raw=java.nio.ByteBuffer.allocate(40+48).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            raw.putLong(4);dims.forEach{raw.putLong(it)};repeat(12){raw.putFloat(it.toFloat())}
+            latent.writeBytes(raw.array())
+            val verified=WanLatentArtifact.verify(latent,dims)
+            check(verified.elements==12L && verified.sha256==BridgePairing.format(BridgeWire.digest(raw.array())))
+            check(runCatching{WanLatentArtifact.verify(latent,listOf(3,2,1,2).map{it.toLong()})}.isFailure)
+            check(runCatching{WanLatentArtifact.verify(latent,listOf(Long.MAX_VALUE,3,1,2).map{it.toLong()})}.isFailure)
+            check(runCatching{WanLatentArtifact.verify(latent,dims,64)}.isFailure)
+            check(runCatching{WanLatentArtifact.verify(latent,dims,cancelled={true})}.exceptionOrNull() is java.io.InterruptedIOException)
+            raw.putFloat(40,Float.NaN);latent.writeBytes(raw.array())
+            check(runCatching{WanLatentArtifact.verify(latent,dims)}.isFailure)
+            raw.putFloat(40,0f);latent.writeBytes(raw.array().copyOf(87))
+            check(runCatching{WanLatentArtifact.verify(latent,dims)}.isFailure)
+        } finally {latent.delete()}
+        println("Concurrent execution, generation protocol and Wan latent artifact validation tests passed")
     }
 }

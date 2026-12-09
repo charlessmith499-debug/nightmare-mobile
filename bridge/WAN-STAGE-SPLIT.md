@@ -1,0 +1,8 @@
+# Wan stage split: verified source boundary and next implementation
+Pinned upstream: AbrahamPaulJ/nightmare-mobile commit 74ba07147241f764eacde02577285f6becf93497.
+- WanVideoNode.kt calls ctx.host.video for a whole part; parts depend on previous frames. This is not a distributed denoiser.
+- backend-patches/dit/014-dump-video-latent.sdcpp.patch exposes SD_DUMP_LATENT just before decode_first_stage(video_latent, true). It writes native int64 rank/dimensions followed by float32 data. The Android target is little endian.
+- ABI 106 and subsequent video ABI use generate_video, returning decoded RGB frames. The diagnostic export does not skip local decoding or expose a decoder-only entry point.
+- VideoSplitNodes.kt exposes real split nodes for Neodragon's separate QNN pipeline, not Wan. Do not substitute those models for Wan.
+- WanLatentArtifact is a bounded disk-backed validator for a future transfer, with exact expected shape supplied by the local decoder contract, finite values and SHA-256. Synthetic host tests are included in ParallelPipelineSmoke; no remote native stage is advertised.
+Next: implement a native sample-only export and decoder-only entry point with a versioned Wan tensor/decoder contract; validate model and decoder weights, latent scaling/layout, dimensions, frame count and seed metadata. Add authenticated disk-stream upload, explicit per-stage resource/consent gates, and controller orchestration. Compare the same latent decoded locally and remotely on supported physical devices before enabling offload. Keep the existing complete-video path as default. Do not imply memory pooling or support for other models.
