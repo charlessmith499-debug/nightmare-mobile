@@ -1640,6 +1640,70 @@ jobs:
           print('V10 temporal adapter and quantized memory tensor bridge prepared; verified attention asset and per-track wiring still required')
           
           PY
+      - name: Wire temporal mask memory to individual subject IDs
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare/npu')
+          (base/'DuoSubjectMemory.kt').write_text("package com.abrah.nightmare.npu\n\n/** Bounded clip-local memory. A subject can only access its own anchor.\n * Scene cuts invalidate all masks, never the separately tracked identities. */\ninternal class DuoSubjectMemory<T>(private val maxAge:Int,private val capacity:Int=32) {\n    data class Entry<T>(val frame:Int,val appearance:FloatArray,val data:T)\n    private val entries=linkedMapOf<Int,Entry<T>>()\n    fun get(id:Int,frame:Int,appearance:FloatArray?):Entry<T>? {\n        val entry=entries[id] ?: return null\n        if(frame-entry.frame !in 0..maxAge) {entries.remove(id);return null}\n        val distance=DuoOfflineLinker.distance(entry.appearance,appearance) ?: return null\n        if(distance>.20f) {entries.remove(id);return null}\n        return entry\n    }\n    fun put(id:Int,frame:Int,appearance:FloatArray?,data:T) {\n        if(appearance==null || appearance.size<128 || !appearance.all { it.isFinite() })return\n        entries.remove(id)\n        if(entries.size>=capacity) entries.remove(entries.keys.first())\n        entries[id]=Entry(frame,appearance.copyOf(),data)\n    }\n    fun clear(){entries.clear()}\n}\n",encoding='utf-8')
+          (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10SubjectMemoryMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10SubjectMemoryMotionTrackTest {\n    private fun a(k:Int)=FloatArray(512){if(it==k)1f else 0f}\n    @Test fun neverSharesMemoryAcrossIdsOrConflictingAppearances() {\n        val b=DuoSubjectMemory<String>(24)\n        b.put(0,0,a(1),\"first\");b.put(1,0,a(2),\"second\")\n        assertEquals(\"first\",b.get(0,1,a(1))?.data)\n        assertEquals(\"second\",b.get(1,1,a(2))?.data)\n        assertNull(b.get(0,2,a(2)))\n        assertNull(b.get(2,2,a(1)))\n        assertNull(b.get(1,25,a(2)))\n    }\n    @Test fun sceneCutClearsMemoryAndCapacityIsBounded() {\n        val b=DuoSubjectMemory<Int>(24,2)\n        b.put(0,0,a(0),0);b.put(1,0,a(1),1);b.put(2,0,a(2),2)\n        assertNull(b.get(0,1,a(0)));assertEquals(2,b.get(2,1,a(2))?.data)\n        b.clear();assertNull(b.get(2,2,a(2)))\n    }\n}\n",encoding='utf-8')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:100],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          p=base/'DuoEdgeMask.kt'
+          edit(p,'fun refine(frame:Bitmap,box:FloatArray):FloatArray? {','''fun temporalAvailable()=temporal.available()
+              fun refine(frame:Bitmap,box:FloatArray,anchor:DuoTemporalAttention.Anchor?=null,
+                         saveAnchor:((DuoTemporalAttention.Anchor)->Unit)?=null):FloatArray? {''')
+          edit(p,'invoke(e,arrayOf(image,input(e.getInputTensor(1),floatArrayOf(x,y1,x,y2)),input(e.getInputTensor(2),floatArrayOf(1f,1f))),eo)','''val coords=if(anchor==null) floatArrayOf(x,y1,x,y2) else FloatArray(4)
+                      val labels=if(anchor==null) floatArrayOf(1f,1f) else floatArrayOf(-1f,-1f)
+                      invoke(e,arrayOf(image,input(e.getInputTensor(1),coords),input(e.getInputTensor(2),labels)),eo)''')
+          edit(p,'val din=Array<Any>(4){i->transfer(eo[order[i]],e.getOutputTensor(order[i]),d.getInputTensor(i))}','''val conditioned=if(anchor!=null) temporal.condition(values(eo[0],e.getOutputTensor(0)),anchor) ?: return null else null
+                      val din=Array<Any>(4){i->
+                          if(i==0 && conditioned!=null) input(d.getInputTensor(0),conditioned)
+                          else transfer(eo[order[i]],e.getOutputTensor(order[i]),d.getInputTensor(i))
+                      }''')
+          edit(p,'return refined.takeIf { DuoOfflineLinker.iou(box,it)>=.50f }','''if(DuoOfflineLinker.iou(box,refined)<.50f)return null
+                      if(saveAnchor!=null && anchor==null) {
+                          try {
+                              saveAnchor(makeAnchor(values(eo[0],e.getOutputTensor(0)),values(out[0],mask),values(out[2],d.getOutputTensor(2))))
+                          } catch(e:Exception) {
+                              com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_anchor_error",0,e.javaClass.simpleName)
+                          }
+                      }
+                      return refined''')
+          p=base/'MotionTrack.kt'
+          edit(p,'val edgeMask=DuoEdgeMask(context)','''val edgeMask=DuoEdgeMask(context)
+                  val subjectMemory=DuoSubjectMemory<DuoTemporalAttention.Anchor>((fps*2).coerceAtLeast(1))''')
+          edit(p,'val maskBox=if(segment && (i%maxOf(1,fps)==0 || (i%4==0 && candidates.any { it !== box && DuoOfflineLinker.iou(it,box)>.20f }))) edgeMask.refine(src,box) else null','''val maskBox=if(segment && !edgeMask.temporalAvailable() && (i%maxOf(1,fps)==0 || (i%4==0 && candidates.any { it !== box && DuoOfflineLinker.iou(it,box)>.20f }))) edgeMask.refine(src,box) else null''')
+          edit(p,'val assigned=pairTracker.step(observations,cut,cameraDx,cameraDy)','''val rawAssigned=pairTracker.step(observations,cut,cameraDx,cameraDy)
+                          if(cut) subjectMemory.clear()
+                          val assigned=if(segment && edgeMask.temporalAvailable() && (i%4==0 || i%maxOf(1,fps)==0)) rawAssigned.mapIndexed { id,d ->
+                              if(d==null || d.confidence<.25f || (d.appearance?.size ?: 0)<128) d
+                              else {
+                                  val entry=subjectMemory.get(id,i,d.appearance)
+                                  val refresh=entry==null || i-entry.frame>=fps
+                                  val refined=if(refresh) edgeMask.refine(src,d.box,saveAnchor={ anchor ->
+                                      subjectMemory.put(id,i,d.appearance,anchor)
+                                      com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_anchor",i,"track ${id+1}")
+                                  }) else edgeMask.refine(src,d.box,entry!!.data)
+                                  if(refined!=null && !refresh) com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_mask",i,"track ${id+1}")
+                                  if(refined!=null && d.pose==null) {
+                                      val pose=com.abrah.nightmare.pose.WholeBodyPose.points(context,src,refined)
+                                      if(pose!=null) {
+                                          val replacement=d.copy(pose=pose)
+                                          val idx=observations.indexOfFirst { it===d }
+                                          if(idx>=0) observations[idx]=replacement
+                                          replacement
+                                      } else d
+                                  } else d
+                              }
+                          } else rawAssigned''')
+          print('Per-subject single-anchor temporal wiring added, gated on verified attention asset; no missing-detector propagation yet')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
