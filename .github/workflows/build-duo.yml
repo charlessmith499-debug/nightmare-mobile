@@ -2282,11 +2282,11 @@ jobs:
               }''')
           # Measure actual independent detector and DWPose time for allocation.
           p=base/'npu/MotionTrack.kt'
-          edit(p,'val remoteFrame=poseOffload.frame(src,limit)\n                              val scored=','''val remoteFrame=poseOffload.frame(src,limit)
+          edit(p,'val remoteFrame=poseOffload.frame(src,limit)\n                    val scored=','''val remoteFrame=poseOffload.frame(src,limit)
                               val v11LocalDetectStart=System.nanoTime()
                               var v11LocalPoseNanos=0L
                               val scored=''')
-          edit(p,'val pose=if(remoteFrame!=null) remoteFrame.people[candidates.indexOf(box)].points\n                                  else com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)','''val pose=if(remoteFrame!=null) remoteFrame.people[candidates.indexOf(box)].points
+          edit(p,'val pose=if(remoteFrame!=null) remoteFrame.people[candidates.indexOf(box)].points\n                        else com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)','''val pose=if(remoteFrame!=null) remoteFrame.people[candidates.indexOf(box)].points
                                   else {
                                       val start=System.nanoTime()
                                       com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box).also { v11LocalPoseNanos+=System.nanoTime()-start }
@@ -2340,7 +2340,7 @@ jobs:
               fun describe(): String =''')
           p=base/'npu/MotionTrack.kt'
           edit(p,'val visualEngine = DuoVisualEngine(context)','val visualEngine = DuoVisualEngine(context)\n        val poseOffload=com.abrah.nightmare.bridge.AppPoseOffload(context)')
-          edit(p,'val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*10).coerceAtLeast(1)) else null\n                      val poseOffload=com.abrah.nightmare.bridge.AppPoseOffload(context)','val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*10).coerceAtLeast(1)) else null')
+          edit(p,'val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*10).coerceAtLeast(1)) else null\n            val poseOffload=com.abrah.nightmare.bridge.AppPoseOffload(context)','val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*10).coerceAtLeast(1)) else null')
           edit(p,'val remoteFrame=poseOffload.frame(src,limit)','val remoteFrame=poseOffload.frame(i,src,limit,if(i+1<count)driver.peek(startMs+(i+1)*1000L/fps) else null,isCancelled)')
           edit(p,'runCatching { visualEngine.close() }\n            runCatching { r.release() }','runCatching { poseOffload.close() }\n            runCatching { visualEngine.close() }\n            runCatching { r.release() }')
           # Preflight is paired TLS only and includes no prompt or reference.
