@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.6"')
-          edit(p,'versionCode = 682','versionCode = 705')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.7"')
+          edit(p,'versionCode = 682','versionCode = 706')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.6')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.7')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3063,6 +3063,86 @@ jobs:
           """,encoding='utf-8')
           print('V12.6 reject both disputed masks before memory commits and recovered identity updates')
           PY
+      - name: V12.7 joint identity matching across camera cuts
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          p=npu/'DuoOfflineLinker.kt'
+          s=p.read_text(encoding='utf-8')
+          marker='        var merges=0\n'
+          assert s.count(marker)==1,s.count(marker)
+          patch="""        // A camera cut can destroy location/scale continuity. Match complete
+                  // two-person groups jointly using independent, low-overlap observations.
+                  // Never force the number of identities or merge across concurrent tracks.
+                  for(cut in cuts.sorted()) {
+                      if(cancelled()) throw java.io.IOException("cancelled")
+                      val pre=(maxOf(0,cut-fps*2) until cut).toList()
+                      val post=(cut until minOf(forward.size,cut+fps*2)).toList()
+                      if(cuts.any{it!=cut && it in (pre+post)})continue
+                      fun ids(span:List<Int>):List<Int> = span.flatMap { f->forward[f].indices.filter{forward[f][it]!=null} }.distinct().sorted()
+                      val left=ids(pre);val right=ids(post)
+                      if(left.size!=2||right.size!=2||left.any{it in right})continue
+                      if(left.any{times[it].nextSetBit(cut)>=0}||right.any{times[it].nextSetBit(0)<cut})continue
+                      fun clean(span:List<Int>,id:Int):List<FloatArray> = span.mapNotNull{f->
+                          val row=forward[f];val d=row.getOrNull(id)?:return@mapNotNull null
+                          if(row.count{it!=null}!=2 || row.any{it!=null && it!==d && iou(it.box,d.box)>.50f})return@mapNotNull null
+                          d.appearance?.takeIf{it.size>=128 && it.all{v->v.isFinite()}}
+                      }
+                      val a=left.map{clean(pre,it)};val b=right.map{clean(post,it)}
+                      if((a+b).any{it.size<6})continue
+                      fun robust(x:List<FloatArray>,y:List<FloatArray>):Float {
+                          val d=x.flatMap{u->y.mapNotNull{v->distance(u,v)}}.sorted()
+                          return d.getOrNull(d.size/2)?:Float.POSITIVE_INFINITY
+                      }
+                      val m=Array(2){i->FloatArray(2){j->robust(a[i],b[j])}}
+                      val direct=m[0][0]+m[1][1];val swapped=m[0][1]+m[1][0]
+                      if(!direct.isFinite()||!swapped.isFinite()||kotlin.math.abs(direct-swapped)<.025f)continue
+                      val perm=if(direct<swapped)intArrayOf(0,1) else intArrayOf(1,0)
+                      if((0..1).any{m[it][perm[it]]>.12f})continue
+                      val pairs=(0..1).map{root(left[it]) to root(right[perm[it]])}
+                      if(pairs.any{(x,y)->x==y || times[x].intersects(times[y])} || pairs.flatMap{listOf(it.first,it.second)}.distinct().size!=4)continue
+                      for((x,y) in pairs){parent[y]=x;times[x].or(times[y]);merges++}
+                  }
+          """
+          p.write_text(s.replace(marker,marker+patch,1),encoding='utf-8')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V127CameraCutMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V127CameraCutMotionTrackTest {
+              private fun d(x:Float,tag:Int)=DynamicTracker.Detection(
+                  floatArrayOf(x,0f,x+30f,100f),FloatArray(51){if(it%3==2).9f else x},
+                  FloatArray(512){if(it==tag)1f else 0f},.9f)
+              private fun replay(a:Int,b:Int,c:Int,e:Int,third:Boolean=false):DuoOfflineLinker.Result {
+                  val rows=List(24){i->
+                      if(i<12)listOf(d(0f,a),d(80f,b),null,null,null)
+                      else listOf(null,null,d(0f,c),d(80f,e),if(third)d(160f,9)else null)
+                  }
+                  // Empty reverse observations isolate the new cross-cut match
+                  // from the existing reverse-vote merge path.
+                  return DuoOfflineLinker.reconcile(rows,List(24){emptyList()},setOf(12),24,cancelled={false})
+              }
+              @Test fun jointAssignmentHandlesReversedScreenOrder(){
+                  val r=replay(1,2,2,1)
+                  assertEquals(2,r.merges)
+                  assertEquals(80f,r.rows[12][0]!![0],0f)
+                  assertEquals(0f,r.rows[12][1]!![0],0f)
+              }
+              @Test fun ambiguousAppearanceDoesNotForceTwoIdentities(){
+                  val r=replay(1,1,1,1)
+                  assertEquals(0,r.merges)
+              }
+              @Test fun newThirdEntrantDisablesPairOnlyMerge(){
+                  val r=replay(1,2,2,1,true)
+                  assertEquals(0,r.merges)
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.7 conservative joint matching of independently observed pairs across camera cuts staged')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -3223,13 +3303,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-705.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-706.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='705' versionName='1.6.364-two-person.12.6'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='706' versionName='1.6.364-two-person.12.7'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3250,7 +3330,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-705.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-706.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
