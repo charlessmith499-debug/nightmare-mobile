@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.9"')
-          edit(p,'versionCode = 682','versionCode = 708')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.10"')
+          edit(p,'versionCode = 682','versionCode = 709')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.9')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.10')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3292,6 +3292,87 @@ jobs:
           assert manifest
           Path('.duo-gradle-dependency-key').write_text('\n'.join(manifest)+'\n')
           PY
+      - name: V12.10 match reliable identities across an intervening short shot
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/abrah/nightmare/npu/DuoOfflineLinker.kt')
+          s=p.read_text(encoding='utf-8')
+          marker='        val roots=(0 until n).map(::root).distinct()'
+          assert s.count(marker)==1,s.count(marker)
+          patch="""        // Bridge only a short intervening shot whose two identities have already
+                  // been independently linked. Compare neighboring longer shots.
+                  // Never reconstruct poses across cuts or force a two-person population.
+                  val shotCuts=(listOf(0)+cuts.filter{it in 1 until forward.size}.sorted()+listOf(forward.size)).distinct()
+                  fun strong(d:DynamicTracker.Detection):Boolean = d.confidence>=.25f &&
+                      d.pose?.let{p->intArrayOf(5,6,11,12).count{k->p.getOrElse(k*3+2){0f}>=.45f}>=3}==true &&
+                      d.appearance?.let{it.size>=128 && it.all{v->v.isFinite()}}==true
+                  fun robustDistance(x:List<FloatArray>,y:List<FloatArray>):Float {
+                      val ds=x.flatMap{u->y.mapNotNull{v->distance(u,v)}}.sorted()
+                      return ds.getOrNull(ds.size/2)?:Float.POSITIVE_INFINITY
+                  }
+                  fun goodSamples(span:IntRange):Map<Int,List<FloatArray>> {
+                      val found=mutableMapOf<Int,MutableList<FloatArray>>()
+                      for(f in span) for((id,d) in forward[f].withIndex())if(d!=null && strong(d)){
+                          if(forward[f].any{it!=null && it!==d && iou(it.box,d.box)>.50f})continue
+                          found.getOrPut(root(id)){mutableListOf()}.add(d.appearance!!)
+                      }
+                      return found.filterValues{it.size>=5}
+                  }
+                  for(k in 1 until shotCuts.size-2){
+                      if(cancelled())throw java.io.IOException("cancelled")
+                      val a=shotCuts[k];val b=shotCuts[k+1]
+                      if(b-a>fps*3/2)continue
+                      val pre=goodSamples(maxOf(shotCuts[k-1],a-fps*2) until a)
+                      val middle=goodSamples(a until b)
+                      val post=goodSamples(b until minOf(shotCuts[k+2],b+fps*2))
+                      if(pre.size!=2||middle.keys!=pre.keys||post.size!=2||post.keys.any{it in pre})continue
+                      val left=pre.keys.sorted();val right=post.keys.sorted()
+                      val m=Array(2){i->FloatArray(2){j->robustDistance(pre.getValue(left[i]),post.getValue(right[j]))}}
+                      val direct=m[0][0]+m[1][1];val swap=m[0][1]+m[1][0]
+                      if(!direct.isFinite()||!swap.isFinite()||kotlin.math.abs(direct-swap)<.025f)continue
+                      val perm=if(direct<swap)intArrayOf(0,1)else intArrayOf(1,0)
+                      if((0..1).any{m[it][perm[it]]>.12f})continue
+                      val pairs=(0..1).map{left[it] to right[perm[it]]}
+                      if(pairs.any{(x,y)->times[x].intersects(times[y])})continue
+                      for((x,y) in pairs){parent[y]=x;times[x].or(times[y]);merges++}
+                  }
+          """
+          p.write_text(s.replace(marker,patch+marker,1),encoding='utf-8')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V1210ShortShotMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V1210ShortShotMotionTrackTest {
+              private fun d(x:Float,tag:Int,weak:Boolean=false)=DynamicTracker.Detection(
+                  floatArrayOf(x,0f,x+30f,100f),FloatArray(51){if(it%3==2){if(weak).1f else .9f}else x},
+                  FloatArray(512){if(it==tag)1f else 0f},.9f)
+              private fun replay(extra:Boolean):DuoOfflineLinker.Result{
+                  val rows=List(32){i->
+                      if(i<8)listOf(d(0f,1),d(80f,2),null,null,null)
+                      else if(i<16)listOf(d(0f,1),d(80f,2),null,null,null)
+                      else if(i<24)listOf(null,null,d(80f,1),null,if(i==16)d(160f,9,true)else null)
+                      else listOf(null,null,null,d(0f,if(extra)8 else 2),null)
+                  }
+                  return DuoOfflineLinker.reconcile(rows,List(32){emptyList()},setOf(8,16),24,cancelled={false})
+              }
+              @Test fun linksReliableFragmentsButPreservesUncertainSingleton(){
+                  val r=replay(false)
+                  assertEquals(2,r.merges)
+                  assertEquals(3,r.rows[0].size)
+                  assertEquals(80f,r.rows[16][0]!![0],0f)
+                  assertEquals(0f,r.rows[24][1]!![0],0f)
+              }
+              @Test fun incompatibleNewEntrantDoesNotForcePair(){
+                  val r=replay(true)
+                  assertEquals(0,r.merges)
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.10 short-shot identity matching with strong appearance, torso and non-concurrency guards')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -3459,13 +3540,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-708.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-709.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='708' versionName='1.6.364-two-person.12.9'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='709' versionName='1.6.364-two-person.12.10'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3486,7 +3567,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-708.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-709.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
