@@ -1793,6 +1793,156 @@ jobs:
           print('Bounded per-track history and detector-miss recovery installed; multi-memory graph activation follows verified export')
           
           PY
+      - name: Integrate verified dynamic multiframe memory runtime
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:120],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          p=base/'DuoMemoryLayout.kt'
+          edit(p,'fun binaryUpscale(src:FloatArray,h:Int,w:Int,outH:Int,outW:Int):FloatArray {','''fun binaryUpscale(src:FloatArray,h:Int,w:Int,outH:Int,outW:Int):FloatArray =
+                  maskForMemory(src,h,w,outH,outW,true)
+              fun maskForMemory(src:FloatArray,h:Int,w:Int,outH:Int,outW:Int,conditioning:Boolean):FloatArray {''')
+          edit(p,'dst[y*outW+x]=if(a*(1-fy)+b*fy>0f)1f else 0f','''val logit=a*(1-fy)+b*fy
+                          dst[y*outW+x]=if(conditioning) { if(logit>0f)1f else 0f }
+                              else (1.0/(1.0+kotlin.math.exp(-logit.toDouble()))).toFloat()''')
+          p=base/'DuoTemporalAttention.kt'
+          edit(p,'private var session:OrtSession?=null','''private var session:OrtSession?=null
+              private var multiSession:OrtSession?=null
+              private var multiUnavailable=false
+              fun multiAvailable():Boolean {
+                  if(multiUnavailable)return false
+                  if(multiSession!=null)return true
+                  try {
+                      val name="edgetam_multi_memory_attention.onnx"
+                      if(context.assets.list("duo_visual")?.contains(name)!=true){multiUnavailable=true;return false}
+                      val target=File(context.codeCacheDir,name)
+                      context.assets.open("duo_visual/$name").use { src->target.outputStream().use{src.copyTo(it)} }
+                      multiSession=OrtSession.SessionOptions().use { opt->
+                          opt.setIntraOpNumThreads(2)
+                          OrtEnvironment.getEnvironment().createSession(target.absolutePath,opt)
+                      }
+                      check(multiSession!!.inputNames==setOf("raw_embeddings","mask_memory","memory_age","object_pointers"))
+                      return true
+                  } catch(e:Exception) {
+                      multiUnavailable=true;multiSession?.close();multiSession=null
+                      android.util.Log.w("DuoTemporal","Multiframe runtime unavailable",e)
+                      return false
+                  }
+              }
+              fun conditionMulti(rawNhwc:FloatArray,window:DuoMemoryHistory.Window<Anchor>):FloatArray? {
+                  if(!multiAvailable())return null
+                  return try {
+                      val n=window.spatial.size;val m=window.pointers.size
+                      require(n in 1..7 && m in 1..16 && window.ages.size==n)
+                      val memory=FloatArray(n*512*64)
+                      window.spatial.forEachIndexed{i,s->s.data.memory.copyInto(memory,i*512*64)}
+                      val pointers=FloatArray(m*256)
+                      window.pointers.forEachIndexed{i,s->s.data.pointer.copyInto(pointers,i*256)}
+                      val ages=LongArray(n){window.ages[it].toLong()}
+                      val raw=DuoMemoryLayout.nhwcToNchw(rawNhwc,64,64,256)
+                      val env=OrtEnvironment.getEnvironment()
+                      OnnxTensor.createTensor(env,FloatBuffer.wrap(raw),longArrayOf(1,256,64,64)).use{a->
+                          OnnxTensor.createTensor(env,FloatBuffer.wrap(memory),longArrayOf(n.toLong(),512,64)).use{b->
+                              OnnxTensor.createTensor(env,java.nio.LongBuffer.wrap(ages),longArrayOf(n.toLong())).use{c->
+                                  OnnxTensor.createTensor(env,FloatBuffer.wrap(pointers),longArrayOf(m.toLong(),256)).use{d->
+                                      multiSession!!.run(mapOf("raw_embeddings" to a,"mask_memory" to b,"memory_age" to c,"object_pointers" to d)).use{out->
+                                          val t=out[0] as OnnxTensor
+                                          val result=FloatArray(64*64*256);t.floatBuffer.get(result)
+                                          check(result.all{it.isFinite()})
+                                          DuoMemoryLayout.nchwToNhwc(result,64,64,256)
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  } catch(e:Exception) {
+                      multiUnavailable=true;multiSession?.close();multiSession=null
+                      android.util.Log.w("DuoTemporal","Multiframe inference failed",e);null
+                  }
+              }''')
+          edit(p,'override fun close(){session?.close();session=null}','override fun close(){session?.close();multiSession?.close();session=null;multiSession=null}')
+          p=base/'DuoEdgeMask.kt'
+          edit(p,'internal fun makeAnchor(rawNhwc:FloatArray,maskLogits:FloatArray,pointer:FloatArray):DuoTemporalAttention.Anchor {','internal fun makeAnchor(rawNhwc:FloatArray,maskLogits:FloatArray,pointer:FloatArray,conditioning:Boolean=true):DuoTemporalAttention.Anchor {')
+          edit(p,'val binary=DuoMemoryLayout.binaryUpscale(maskLogits,256,256,1024,1024)','val binary=DuoMemoryLayout.maskForMemory(maskLogits,256,256,1024,1024,conditioning)')
+          edit(p,'fun temporalAvailable()=temporal.available()','fun temporalAvailable()=temporal.available()\n    fun multiAvailable()=temporal.multiAvailable()')
+          edit(p,'saveAnchor:((DuoTemporalAttention.Anchor)->Unit)?=null):FloatArray? {','saveAnchor:((DuoTemporalAttention.Anchor)->Unit)?=null,history:DuoMemoryHistory.Window<DuoTemporalAttention.Anchor>?=null):FloatArray? {')
+          edit(p,'val conditioned=if(anchor!=null) temporal.condition(values(eo[0],e.getOutputTensor(0)),anchor) ?: return null else null','''val conditioned=if(anchor!=null) {
+                          val raw=values(eo[0],e.getOutputTensor(0))
+                          (if(history!=null) temporal.conditionMulti(raw,history) ?: temporal.condition(raw,anchor)
+                              else temporal.condition(raw,anchor)) ?: return null
+                      } else null''')
+          edit(p,'if(saveAnchor!=null && anchor==null) {','if(saveAnchor!=null && (anchor==null || history!=null)) {')
+          edit(p,'saveAnchor(makeAnchor(values(eo[0],e.getOutputTensor(0)),values(out[0],mask),values(out[2],d.getOutputTensor(2))))','saveAnchor(makeAnchor(values(eo[0],e.getOutputTensor(0)),values(out[0],mask),values(out[2],d.getOutputTensor(2)),anchor==null))')
+          p=base/'MotionTrack.kt'
+          edit(p,'val subjectMemory=DuoSubjectMemory<DuoTemporalAttention.Anchor>((fps*2).coerceAtLeast(1))','''val subjectMemory=DuoSubjectMemory<DuoTemporalAttention.Anchor>((fps*2).coerceAtLeast(1))
+                  val memoryHistory=DuoMemoryHistory<DuoTemporalAttention.Anchor>((fps*2).coerceAtLeast(1),12)''')
+          edit(p,'if(cut) subjectMemory.clear()','if(cut) { subjectMemory.clear(); memoryHistory.clear() }')
+          edit(p,'(i%4==0 || i%maxOf(1,fps)==0)) rawAssigned.mapIndexed','i%4==0) rawAssigned.mapIndexed')
+          s=p.read_text(encoding='utf-8')
+          a=s.index('val entry=subjectMemory.get(id,i,d.appearance)')
+          b=s.index('if(refined!=null && d.pose==null)',a)
+          s=s[:a]+'''val multi=edgeMask.multiAvailable()
+                              val history=if(multi) memoryHistory.window(id,i,i/4,d.appearance) else null
+                              val entry=subjectMemory.get(id,i,d.appearance)
+                              val refresh=if(multi) history==null else entry==null || i-entry.frame>=fps
+                              val refined=if(refresh) edgeMask.refine(src,d.box,saveAnchor={ anchor ->
+                                  subjectMemory.put(id,i,d.appearance,anchor)
+                                  if(multi) memoryHistory.begin(id,i,i/4,d.appearance,anchor)
+                                  com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_anchor",i,"track ${id+1}")
+                              }) else if(history!=null) edgeMask.refine(src,d.box,history.initial.data,saveAnchor={ next ->
+                                  memoryHistory.append(id,i,i/4,next)
+                              },history=history) else edgeMask.refine(src,d.box,entry!!.data)
+                              if(refined!=null && !refresh) com.abrah.nightmare.DuoTrackingReport.note(context,
+                                  if(history!=null) "temporal_multi_mask" else "temporal_mask",i,
+                                  "track ${id+1}; memories ${history?.spatial?.size ?: 1}")
+                              '''+s[b:]
+          p.write_text(s,encoding='utf-8')
+          edit(p,'val anchor=subjectMemory.get(p.id,i,p.appearance) ?: continue','''val history=if(edgeMask.multiAvailable())memoryHistory.window(p.id,i,i/4,p.appearance) else null
+                                  val anchor=history?.initial?.data ?: subjectMemory.get(p.id,i,p.appearance)?.data ?: continue''')
+          edit(p,'val refined=edgeMask.refine(src,predicted,anchor.data) ?: continue','val refined=edgeMask.refine(src,predicted,anchor,history=history) ?: continue')
+          print('Full bounded multiframe runtime wired; verified graph required at package time')
+          
+          PY
+      - name: Require successful multiframe model export before packaging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: source
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          run=48313860815
+          for i in $(seq 1 60); do
+            result=$(gh run view "$run" --repo "$GITHUB_REPOSITORY" --json status,conclusion)
+            status=$(jq -r .status <<< "$result")
+            if [ "$status" = completed ]; then
+              test "$(jq -r .conclusion <<< "$result")" = success
+              break
+            fi
+            if [ "$i" -eq 60 ]; then exit 1; fi
+            sleep 10
+          done
+          mkdir -p "$RUNNER_TEMP/duo-multimemory"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name v10-edgetam-multimemory --dir "$RUNNER_TEMP/duo-multimemory"
+          python3 - <<'PY'
+          import hashlib,json,pathlib,os,shutil
+          d=pathlib.Path(os.environ["RUNNER_TEMP"])/"duo-multimemory"
+          p=d/"edgetam_multi_memory_attention.onnx"
+          r=json.loads((d/"multi-memory-report.json").read_text())
+          assert hashlib.file_digest(p.open("rb"),"sha256").hexdigest()==r["sha256"]
+          assert r["scope"]=="dynamic 1-7 spatial memories and 1-16 object pointers"
+          assert {(c["spatial_memories"],c["pointers"]) for c in r["cases"]}=={(1,1),(2,2),(4,5),(7,16)}
+          assert all(c["max_abs_error"]<.01 for c in r["cases"])
+          target=pathlib.Path("app/src/main/assets/duo_visual")
+          shutil.copy2(p,target/p.name)
+          shutil.copy2(d/"multi-memory-report.json",target/"multi-memory-report.json")
+          print("Verified dynamic multi-memory asset",r)
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1972,6 +2122,11 @@ jobs:
               temporal=[n for n in z.namelist() if n.endswith('/edgetam_single_anchor_attention.onnx')]
               assert len(temporal)==1,temporal
               assert hashlib.sha256(z.read(temporal[0])).hexdigest()=='e71a2f188351d022e7afe02461b9f9179bc4ea96936f62fe23f023daae9e2ee4'
+              import json
+              names=[n for n in z.namelist() if n.endswith('/edgetam_multi_memory_attention.onnx')]
+              assert len(names)==1,names
+              report=json.loads(z.read('assets/duo_visual/multi-memory-report.json'))
+              assert hashlib.sha256(z.read(names[0])).hexdigest()==report['sha256']
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
