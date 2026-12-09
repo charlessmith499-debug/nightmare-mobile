@@ -29,6 +29,7 @@ jobs:
           java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.BridgePlannerSmokeKt
           java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.PipelinePlannerSmoke
           java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.BridgeCapabilitySmoke
+          java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.BridgeImageResizeSmoke
           cd "$RUNNER_TEMP"
           for alias in phone tablet; do
             keytool -genkeypair -alias "$alias" -keyalg EC -groupname secp256r1 -dname "CN=$alias" -validity 2 -storetype PKCS12 -keystore "$alias.p12" -storepass bridge-test-only -keypass bridge-test-only -noprompt
