@@ -62,3 +62,33 @@ internal object BridgeGenerationAllocation {
         return if(tablet!!.availableMiB-tablet.requiredMiB>phone.availableMiB-phone.requiredMiB+512)Lane.TABLET else Lane.PHONE
     }
 }
+
+/** Bounded, process-local successful end-to-end measurements. No prompts, media,
+ * seeds, or addresses are retained. A different peer or exact job shape starts fresh.
+ * Exploration places a real requested job only; it never duplicates a render. */
+internal class BridgeGenerationTimings(private val maxKeys:Int=64) {
+    init { require(maxKeys in 1..256) }
+    data class Key(val query:BridgeGenerationAllocation.Query,val peerPin:String?,val hasReference:Boolean)
+    private data class Samples(var phone:Double?=null,var tablet:Double?=null)
+    private val entries=LinkedHashMap<Key,Samples>(16,.75f,true)
+    @Synchronized fun select(key:Key,phone:BridgeGenerationAllocation.Offer,tablet:BridgeGenerationAllocation.Offer?):BridgeGenerationAllocation.Lane? {
+        val a=BridgeGenerationAllocation
+        val s=entries[key]
+        if(a.eligible(phone) && tablet!=null && a.eligible(tablet) && key.peerPin!=null && s!=null) {
+            if(s.phone==null && s.tablet!=null)return BridgeGenerationAllocation.Lane.PHONE
+            if(s.tablet==null && s.phone!=null)return BridgeGenerationAllocation.Lane.TABLET
+        }
+        return a.choose(phone,tablet,s?.phone,s?.tablet)
+    }
+    @Synchronized fun record(key:Key,lane:BridgeGenerationAllocation.Lane,nanos:Long) {
+        if(nanos<=0 || (lane==BridgeGenerationAllocation.Lane.TABLET && key.peerPin==null))return
+        val seconds=nanos/1e9
+        val s=entries.getOrPut(key){Samples()}
+        fun smooth(old:Double?)=old?.let{.7*it+.3*seconds} ?: seconds
+        when(lane) {
+            BridgeGenerationAllocation.Lane.PHONE -> s.phone=smooth(s.phone)
+            BridgeGenerationAllocation.Lane.TABLET -> s.tablet=smooth(s.tablet)
+        }
+        while(entries.size>maxKeys)entries.remove(entries.keys.first())
+    }
+}

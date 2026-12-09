@@ -8,6 +8,7 @@ import java.net.InetSocketAddress
  * sees no prompt or image during eligibility checks. Do not retry elsewhere
  * after a job has been submitted: denial/cancellation must remain final. */
 internal object AppGenerationDispatch {
+    private val timings=BridgeGenerationTimings()
     fun run(context:Context,address:InetSocketAddress?,request:BridgeGenerateJob.Request,
         cancellation:BridgeStreamSession.Cancellation,progress:(String)->Unit):File {
         progress("Checking eligible generation devices")
@@ -16,25 +17,34 @@ internal object AppGenerationDispatch {
             val q=BridgeGenerationAllocation.query(request)
             val local=AppGenerationSafety(context.applicationContext).offer(q)
             check(!cancellation.cancelled)
-            val controller=AndroidBridgeController(AndroidBridgeIdentity(context))
+            val identity=AndroidBridgeIdentity(context)
+            val peerPin=if(address!=null)identity.pairedPin()?.let(BridgePairing::format) else null
+            val controller=AndroidBridgeController(identity)
             val remote=address?.let {
                 runCatching{controller.generationOffer(it,q,cancellation)}.getOrNull()
             }
             check(!cancellation.cancelled)
-            val selected=BridgeGenerationAllocation.choose(local,remote)
+            val key=BridgeGenerationTimings.Key(q,peerPin,request.referencePng!=null)
+            val selected=timings.select(key,local,remote)
                 ?: error("Neither device is eligible: check installed models, memory, thermal state and tablet approval mode")
-            return when(selected) {
+            val started=System.nanoTime()
+            val output=when(selected) {
                 BridgeGenerationAllocation.Lane.PHONE -> {
-                    progress("Selected phone: compatible model and estimated memory headroom")
+                    progress("Selected phone: eligibility and available performance measurements")
                     val adapter=AppGenerateAdapter(context.applicationContext,request.kind,BridgeGenerationPermit(),{null})
                     adapter.executeLocal(request,progress)
                 }
                 BridgeGenerationAllocation.Lane.TABLET -> {
-                    progress("Selected tablet: compatible model and estimated memory headroom")
+                    progress("Selected tablet: eligibility and available performance measurements")
                     val dir=File(context.cacheDir,"duo-received").apply{mkdirs()}
                     controller.generate(requireNotNull(address),request,dir,cancellation,progress)
                 }
             }
+            if(!cancellation.cancelled && output.isFile && output.length()>0 &&
+                (address==null || identity.pairedPin()?.let(BridgePairing::format)==peerPin)) {
+                timings.record(key,selected,System.nanoTime()-started)
+            }
+            return output
         } finally {
             cancellation.detachLocalThread()
             if(cancellation.cancelled)Thread.interrupted()
