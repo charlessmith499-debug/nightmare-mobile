@@ -38,9 +38,12 @@ jobs:
           grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f' signing-info.txt
           apk="Nightmare-Duo-V11-Stable-1.6.364-$version.apk"
           unzip -tq "$apk"
-          tools=$(find "${ANDROID_HOME:?}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$tools/apksigner" verify --print-certs "$apk" | grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f'
-          "$tools/aapt" dump badging "$apk" | grep -F "package: name='com.abrah.nightmare.duo' versionCode='$version' versionName='$name'"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$tools/apksigner" && test -x "$tools/aapt"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee reverified-signing.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f' reverified-signing.txt
+          "$tools/aapt" dump badging "$apk" | tee reverified-package.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='$version' versionName='$name'" reverified-package.txt
           cp "$apk" "NightmareDuoV11-build$number.apk"
           sha256sum "NightmareDuoV11-build$number.apk" > "NightmareDuoV11-build$number.sha256"
           echo "NUMBER=$number" >> "$GITHUB_ENV"
