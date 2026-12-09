@@ -25,10 +25,15 @@ internal class AppGenerateAdapter(
 ):BridgeStreamSession.Adapter {
     private val safety=AppGenerationSafety(context.applicationContext)
     override val id=kind.adapterId
-    override fun executeFile(input:ByteArray):File {
+    override fun executeFile(input:ByteArray):File = executeFile(input){}
+    override fun executeFile(input:ByteArray,progress:(String)->Unit):File {
         val r=BridgeGenerateJob.decode(input)
         require(r.kind==kind)
-        require(permit.consume(requireNotNull(pairedPin()),r)) { "Local approval required for this exact generation job" }
+        val peer=requireNotNull(pairedPin())
+        progress("Waiting for tablet approval")
+        require(AndroidGenerationApproval.approveExact(peer,r)) { "Local approval denied or expired" }
+        require(permit.consume(peer,r)) { "Local approval required for this exact generation job" }
+        progress("Checking model and runtime compatibility")
         return safety.exclusiveRun {
             check(!Thread.currentThread().isInterrupted)
             require(safety.fingerprintFor(r.modelId)==r.fingerprint) { "Unverified or mismatched model/runtime" }
@@ -56,13 +61,16 @@ internal class AppGenerateAdapter(
             val ops=HarnessOps(context.applicationContext,object:HarnessOps.Sink {
                 override fun say(text:String,bad:Boolean) { /* no prompt or output logging */ }
             })
+            progress("Preparing generation backend")
             val output=runBlocking {
                 check(ops.ensureBackendFor(graph)){"Backend refused requested job"}
+                progress("Generating on worker")
                 val result=ops.runWorkflow(Workflow(graph,emptyMap()))
                 check(result.error==null){"Generation failed"}
                 requireNotNull(result.outputs["generate"])
             }
             check(!Thread.currentThread().isInterrupted)
+            progress("Validating generated media")
             val dir=File(context.cacheDir,"duo-stream-results").apply{mkdirs()}
             val target=File.createTempFile("duo-render-",".part",dir)
             try {
