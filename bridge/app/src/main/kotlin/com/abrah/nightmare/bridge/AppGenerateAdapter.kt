@@ -16,20 +16,19 @@ import kotlinx.coroutines.runBlocking
 /** Experimental whole-job implementation. Do not register with the worker
  * until a shared local/remote backend ownership gate, exact model manifest,
  * runtime capability checks and cancellation/large-artifact transport exist.
- * Host supplies the already verified fingerprint and exclusive execution lease. */
+ * Uses the existing app RunLock and exact installed-artifact fingerprint. */
 internal class AppGenerateAdapter(
     private val context:Context,
-    private val kind:BridgeGenerateJob.Kind,
-    private val fingerprintFor:(String)->String?,
-    private val exclusiveRun:((()->ByteArray)->ByteArray)
+    private val kind:BridgeGenerateJob.Kind
 ):BridgePeer.Adapter {
+    private val safety=AppGenerationSafety(context.applicationContext)
     override val id=kind.adapterId
     override fun execute(input:ByteArray):ByteArray {
         val r=BridgeGenerateJob.decode(input)
         require(r.kind==kind)
-        return exclusiveRun {
+        return safety.exclusiveRun {
             check(!Thread.currentThread().isInterrupted)
-            require(fingerprintFor(r.modelId)==r.fingerprint) { "Unverified or mismatched model/runtime" }
+            require(safety.fingerprintFor(r.modelId)==r.fingerprint) { "Unverified or mismatched model/runtime" }
             val spec=requireNotNull(ModelCatalog.byId(r.modelId))
             require(spec.installed(context)) { "Model is not installed" }
             require(!spec.matte)
