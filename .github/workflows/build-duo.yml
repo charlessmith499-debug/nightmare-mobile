@@ -1728,6 +1728,71 @@ jobs:
           shutil.copy2(d/"attention-report.json",target/"temporal-verification.json")
           print("Verified single-anchor EdgeTAM temporal asset packaged:",p.stat().st_size)
           PY
+      - name: Add bounded multi-frame history and visually verified detector recovery
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare/npu')
+          (base/'DuoMemoryHistory.kt').write_text("package com.abrah.nightmare.npu\n\n/** Full bounded EdgeTAM memory window, measured in actual processed mask steps.\n * Initial conditioning memory is kept separately from the six latest masks.\n * Up to sixteen pointer tokens (each 256 floats) are retained independently. */\ninternal class DuoMemoryHistory<T>(private val maxAge:Int,private val capacity:Int=32) {\n    data class Sample<T>(val frame:Int,val step:Int,val data:T)\n    data class Window<T>(val initial:Sample<T>,val spatial:List<Sample<T>>,val ages:IntArray,val pointers:List<Sample<T>>)\n    private data class Track<T>(val initial:Sample<T>,val appearance:FloatArray,\n        val recent:ArrayDeque<Sample<T>> = ArrayDeque(),var lastSeen:Int=initial.frame)\n    private val tracks=linkedMapOf<Int,Track<T>>()\n    fun begin(id:Int,frame:Int,step:Int,appearance:FloatArray?,data:T) {\n        if(appearance==null || appearance.size<128 || appearance.any{!it.isFinite()})return\n        tracks.remove(id)\n        if(tracks.size>=capacity)tracks.remove(tracks.keys.first())\n        tracks[id]=Track(Sample(frame,step,data),appearance.copyOf())\n    }\n    fun window(id:Int,frame:Int,step:Int,appearance:FloatArray?):Window<T>? {\n        val t=tracks[id]?:return null\n        if(frame-t.lastSeen !in 0..maxAge){tracks.remove(id);return null}\n        val d=DuoOfflineLinker.distance(t.appearance,appearance)?:return null\n        if(d>.20f){tracks.remove(id);return null}\n        val recent=t.recent.filter{step-it.step in 1..6}\n        val spatial=listOf(t.initial)+recent\n        val ages=intArrayOf(6,*recent.map{step-it.step-1}.toIntArray())\n        val pointers=listOf(t.initial)+t.recent.takeLast(15).filter{it.step<step}\n        return Window(t.initial,spatial,ages,pointers)\n    }\n    fun append(id:Int,frame:Int,step:Int,data:T) {\n        val t=tracks[id]?:return\n        if(step<=(t.recent.lastOrNull()?.step?:t.initial.step))return\n        t.recent.addLast(Sample(frame,step,data));t.lastSeen=frame\n        while(t.recent.size>15)t.recent.removeFirst()\n    }\n    fun clear(){tracks.clear()}\n}\n",encoding='utf-8')
+          (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10HistoryMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10HistoryMotionTrackTest {\n    private fun a(k:Int)=FloatArray(512){if(it==k)1f else 0f}\n    @Test fun boundsSpatialAndPointerHistory() {\n        val h=DuoMemoryHistory<Int>(48)\n        h.begin(0,0,0,a(1),0)\n        for(i in 1..30)h.append(0,i*4,i,i)\n        val w=h.window(0,124,31,a(1))!!\n        assertEquals(7,w.spatial.size);assertEquals(16,w.pointers.size)\n        assertArrayEquals(intArrayOf(6,5,4,3,2,1,0),w.ages)\n        assertEquals(0,w.initial.data)\n        assertNull(h.window(1,124,31,a(1)))\n        assertNull(h.window(0,124,31,a(2)))\n    }\n    @Test fun recoveryNeverSpawnsNewIdentity() {\n        val t=DynamicTracker(20)\n        val a=DynamicTracker.Detection(floatArrayOf(0f,0f,40f,100f),null,a(1))\n        t.step(listOf(a));t.step(emptyList())\n        val p=t.recoveryCandidates(4).single()\n        assertEquals(0,p.id)\n        assertTrue(t.acceptRecovery(0,a))\n        assertEquals(1,t.recoveryCandidates(4).size)\n        assertFalse(t.acceptRecovery(2,a))\n        assertFalse(t.acceptRecovery(0,a.copy(appearance=a(2))))\n    }\n}\n",encoding='utf-8')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:120],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          p=base/'DynamicTracker.kt'
+          edit(p,'    companion object {','''    data class Recovery(val id:Int,val box:FloatArray,val appearance:FloatArray)
+              fun recoveryCandidates(limit:Int):List<Recovery> = tracks.mapIndexedNotNull { id,t ->
+                  val a=t.detection.appearance
+                  if(t.missed in 1..limit && !t.afterCut && a!=null && a.size>=128)
+                      Recovery(id,t.filter.box(),a) else null
+              }
+              fun acceptRecovery(id:Int,d:Detection):Boolean {
+                  val t=tracks.getOrNull(id)?:return false
+                  if(t.missed<=0 || t.afterCut)return false
+                  val look=DuoOfflineLinker.distance(t.detection.appearance,d.appearance)?:return false
+                  if(look>.12f || DuoOfflineLinker.iou(t.filter.box(),d.box)<.50f)return false
+                  val rival=tracks.filter{it!==t && it.missed<=maxMissing}
+                      .mapNotNull{DuoOfflineLinker.distance(it.detection.appearance,d.appearance)}.minOrNull()
+                  if(rival!=null && rival-look<.05f)return false
+                  // Correct predicted geometry only; never reset the detector-missing
+                  // counter or train appearance from an unconfirmed recovered mask.
+                  t.filter.correct(d.box,.35f)
+                  return true
+              }
+              companion object {''')
+          p=base/'MotionTrack.kt'
+          edit(p,'val assigned=if(segment && edgeMask.temporalAvailable() && (i%4==0 || i%maxOf(1,fps)==0)) rawAssigned.mapIndexed','val temporalAssigned=if(segment && edgeMask.temporalAvailable() && (i%4==0 || i%maxOf(1,fps)==0)) rawAssigned.mapIndexed')
+          edit(p,'} else rawAssigned','''} else rawAssigned
+                          val assigned=temporalAssigned.toMutableList()
+                          if(segment && !cut && i%4==0 && edgeMask.temporalAvailable()) {
+                              for(p in pairTracker.recoveryCandidates((fps/2).coerceAtLeast(1))) {
+                                  if(isCancelled()) throw java.io.IOException("cancelled")
+                                  if(assigned.getOrNull(p.id)!=null) continue
+                                  val anchor=subjectMemory.get(p.id,i,p.appearance) ?: continue
+                                  val predicted=p.box.copyOf()
+                                  predicted[0]=predicted[0].coerceIn(0f,srcW.toFloat());predicted[2]=predicted[2].coerceIn(0f,srcW.toFloat())
+                                  predicted[1]=predicted[1].coerceIn(0f,srcH.toFloat());predicted[3]=predicted[3].coerceIn(0f,srcH.toFloat())
+                                  if(predicted[2]-predicted[0]<8f || predicted[3]-predicted[1]<12f)continue
+                                  val refined=edgeMask.refine(src,predicted,anchor.data) ?: continue
+                                  if(assigned.any{it!=null && DuoOfflineLinker.iou(it.box,refined)>.45f})continue
+                                  val visual=visualEngine.describe(src,refined) ?: continue
+                                  val pose=com.abrah.nightmare.pose.WholeBodyPose.points(context,src,refined) ?: continue
+                                  val valid=intArrayOf(5,6,11,12).count{k->pose.getOrElse(k*3+2){0f}>=.45f}>=3
+                                  if(!valid)continue
+                                  val recovered=DynamicTracker.Detection(refined,pose,visual,.20f)
+                                  if(pairTracker.acceptRecovery(p.id,recovered)) {
+                                      assigned[p.id]=recovered
+                                      observations.add(recovered)
+                                      com.abrah.nightmare.DuoTrackingReport.note(context,"temporal_detector_recovery",i,"track ${p.id+1}; visual mask and pose confirmed")
+                                  }
+                              }
+                          }''')
+          # Use verified models from a permanent repo release, not expiring CI artifact.
+          print('Bounded per-track history and detector-miss recovery installed; multi-memory graph activation follows verified export')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
