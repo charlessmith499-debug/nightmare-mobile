@@ -2419,7 +2419,7 @@ jobs:
                               val difficult=DuoV12Quality.shouldRefine(d.pose,d.box,rivals)
                               if(!refresh && (i%6!=0 || (!difficult && i%maxOf(6,fps)!=0))) return@mapIndexed d''')
           edit(p,'if(refined!=null && d.pose==null) {','if(refined!=null && (d.pose==null || difficult)) {')
-          edit(p,'if(pose!=null) {\n                                      val replacement=d.copy(pose=pose)','''if(pose!=null && DuoV12Quality.shouldReplace(d.pose,pose,d.box,refined) &&
+          edit(p,'if(pose!=null) {\n                            val replacement=d.copy(pose=pose)','''if(pose!=null && DuoV12Quality.shouldReplace(d.pose,pose,d.box,refined) &&
                                       rawAssigned.mapIndexedNotNull { j,other->if(j!=id)other else null }.all { other->
                                           DuoV12Quality.distinct(pose,other.pose,minOf(refined[3]-refined[1],other.box[3]-other.box[1]))
                                       }) {
@@ -2432,7 +2432,7 @@ jobs:
                                   val refined=edgeMask.refine(src,predicted,anchor,history=history) ?: continue''')
           # A bounding-box overlap is not evidence that two poses are the same person.
           edit(p,'if(assigned.any{it!=null && DuoOfflineLinker.iou(it.box,refined)>.45f})continue','''if(assigned.any{it!=null && DuoOfflineLinker.iou(it.box,refined)>.92f})continue''')
-          edit(p,'if(!valid)continue\n                                  val recovered=','''if(!valid || DuoV12Quality.score(pose,refined)<.18f)continue
+          edit(p,'if(!valid)continue\n                        val recovered=','''if(!valid || DuoV12Quality.score(pose,refined)<.18f)continue
                                   if(assigned.any{it!=null && !DuoV12Quality.distinct(pose,it.pose,minOf(refined[3]-refined[1],it.box[3]-it.box[1]))})continue
                                   val recovered=''')
           tests=Path('app/src/test/java/com/abrah/nightmare/npu')
