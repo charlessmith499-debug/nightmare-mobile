@@ -61,6 +61,33 @@ internal class AppGenerationSafety(private val context:Context) {
             spec.id,spec.backendType,caps.arch.toString(),Build.SUPPORTED_ABIS.joinToString(",")),entries)
     }
 
+    fun offer(q:BridgeGenerationAllocation.Query):BridgeGenerationAllocation.Offer {
+        val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memory=ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
+        val pm=context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val spec=ModelCatalog.byId(q.model)
+        val compatible=spec!=null && fingerprintFor(q.model)==q.fingerprint &&
+            (q.kind!=BridgeGenerateJob.Kind.VIDEO ||
+                (q.model==ModelCatalog.WAN22.id && q.steps==spec.steps &&
+                    q.width>=com.abrah.nightmare.npu.WanVideoNode.MIN_SIDE &&
+                    q.height>=com.abrah.nightmare.npu.WanVideoNode.MIN_SIDE))
+        val runtime=compatible && runCatching{workerRuntimeFingerprint(q.model)}.isSuccess
+        // Conservative estimate, not a measured peak or NPU memory guarantee.
+        val loaded=if(spec!=null)runCatching{spec.loadedBytes(context)}.getOrDefault(Long.MAX_VALUE/4) else Long.MAX_VALUE/4
+        val need=(loaded/1048576L+1024L).coerceAtLeast(2048L)
+        return BridgeGenerationAllocation.Offer(compatible,memory.availMem/1048576L,need,
+            !memory.lowMemory && Build.VERSION.SDK_INT>=29 && pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE,
+            RunLock.heldBy==null,runtime,context.cacheDir.usableSpace/1048576L)
+    }
+    fun preflightAdapter():BridgePeer.Adapter=object:BridgePeer.Adapter {
+        override val id=BridgeGenerationAllocation.ADAPTER
+        override fun execute(input:ByteArray):ByteArray {
+            val q=BridgeGenerationAllocation.decode(input)
+            val o=offer(q)
+            return BridgeGenerationAllocation.encodeOffer(o.copy(runtimeReady=o.runtimeReady && AndroidGenerationApproval.armed))
+        }
+    }
+
     fun <T> exclusiveRun(block:()->T):T {
         val owner="duo-remote-generation"
         check(RunLock.tryAcquire(owner)) { "Local backend is busy" }
