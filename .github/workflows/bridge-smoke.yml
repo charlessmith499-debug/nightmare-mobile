@@ -1,7 +1,7 @@
 name: Bridge standalone verification
 on:
   push:
-    branches: [nightmare-duo-bridge]
+    branches: [nightmare-duo-bridge, nightmare-duo-v11]
     paths: ['bridge/**', '.github/workflows/bridge-smoke.yml']
   workflow_dispatch:
 permissions:
@@ -28,6 +28,7 @@ jobs:
           kotlinc $(find bridge/src -name '*.kt' -print) -include-runtime -d "$RUNNER_TEMP/bridge.jar"
           java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.BridgePlannerSmokeKt
           java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.PipelinePlannerSmoke
+          java -cp "$RUNNER_TEMP/bridge.jar" com.abrah.nightmare.bridge.BridgeCapabilitySmoke
           cd "$RUNNER_TEMP"
           for alias in phone tablet; do
             keytool -genkeypair -alias "$alias" -keyalg EC -groupname secp256r1 -dname "CN=$alias" -validity 2 -storetype PKCS12 -keystore "$alias.p12" -storepass bridge-test-only -keypass bridge-test-only -noprompt
