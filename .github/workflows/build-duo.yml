@@ -1943,6 +1943,71 @@ jobs:
           shutil.copy2(d/"multi-memory-report.json",target/"multi-memory-report.json")
           print("Verified dynamic multi-memory asset",r)
           PY
+      - name: Complete mobile track lifecycle and robust affine camera compensation
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare/npu')
+          (base/'DuoAffine.kt').write_text("package com.abrah.nightmare.npu\n\nimport kotlin.math.*\n\n/** Background-only similarity transform (partial affine: rotation, zoom, translation).\n * Robust fitting rejects foreground/outlier matches before motion compensation. */\ninternal data class DuoAffine(val a:Float=1f,val b:Float=0f,val tx:Float=0f,val ty:Float=0f) {\n    fun x(x:Float,y:Float)=a*x-b*y+tx\n    fun y(x:Float,y:Float)=b*x+a*y+ty\n    fun inverse():DuoAffine {\n        val den=a*a+b*b\n        if(den<1e-6f)return DuoAffine()\n        val aa=a/den;val bb=-b/den\n        return DuoAffine(aa,bb,-aa*tx+bb*ty,-bb*tx-aa*ty)\n    }\n    fun box(v:FloatArray):FloatArray {\n        val xs=floatArrayOf(x(v[0],v[1]),x(v[0],v[3]),x(v[2],v[1]),x(v[2],v[3]))\n        val ys=floatArrayOf(y(v[0],v[1]),y(v[0],v[3]),y(v[2],v[1]),y(v[2],v[3]))\n        return floatArrayOf(xs.min(),ys.min(),xs.max(),ys.max())\n    }\n    data class Match(val x:Float,val y:Float,val u:Float,val v:Float)\n    companion object {\n        private fun solve(m:List<Match>):DuoAffine? {\n            if(m.size<3)return null\n            val x=m.map{it.x}.average();val y=m.map{it.y}.average()\n            val u=m.map{it.u}.average();val v=m.map{it.v}.average()\n            var den=0.0;var ar=0.0;var br=0.0\n            for(p in m){\n                val dx=p.x-x;val dy=p.y-y;val du=p.u-u;val dv=p.v-v\n                den+=dx*dx+dy*dy;ar+=dx*du+dy*dv;br+=dx*dv-dy*du\n            }\n            if(den<1e-5)return null\n            val a=ar/den;val b=br/den\n            val scale=hypot(a,b)\n            if(scale !in .85..1.18 || abs(atan2(b,a))>.20)return null\n            return DuoAffine(a.toFloat(),b.toFloat(),(u-a*x+b*y).toFloat(),(v-b*x-a*y).toFloat())\n        }\n        fun fit(matches:List<Match>,tolerance:Float):DuoAffine? {\n            if(matches.size<6)return null\n            var best=emptyList<Match>()\n            var bestError=Float.POSITIVE_INFINITY\n            // Deterministic robust consensus from spatially diverse triplets.\n            for(i in 0 until matches.size-2) for(j in i+1 until matches.size-1) {\n                val k=(j+1+(i*7+j*3)%(matches.size-j-1)).coerceAtMost(matches.lastIndex)\n                val candidate=solve(listOf(matches[i],matches[j],matches[k]))?:continue\n                val inliers=matches.filter{hypot(candidate.x(it.x,it.y)-it.u,candidate.y(it.x,it.y)-it.v)<=tolerance}\n                val error=inliers.sumOf{hypot(candidate.x(it.x,it.y)-it.u,candidate.y(it.x,it.y)-it.v).toDouble()}.toFloat()\n                if(inliers.size>best.size || inliers.size==best.size && error<bestError){best=inliers;bestError=error}\n            }\n            if(best.size<6 || best.size*3<matches.size*2)return null\n            return solve(best)\n        }\n    }\n}\n",encoding='utf-8')
+          (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10AffineMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10AffineMotionTrackTest {\n    @Test fun fitsZoomRotationAndRejectsOutlier() {\n        val known=DuoAffine(1.04f,.03f,12f,-8f)\n        val points=(0..3).flatMap{x->(0..2).map{y->\n            val a=x*100f;val b=y*100f;DuoAffine.Match(a,b,known.x(a,b),known.y(a,b))\n        }}+DuoAffine.Match(12f,20f,180f,0f)\n        val got=DuoAffine.fit(points,2f)!!\n        assertEquals(known.a,got.a,.001f);assertEquals(known.b,got.b,.001f)\n        assertEquals(known.tx,got.tx,.01f);assertEquals(known.ty,got.ty,.01f)\n        val inv=got.inverse();assertEquals(80f,inv.x(got.x(80f,60f),got.y(80f,60f)),.01f)\n    }\n    @Test fun predictsBoxWithCameraZoom() {\n        val k=DuoKalman(floatArrayOf(100f,100f,200f,300f))\n        k.predict(affine=DuoAffine(1.1f,0f,10f,0f))\n        assertArrayEquals(floatArrayOf(120f,110f,230f,330f),k.box(),.1f)\n    }\n}\n",encoding='utf-8')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:100],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          p=base/'DuoKalman.kt'
+          edit(p,'fun predict(dx:Float=0f,dy:Float=0f) {','fun predict(dx:Float=0f,dy:Float=0f,affine:DuoAffine?=null) {')
+          edit(p,'pos[0]+=dx;pos[1]+=dy','''if(affine!=null) {
+                      val transformed=measure(affine.box(box()))
+                      transformed.copyInto(pos)
+                      val vx=vel[0];val vy=vel[1]
+                      vel[0]=affine.a*vx-affine.b*vy;vel[1]=affine.b*vx+affine.a*vy
+                      val zoom=kotlin.math.sqrt(affine.a*affine.a+affine.b*affine.b)
+                      vel[2]*=zoom;vel[3]*=zoom
+                      for(c in p)for(i in c.indices)c[i]*=zoom*zoom
+                  } else { pos[0]+=dx;pos[1]+=dy }''')
+          s=p.read_text(encoding='utf-8')
+          a=s.index('/** Conservative translation-only global motion')
+          p.write_text(s[:a]+"/** Local background patch matching followed by robust partial-affine estimation.\n * Uses a small grid and excludes detections in both frames. */\ninternal class DuoCameraMotion {\n    companion object { const val W=64;const val H=40 }\n    private var previous:IntArray?=null\n    private var previousMask:BooleanArray?=null\n    fun update(frame:android.graphics.Bitmap,boxes:List<FloatArray>,cut:Boolean):DuoAffine {\n        val curr=IntArray(W*H);val mask=BooleanArray(W*H)\n        val sx=frame.width.toFloat()/W;val sy=frame.height.toFloat()/H\n        for(y in 0 until H)for(x in 0 until W){\n            val px=((x+.5f)*sx).toInt().coerceIn(0,frame.width-1)\n            val py=((y+.5f)*sy).toInt().coerceIn(0,frame.height-1)\n            val c=frame.getPixel(px,py);val i=y*W+x\n            curr[i]=(77*((c shr 16) and 255)+150*((c shr 8) and 255)+29*(c and 255)) shr 8\n            mask[i]=boxes.any{px>=it[0] && px<=it[2] && py>=it[1] && py<=it[3]}\n        }\n        val old=previous;val oldMask=previousMask;previous=curr;previousMask=mask\n        if(cut || old==null || oldMask==null)return DuoAffine()\n        val matches=mutableListOf<DuoAffine.Match>()\n        for(y in 7 until H-7 step 6)for(x in 7 until W-7 step 7){\n            var lo=255;var hi=0;var valid=true\n            for(dy in -2..2)for(dx in -2..2){\n                val i=(y+dy)*W+x+dx\n                if(oldMask[i])valid=false\n                lo=minOf(lo,old[i]);hi=maxOf(hi,old[i])\n            }\n            if(!valid || hi-lo<22)continue\n            var best=Float.POSITIVE_INFINITY;var second=Float.POSITIVE_INFINITY;var bx=0;var by=0\n            for(dy in -4..4)for(dx in -4..4){\n                var sum=0;var n=0\n                for(yy in -2..2)for(xx in -2..2){\n                    val a=(y+yy)*W+x+xx;val b=(y+yy+dy)*W+x+xx+dx\n                    if(mask[b])continue\n                    sum+=abs(old[a]-curr[b]);n++\n                }\n                if(n<23)continue\n                val cost=sum.toFloat()/n+.10f*(abs(dx)+abs(dy))\n                if(cost<best){second=best;best=cost;bx=dx;by=dy}else if(cost<second)second=cost\n            }\n            if(best<20f && second-best>1.5f)\n                matches.add(DuoAffine.Match((x+.5f)*sx,(y+.5f)*sy,(x+bx+.5f)*sx,(y+by+.5f)*sy))\n        }\n        return DuoAffine.fit(matches,maxOf(sx,sy)*1.5f) ?: DuoAffine()\n    }\n}\n",encoding='utf-8')
+          p=base/'DynamicTracker.kt'
+          edit(p,'cameraDx:Float=0f,cameraDy:Float=0f): List<Detection?>','cameraDx:Float=0f,cameraDy:Float=0f,cameraAffine:DuoAffine?=null): List<Detection?>')
+          edit(p,'tracks[id].filter.predict(cameraDx,cameraDy)','tracks[id].filter.predict(cameraDx,cameraDy,cameraAffine)')
+          edit(p,'var filter:DuoKalman = DuoKalman(detection.box))','var filter:DuoKalman = DuoKalman(detection.box),var confirmations:Int=1)')
+          edit(p,'associate(eligible,high,.88f){id,j->cost(tracks[id],ds[j])}','''val established=eligible.filter{tracks[it].confirmations>=2 || (tracks[it].detection.appearance?.size ?: 0)<128}
+                  associate(established,high,.88f){id,j->cost(tracks[id],ds[j])}
+                  val tentative=eligible.filter{it !in established}
+                  associate(tentative,high.filter{it !in used},.70f){id,j->cost(tracks[id],ds[j])}''')
+          edit(p,'val stillActive=eligible.filter { it !in assigned && tracks[it].missed==0 && !tracks[it].afterCut }','val stillActive=established.filter { it !in assigned && tracks[it].missed==0 && !tracks[it].afterCut }')
+          edit(p,'if(j==null){t.missed++;continue}','''if(j==null){
+                          t.missed++
+                          if(t.confirmations<2 && (t.detection.appearance?.size ?: 0)>=128)t.missed=maxMissing+1
+                          continue
+                      }''')
+          edit(p,'t.afterCut=false;t.detection=d.copy(appearance=if(d.confidence>=.25f) blended else old);t.missed=0','t.afterCut=false;t.detection=d.copy(appearance=if(d.confidence>=.25f) blended else old);t.missed=0; if(d.confidence>=.25f)t.confirmations=(t.confirmations+1).coerceAtMost(1000)')
+          # Duplicate tracks are suppressed only with very strong appearance and pose evidence.
+          edit(p,'for(j in high.filter { it !in used }.sortedBy { cx(ds[it].box) }) {','''for(j in high.filter { it !in used }.sortedBy { cx(ds[it].box) }) {
+                      val d=ds[j]
+                      if(output.any { other ->
+                          other!=null && d.pose!=null && other.pose!=null &&
+                          DuoOfflineLinker.iou(d.box,other.box)>.85f &&
+                          (DuoOfflineLinker.distance(d.appearance,other.appearance)?.let{it<.08f}==true) &&
+                          PairTracker.duplicate(d.pose,other.pose,minOf(h(d.box),h(other.box)))
+                      })continue''')
+          p=base/'MotionTrack.kt'
+          edit(p,'val (cameraDx,cameraDy)=cameraMotion.update(src,candidates,cut)','val cameraAffine=cameraMotion.update(src,candidates,cut)\n                    val cameraDx=cameraAffine.tx;val cameraDy=cameraAffine.ty')
+          edit(p,'val cameraOffsets=ArrayList<Pair<Float,Float>>(count)','val cameraOffsets=ArrayList<Pair<Float,Float>>(count)\n            val cameraAffines=ArrayList<DuoAffine>(count)')
+          edit(p,'cameraOffsets.add(cameraDx to cameraDy)','cameraOffsets.add(cameraDx to cameraDy);cameraAffines.add(cameraAffine)')
+          edit(p,'pairTracker.step(observations,cut,cameraDx,cameraDy)','pairTracker.step(observations,cut,cameraDx,cameraDy,cameraAffine)')
+          edit(p,'DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,cameraOffsets,isCancelled)','DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,cameraOffsets,cameraAffines,isCancelled)')
+          p=base/'DuoOfflineLinker.kt'
+          edit(p,'cameraOffsets:List<Pair<Float,Float>> = emptyList(),cancelled:()->Boolean','cameraOffsets:List<Pair<Float,Float>> = emptyList(),cameraAffines:List<DuoAffine> = emptyList(),cancelled:()->Boolean')
+          edit(p,'val rev=backward.step(observations[i],(i+1) in cuts,-shift.first,-shift.second)','val rev=backward.step(observations[i],(i+1) in cuts,-shift.first,-shift.second,cameraAffines.getOrNull(i+1)?.inverse())')
+          p=Path('app/src/test/java/com/abrah/nightmare/npu/V10HistoryMotionTrackTest.kt')
+          edit(p,'t.step(listOf(a));t.step(emptyList())','t.step(listOf(a));t.step(listOf(a));t.step(emptyList())')
+          print('BoT-SORT-style track confirmation and robust partial-affine camera compensation added')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
