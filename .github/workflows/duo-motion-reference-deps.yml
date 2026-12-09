@@ -1,0 +1,42 @@
+name: Duo public motion benchmark dependencies
+on:
+  push:
+    branches: [nightmare-duo-v12]
+    paths: ['.github/workflows/duo-motion-reference-deps.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch public upstream source only
+        run: |
+          mkdir -p bundle
+          git clone --depth 1 https://github.com/noahcao/OC_SORT.git bundle/OC_SORT
+          git clone --depth 1 https://github.com/GerardMaggiolino/Deep-OC-SORT.git bundle/Deep-OC-SORT
+          git clone --depth 1 https://github.com/google-deepmind/tapnet.git bundle/tapnet
+          git clone --depth 1 https://github.com/Walter0807/MotionBERT.git bundle/MotionBERT
+          for d in bundle/*; do git -C "$d" rev-parse HEAD > "$d/UPSTREAM_COMMIT"; rm -rf "$d/.git"; done
+          python -m pip download --no-deps -d bundle/wheels filterpy==1.4.5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duo-motion-public-source
+          path: bundle
+          retention-days: 3
+  public-weights:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download public checkpoints only
+        run: |
+          mkdir -p weights
+          curl -fL --retry 3 'https://huggingface.co/google/tapnet/resolve/main/tapir_checkpoint_panning.pt' -o weights/tapir_checkpoint_panning.pt
+          curl -fL --retry 3 'https://huggingface.co/walterzhu/MotionBERT/resolve/main/checkpoint/pose3d/FT_MB_lite_MB_ft_h36m_global_lite/best_epoch.bin' -o weights/motionbert_lite.bin
+          sha256sum weights/* > weights/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duo-motion-public-weights
+          path: weights
+          retention-days: 3
