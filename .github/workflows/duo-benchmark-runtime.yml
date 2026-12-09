@@ -1,0 +1,32 @@
+name: Prepare local-only Duo tracking benchmark models
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/duo-benchmark-runtime.yml'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Fetch public upstream models and CPU inference runtime only
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark/models benchmark/wheels
+          curl -fL --retry 3 https://huggingface.co/Xenova/movenet-multipose-lightning/resolve/main/onnx/model.onnx -o benchmark/models/movenet.onnx
+          test "$(stat -c%s benchmark/models/movenet.onnx)" = 19049169
+          curl -fL --retry 3 https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx -o benchmark/models/dw-ll_ucoco_384.onnx
+          test "$(stat -c%s benchmark/models/dw-ll_ucoco_384.onnx)" = 134399116
+          python -m pip download --only-binary=:all: --dest benchmark/wheels onnxruntime
+          (cd benchmark && sha256sum models/* wheels/* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Duo-local-benchmark-public-models-and-runtime
+          path: benchmark/
+          retention-days: 7
+          compression-level: 0
