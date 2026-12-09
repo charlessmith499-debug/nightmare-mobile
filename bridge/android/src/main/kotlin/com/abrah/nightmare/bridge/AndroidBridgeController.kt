@@ -33,4 +33,37 @@ internal class AndroidBridgeController(private val identity:AndroidBridgeIdentit
         val bytes=exchange(address,BridgePoseFrame.ID,BridgePoseFrame.encodeRequest(request))
         return BridgePoseFrame.decodeResult(bytes).also { require(it.people.size<=request.limit) }
     }
+    /** Internal only: no remote generation UI until device validation and
+     * local approval flow are implemented. Caller owns the returned file. */
+    fun generate(address:InetSocketAddress,request:BridgeGenerateJob.Request,privateDir:java.io.File,
+        cancellation:BridgeStreamSession.Cancellation):java.io.File {
+        val host=requireNotNull(address.address)
+        require(host.isSiteLocalAddress || host.isLinkLocalAddress)
+        require(address.port in 1..65535)
+        val pin=requireNotNull(identity.pairedPin())
+        val job=BridgeWire.Message(BridgeWire.Type.STREAM_REQUEST,UUID.randomUUID().toString(),
+            "generate",1,request.kind.adapterId,BridgeGenerateJob.encode(request))
+        val output=BridgeStreamSession.exchange(BridgeWire.connect(identity.tls(),address,pin),job,privateDir,cancellation)
+        try {
+            require(!cancellation.cancelled)
+            when(request.kind) {
+                BridgeGenerateJob.Kind.IMAGE -> {
+                    val b=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                    android.graphics.BitmapFactory.decodeFile(output.absolutePath,b)
+                    require(b.outMimeType=="image/png" && b.outWidth==request.width && b.outHeight==request.height)
+                }
+                BridgeGenerateJob.Kind.VIDEO -> {
+                    val m=android.media.MediaMetadataRetriever()
+                    try {
+                        m.setDataSource(output.absolutePath)
+                        require(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()==request.width)
+                        require(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()==request.height)
+                        val duration=m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: error("Missing duration")
+                        require(kotlin.math.abs(duration-request.seconds*1000L)<=250)
+                    } finally {m.release()}
+                }
+            }
+            return output
+        } catch(e:Throwable) { output.delete();throw e }
+    }
 }
