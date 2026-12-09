@@ -69,7 +69,7 @@ class AndroidBridgeActivity : Activity() {
                 .setMessage("Compare this value directly with the other device's own screen:\n\n"+pin+"\n\nConfirm only if every character matches.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("I verified the full fingerprint") { _,_ -> safe {
-                    stopSession();stopWorker()
+                    stopSession();stopWorker();AndroidBridgeSession.disable()
                     identity.confirmPeer(pin,pin)
                     peerInput.text.clear();showPair();message("Peer saved. Confirm this device on the other device too.")
                 }}.show()
@@ -104,12 +104,23 @@ class AndroidBridgeActivity : Activity() {
         }
         button("Stop connection / discovery") { stopSession();stopWorker();message("Stopped.") }
         button("Refresh worker status") { message(AndroidBridgeService.status) }
+        button("Enable tablet pose offload") {
+            val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
+            AlertDialog.Builder(this).setTitle("Send pose reference frames to paired tablet?")
+                .setMessage("During dynamic pose tracking, eligible frames will be sent only to the paired tablet over encrypted Wi-Fi. Local tracking remains the fallback. No model files are transferred.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Enable") { _,_ -> safe {
+                    AndroidBridgeSession.enable(this,address)
+                    message("Pose offload enabled for this app session. Leave this screen to run tracking.")
+                }}.show()
+        }
+        button("Disable tablet pose offload") { AndroidBridgeSession.disable();message("Pose offload disabled.") }
         button("Test tablet image processing") {
             val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
             testResize(address)
         }
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;root.addView(this) }
-        label("Experimental: encrypted CPU image resize test only. No remote AI inference or model uploads.")
+        label("Experimental: CPU image resize and optional pose offload. No remote generative AI or model uploads.")
         setContentView(ScrollView(this).apply { addView(root) })
         safe { fingerprint.text="This device: "+identity.fingerprint();showPair() }
     }
