@@ -35,6 +35,8 @@ class AndroidBridgeActivity : Activity() {
     private var pendingOutput:java.io.File?=null
     private var pendingKind:BridgeGenerateJob.Kind?=null
     private var importing=false
+    private var referencePng:ByteArray?=null
+    private var autoCanvas=true
     private val approvalHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private var approvalDialog:AlertDialog?=null
     private var approvalToken:Long?=null
@@ -135,6 +137,16 @@ class AndroidBridgeActivity : Activity() {
         button("Disarm generation approvals") {
             AndroidGenerationApproval.disarm();message("Generation approvals disabled.")
         }
+        button("Choose video reference image") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                .addCategory(Intent.CATEGORY_OPENABLE),4912)
+        }
+        button("Clear video reference") { referencePng=null;message("Reference cleared.") }
+        root.addView(android.widget.CheckBox(this).apply {
+            text="Automatically add verified result to canvas"
+            isChecked=autoCanvas
+            setOnCheckedChangeListener{_,checked->autoCanvas=checked}
+        })
         button("Submit remote generation job") {
             val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
             generationDialog(address)
@@ -143,6 +155,7 @@ class AndroidBridgeActivity : Activity() {
             renderCancellation?.close();message("Cancellation requested.")
         }
         button("Import verified result") { importResult() }
+        button("Add verified result to canvas") { queueCanvasResult() }
         button("Discard verified result") { check(!importing){"Import in progress"};pendingOutput?.delete();pendingOutput=null;pendingKind=null;message("Result discarded.") }
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;root.addView(this) }
         label("Experimental: remote text-to-image and Wan text-to-video require individual tablet approval and exact model/runtime fingerprints. No model uploads.")
@@ -251,15 +264,23 @@ class AndroidBridgeActivity : Activity() {
             } else if(pending!=null && pending.token!=approvalToken) {
                 approvalDialog?.dismiss();approvalToken=pending.token
                 val r=pending.request
-                approvalDialog=AlertDialog.Builder(this@AndroidBridgeActivity)
+                val preview=r.referencePng?.let { png ->
+                    val options=android.graphics.BitmapFactory.Options().apply{inSampleSize=4}
+                    android.graphics.BitmapFactory.decodeByteArray(png,0,png.size,options)?.let{ bitmap ->
+                        android.widget.ImageView(this@AndroidBridgeActivity).apply{setImageBitmap(bitmap);adjustViewBounds=true;maxHeight=400}
+                    }
+                }
+                val builder=AlertDialog.Builder(this@AndroidBridgeActivity)
                     .setTitle("Approve paired generation job?")
                     .setMessage("Peer: "+pending.peer+"\nModel: "+r.modelId+"\nFingerprint: "+r.fingerprint+
                         "\nType: "+r.kind+"\nSize: "+r.width+" × "+r.height+"\nSteps: "+r.steps+
-                        "\nSeconds: "+r.seconds+"\nSeed: "+r.seed+"\nPrompt: "+r.prompt+"\nNegative: "+r.negative)
+                        "\nSeconds: "+r.seconds+"\nSeed: "+r.seed+"\nPrompt: "+r.prompt+"\nNegative: "+r.negative+
+                        (r.referencePng?.let{"\nReference SHA-256: "+BridgePairing.format(BridgeWire.digest(it))} ?: ""))
                     .setPositiveButton("Approve once"){_,_->AndroidGenerationApproval.queue.decide(pending.token,true)}
                     .setNegativeButton("Deny"){_,_->AndroidGenerationApproval.queue.decide(pending.token,false)}
                     .setOnCancelListener{AndroidGenerationApproval.queue.decide(pending.token,false)}
-                    .show()
+                if(preview!=null)builder.setView(preview)
+                approvalDialog=builder.show()
             }
             approvalHandler.postDelayed(this,500)
         }
@@ -270,7 +291,7 @@ class AndroidBridgeActivity : Activity() {
             this.hint=hint;setText(value);layout.addView(this)
         }
         val kind=android.widget.Spinner(this).apply {
-            adapter=android.widget.ArrayAdapter(this@AndroidBridgeActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Text to image","Wan text to video"))
+            adapter=android.widget.ArrayAdapter(this@AndroidBridgeActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Text to image","Wan text to video","Wan image to video"))
             layout.addView(this)
         }
         val model=field("Exact installed model ID")
@@ -288,7 +309,8 @@ class AndroidBridgeActivity : Activity() {
                 val r=BridgeGenerateJob.Request(type,model.text.toString().trim(),hash.text.toString().trim(),
                     prompt.text.toString(),negative.text.toString(),seed.text.toString().toLong(),
                     width.text.toString().toInt(),height.text.toString().toInt(),steps.text.toString().toInt(),
-                    if(type==BridgeGenerateJob.Kind.IMAGE)0 else seconds.text.toString().toInt())
+                    if(type==BridgeGenerateJob.Kind.IMAGE)0 else seconds.text.toString().toInt(),
+                    if(kind.selectedItemPosition==2)requireNotNull(referencePng){"Choose a reference image first"}.copyOf() else null)
                 BridgeGenerateJob.encode(r)
                 submitGeneration(address,r)
             }}.show()
@@ -317,8 +339,25 @@ class AndroidBridgeActivity : Activity() {
                 renderCancellation=null
                 result.fold({file->
                     pendingOutput=file;pendingKind=request.kind
-                    message("Verified result ready: "+file.length()+" bytes. Tap Import verified result.")
+                    message("Verified result ready: "+file.length()+" bytes.")
+                    if(autoCanvas)queueCanvasResult()
                 },{e->message("Remote generation failed: "+(e.message ?: e.javaClass.simpleName))})
+            }
+        }
+    }
+    private fun queueCanvasResult() {
+        check(!importing){"Import in progress"}
+        val file=requireNotNull(pendingOutput){"No verified result available"}
+        val kind=requireNotNull(pendingKind)
+        importing=true
+        message("Copying verified media to canvas inbox…")
+        executor.submit {
+            val result=runCatching{BridgeCanvasInbox.enqueue(applicationContext,file,kind)}
+            runOnUiThread {
+                importing=false
+                result.fold({
+                    message("Added to canvas inbox. Return to Nightmare canvas to open the media source.")
+                },{message("Canvas import failed; verified source retained: "+it.message)})
             }
         }
     }
@@ -334,6 +373,30 @@ class AndroidBridgeActivity : Activity() {
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==4912 && resultCode==RESULT_OK) {
+            val uri=data?.data ?: return
+            message("Reading selected image…")
+            executor.submit {
+                val result=runCatching {
+                    val source=java.io.ByteArrayOutputStream()
+                    requireNotNull(contentResolver.openInputStream(uri)).use{input->
+                        val buffer=ByteArray(256*1024);var total=0
+                        while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=BridgeImageResize.MAX_ENCODED);source.write(buffer,0,n)}
+                    }
+                    val bytes=source.toByteArray()
+                    val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                    android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+                    require(BridgeImageResize.validSize(bounds.outWidth,bounds.outHeight))
+                    val image=requireNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size))
+                    try {
+                        val png=java.io.ByteArrayOutputStream();check(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png))
+                        png.toByteArray().also{require(it.size<=BridgeImageResize.MAX_ENCODED)}
+                    } finally {image.recycle()}
+                }
+                runOnUiThread{result.fold({referencePng=it;message("Reference ready. Discover the paired worker, then choose Wan image to video.")},{message("Reference rejected: "+it.message)})}
+            }
+            return
+        }
         if(requestCode!=4911 || resultCode!=RESULT_OK)return
         val uri=data?.data ?: return
         val file=pendingOutput ?: return
