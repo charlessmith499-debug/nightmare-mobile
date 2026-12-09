@@ -44,7 +44,9 @@ internal class AppGenerateAdapter(
         progress("Checking model and runtime compatibility")
         return safety.exclusiveRun {
             check(!Thread.currentThread().isInterrupted)
-            require(safety.fingerprintFor(r.modelId)==r.fingerprint) { "Unverified or mismatched model/runtime" }
+            require(safety.fingerprintFor(r.modelId)==r.fingerprint) { "Unverified or mismatched model bytes" }
+            val runtime=safety.workerRuntimeFingerprint(r.modelId)
+            android.util.Log.i("DuoBridge","Verified worker runtime: "+runtime)
             val spec=requireNotNull(ModelCatalog.byId(r.modelId))
             require(spec.installed(context)) { "Model is not installed" }
             require(!spec.matte)
@@ -81,7 +83,15 @@ internal class AppGenerateAdapter(
             val output=runBlocking {
                 check(ops.ensureBackendFor(graph)){"Backend refused requested job"}
                 progress("Generating on worker")
-                val result=ops.runWorkflow(Workflow(graph,emptyMap()))
+                val result=ops.runWorkflow(Workflow(graph,emptyMap()),
+                    onProgress={id,step,total->
+                        if(id=="generate" && total>0 && step in 0..total)
+                            progress("Inference: "+step+"/"+total+" ("+(100L*step/total)+"% of current phase)")
+                    },
+                    onPhase={id,phase->
+                        if(id=="generate" && !phase.isNullOrBlank())
+                            progress("Inference phase: "+phase.filter{it.isLetterOrDigit() || it in " _-./:"}.take(100))
+                    })
                 check(result.error==null){"Generation failed"}
                 requireNotNull(result.outputs["generate"])
             }
