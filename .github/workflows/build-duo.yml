@@ -1,9 +1,12 @@
 name: Build Nightmare Duo V12 tracking candidate
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/build-duo.yml'
+    inputs:
+      validated_tracking:
+        description: 'Full private tracking validation completed; explicitly authorize APK packaging'
+        required: true
+        type: boolean
+        default: false
 concurrency:
   group: nightmare-duo-stable-${{ github.ref }}
   # Let the existing build finish and populate the cache before the next run.
@@ -13,6 +16,7 @@ permissions:
   actions: read
 jobs:
   build:
+    if: ${{ inputs.validated_tracking == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
