@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V11 integration candidate
+name: Build Nightmare Duo V12 tracking candidate
 on:
   workflow_dispatch:
   push:
@@ -2026,14 +2026,14 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.12"')
-          edit(p,'versionCode = 682','versionCode = 695')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.1"')
+          edit(p,'versionCode = 682','versionCode = 700')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.12')
-          edit(report,'duo-tracking-v10-','duo-tracking-v11-')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.1')
+          edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
-          ui.write_text(s.replace('Duo V10 •','Duo V11 •').replace('Duo V10 pose preview','Duo V11 pose preview'),encoding='utf-8')
+          ui.write_text(s.replace('Duo V10 •','Duo V12 •').replace('Duo V10 pose preview','Duo V12 pose preview'),encoding='utf-8')
           p=base/'npu/DynamicTracker.kt'
           # Do not discard a tentative identity on its first missed observation.
           edit(p,'if(t.confirmations<2 && (t.detection.appearance?.size ?: 0)>=128)t.missed=maxMissing+1','if(t.confirmations<2 && t.missed>3 && (t.detection.appearance?.size ?: 0)>=128)t.missed=maxMissing+1')
@@ -2153,7 +2153,7 @@ jobs:
               if permission not in m:
                   m=m.replace('</manifest>','<uses-permission android:name="'+permission+'" />\n</manifest>',1)
           manifest.write_text(m,encoding='utf-8')
-          edit(ui,'Text("Duo V11 • visual tracking tools", style = MaterialTheme.typography.labelMedium)','''Text("Duo V11 • visual tracking tools", style = MaterialTheme.typography.labelMedium)
+          edit(ui,'Text("Duo V12 • visual tracking tools", style = MaterialTheme.typography.labelMedium)','''Text("Duo V12 • visual tracking tools", style = MaterialTheme.typography.labelMedium)
                   TextButton(onClick={
                       context.startActivity(android.content.Intent(context,com.abrah.nightmare.bridge.AndroidBridgeActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
                   }) { Text("Connect phone / tablet") }''')
@@ -2358,6 +2358,110 @@ jobs:
                           else AndroidBridgeController(identity).generate(requireNotNull(address),request,dir,signal,report)''')
           print('V11 patches and Android bridge foundation staged')
           PY
+      - name: Apply V12 overlap-aware tracking and bounded recovery
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:120],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          npu=base/'npu'
+          (npu/'DuoV12Quality.kt').write_text("""package com.abrah.nightmare.npu
+          import kotlin.math.hypot
+          internal object DuoV12Quality {
+              private val limbs=arrayOf(5 to 7,7 to 9,6 to 8,8 to 10,11 to 13,13 to 15,12 to 14,14 to 16)
+              private fun visible(p:FloatArray,k:Int):Boolean = p.size>=k*3+3 &&
+                  p[k*3].isFinite() && p[k*3+1].isFinite() && p[k*3+2].isFinite() && p[k*3+2]>=.45f
+              fun score(p:FloatArray?,box:FloatArray):Float {
+                  if(p==null || p.size<51 || box.size<4 || box.any{!it.isFinite()})return -1f
+                  val h=(box[3]-box[1]).coerceAtLeast(1f)
+                  val w=(box[2]-box[0]).coerceAtLeast(1f)
+                  var sum=0f
+                  var n=0
+                  for(k in 0..16)if(visible(p,k)){
+                      n++
+                      val x=p[k*3];val y=p[k*3+1]
+                      val inside=x>=box[0]-.20f*w && x<=box[2]+.20f*w && y>=box[1]-.20f*h && y<=box[3]+.20f*h
+                      sum+=if(inside)p[k*3+2].coerceIn(0f,1f) else -.75f
+                  }
+                  if(n<4)return -1f
+                  for((a,b) in limbs)if(visible(p,a)&&visible(p,b)){
+                      val length=hypot((p[a*3]-p[b*3]).toDouble(),(p[a*3+1]-p[b*3+1]).toDouble())
+                      if(length>1.10*h)sum-=2f
+                  }
+                  return sum/17f
+              }
+              fun crowded(box:FloatArray,others:List<FloatArray>):Boolean =
+                  others.any{DuoOfflineLinker.iou(box,it)>.15f}
+              fun shouldRefine(p:FloatArray?,box:FloatArray,others:List<FloatArray>):Boolean =
+                  crowded(box,others)||score(p,box)<.35f
+              fun shouldReplace(old:FloatArray?,fresh:FloatArray?,oldBox:FloatArray,newBox:FloatArray):Boolean =
+                  fresh!=null && score(fresh,newBox)>=.18f && score(fresh,newBox)>score(old,oldBox)+.035f
+              fun recoveryDue(previous:Int?,frame:Int,fps:Int):Boolean =
+                  previous==null || frame-previous>=maxOf(6,fps/2)
+              fun distinct(p:FloatArray?,other:FloatArray?,scale:Float):Boolean =
+                  p!=null && (other==null || !PairTracker.duplicate(p,other,scale.coerceAtLeast(1f)))
+          }
+          """,encoding='utf-8')
+          p=npu/'MotionTrack.kt'
+          edit(p,'val memoryHistory=DuoMemoryHistory<DuoTemporalAttention.Anchor>((fps*6).coerceAtLeast(1),12)','''val memoryHistory=DuoMemoryHistory<DuoTemporalAttention.Anchor>((fps*6).coerceAtLeast(1),12)
+                  val v12RecoveryAttempt=mutableMapOf<Int,Int>()''')
+          edit(p,'if(cut) { subjectMemory.clear(); memoryHistory.clear() }','if(cut) { subjectMemory.clear(); memoryHistory.clear(); v12RecoveryAttempt.clear() }')
+          # Correct memory indexing to match the actual periodic mask cadence.
+          s=p.read_text(encoding='utf-8')
+          assert s.count('i/4')>=4
+          p.write_text(s.replace('i/4','i/6'),encoding='utf-8')
+          edit(p,'if(!refresh && i%6!=0) return@mapIndexed d','''val rivals=rawAssigned.mapIndexedNotNull { j,other->if(j!=id) other?.box else null }
+                              val difficult=DuoV12Quality.shouldRefine(d.pose,d.box,rivals)
+                              if(!refresh && (i%6!=0 || (!difficult && i%maxOf(6,fps)!=0))) return@mapIndexed d''')
+          edit(p,'if(refined!=null && d.pose==null) {','if(refined!=null && (d.pose==null || difficult)) {')
+          edit(p,'if(pose!=null) {\n                                      val replacement=d.copy(pose=pose)','''if(pose!=null && DuoV12Quality.shouldReplace(d.pose,pose,d.box,refined) &&
+                                      rawAssigned.mapIndexedNotNull { j,other->if(j!=id)other else null }.all { other->
+                                          DuoV12Quality.distinct(pose,other.pose,minOf(refined[3]-refined[1],other.box[3]-other.box[1]))
+                                      }) {
+                                      val replacement=d.copy(pose=pose)''')
+          edit(p,'for(p in pairTracker.recoveryCandidates((fps*2).coerceAtLeast(1))) {','''for(p in pairTracker.recoveryCandidates((fps*2).coerceAtLeast(1)).filter {
+                                      DuoV12Quality.recoveryDue(v12RecoveryAttempt[it.id],i,fps)
+                                  }.sortedBy { v12RecoveryAttempt[it.id] ?: -1 }.take(2)) {''')
+          edit(p,'val refined=edgeMask.refine(src,predicted,anchor,history=history) ?: continue','''v12RecoveryAttempt[p.id]=i
+                                  com.abrah.nightmare.DuoTrackingReport.note(context,"v12_recovery_attempt",i,"track "+(p.id+1))
+                                  val refined=edgeMask.refine(src,predicted,anchor,history=history) ?: continue''')
+          # A bounding-box overlap is not evidence that two poses are the same person.
+          edit(p,'if(assigned.any{it!=null && DuoOfflineLinker.iou(it.box,refined)>.45f})continue','''if(assigned.any{it!=null && DuoOfflineLinker.iou(it.box,refined)>.92f})continue''')
+          edit(p,'if(!valid)continue\n                                  val recovered=','''if(!valid || DuoV12Quality.score(pose,refined)<.18f)continue
+                                  if(assigned.any{it!=null && !DuoV12Quality.distinct(pose,it.pose,minOf(refined[3]-refined[1],it.box[3]-it.box[1]))})continue
+                                  val recovered=''')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V12OverlapMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V12OverlapMotionTrackTest {
+              private val box=floatArrayOf(0f,0f,100f,200f)
+              private fun pose(x:Float)=FloatArray(51).also { p->
+                  for(k in 0..16){p[k*3]=x+(k%3)*5;p[k*3+1]=20f+k*9;p[k*3+2]=.9f}
+              }
+              @Test fun overlappingBoxesTriggerRefinement(){
+                  assertTrue(DuoV12Quality.shouldRefine(pose(20f),box,listOf(floatArrayOf(50f,0f,150f,200f))))
+                  assertFalse(DuoV12Quality.shouldRefine(pose(20f),box,emptyList()))
+              }
+              @Test fun invalidPoseIsReplacedButGoodPoseIsNot(){
+                  assertTrue(DuoV12Quality.shouldReplace(pose(400f),pose(20f),box,box))
+                  assertFalse(DuoV12Quality.shouldReplace(pose(20f),pose(400f),box,box))
+                  assertFalse(DuoV12Quality.shouldReplace(pose(20f),pose(20f),box,box))
+              }
+              @Test fun recoveryCooldown(){
+                  assertTrue(DuoV12Quality.recoveryDue(null,0,24))
+                  assertFalse(DuoV12Quality.recoveryDue(0,6,24))
+                  assertTrue(DuoV12Quality.recoveryDue(0,12,24))
+              }
+          }
+          """,encoding='utf-8')
+          print('V12 overlap-aware pose selection, adaptive memory cadence and bounded recovery staged')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -2518,20 +2622,20 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-695.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-700.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='695' versionName='1.6.364-two-person.11.12'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='700' versionName='1.6.364-two-person.12.1'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AppPoseFrameAdapter', b'AppPoseOffload', b'v11_remote_pose_frame', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test parallel phone + tablet processing', b'ParallelPipelineExecutor', b'AppGenerationSafety', b'AppGenerateAdapter', b'BridgeModelManifest', b'BridgeArtifactStream', b'BridgeStreamSession', b'BridgeGenerationPermit', b'BridgeApprovalQueue', b'BridgeCanvasInbox', b'BridgeAdaptiveAllocator', b'AppGenerationDispatch', b'BridgeGenerationAllocation', b'BridgeGenerationTimings', b'BridgeRemoteWait', b'remote_wait_fallbacks=', b'BridgeGenerationSession', b'assertReadyForModel', b'Allow up to 3 paired-phone renders for 30 minutes', b'Selected tablet: eligibility and available performance measurements', b'Automatically allocate generation job', b'v11_adaptive_allocation', b'duo-whole-job-v2', b'Verified Duo media added to canvas', b'Wan image to video', b'AndroidGenerationApproval', b'Submit remote generation job', b'Import verified result', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V12', b'v11_stage_profile', b'AndroidBridgeWorker', b'AppPoseFrameAdapter', b'AppPoseOffload', b'v11_remote_pose_frame', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test parallel phone + tablet processing', b'ParallelPipelineExecutor', b'AppGenerationSafety', b'AppGenerateAdapter', b'BridgeModelManifest', b'BridgeArtifactStream', b'BridgeStreamSession', b'BridgeGenerationPermit', b'BridgeApprovalQueue', b'BridgeCanvasInbox', b'BridgeAdaptiveAllocator', b'AppGenerationDispatch', b'BridgeGenerationAllocation', b'BridgeGenerationTimings', b'BridgeRemoteWait', b'remote_wait_fallbacks=', b'BridgeGenerationSession', b'assertReadyForModel', b'Allow up to 3 paired-phone renders for 30 minutes', b'Selected tablet: eligibility and available performance measurements', b'Automatically allocate generation job', b'v11_adaptive_allocation', b'duo-whole-job-v2', b'Verified Duo media added to canvas', b'Wan image to video', b'AndroidGenerationApproval', b'Submit remote generation job', b'Import verified result', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
               import hashlib
               temporal=[n for n in z.namelist() if n.endswith('/edgetam_single_anchor_attention.onnx')]
@@ -2545,7 +2649,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-695.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-700.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -2565,7 +2669,7 @@ jobs:
       - name: Upload internal integration candidate (not final V11)
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V11-INTERNAL-integration-candidate
+          name: Nightmare-Duo-V12-INTERNAL-integration-candidate
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -2573,7 +2677,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V11-Test-Reports
+          name: Nightmare-Duo-V12-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
