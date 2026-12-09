@@ -33,6 +33,10 @@ internal class BridgeAdaptiveAllocator {
         if(remoteBlocked || localCount<2)return false
         return remoteCount<2 || remoteNs<localNs*1.8 || decisions%24L==0L
     }
+    /** After local work has already overlapped the remote frame, waiting longer
+     * than the expected cost of local recovery defeats the purpose of offload. */
+    @Synchronized fun overlapWaitMillis():Long =
+        (localNs*.75/1e6).toLong().coerceIn(100L,5000L)
     @Synchronized fun disableRemote(){remoteBlocked=true}
     @Synchronized fun summary():String="local_ms="+(localNs/1e6).toLong()+";remote_ms="+(remoteNs/1e6).toLong()+
         ";local_samples="+localCount+";remote_samples="+remoteCount+";remote_blocked="+remoteBlocked

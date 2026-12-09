@@ -23,8 +23,9 @@ internal class AppPoseOffload(private val context:Context):AutoCloseable {
     private var signal:BridgeStreamSession.Cancellation?=null
     private var overlaps=0
     private var consumed=0
+    private var waitFallbacks=0
     fun localMeasurement(nanos:Long){allocator.observe(BridgeAdaptiveAllocator.Lane.LOCAL,nanos)}
-    fun allocationReport():String=allocator.summary()+";prefetches="+overlaps+";prefetch_consumed="+consumed
+    fun allocationReport():String=allocator.summary()+";prefetches="+overlaps+";prefetch_consumed="+consumed+";remote_wait_fallbacks="+waitFallbacks
 
     fun frame(index:Int,bitmap:Bitmap,limit:Int,next:Bitmap?,isCancelled:()->Boolean):BridgePoseFrame.Result? {
         if(selected==null || failed || AndroidBridgeSession.selected(context)!=selected) {
@@ -34,12 +35,23 @@ internal class AppPoseOffload(private val context:Context):AutoCloseable {
         if(future!=null) {
             if(pendingIndex!=index){cancelPending();return null}
             try {
+                val started=System.nanoTime()
+                val waitNs=TimeUnit.MILLISECONDS.toNanos(allocator.overlapWaitMillis())
                 while(true) {
                     if(isCancelled() || Thread.currentThread().isInterrupted) {
                         cancelPending();throw java.io.IOException("cancelled")
                     }
                     try {
-                        val result=future.get(100,TimeUnit.MILLISECONDS)
+                        val remaining=waitNs-(System.nanoTime()-started)
+                        if(remaining<=0 && !future.isDone) {
+                            waitFallbacks++
+                            failed=true
+                            allocator.disableRemote()
+                            cancelPending()
+                            android.util.Log.w("DuoBridge","Remote pose wait exceeded local recovery budget; remaining frames stay local")
+                            return null
+                        }
+                        val result=future.get(minOf(100L,TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1L)),TimeUnit.MILLISECONDS)
                         if(result!=null && result.width==bitmap.width && result.height==bitmap.height) {
                             consumed++;return result
                         }
