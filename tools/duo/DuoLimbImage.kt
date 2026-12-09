@@ -66,7 +66,7 @@ internal object DuoLimbImage {
      * independent subjects and adjacent limb evidence before writing. When an
      * unambiguous missing-subject chain is already in a merged rival pose,
      * transfer its ownership in the output only, never alter raw observations. */
-    fun apply(out:MutableList<MutableList<FloatArray?>>,original:List<List<FloatArray?>>,ids:List<Int>,
+    fun apply(out:List<MutableList<FloatArray?>>,original:List<List<FloatArray?>>,ids:List<Int>,
               frames:List<Int>,matched:List<Map<DuoLimbEvidence.Key,DuoLimbEvidence.Match>>,
               a:Int,b:Int,pixelScale:Float):Int {
         if(ids.size!=2||frames.size!=matched.size)return 0
