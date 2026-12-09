@@ -52,6 +52,8 @@ internal class AppGenerationSafety(private val context:Context) {
         val owner="duo-remote-generation"
         check(RunLock.tryAcquire(owner)) { "Local backend is busy" }
         var idleHeld=false
+        var executing=false
+        var success=false
         try {
             BackendIdle.begin();idleHeld=true
             val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -59,12 +61,16 @@ internal class AppGenerationSafety(private val context:Context) {
             val pm=context.getSystemService(Context.POWER_SERVICE) as PowerManager
             require(!memory.lowMemory && memory.availMem>=2048L*1024*1024)
             require(Build.VERSION.SDK_INT>=29 && pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE)
-            return block()
+            executing=true
+            return block().also { success=true }
         } finally {
             // On an interrupted remote render, reclaim its backend before
             // relinquishing ownership. Native stop/cancel still needs device tests.
             try {
-                if(Thread.currentThread().isInterrupted)BackendProcess.stop()
+                if(executing && (!success || Thread.currentThread().isInterrupted)) {
+                    val wasInterrupted=Thread.interrupted()
+                    try { BackendProcess.stop() } finally { if(wasInterrupted)Thread.currentThread().interrupt() }
+                }
             } finally {
                 try { if(idleHeld)BackendIdle.end() } finally { RunLock.release(owner) }
             }
