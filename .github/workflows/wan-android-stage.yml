@@ -21,9 +21,20 @@ jobs:
           git -C sdcpp submodule update --init --recursive --depth 1
           python3 bridge/native/apply_wan_split.py sdcpp
           git -C sdcpp diff --check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: 'false'
       - name: Install pinned Android NDK
         run: |
+          set -euo pipefail
           sdkmanager 'ndk;29.0.14206865'
+          test -f "$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake"
       - name: Configure ARM64 Android CPU worker
         run: |
           cmake -S bridge/native -B stage-build -G Ninja \
