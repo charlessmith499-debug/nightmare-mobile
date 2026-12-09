@@ -81,11 +81,21 @@ internal object BridgeStreamSession {
         var started=false
         try {
             var updates=0
+            val progressLock=Any()
+            var lastProgress=0L
+            var lastPhase=""
             file=adapter.executeFile(request.payload) { phase ->
-                check(!cancelled.get() && !jobThread.isInterrupted)
-                val bytes=phase.toByteArray(Charsets.UTF_8)
-                require(bytes.size in 1..256 && ++updates<=10000)
-                BridgeWire.write(out,request.copy(type=BridgeWire.Type.STREAM_PROGRESS,payload=bytes))
+                synchronized(progressLock) {
+                    check(!cancelled.get() && !jobThread.isInterrupted)
+                    val now=System.nanoTime()
+                    val isStep=phase.startsWith("Inference: ")
+                    if(phase!=lastPhase && (!isStep || now-lastProgress>=250_000_000L)) {
+                        val bytes=phase.toByteArray(Charsets.UTF_8)
+                        require(bytes.size in 1..256 && ++updates<=10000)
+                        BridgeWire.write(out,request.copy(type=BridgeWire.Type.STREAM_PROGRESS,payload=bytes))
+                        lastPhase=phase;lastProgress=now
+                    }
+                }
             }
             check(!cancelled.get() && !jobThread.isInterrupted)
             require(file.isFile && file.length() in 1..BridgeArtifactStream.MAX_BYTES)
