@@ -70,7 +70,7 @@ internal object DuoLimbImage {
               frames:List<Int>,matched:List<Map<DuoLimbEvidence.Key,DuoLimbEvidence.Match>>,
               a:Int,b:Int,pixelScale:Float):Int {
         if(ids.size!=2||frames.size!=matched.size)return 0
-        val size=original.firstNotNullOfOrNull{it.firstNotNullOfOrNull{p->p.size}}?:return 0
+        val size=original.firstNotNullOfOrNull{it.firstNotNullOfOrNull{p->p?.size}}?:return 0
         var added=0
         for((i,at) in frames.withIndex()){
             if(at !in a until b)continue
