@@ -1,0 +1,61 @@
+name: Publish signed V11 device-test APK
+on:
+  push:
+    branches: [nightmare-duo-v11]
+    paths: ['.github/workflows/duo-v11-install-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Retrieve latest approved completed candidate without recompiling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Only successful, explicitly identified signed integration runs.
+          run=48338612420
+          number=40
+          version=690
+          name=1.6.364-two-person.11.7
+          commit=f26278634bb183df18e626afb242a5aec483b6e7
+          if gh run view 48340839365 --repo "$GITHUB_REPOSITORY" --json conclusion,headSha | jq -e '.conclusion=="success" and .headSha=="bc91d677eb95ffaa4690eeffc1757f4f819455bb"' >/dev/null; then
+            run=48340839365
+            number=45
+            version=692
+            name=1.6.364-two-person.11.9
+            commit=bc91d677eb95ffaa4690eeffc1757f4f819455bb
+          fi
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha | jq -e --arg commit "$commit" '.conclusion=="success" and .headSha==$commit'
+          mkdir -p candidate
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name Nightmare-Duo-V11-INTERNAL-integration-candidate --dir candidate
+          cd candidate
+          sha256sum -c SHA256.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='$version' versionName='$name'" package-info.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f' signing-info.txt
+          apk="Nightmare-Duo-V11-Stable-1.6.364-$version.apk"
+          unzip -tq "$apk"
+          tools=$(find "${ANDROID_HOME:?}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "$apk" | grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f'
+          "$tools/aapt" dump badging "$apk" | grep -F "package: name='com.abrah.nightmare.duo' versionCode='$version' versionName='$name'"
+          cp "$apk" "NightmareDuoV11-build$number.apk"
+          sha256sum "NightmareDuoV11-build$number.apk" > "NightmareDuoV11-build$number.sha256"
+          echo "NUMBER=$number" >> "$GITHUB_ENV"
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+      - name: Publish immutable versioned device-test prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="nightmare-duo-v11-device-test-build$NUMBER"
+          apk="candidate/NightmareDuoV11-build$NUMBER.apk"
+          checksum="candidate/NightmareDuoV11-build$NUMBER.sha256"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Existing versioned prerelease; do not overwrite."
+          else
+            gh release create "$tag" "$apk" "$checksum" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "Nightmare Duo V11 - build $NUMBER device test" --notes "Signed experimental device-validation candidate from successful CI; no recompilation. Real-device tracking, pairing, inference, cancellation and canvas integration remain unverified. Install the same version on both devices. No personal media or model downloads included." --prerelease --latest=false
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,url --jq '.url, (.assets[] | {name,url,size})'
