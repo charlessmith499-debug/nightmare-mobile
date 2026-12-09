@@ -953,7 +953,7 @@ jobs:
           edit(duo,'for (slot in 0..1) for (joint in 13..22)','for (slot in 0 until (frames.firstOrNull()?.size ?: 0)) for (joint in 13..22)')
           edit(duo,'out.writeInt(frames.size); out.writeInt(w); out.writeInt(h); out.writeInt(fps)\n            for(pair in frames) for(j in 0..1) for(k in 0 until VALUES)','out.writeInt(frames.size); out.writeInt(w); out.writeInt(h); out.writeInt(fps)\n            val slots=frames.firstOrNull()?.size ?: 0\n            out.writeInt(slots)\n            for(pair in frames) for(j in 0 until slots) for(k in 0 until VALUES)')
           edit(duo,'input.seek(16L+index.toLong()*2*VALUES*4)','val slots=input.readInt()\n                require(slots in 0..32)\n                input.seek(20L+index.toLong()*slots*VALUES*4)')
-          edit(duo,'for(j in 0..1) {\n                    val p=FloatArray(VALUES)','for(j in 0 until slots) {\n                    val p=FloatArray(VALUES)')
+          edit(duo,'for(j in 0..1) {\n                val p=FloatArray(VALUES)','for(j in 0 until slots) {\n                val p=FloatArray(VALUES)')
           edit(duo,'paint.color=if(j==0) Color.CYAN else Color.MAGENTA','paint.color=Color.HSVToColor(floatArrayOf((180f+j*137.5f)%360f,.85f,1f))')
           edit(duo,'paint.color = if(slot==0) Color.CYAN else Color.MAGENTA','paint.color = Color.HSVToColor(floatArrayOf((180f+slot*137.5f)%360f,.85f,1f))')
           # Use a new preview file to avoid decoding old format.
