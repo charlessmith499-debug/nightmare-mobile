@@ -6,9 +6,10 @@ on:
       - '.github/workflows/build-duo.yml'
 concurrency:
   group: nightmare-duo-stable-${{ github.ref }}
-  cancel-in-progress: true
+  # Let the existing build finish and populate the cache before the next run.
+  cancel-in-progress: false
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -1180,8 +1181,35 @@ jobs:
         with:
           path: ${{ runner.temp }}/foxlet-cache
           key: foxlet-aar-v1-${{ runner.os }}-${{ runner.arch }}-3e6b7b0-jdk17-sdk35-ndk29.0.14206865-cmake4.1.2-${{ hashFiles('source/tools/foxlet-overrides.patch') }}
-      - name: Build Foxlet translation library (cache miss only)
+      - name: Restore permanently archived Foxlet AAR (cache miss only)
+        id: foxlet-archive
         if: steps.foxlet-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOXLET_CACHE_KEY: ${{ steps.foxlet-cache.outputs.cache-primary-key }}
+        run: |
+          set -euo pipefail
+          tag="$FOXLET_CACHE_KEY"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > "$RUNNER_TEMP/foxlet-release.json" 2> "$RUNNER_TEMP/foxlet-release-error.txt"; then
+            if jq -e '.assets | any(.name == "foxlet-aar.zip")' "$RUNNER_TEMP/foxlet-release.json" >/dev/null; then
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern foxlet-aar.zip --dir "$RUNNER_TEMP" --clobber
+              mkdir -p "$RUNNER_TEMP/foxlet-cache"
+              unzip -tq "$RUNNER_TEMP/foxlet-aar.zip"
+              unzip -p "$RUNNER_TEMP/foxlet-aar.zip" foxlet-release.aar > "$RUNNER_TEMP/foxlet-cache/foxlet-release.aar"
+              unzip -p "$RUNNER_TEMP/foxlet-aar.zip" SHA256.txt > "$RUNNER_TEMP/foxlet-cache/SHA256.txt"
+              (cd "$RUNNER_TEMP/foxlet-cache" && sha256sum -c SHA256.txt && unzip -tq foxlet-release.aar)
+              echo "restored=true" >> "$GITHUB_OUTPUT"
+              echo "Reusing permanently archived Foxlet AAR: $tag"
+              exit 0
+            fi
+          elif ! grep -Eqi 'release not found|HTTP 404|not found' "$RUNNER_TEMP/foxlet-release-error.txt"; then
+            cat "$RUNNER_TEMP/foxlet-release-error.txt" >&2
+            exit 1
+          fi
+          echo "restored=false" >> "$GITHUB_OUTPUT"
+          echo "No archived Foxlet AAR for this exact source/toolchain; one-time compilation required."
+      - name: Build Foxlet translation library (archive and cache miss only)
+        if: steps.foxlet-cache.outputs.cache-hit != 'true' && steps.foxlet-archive.outputs.restored != 'true'
         working-directory: source
         run: |
           set -euo pipefail
@@ -1243,6 +1271,32 @@ jobs:
           (cd "$RUNNER_TEMP/foxlet-cache" && sha256sum -c SHA256.txt && unzip -tq foxlet-release.aar)
           mkdir -p app/libs
           cp "$RUNNER_TEMP/foxlet-cache/foxlet-release.aar" app/libs/
+      - name: Permanently archive verified Foxlet AAR on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOXLET_CACHE_KEY: ${{ steps.foxlet-cache.outputs.cache-primary-key }}
+        run: |
+          set -euo pipefail
+          tag="$FOXLET_CACHE_KEY"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > "$RUNNER_TEMP/foxlet-release.json" 2> "$RUNNER_TEMP/foxlet-release-error.txt"; then
+            if jq -e '.assets | any(.name == "foxlet-aar.zip")' "$RUNNER_TEMP/foxlet-release.json" >/dev/null; then
+              echo "Permanent Foxlet release asset already exists; leaving it untouched."
+              exit 0
+            fi
+            release_exists=true
+          elif grep -Eqi 'release not found|HTTP 404|not found' "$RUNNER_TEMP/foxlet-release-error.txt"; then
+            release_exists=false
+          else
+            cat "$RUNNER_TEMP/foxlet-release-error.txt" >&2
+            exit 1
+          fi
+          (cd "$RUNNER_TEMP/foxlet-cache" && sha256sum -c SHA256.txt && unzip -tq foxlet-release.aar && zip -q "$RUNNER_TEMP/foxlet-aar.zip" foxlet-release.aar SHA256.txt)
+          if [ "$release_exists" = true ]; then
+            gh release upload "$tag" "$RUNNER_TEMP/foxlet-aar.zip" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "$RUNNER_TEMP/foxlet-aar.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Reusable Foxlet AAR (3e6b7b0)" --notes "Verified compiled Foxlet translation library from pinned upstream source and matching Android toolchain and overrides. Contains AAR and SHA256 checksum. Reused across Nightmare Duo versions; not an APK." --latest=false
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,url --jq '.url, (.assets[] | select(.name == "foxlet-aar.zip") | .name)'
       - name: Save verified precompiled Foxlet library
         if: steps.foxlet-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
