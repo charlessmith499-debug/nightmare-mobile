@@ -43,7 +43,7 @@ internal class AndroidBridgeWorker(context: Context) : AutoCloseable {
         minMiB: Long, adapters: List<BridgePeer.Adapter>): Int = synchronized(lock) {
         require(!closed && server == null)
         require(localAddress.isSiteLocalAddress || localAddress.isLinkLocalAddress)
-        require(controllerPin.size == 32 && minMiB > 0 && adapters.isNotEmpty())
+        require(controllerPin.size == 32 && minMiB > 0)
         val pin = controllerPin.copyOf()
         require(adapters.none { it.id == BridgeCapabilities.ADAPTER })
         val capabilities = BridgeCapabilities.adapter {
