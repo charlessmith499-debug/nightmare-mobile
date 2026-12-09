@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V7 Dynamic Stable APK
+name: Build Nightmare Duo V8 Recovery Stable APK
 on:
   workflow_dispatch:
   push:
@@ -80,8 +80,8 @@ jobs:
               assert s.count(old) == 1, f'Expected one anchor in {p}: {old[:100]}'
               p.write_text(s.replace(old, new, 1), encoding='utf-8')
           gradle = Path('app/build.gradle.kts')
-          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.7"')
-          edit(gradle, 'versionCode = 671', 'versionCode = 679')
+          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.8"')
+          edit(gradle, 'versionCode = 671', 'versionCode = 680')
           # A stable separate package protects all data in the old debug-signed edition.
           edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
           strings = base / 'res/values/strings.xml'
@@ -121,7 +121,7 @@ jobs:
                   runCatching {
                       loggedControls.clear()
                       report(context).writeText(JSONObject().put("event", "start")
-                          .put("schema", 3).put("build", "Duo V7 / 1.6.364-two-person.7")
+                          .put("schema", 3).put("build", "Duo V8 / 1.6.364-two-person.8")
                           .put("mode", mode).put("fps", fps).put("frames_requested", count)
                           .put("start_ms", startMs).put("follow", follow).put("align", align)
                           .put("output_width", w).put("output_height", h).toString() + "\\n")
@@ -173,7 +173,7 @@ jobs:
                           return
                       }
                       val dir = File(context.cacheDir, "share").apply { mkdirs() }
-                      val file = File(dir, "duo-tracking-v7-" + System.currentTimeMillis() + ".txt")
+                      val file = File(dir, "duo-tracking-v8-" + System.currentTimeMillis() + ".txt")
                       source.copyTo(file, overwrite = true)
                       val uri = FileProvider.getUriForFile(context, context.packageName + ".share", file)
                       val send = Intent(Intent.ACTION_SEND).apply {
@@ -991,6 +991,172 @@ jobs:
           p.write_text(s,encoding='utf-8')
           print('V7 dynamic tracker, variable preview and regression tests installed')
           PY
+      - name: Apply V8 identity recovery and skeletal MP4 export
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1, f'V8 anchor missing/ambiguous: {p}: {old[:120]}'
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          track=base/'npu/MotionTrack.kt'
+          edit(track,'DynamicTracker((fps*2).coerceAtLeast(1))','DynamicTracker((fps*6).coerceAtLeast(1))')
+          edit(track,'PairTracker.bridge(padded,(fps*3/4).coerceIn(1,24))','PairTracker.bridge(padded,(fps*3/2).coerceIn(1,90))')
+          tracker=base/'npu/DynamicTracker.kt'
+          edit(tracker,'val dt=(t.missed+1).coerceAtMost(5)','val dt=(t.missed+1).coerceAtMost(12)')
+          edit(tracker,'val size=abs(h(b)/scale-1f)','val size=abs(kotlin.math.ln(h(b)/scale))')
+          edit(tracker,'if(dist>0.62f+0.025f*t.missed.coerceAtMost(12) || size>0.85f) return Float.POSITIVE_INFINITY','if(dist>0.62f+0.025f*t.missed.coerceAtMost(24) || size>1.05f) return Float.POSITIVE_INFINITY')
+          edit(tracker,'return dist+0.22f*size+0.35f*look+0.004f*t.missed','return dist+0.18f*size+0.55f*look+0.0015f*t.missed.coerceAtMost(60)')
+          edit(tracker,'t.detection=d; t.missed=0','''val old=t.detection.appearance
+                      val fresh=d.appearance
+                      val reliable=d.pose?.let { p -> intArrayOf(5,6,11,12).count { k -> p.getOrElse(k*3+2) { 0f } >= .45f } >= 3 } ?: false
+                      val blended=if(old!=null && fresh!=null && old.size==fresh.size) {
+                          if(reliable) FloatArray(old.size) { k -> .85f*old[k]+.15f*fresh[k] } else old
+                      } else fresh ?: old
+                      t.detection=d.copy(appearance=blended); t.missed=0''')
+          duo=base/'npu/DuoV6.kt'
+          edit(duo,'val stable=repairLegs(mapped,(fps/3).coerceIn(2,8))','''val stable=repairBodyGaps(repairLegs(mapped,(fps/3).coerceIn(2,8)),(fps/2).coerceIn(2,30))
+                  DuoTrackingReport.note(c,"body_joint_repairs",0,mapped.indices.sumOf { i ->
+                      mapped[i].indices.sumOf { j ->
+                          val a=mapped[i][j]; val b=stable[i][j]
+                          if(a==null || b==null) 0 else (0 until minOf(23,a.size/3,b.size/3)).count { k -> a[k*3+2]<.3f && b[k*3+2]>=.3f }
+                      }
+                  }.toString())''')
+          edit(duo,'    private const val VALUES=399','''    /** Repair only bounded low-confidence body joints inside an observed track; no invented entry or exit. */
+              internal fun repairBodyGaps(frames: List<List<FloatArray?>>, maxGap: Int): List<List<FloatArray?>> {
+                  val result=frames.map { row -> row.map { it?.copyOf() } }
+                  for(slot in 0 until (frames.firstOrNull()?.size ?: 0)) for(joint in 0..22) {
+                      val k=joint*3
+                      fun good(i:Int):Boolean {
+                          val p=frames[i].getOrNull(slot) ?: return false
+                          return p.size>k+2 && p[k+2]>=.35f && p[k].isFinite() && p[k+1].isFinite()
+                      }
+                      var i=0
+                      while(i<frames.size) {
+                          if(good(i)) { i++; continue }
+                          val start=i
+                          while(i<frames.size && !good(i)) i++
+                          if(start==0 || i==frames.size || i-start>maxGap) continue
+                          val a=frames[start-1][slot] ?: continue
+                          val b=frames[i][slot] ?: continue
+                          for(j in start until i) {
+                              val p=result[j][slot] ?: continue
+                              if(p.size<=k+2 || p[k+2]>=.3f) continue
+                              val t=(j-start+1).toFloat()/(i-start+1)
+                              p[k]=a[k]+(b[k]-a[k])*t
+                              p[k+1]=a[k+1]+(b[k+1]-a[k+1])*t
+                              p[k+2]=minOf(a[k+2],b[k+2],.55f)
+                          }
+                      }
+                  }
+                  return result
+              }
+              private const val VALUES=399''')
+          edit(duo,'"duo-v7-preview.bin"','"duo-v8-preview.bin"')
+          edit(duo,'val tw=minOf(w,416); val th=(h.toFloat()*tw/w).toInt().coerceAtLeast(1)','val tw=(minOf(w,416)/2*2).coerceAtLeast(2); val th=((h.toFloat()*tw/w).toInt()/2*2).coerceAtLeast(2)')
+          ui=base/'canvas/NodeInspector.kt'
+          edit(ui,'Text("Duo V7 • dynamic tracking tools",','Text("Duo V8 • recovery tracking tools",')
+          edit(ui,'Text("T  Share tracking")\n            }','''Text("T  Share tracking")
+                      }
+                  }
+                  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                      TextButton(onClick = { com.abrah.nightmare.npu.DuoPoseShare.share(context) }) {
+                          Text("S  Share skeleton")
+                      }''')
+          s=ui.read_text(encoding='utf-8').replace('Duo V7 pose preview','Duo V8 pose preview').replace('Duo V7 • Appearance references','Duo V8 • Appearance references')
+          ui.write_text(s,encoding='utf-8')
+          (base/'npu/DuoPoseShare.kt').write_text('''package com.abrah.nightmare.npu
+
+          import android.content.Context
+          import android.content.Intent
+          import android.content.ClipData
+          import android.os.Handler
+          import android.os.Looper
+          import android.widget.Toast
+          import androidx.core.content.FileProvider
+          import java.io.File
+          import java.util.concurrent.atomic.AtomicBoolean
+
+          /** Export exactly the stored, color-coded pose preview, one frame at a time. */
+          object DuoPoseShare {
+              private val busy=AtomicBoolean(false)
+              fun share(context: Context) {
+                  val count=DuoV6.previewCount(context)
+                  if(count<=0) {
+                      Toast.makeText(context,"No skeletal preview yet. Run tracking only first.",Toast.LENGTH_LONG).show()
+                      return
+                  }
+                  if(!busy.compareAndSet(false,true)) return
+                  Toast.makeText(context,"Encoding skeletal preview MP4",Toast.LENGTH_SHORT).show()
+                  val handler=Handler(Looper.getMainLooper())
+                  Thread {
+                      val dir=File(context.cacheDir,"share").apply { mkdirs() }
+                      val out=File(dir,"duo-skeleton-v8-"+System.currentTimeMillis()+".mp4")
+                      var previous: android.graphics.Bitmap?=null
+                      try {
+                          val first=DuoV6.loadPreviewFrame(context,0) ?: error("Preview not readable")
+                          val w=first.width; val h=first.height
+                          first.recycle()
+                          VideoWriter.encode(count,w,h,DuoV6.previewFps(context),out) { i ->
+                              previous?.let { if(!it.isRecycled) it.recycle() }
+                              (DuoV6.loadPreviewFrame(context,i) ?: error("Preview frame missing: "+i)).also { previous=it }
+                          }
+                          val uri=FileProvider.getUriForFile(context,context.packageName+".share",out)
+                          handler.post {
+                              runCatching {
+                                  val send=Intent(Intent.ACTION_SEND).apply {
+                                      type="video/mp4"
+                                      putExtra(Intent.EXTRA_STREAM,uri)
+                                      clipData=ClipData.newRawUri("Duo skeleton preview",uri)
+                                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                  }
+                                  context.startActivity(Intent.createChooser(send,"Share skeletal pose").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                              }.onFailure { Toast.makeText(context,"Unable to open skeletal preview share",Toast.LENGTH_LONG).show() }
+                          }
+                      } catch(e: Exception) {
+                          out.delete()
+                          handler.post { Toast.makeText(context,"Skeletal export failed: "+e.message,Toast.LENGTH_LONG).show() }
+                      } finally {
+                          previous?.let { if(!it.isRecycled) it.recycle() }
+                          busy.set(false)
+                      }
+                  }.start()
+              }
+          }
+          ''',encoding='utf-8')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V8RecoveryMotionTrackTest.kt').write_text('''package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V8RecoveryMotionTrackTest {
+              private fun d(x:Float)=DynamicTracker.Detection(floatArrayOf(x-12,0f,x+12,100f),null)
+              @Test fun returnsAfterLongOcclusionWithoutNewColor() {
+                  val t=DynamicTracker(144)
+                  t.step(listOf(d(100f),d(300f)))
+                  repeat(100) { t.step(listOf(d(100f))) }
+                  val row=t.step(listOf(d(100f),d(300f)))
+                  assertEquals(2,row.size)
+                  assertNotNull(row[1])
+              }
+              @Test fun repairsWristWithoutInventingPerson() {
+                  fun p(x:Float)=FloatArray(399) { k -> if(k%3==2) .9f else x }
+                  val bad=p(15f).apply { this[9*3+2]=.1f }
+                  val rows=listOf(listOf(p(10f),null),listOf(bad,null),listOf(p(20f),null))
+                  val fixed=DuoV6.repairBodyGaps(rows,2)
+                  assertEquals(15f,fixed[1][0]!![27],.01f)
+                  assertTrue(fixed[1][0]!![29]>=.3f)
+                  assertNull(fixed[1][1])
+              }
+          }
+          ''',encoding='utf-8')
+          p=Path('app/src/main/res/drawable/duo_v6_badge.xml')
+          s=p.read_text(encoding='utf-8').replace('M10,8H39V15L22,42H13L30,15H10Z','M24,7C14,7 10,12 10,19C10,24 13,27 17,29C12,31 9,35 9,40C9,47 39,47 39,40C39,35 36,31 31,29C35,27 38,24 38,19C38,12 34,7 24,7ZM24,13C30,13 31,16 31,19C31,23 28,25 24,25C20,25 17,23 17,19C17,16 18,13 24,13ZM24,32C29,32 32,35 32,39C32,43 16,43 16,39C16,35 19,32 24,32Z').replace('#FF4559A8','#FF8053A0').replace('android:pathData="M24,7','android:fillType="evenOdd" android:pathData="M24,7')
+          p.write_text(s,encoding='utf-8')
+          print('V8 recovery, joint repair, skeletal MP4 sharing and tests installed')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1067,25 +1233,25 @@ jobs:
           set -euo pipefail
           bash gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V7-Stable-1.6.364-679.apk
+          apk=../output/Nightmare-Duo-V8-Stable-1.6.364-680.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='679' versionName='1.6.364-two-person.7'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='680' versionName='1.6.364-two-person.8'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V7', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v7-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V8', b'S  Share skeleton', b'DuoPoseShare', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v8-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V7-Stable-1.6.364-679.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V8-Stable-1.6.364-680.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -1105,7 +1271,7 @@ jobs:
       - name: Upload signed APK and verification output
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V7-Dynamic-Stable-APK
+          name: Nightmare-Duo-V8-Recovery-Stable-APK
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -1113,7 +1279,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V7-Test-Reports
+          name: Nightmare-Duo-V8-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
