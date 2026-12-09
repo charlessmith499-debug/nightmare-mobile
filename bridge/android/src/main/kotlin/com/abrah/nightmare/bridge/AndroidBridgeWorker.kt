@@ -41,7 +41,8 @@ internal class AndroidBridgeWorker(context: Context) : AutoCloseable {
      * address, never a wildcard, and keep the foreground service alive during work. */
     fun start(localAddress: InetAddress, port: Int, tls: SSLContext, controllerPin: ByteArray,
         minMiB: Long, adapters: List<BridgePeer.Adapter>,
-        descriptors: Set<PipelinePlanner.Adapter> = emptySet()): Int = synchronized(lock) {
+        descriptors: Set<PipelinePlanner.Adapter> = emptySet(),
+        extraDescriptors: (() -> Set<PipelinePlanner.Adapter>)? = null): Int = synchronized(lock) {
         require(!closed && server == null)
         require(localAddress.isSiteLocalAddress || localAddress.isLinkLocalAddress)
         require(controllerPin.size == 32 && minMiB > 0)
@@ -51,8 +52,10 @@ internal class AndroidBridgeWorker(context: Context) : AutoCloseable {
         val capabilities = BridgeCapabilities.adapter {
             val r=readiness()
             // Advertise only concrete adapters registered by the service.
+            val advertised=descriptors+(extraDescriptors?.invoke() ?: emptySet())
+            require(advertised.map { it.id }.toSet().size==advertised.size && advertised.all { d->adapters.any { it.id==d.id } })
             BridgeCapabilities.Snapshot(r.availableMiB,r.totalMiB,ready(minMiB),
-                app.filesDir.usableSpace / 1048576L,descriptors.toSet())
+                app.filesDir.usableSpace / 1048576L,advertised)
         }
         val worker = BridgePeer.Worker(adapters + capabilities) { ready(minMiB) }
         val listener = BridgeWire.listen(tls, InetSocketAddress(localAddress, port))
