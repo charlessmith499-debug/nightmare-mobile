@@ -115,7 +115,7 @@ class AndroidBridgeActivity : Activity() {
                 }}.show()
         }
         button("Disable tablet pose offload") { AndroidBridgeSession.disable();message("Pose offload disabled.") }
-        button("Test tablet image processing") {
+        button("Test parallel phone + tablet processing") {
             val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
             testResize(address)
         }
@@ -145,7 +145,7 @@ class AndroidBridgeActivity : Activity() {
     }
     private fun testResize(address:java.net.InetSocketAddress) {
         val epoch=++generation
-        message("Sending generated test image to paired tablet…")
+        message("Running independent local and paired-tablet image tasks…")
         executor.submit {
             val result=runCatching {
                 val png=java.io.ByteArrayOutputStream()
@@ -155,16 +155,31 @@ class AndroidBridgeActivity : Activity() {
                     check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png))
                 } finally { bitmap.recycle() }
                 val start=System.nanoTime()
-                val output=AndroidBridgeController(identity).resize(address,BridgeImageResize.Request(64,64,png.toByteArray()))
-                val decoded=requireNotNull(android.graphics.BitmapFactory.decodeByteArray(output,0,output.size))
-                try { check(decoded.getPixel(32,32)==android.graphics.Color.rgb(42,100,180)) }
-                finally { decoded.recycle() }
+                val request=BridgeImageResize.Request(64,64,png.toByteArray())
+                val adapter=BridgeImageResize.descriptor
+                val stages=listOf("local","remote").map { id ->
+                    PipelinePlanner.Stage(id,PipelinePlanner.Kind.IMAGE_ENCODE,emptySet(),adapter,64,16384,
+                        mapOf("phone" to 1.0,"tablet" to 1.0))
+                }
+                val plan=listOf(PipelinePlanner.Assignment("local","phone",0.0,1.0),
+                    PipelinePlanner.Assignment("remote","tablet",0.0,1.0))
+                val done=ParallelPipelineExecutor.execute(stages,plan) { _,device,_ ->
+                    val output=if(device=="tablet") AndroidBridgeController(identity).resize(address,request)
+                        else AndroidImageResizeAdapter.execute(BridgeImageResize.encode(request))
+                    val decoded=requireNotNull(android.graphics.BitmapFactory.decodeByteArray(output,0,output.size))
+                    try {
+                        check(decoded.width==64 && decoded.height==64)
+                        check(decoded.getPixel(32,32)==android.graphics.Color.rgb(42,100,180))
+                    } finally { decoded.recycle() }
+                    ParallelPipelineExecutor.Artifact(output)
+                }
+                check(done.size==2)
                 (System.nanoTime()-start)/1000000L
             }
             runOnUiThread {
                 if(!visible || epoch!=generation)return@runOnUiThread
-                message(result.fold({ "Remote CPU image resize verified: 16×16 → 64×64, "+it+" ms including transport." },
-                    { "Remote processing failed: "+(it.message ?: it.javaClass.simpleName) }))
+                message(result.fold({ "Two-device CPU resize results verified: 16×16 → 64×64, combined "+it+" ms including transport." },
+                    { "Parallel processing failed: "+(it.message ?: it.javaClass.simpleName) }))
             }
         }
     }
