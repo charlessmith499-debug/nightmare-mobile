@@ -11,7 +11,7 @@ internal class BridgeAdaptiveAllocator {
     private var remoteCount=0
     private var decisions=0L
     private var remoteBlocked=false
-    fun choose(remoteReady:Boolean):Lane {
+    @Synchronized fun choose(remoteReady:Boolean):Lane {
         decisions++
         if(!remoteReady || remoteBlocked)return Lane.LOCAL
         if(localCount<2)return Lane.LOCAL
@@ -20,7 +20,7 @@ internal class BridgeAdaptiveAllocator {
         if(decisions%24L==0L)return if(localNs<=remoteNs) Lane.REMOTE else Lane.LOCAL
         return if(remoteNs<localNs*.90) Lane.REMOTE else Lane.LOCAL
     }
-    fun observe(lane:Lane,nanos:Long) {
+    @Synchronized fun observe(lane:Lane,nanos:Long) {
         if(nanos<=0)return
         val n=nanos.toDouble()
         when(lane) {
@@ -28,7 +28,12 @@ internal class BridgeAdaptiveAllocator {
             Lane.REMOTE -> {remoteNs=if(remoteCount==0)n else .8*remoteNs+.2*n;remoteCount++}
         }
     }
-    fun disableRemote(){remoteBlocked=true}
-    fun summary():String="local_ms="+(localNs/1e6).toLong()+";remote_ms="+(remoteNs/1e6).toLong()+
+    @Synchronized fun shouldOverlap():Boolean {
+        decisions++
+        if(remoteBlocked || localCount<2)return false
+        return remoteCount<2 || remoteNs<localNs*1.8 || decisions%24L==0L
+    }
+    @Synchronized fun disableRemote(){remoteBlocked=true}
+    @Synchronized fun summary():String="local_ms="+(localNs/1e6).toLong()+";remote_ms="+(remoteNs/1e6).toLong()+
         ";local_samples="+localCount+";remote_samples="+remoteCount+";remote_blocked="+remoteBlocked
 }
