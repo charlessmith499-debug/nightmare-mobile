@@ -22,8 +22,8 @@ internal object DuoLimbImage {
         if(m.size!=65536||x<0||y<0||x>=im.width||y>=im.height)return false
         return m[(y*256/im.height).toInt()*256+(x*256/im.width).toInt()]>0f
     }
-    private fun candidate(im:Bitmap,p:FloatArray?,side:Int,mask:FloatArray?=null):DuoLimbEvidence.Candidate? {
-        val (a,b)=legs[side];if(!DuoArticulated.visible(p,a)||!DuoArticulated.visible(p,b))return null
+    private fun candidate(im:Bitmap,p:FloatArray?,side:Int,mask:FloatArray?=null,chains:Array<Pair<Int,Int>> = legs):DuoLimbEvidence.Candidate? {
+        val (a,b)=chains[side];if(!DuoArticulated.visible(p,a)||!DuoArticulated.visible(p,b))return null
         p!!
         val x=p[a*3];val y=p[a*3+1];val u=p[b*3];val v=p[b*3+1]
         if(listOf(x,u).any{it<0f||it>=im.width}||listOf(y,v).any{it<0f||it>=im.height})return null
@@ -42,24 +42,24 @@ internal object DuoLimbImage {
         for(j in 0..2){val a=values[j].sortedArray();feature[j]=q(a,.5f);feature[j+3]=q(a,.75f)-q(a,.25f)}
         return DuoLimbEvidence.Candidate(floatArrayOf(x,y,u,v),feature)
     }
-    fun references(im:Bitmap,poses:List<FloatArray>,masks:List<FloatArray>,refs:MutableMap<DuoLimbEvidence.Key,MutableList<DuoLimbEvidence.Candidate>>){
+    fun references(im:Bitmap,poses:List<FloatArray>,masks:List<FloatArray>,refs:MutableMap<DuoLimbEvidence.Key,MutableList<DuoLimbEvidence.Candidate>>,chains:Array<Pair<Int,Int>> = legs){
         if(poses.size!=2||masks.size!=2||DuoOcclusion.maskIoU(masks[0],masks[1])>.25f)return
         for(j in 0..1)for(side in 0..1){
-            val c=candidate(im,poses[j],side,masks[j])?:continue
+            val c=candidate(im,poses[j],side,masks[j],chains)?:continue
             refs.getOrPut(DuoLimbEvidence.Key(j,side)){mutableListOf()}.add(c)
         }
     }
-    fun candidates(im:Bitmap,poses:List<FloatArray?>):List<DuoLimbEvidence.Candidate> {
+    fun candidates(im:Bitmap,poses:List<FloatArray?>,chains:Array<Pair<Int,Int>> = legs):List<DuoLimbEvidence.Candidate> {
         val out=mutableListOf<DuoLimbEvidence.Candidate>()
         for(p in poses)for(side in 0..1){
-            val c=candidate(im,p,side)?:continue
+            val c=candidate(im,p,side,chains=chains)?:continue
             if(out.none{near(it.xy,c.xy,4f*im.height/540f)})out.add(c)
         }
         return out
     }
     private fun near(a:FloatArray,b:FloatArray,tol:Float)=maxOf(hypot(a[0]-b[0],a[1]-b[1]),hypot(a[2]-b[2],a[3]-b[3]))<tol
-    private fun chain(p:FloatArray?,side:Int):FloatArray? {
-        val(a,b)=legs[side];if(!DuoArticulated.visible(p,a)||!DuoArticulated.visible(p,b))return null
+    private fun chain(p:FloatArray?,side:Int,chains:Array<Pair<Int,Int>>):FloatArray? {
+        val(a,b)=chains[side];if(!DuoArticulated.visible(p,a)||!DuoArticulated.visible(p,b))return null
         return floatArrayOf(p!![a*3],p[a*3+1],p[b*3],p[b*3+1])
     }
     /** A partial observation is permitted without torso support. Require both
@@ -68,7 +68,7 @@ internal object DuoLimbImage {
      * transfer its ownership in the output only, never alter raw observations. */
     fun apply(out:List<MutableList<FloatArray?>>,original:List<List<FloatArray?>>,ids:List<Int>,
               frames:List<Int>,matched:List<Map<DuoLimbEvidence.Key,DuoLimbEvidence.Match>>,
-              a:Int,b:Int,pixelScale:Float):Int {
+              a:Int,b:Int,pixelScale:Float,chains:Array<Pair<Int,Int>> = legs):Int {
         if(ids.size!=2||frames.size!=matched.size)return 0
         val size=original.firstNotNullOfOrNull{it.firstNotNullOfOrNull{p->p?.size}}?:return 0
         var added=0
@@ -85,19 +85,19 @@ internal object DuoLimbImage {
                     adjacent!=null&&near(adjacent.limb.xy,xy,30f*pixelScale)
                 }
                 if(!steady)continue
-                val(k0,k1)=legs[key.side]
+                val(k0,k1)=chains[key.side]
                 val current=out[at][id]
                 if(current!=null&&current.size!=size)continue
                 if(DuoArticulated.visible(current,k0)&&hypot(current!![k0*3]-xy[0],current[k0*3+1]-xy[1])>10f*pixelScale)continue
                 if(DuoArticulated.visible(current,k1)&&hypot(current!![k1*3]-xy[2],current[k1*3+1]-xy[3])>10f*pixelScale)continue
                 if(DuoArticulated.visible(current,k0)&&DuoArticulated.visible(current,k1))continue
                 val other=out[at][rival]
-                val conflict=(0..1).firstOrNull{side->chain(other,side)?.let{near(it,xy,10f*pixelScale)}==true}
+                val conflict=(0..1).firstOrNull{side->chain(other,side,chains)?.let{near(it,xy,10f*pixelScale)}==true}
                 if(conflict!=null){
                     // Never transfer from an independently detected reliable pair.
                     if(DuoArticulated.reliable(original[at].getOrNull(id)))continue
                     if(m.none{(k,v)->k.subject==1-key.subject&&!near(v.limb.xy,xy,20f*pixelScale)})continue
-                    val (u,v)=legs[conflict]
+                    val (u,v)=chains[conflict]
                     val copied=other!!.copyOf();copied[u*3+2]=0f;copied[v*3+2]=0f
                     out[at][rival]=copied
                 }
@@ -116,7 +116,7 @@ internal object DuoLimbImage {
      * conflicts, never suppress independent measured evidence. */
     fun protect(original:List<List<FloatArray?>>,evidence:List<List<FloatArray?>>,
                 reconstructed:List<List<FloatArray?>>,pixelScale:Float,
-                cancelled:()->Boolean={false}):List<List<FloatArray?>> {
+                cancelled:()->Boolean={false},chains:Array<Pair<Int,Int>> = legs):List<List<FloatArray?>> {
         val out=reconstructed.map{r->r.map{it?.copyOf()}}
         for(i in out.indices){
             if(cancelled())throw java.io.IOException("cancelled")
@@ -136,16 +136,16 @@ internal object DuoLimbImage {
                 val r=evidence.getOrNull(i)?.getOrNull(id)?:continue
                 val a=original.getOrNull(i)?.getOrNull(id)
                 for(side in 0..1){
-                    val (k0,k1)=legs[side];val xy=chain(r,side)?:continue
-                    if(chain(a,side)!=null||listOf(k0,k1).none{abs(r[it*3+2]-.47f)<.001f})continue
+                    val (k0,k1)=chains[side];val xy=chain(r,side,chains)?:continue
+                    if(chain(a,side,chains)!=null||listOf(k0,k1).none{abs(r[it*3+2]-.47f)<.001f})continue
                     for(j in out[i].indices){
                         if(j==id)continue
                         val p=out[i][j]?:continue
                         val e=evidence.getOrNull(i)?.getOrNull(j)
                         for(s in 0..1){
-                            val other=chain(p,s)?:continue
+                            val other=chain(p,s,chains)?:continue
                             if(!near(other,xy,10f*pixelScale))continue
-                            val(u,v)=legs[s]
+                            val(u,v)=chains[s]
                             for(k in listOf(u,v))if(!DuoArticulated.visible(e,k))p[k*3+2]=0f
                         }
                     }
