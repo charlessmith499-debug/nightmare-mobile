@@ -21,8 +21,14 @@ internal object BridgePeer {
                 val input = DataInputStream(it.inputStream)
                 val output = DataOutputStream(it.outputStream)
                 val request = BridgeWire.read(input)
-                require(request.type == BridgeWire.Type.REQUEST)
                 val adapter = registered[request.adapter]
+                if(request.type==BridgeWire.Type.STREAM_REQUEST) {
+                    if(adapter is BridgeStreamSession.Adapter && ready()) {
+                        BridgeStreamSession.serve(it,request,adapter)
+                    } else BridgeWire.write(output,request.copy(type=BridgeWire.Type.ERROR,payload=byteArrayOf()))
+                    return
+                }
+                require(request.type == BridgeWire.Type.REQUEST)
                 val result = if (adapter == null || (request.adapter != BridgeCapabilities.ADAPTER && !ready())) {
                     request.copy(type = BridgeWire.Type.ERROR, payload = byteArrayOf())
                 } else try {
@@ -66,7 +72,7 @@ internal object BridgePeer {
             require(request.type == BridgeWire.Type.REQUEST)
             BridgeWire.write(DataOutputStream(it.outputStream), request)
             val response = BridgeWire.read(DataInputStream(it.inputStream))
-            require(response.type != BridgeWire.Type.REQUEST && response.job == request.job &&
+            require((response.type == BridgeWire.Type.RESULT || response.type == BridgeWire.Type.ERROR) && response.job == request.job &&
                 response.stage == request.stage && response.attempt == request.attempt &&
                 response.adapter == request.adapter) { "Response does not match request" }
             response
