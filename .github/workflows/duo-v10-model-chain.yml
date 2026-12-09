@@ -1,0 +1,108 @@
+name: V10 packaged visual model pipeline verification
+on:
+  push:
+    branches: [nightmare-duo-v10]
+    paths: ['.github/workflows/duo-v10-model-chain.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  quantized-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install TFLite runtime and image utilities
+        run: python -m pip install 'tensorflow-cpu==2.20.0' 'numpy<2.3' pillow
+      - name: Validate exact APK assets and chained inference
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          python - <<'PY'
+          import pathlib, hashlib, urllib.request, zipfile, io, json
+          import numpy as np
+          import tensorflow as tf
+          from PIL import Image, ImageDraw
+          root=pathlib.Path('reports')
+          base='https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/'
+          expected={
+              'osnet.tflite':'b84b45c5459a801676cafb3a4bbb27490f675458289b4c7f03a210c693f8a0a2',
+              'encoder.tflite':'bd698159fcfb057b2f5424b0d13cf062e07062bcc7b8db8c9a22758a4c967abc',
+              'video_decoder.tflite':'afd49a235500fe0982e6b30cee9ffaf9988e155cdced870dd726a89fa7f8629b',
+              'memory_encoder.tflite':'7753dd9c618c781a9943ebf14dea8e38898432b1cfbfb68a4f340cfca1f3800e'}
+          models={}
+          for name in ('osnet','edgetam'):
+              url=base+name+'/releases/v0.68.0/'+name+'-tflite-w8a8.zip'
+              with urllib.request.urlopen(url,timeout=180) as r:
+                  z=zipfile.ZipFile(io.BytesIO(r.read()))
+              for n in z.namelist():
+                  filename=pathlib.Path(n).name
+                  if filename in expected:
+                      data=z.read(n)
+                      assert hashlib.sha256(data).hexdigest()==expected[filename],filename
+                      m=tf.lite.Interpreter(model_content=data,num_threads=2)
+                      m.allocate_tensors()
+                      models[filename]=m
+          assert models.keys()==expected.keys()
+          def describe(t):
+              return {'name':t['name'],'shape':t['shape'].tolist(),'dtype':str(t['dtype']),'quantization':list(t['quantization'])}
+          def real_to_tensor(v,t):
+              assert tuple(v.shape)==tuple(t['shape']),(v.shape,t['shape'],t['name'])
+              if t['dtype']==np.float32:return v.astype(np.float32)
+              scale,zero=t['quantization']
+              assert scale>0 and np.issubdtype(t['dtype'],np.integer)
+              bounds=np.iinfo(t['dtype'])
+              return np.clip(np.rint(v/scale+zero),bounds.min,bounds.max).astype(t['dtype'])
+          def tensor_to_real(v,t):
+              if t['dtype']==np.float32:return v.astype(np.float32)
+              scale,zero=t['quantization']
+              assert scale>0
+              return (v.astype(np.float32)-zero)*scale
+          def run(m,inputs):
+              for v,t in zip(inputs,m.get_input_details(),strict=True):
+                  m.set_tensor(t['index'],real_to_tensor(v,t))
+              m.invoke()
+              return [tensor_to_real(m.get_tensor(t['index']),t) for t in m.get_output_details()]
+          report={'assets':{name:{'inputs':[describe(t) for t in m.get_input_details()],'outputs':[describe(t) for t in m.get_output_details()]} for name,m in models.items()},'synthetic_fixture':True}
+          # Deterministic textured subject-like silhouette. Tests numerical wiring,
+          # not recognition accuracy on real people.
+          image=Image.new('RGB',(1024,1024),(62,80,96))
+          d=ImageDraw.Draw(image)
+          d.ellipse((444,145,580,281),fill=(214,177,130))
+          d.rounded_rectangle((365,260,659,648),radius=45,fill=(36,60,120))
+          d.rectangle((394,610,501,907),fill=(50,49,47))
+          d.rectangle((524,610,631,907),fill=(50,49,47))
+          x=np.array(image,dtype=np.float32)[None]/255.
+          coords=np.array([[[.5,.4],[.5,.6]]],np.float32)
+          labels=np.ones((1,2),np.float32)
+          e=models['encoder.tflite'];dec=models['video_decoder.tflite'];mem=models['memory_encoder.tflite']
+          enc=run(e,[x,coords,labels])
+          # Same tensor bridge as Android: conditioned pix_feat, then high-res
+          # features and sparse prompt. Dequantize/requantize each boundary.
+          mask,score,ptr,object_logit=run(dec,[enc[4],enc[1],enc[2],enc[3]])
+          assert mask.shape==(1,256,256,1) and ptr.shape==(1,256)
+          # Memory export specifically uses NCHW, unlike the encoder outputs.
+          high=tf.image.resize(mask,(1024,1024),method='bilinear').numpy()
+          binary=(high>0).astype(np.float32).transpose(0,3,1,2)
+          memory=run(mem,[enc[0].transpose(0,3,1,2),binary])[0]
+          assert memory.shape==(1,512,64)
+          assert all(np.isfinite(a).all() for a in enc+[mask,score,ptr,object_logit,memory])
+          osnet=models['osnet.tflite']
+          crop=np.array(image.crop((340,125,685,930)).resize((128,256)),np.float32)[None]/255.
+          emb=run(osnet,[crop])[0]
+          emb2=run(osnet,[crop.copy()])[0]
+          assert emb.shape==(1,512) and np.isfinite(emb).all() and np.linalg.norm(emb)>0
+          np.testing.assert_array_equal(emb,emb2)
+          report.update({'chained_inference':'passed','mask_foreground_fraction':float(np.mean(binary)),'object_score':float(object_logit.flat[0]),'memory_shape':list(memory.shape),'memory_std':float(memory.std()),'osnet_embedding_norm':float(np.linalg.norm(emb)),'limitations':'CPU synthetic tensor-chain test; not Android NPU, temporal attention or dance tracking accuracy.'})
+          (root/'model-chain.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v10-packaged-model-chain
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
