@@ -1210,7 +1210,29 @@ jobs:
           PY
           # Keep the original translation implementation and license packaging.
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$FOXLET_DIR/local.properties"
-          (cd "$FOXLET_DIR" && PYTHONUTF8=1 bash gradlew --no-daemon :foxlet:assembleRelease)
+          # Maven Central occasionally rate-limits the shared runner IP. Keep
+          # downloaded Gradle dependencies between attempts; retry transient errors only.
+          (
+            cd "$FOXLET_DIR"
+            export PYTHONUTF8=1
+            for attempt in 1 2 3 4 5; do
+              echo "Foxlet dependency/build attempt $attempt/5"
+              if bash gradlew --no-daemon --console=plain :foxlet:assembleRelease 2>&1 | tee "$RUNNER_TEMP/foxlet-build.log"; then
+                exit 0
+              fi
+              if ! grep -Eqi '429|Too Many Requests|Read timed out|Connect timed out|Connection reset|Connection refused|Temporary failure in name resolution|status code 50[234]|502 Bad Gateway|503 Service Unavailable|504 Gateway' "$RUNNER_TEMP/foxlet-build.log"; then
+                echo "::error::Foxlet failed for a non-transient reason; not retrying."
+                exit 1
+              fi
+              if [ "$attempt" -lt 5 ]; then
+                delay=$((30 * (1 << (attempt - 1))))
+                echo "::warning::Transient dependency failure; retrying in $delay seconds."
+                sleep "$delay"
+              fi
+            done
+            echo "::error::Foxlet dependency/build retries exhausted."
+            exit 1
+          )
           mkdir -p "$RUNNER_TEMP/foxlet-cache"
           cp "$FOXLET_DIR/foxlet/build/outputs/aar/foxlet-release.aar" "$RUNNER_TEMP/foxlet-cache/foxlet-release.aar"
           (cd "$RUNNER_TEMP/foxlet-cache" && sha256sum foxlet-release.aar > SHA256.txt)
@@ -1231,7 +1253,16 @@ jobs:
         working-directory: source
         run: |
           set -euo pipefail
-          bash gradlew --no-daemon --console=plain :app:assembleDebug
+          for attempt in 1 2 3; do
+            echo "APK assembly attempt $attempt/3"
+            if bash gradlew --no-daemon --console=plain :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/duo-assemble.log"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -Eqi '429|Too Many Requests|Read timed out|Connect timed out|Connection reset|status code 50[234]' "$RUNNER_TEMP/duo-assemble.log"; then
+              exit 1
+            fi
+            sleep "$((30 * attempt))"
+          done
           mkdir -p ../output
           apk=../output/Nightmare-Duo-V8-Stable-1.6.364-680.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
