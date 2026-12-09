@@ -19,13 +19,16 @@ import kotlinx.coroutines.runBlocking
  * Uses the existing app RunLock and exact installed-artifact fingerprint. */
 internal class AppGenerateAdapter(
     private val context:Context,
-    private val kind:BridgeGenerateJob.Kind
-):BridgePeer.Adapter {
+    private val kind:BridgeGenerateJob.Kind,
+    private val permit:BridgeGenerationPermit,
+    private val pairedPin:()->ByteArray?
+):BridgeStreamSession.Adapter {
     private val safety=AppGenerationSafety(context.applicationContext)
     override val id=kind.adapterId
-    override fun execute(input:ByteArray):ByteArray {
+    override fun executeFile(input:ByteArray):File {
         val r=BridgeGenerateJob.decode(input)
         require(r.kind==kind)
+        require(permit.consume(requireNotNull(pairedPin()),r)) { "Local approval required for this exact generation job" }
         return safety.exclusiveRun {
             check(!Thread.currentThread().isInterrupted)
             require(safety.fingerprintFor(r.modelId)==r.fingerprint) { "Unverified or mismatched model/runtime" }
@@ -60,24 +63,46 @@ internal class AppGenerateAdapter(
                 requireNotNull(result.outputs["generate"])
             }
             check(!Thread.currentThread().isInterrupted)
-            val bytes=when(kind) {
-                BridgeGenerateJob.Kind.IMAGE -> {
-                    val image=output as Value.Image
-                    require(image.w==r.width && image.h==r.height){"Output dimensions differ"}
-                    requireNotNull(ops.images.png(image.id))
-                }
-                BridgeGenerateJob.Kind.VIDEO -> {
-                    val clip=output as Value.Video
-                    require(clip.w==r.width && clip.h==r.height && clip.frames==WanVideoNode.FPS*r.seconds+1)
-                    val file=File(clip.path)
-                    require(file.isFile && file.length() in 12L..BridgeWire.MAX_PAYLOAD.toLong()) {
-                        "Clip exceeds bounded transport; streaming is required"
+            val dir=File(context.cacheDir,"duo-stream-results").apply{mkdirs()}
+            val target=File.createTempFile("duo-render-",".part",dir)
+            try {
+                when(kind) {
+                    BridgeGenerateJob.Kind.IMAGE -> {
+                        val image=output as Value.Image
+                        require(image.w==r.width && image.h==r.height){"Output dimensions differ"}
+                        val png=requireNotNull(ops.images.png(image.id))
+                        require(BridgeGenerateJob.validResult(kind,png))
+                        target.writeBytes(png)
                     }
-                    file.readBytes()
+                    BridgeGenerateJob.Kind.VIDEO -> {
+                        val clip=output as Value.Video
+                        require(clip.w==r.width && clip.h==r.height && clip.frames==WanVideoNode.FPS*r.seconds+1)
+                        val file=File(clip.path)
+                        require(file.isFile && file.length() in 12L..BridgeArtifactStream.MAX_BYTES)
+                        require(dir.usableSpace>=file.length()+16L*1024*1024)
+                        file.inputStream().buffered().use { input ->
+                            val header=ByteArray(8)
+                            java.io.DataInputStream(input).readFully(header)
+                            require(header.copyOfRange(4,8).contentEquals(byteArrayOf(102,116,121,112)))
+                            target.outputStream().buffered().use { out ->
+                                out.write(header)
+                                val buf=ByteArray(BridgeArtifactStream.CHUNK)
+                                var count=8L
+                                while(true) {
+                                    check(!Thread.currentThread().isInterrupted)
+                                    val n=input.read(buf)
+                                    if(n<0)break
+                                    count+=n;require(count<=BridgeArtifactStream.MAX_BYTES)
+                                    out.write(buf,0,n)
+                                }
+                                require(count==file.length())
+                            }
+                        }
+                    }
                 }
-            }
-            require(BridgeGenerateJob.validResult(kind,bytes))
-            bytes
+                check(!Thread.currentThread().isInterrupted)
+                target
+            } catch(e:Throwable) { target.delete();throw e }
         }
     }
 }
