@@ -1,0 +1,230 @@
+name: V10 EdgeTAM multiframe memory attention verification
+on:
+  push:
+    branches: [nightmare-duo-v10]
+    paths: ['.github/workflows/duo-v10-multimemory.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  attention:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install upstream model and CPU ONNX tools
+        run: |
+          set -euo pipefail
+          python -m pip install 'torch==2.7.1' 'torchvision==0.22.1' --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'qai-hub-models[edgetam]==0.68.0' 'onnx>=1.17,<1.20' 'onnxruntime>=1.20,<2'
+          # Qualcomm's model manifest requires this post-install command.
+          SAM2_BUILD_CUDA=0 python -m pip install --no-build-isolation 'git+https://github.com/facebookresearch/EdgeTAM.git@a1209a454c9950d531498074a95ecf3a3ba02dfd'
+          python -m pip install 'opencv-python-headless==4.11.0.86' 'timm==1.0.15' 'psutil>6,<7'
+          python -c 'import sam2, cv2, timm, psutil; print(sam2.__file__,cv2.__version__,timm.__version__,psutil.__version__)'
+      - name: Export and verify actual EdgeTAM memory attention
+        run: |
+          set -euo pipefail
+          mkdir -p temporal
+          python - <<'PY'
+          import json, hashlib, pathlib
+          import numpy as np
+          import torch
+          import onnx
+          import onnxruntime as ort
+          from qai_hub_models.models.edgetam.model import EdgeTAM
+          torch.set_num_threads(2)
+          torch.manual_seed(42)
+          root=pathlib.Path("temporal")
+          model=EdgeTAM.from_pretrained()
+          sam=model.sam2.eval()
+          pos_mem=model.memory_encoder.maskmem_pos_enc.detach().cpu().float()
+          with torch.no_grad():
+              backbone=sam.forward_image(torch.zeros(1,3,1024,1024))
+              pos=backbone["vision_pos_enc"][-1].flatten(2).permute(2,0,1).contiguous()
+          class SingleAnchor(torch.nn.Module):
+              # Fixed one-conditioning-frame memory path. No fabricated approximation.
+              # Future Android work must add multi-frame bank/temporal positions.
+              def __init__(self, sam, pos, mempos):
+                  super().__init__()
+                  self.sam=sam
+                  self.register_buffer("pos",pos)
+                  self.register_buffer("mempos",mempos)
+              def forward(self,raw,mem,ptr):
+                  return self.sam._prepare_memory_conditioned_features(
+                      frame_idx=1,is_init_cond_frame=False,
+                      current_vision_feats=[raw.flatten(2).permute(2,0,1)],
+                      current_vision_pos_embeds=[self.pos],feat_sizes=[(64,64)],
+                      output_dict={"cond_frame_outputs":{0:{
+                          "maskmem_features":mem,"maskmem_pos_enc":[self.mempos],
+                          "obj_ptr":ptr}},"non_cond_frame_outputs":{}},
+                      num_frames=2,track_in_reverse=False)
+          wrapper=SingleAnchor(sam,pos,pos_mem).eval()
+          with torch.no_grad():
+              # Use upstream encoder, decoder and memory encoder on actual changing
+              # RGB input tensors; record whether the whole chain is numerically sound.
+              im=torch.zeros(1,3,1024,1024)
+              im[:,:,200:850,320:700]=.75
+              coords=torch.tensor([[[.5,.4],[.5,.6]]])
+              labels=torch.ones(1,2)
+              raw,hr1,hr2,sparse,pix=model.encoder(im,coords,labels)
+              mask,_,ptr,score=model.video_decoder(pix,hr1,hr2,sparse)
+              high=torch.nn.functional.interpolate(mask.float(),size=(1024,1024),mode="bilinear",align_corners=False)
+              mem=model.memory_encoder(raw,(high>0).float())
+              im2=torch.roll(im,40,dims=3)
+              raw2,h1,h2,sp,_=model.encoder(im2,torch.zeros_like(coords),-torch.ones_like(labels))
+              ref=wrapper(raw2,mem,ptr)
+              out2=model.video_decoder(ref,h1,h2,sp)
+              assert torch.isfinite(ref).all()
+              assert torch.isfinite(out2[0]).all()
+              # ONNX does not represent complex tensors in this exporter. Preserve the
+              # trained projections, attention and rotary math, replacing complex
+              # multiplication by paired real arithmetic. Freeze frequencies only
+              # after the original reference forward established the correct shape.
+              import types
+              from sam2.modeling.sam.transformer import RoPEAttention, RoPEAttentionv2
+              def rotate_real(x, cos, sin, repeat):
+                  if x.shape[-2]==0: return x
+                  b,h,n,d=x.shape
+                  f=cos.shape[0]
+                  assert repeat>0 and n%repeat==0 and n//repeat>=f
+                  group=x.reshape(b,h,repeat,n//repeat,d)
+                  lead=group[...,:n//repeat-f,:]
+                  tail=group[...,n//repeat-f:,:].float()
+                  even,odd=tail[...,0::2],tail[...,1::2]
+                  y=torch.stack((even*cos-odd*sin,even*sin+odd*cos),dim=-1).flatten(-2).to(x.dtype)
+                  return torch.cat((lead,y),dim=3).reshape(b,h,n,d)
+              def real_forward(self,q,k,v,num_k_exclude_rope=0,rope_k_repeat=-1):
+                  q=self._separate_heads(self.q_proj(q),self.num_heads)
+                  k=self._separate_heads(self.k_proj(k),self.num_heads)
+                  v=self._separate_heads(self.v_proj(v),self.num_heads)
+                  q=rotate_real(q,self.export_qcos,self.export_qsin,1)
+                  n=k.shape[-2]-num_k_exclude_rope
+                  if n>0:
+                      repeats=rope_k_repeat if self.export_v2 else (n//self.export_kcos.shape[0] if self.rope_k_repeat else 1)
+                      prefix=rotate_real(k[...,:n,:],self.export_kcos,self.export_ksin,repeats)
+                      k=torch.cat((prefix,k[...,n:,:]),dim=-2)
+                  out=torch.nn.functional.scaled_dot_product_attention(q,k,v,dropout_p=0.0)
+                  return self.out_proj(self._recombine_heads(out))
+              patched=0
+              # Also support qualified module copies loaded by Qualcomm's repo loader.
+              for layer in sam.memory_attention.modules():
+                  kind=type(layer).__name__
+                  if kind not in ('RoPEAttention','RoPEAttentionv2'): continue
+                  layer.export_v2=kind=='RoPEAttentionv2'
+                  fq=layer.freqs_cis_q if layer.export_v2 else layer.freqs_cis
+                  fk=layer.freqs_cis_k if layer.export_v2 else layer.freqs_cis
+                  for key,value in [('qcos',fq.real),('qsin',fq.imag),('kcos',fk.real),('ksin',fk.imag)]:
+                      layer.register_buffer('export_'+key,value.detach().contiguous().float())
+                  layer.forward=types.MethodType(real_forward,layer)
+                  patched+=1
+              assert patched>0
+              real_ref=wrapper(raw2,mem,ptr)
+              torch.testing.assert_close(real_ref,ref,rtol=.001,atol=.002)
+              print('Real rotary parity passed; patched layers:',patched,flush=True)
+              graph=root/"edgetam_single_anchor_attention.onnx"
+              torch.onnx.export(wrapper,(raw2,mem,ptr),str(graph),
+                  input_names=["raw_embeddings","mask_memory","object_pointer"],
+                  output_names=["conditioned_embeddings"],opset_version=18,
+                  do_constant_folding=True,dynamo=False)
+          # A single dynamic graph for 1..7 spatial memories and up to 16 object
+          # pointers. The original learned positional embeddings and projections
+          # are retained; only the complex rotation is represented in real form.
+          class MultiMemory(torch.nn.Module):
+              def __init__(self,sam,pos,mempos):
+                  super().__init__()
+                  self.att=sam.memory_attention
+                  self.register_buffer("pos",pos.transpose(0,1).contiguous())
+                  self.register_buffer("spatial_pos",mempos.reshape(1,512,64))
+                  self.register_buffer("temporal_pos",sam.maskmem_tpos_enc.detach().reshape(sam.num_maskmem,64))
+              def forward(self,raw,mem,age,ptr):
+                  # mem: [N,512,64], age: index into learned 7-slot time encoding.
+                  # ptr: [M,256]; original EdgeTAM does not add pointer time encoding.
+                  x=raw.flatten(2).transpose(1,2)
+                  mempos=self.spatial_pos+self.temporal_pos.index_select(0,age).unsqueeze(1)
+                  m=mem.reshape(1,-1,64)
+                  mp=mempos.reshape(1,-1,64)
+                  p=ptr.reshape(1,-1,64)
+                  if self.att.pos_enc_at_input: x=x+.1*self.pos
+                  for layer in self.att.layers:
+                      y=layer.norm1(x)
+                      q=y+self.pos if layer.pos_enc_at_attn else y
+                      x=x+layer.self_attn(q,q,y)
+                      y=layer.norm2(x)
+                      q=y+self.pos if layer.pos_enc_at_cross_attn_queries else y
+                      ca=layer.cross_attn_image
+                      q=ca._separate_heads(ca.q_proj(q),ca.num_heads)
+                      q=rotate_real(q,ca.export_qcos,ca.export_qsin,1)
+                      k=ca._separate_heads(ca.k_proj(m+mp if layer.pos_enc_at_cross_attn_keys else m),ca.num_heads)
+                      b,h,n,d=k.shape
+                      group=k.reshape(b,h,-1,512,d)
+                      lead=group[...,:256,:]
+                      tail=group[...,256:,:].float()
+                      even,odd=tail[...,0::2],tail[...,1::2]
+                      rotated=torch.stack((even*ca.export_kcos-odd*ca.export_ksin,even*ca.export_ksin+odd*ca.export_kcos),dim=-1).flatten(-2).to(k.dtype)
+                      k=torch.cat((lead,rotated),dim=3).reshape(b,h,-1,d)
+                      kp=ca._separate_heads(ca.k_proj(p),ca.num_heads)
+                      k=torch.cat((k,kp),dim=-2)
+                      v=ca._separate_heads(ca.v_proj(torch.cat((m,p),dim=1)),ca.num_heads)
+                      y=ca.out_proj(ca._recombine_heads(torch.nn.functional.scaled_dot_product_attention(q,k,v,dropout_p=0.0)))
+                      x=x+y
+                      y=layer.norm3(x)
+                      x=x+layer.linear2(layer.activation(layer.linear1(y)))
+                  return self.att.norm(x).transpose(1,2).reshape(1,256,64,64)
+          assert not sam.add_tpos_enc_to_obj_ptrs and sam.num_maskmem==7
+          multi=MultiMemory(sam,pos,pos_mem).eval()
+          multi_path=root/"edgetam_multi_memory_attention.onnx"
+          def args_for(n,pointers):
+              # Vary independent features to catch ordering and repeated-position errors.
+              mm=torch.cat([mem+i*.013 for i in range(n)],dim=0)
+              ages=torch.tensor([6]+list(range(n-2,-1,-1)),dtype=torch.int64)
+              pp=torch.cat([ptr+i*.021 for i in range(pointers)],dim=0)
+              return raw2,mm,ages,pp
+          def native_for(args):
+              raw,mm,ages,pp=args
+              mp=pos_mem.reshape(1,512,64)+sam.maskmem_tpos_enc.reshape(7,64).index_select(0,ages).unsqueeze(1)
+              memory=torch.cat((mm.reshape(-1,1,64),pp.reshape(-1,1,64)),dim=0)
+              memory_pos=torch.cat((mp.reshape(-1,1,64),torch.zeros_like(pp.reshape(-1,1,64))),dim=0)
+              out=sam.memory_attention(curr=[raw.flatten(2).permute(2,0,1)],curr_pos=[pos],memory=memory,memory_pos=memory_pos,num_obj_ptr_tokens=pp.shape[0]*4,num_spatial_mem=mm.shape[0])
+              return out.permute(1,2,0).reshape(1,256,64,64)
+          with torch.no_grad():
+              example=args_for(2,2)
+              torch.testing.assert_close(multi(*example),native_for(example),rtol=.001,atol=.002)
+              torch.onnx.export(multi,example,str(multi_path),input_names=["raw_embeddings","mask_memory","memory_age","object_pointers"],output_names=["conditioned_embeddings"],dynamic_axes={"mask_memory":{0:"memories"},"memory_age":{0:"memories"},"object_pointers":{0:"pointers"}},opset_version=18,do_constant_folding=True,dynamo=False)
+          onnx.checker.check_model(str(multi_path))
+          multi_sess=ort.InferenceSession(str(multi_path),providers=["CPUExecutionProvider"])
+          results=[]
+          for n,pn in [(1,1),(2,2),(4,5),(7,16)]:
+              args=args_for(n,pn)
+              with torch.no_grad():
+                  ref_multi=native_for(args).numpy()
+              data_multi=dict(zip(["raw_embeddings","mask_memory","memory_age","object_pointers"],[v.detach().numpy() for v in args]))
+              got=multi_sess.run(None,data_multi)[0]
+              np.testing.assert_allclose(got,ref_multi,rtol=.003,atol=.005)
+              results.append({"spatial_memories":n,"pointers":pn,"max_abs_error":float(np.max(np.abs(got-ref_multi)))})
+          multi_report={"scope":"dynamic 1-7 spatial memories and 1-16 object pointers","sha256":hashlib.file_digest(multi_path.open("rb"),"sha256").hexdigest(),"graph_bytes":multi_path.stat().st_size,"cases":results}
+          (root/"multi-memory-report.json").write_text(json.dumps(multi_report,indent=2))
+          print("MULTI_MEMORY_VERIFIED",multi_report,flush=True)
+          onnx.checker.check_model(str(graph))
+          sess=ort.InferenceSession(str(graph),providers=["CPUExecutionProvider"])
+          data={"raw_embeddings":raw2.detach().numpy(),"mask_memory":mem.detach().numpy(),"object_pointer":ptr.detach().numpy()}
+          pred=sess.run(None,data)[0]
+          expected=ref.detach().numpy()
+          err=float(np.max(np.abs(pred-expected)))
+          np.testing.assert_allclose(pred,expected,rtol=.003,atol=.005)
+          # A different memory tensor must affect the conditioned features.
+          other=sess.run(None,{**data,"mask_memory":np.zeros_like(data["mask_memory"])})[0]
+          delta=float(np.mean(np.abs(other-pred)))
+          assert delta>1e-7,"Graph does not use temporal memory"
+          report={"scope":"one conditioning frame; not full video bank","graph_bytes":graph.stat().st_size,"sha256":hashlib.file_digest(graph.open("rb"),"sha256").hexdigest(),"max_abs_error":err,"memory_dependency":delta,"reference_shape":list(pred.shape),"first_object_logit":float(score.flatten()[0]),"second_object_logit":float(out2[3].flatten()[0]),"synthetic_inputs":True}
+          (root/"attention-report.json").write_text(json.dumps(report,indent=2))
+          print(report)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v10-edgetam-multimemory
+          path: temporal/
+          if-no-files-found: warn
+          retention-days: 30
