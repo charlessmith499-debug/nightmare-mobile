@@ -2319,7 +2319,8 @@ jobs:
           testRoot=Path('app/src/test')
           archived=Path('../duo-focused-test-source-archive')
           archived.mkdir(exist_ok=True)
-          selected=[f for f in testRoot.rglob('*.kt') if f.name.endswith('MotionTrackTest.kt') or f.name=='WanFunTest.kt']
+          selected=[f for f in testRoot.rglob('*.kt') if f.name.endswith('MotionTrackTest.kt') or f.name in ('WanFunTest.kt','SparseFile.kt')]
+          assert any(f.name=='SparseFile.kt' for f in selected), 'WanFunTest requires upstream sparse-file fixture'
           assert any(f.name=='MotionTrackTest.kt' for f in selected)
           assert any(f.name=='WanFunTest.kt' for f in selected)
           assert any(f.name=='V11BridgeOwnershipMotionTrackTest.kt' for f in selected)
