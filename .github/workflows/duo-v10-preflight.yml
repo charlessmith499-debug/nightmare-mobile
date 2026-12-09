@@ -1,0 +1,116 @@
+name: Duo V10 visual tracking compatibility
+on:
+  push:
+    branches: [nightmare-duo-v10]
+    paths: ['.github/workflows/duo-v10-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [OSNet, EdgeTAM]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU inference tools
+        run: python -m pip install 'tensorflow-cpu==2.20.0' numpy
+      - name: Resolve official quantized export and test all TFLite components
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          python - <<'PY'
+          import os, re, urllib.request, zipfile, pathlib, hashlib, json, tempfile
+          import numpy as np
+          import tensorflow as tf
+          model=os.environ['MODEL']
+          card='https://huggingface.co/qualcomm/'+model+'/resolve/main/README.md'
+          req=urllib.request.Request(card,headers={'User-Agent':'Duo-V10-preflight'})
+          text=urllib.request.urlopen(req,timeout=60).read().decode()
+          links=[re.search(r'https://qaihub-public-assets\.s3[^)\s]+\.zip',line) for line in text.splitlines() if 'TFLITE' in line and 'w8a8' in line and 'Universal' in line]
+          url=next((m.group(0) for m in links if m),None)
+          assert url,'No official TFLite w8a8 archive link found'
+          print('Official export:',url,flush=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              archive=pathlib.Path(tmp)/'model.zip'
+              with urllib.request.urlopen(url,timeout=180) as src, archive.open('wb') as dst:
+                  import shutil
+                  shutil.copyfileobj(src,dst)
+              report={'model':model,'source':url,'archive_sha256':hashlib.file_digest(archive.open('rb'),'sha256').hexdigest(),'components':[]}
+              with zipfile.ZipFile(archive) as z:
+                  files=[n for n in z.namelist() if n.endswith('.tflite')]
+                  assert files,'No TFLite models in archive'
+                  for n in files:
+                      data=z.read(n)
+                      result={'file':n,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
+                      try:
+                          runner=tf.lite.Interpreter(model_content=data,num_threads=2)
+                          runner.allocate_tensors()
+                          result['inputs']=[{'name':d['name'],'shape':d['shape'].tolist(),'dtype':str(d['dtype'])} for d in runner.get_input_details()]
+                          for d in runner.get_input_details():
+                              runner.set_tensor(d['index'],np.zeros(d['shape'],dtype=d['dtype']))
+                          runner.invoke()
+                          outputs=[runner.get_tensor(d['index']) for d in runner.get_output_details()]
+                          assert outputs and all(np.isfinite(a).all() for a in outputs)
+                          result['cpu_smoke_test']='passed'
+                          result['output_shapes']=[list(a.shape) for a in outputs]
+                      except Exception as e:
+                          result['cpu_smoke_test']='failed'
+                          result['error']=str(e)
+                      report['components'].append(result)
+                      print(result,flush=True)
+              pathlib.Path('report/'+model+'.json').write_text(json.dumps(report,indent=2))
+              assert all(x['cpu_smoke_test']=='passed' for x in report['components'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: duo-v10-${{ matrix.model }}-compatibility
+          path: report/
+  fallback-and-tracker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Inspect C++ tracker and test fallback ONNX model
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          git clone --depth 1 https://github.com/viplix3/BoTSORT-cpp.git tracker
+          git -C tracker rev-parse HEAD | tee report/tracker-commit.txt
+          git -C tracker ls-files | tee report/tracker-files.txt
+          find tracker -iname '*license*' -o -name 'CMakeLists.txt' | tee report/build-and-license-files.txt
+          model=$(find tracker -name 'osnet_x0_25_market1501.onnx' -print -quit)
+          if [ -z "$model" ]; then
+            echo 'Fallback ONNX asset not bundled; separate verified export required' | tee report/fallback-status.txt
+            exit 1
+          fi
+          python -m pip install onnxruntime numpy
+          MODEL="$model" python - <<'PY'
+          import os, json, hashlib, pathlib
+          import numpy as np
+          import onnxruntime as ort
+          path=pathlib.Path(os.environ['MODEL'])
+          sess=ort.InferenceSession(str(path),providers=['CPUExecutionProvider'])
+          feed={}
+          for i in sess.get_inputs():
+              shape=[d if isinstance(d,int) and d>0 else 1 for d in i.shape]
+              feed[i.name]=np.zeros(shape,dtype=np.float16 if i.type=='tensor(float16)' else np.float32)
+          out=sess.run(None,feed)
+          assert out and all(np.isfinite(x).all() for x in out)
+          pathlib.Path('report/fallback.json').write_text(json.dumps({'sha256':hashlib.file_digest(path.open('rb'),'sha256').hexdigest(),'output_shapes':[list(x.shape) for x in out],'cpu_smoke_test':'passed'},indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: duo-v10-fallback-and-tracker-compatibility
+          path: report/
