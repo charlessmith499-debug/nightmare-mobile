@@ -40,18 +40,19 @@ internal class AndroidBridgeWorker(context: Context) : AutoCloseable {
     /** Invoke only after explicit consent. The caller must supply a local interface
      * address, never a wildcard, and keep the foreground service alive during work. */
     fun start(localAddress: InetAddress, port: Int, tls: SSLContext, controllerPin: ByteArray,
-        minMiB: Long, adapters: List<BridgePeer.Adapter>): Int = synchronized(lock) {
+        minMiB: Long, adapters: List<BridgePeer.Adapter>,
+        descriptors: Set<PipelinePlanner.Adapter> = emptySet()): Int = synchronized(lock) {
         require(!closed && server == null)
         require(localAddress.isSiteLocalAddress || localAddress.isLinkLocalAddress)
         require(controllerPin.size == 32 && minMiB > 0)
         val pin = controllerPin.copyOf()
         require(adapters.none { it.id == BridgeCapabilities.ADAPTER })
+        require(descriptors.map { it.id }.toSet().size == descriptors.size && descriptors.all { d -> adapters.any { it.id == d.id } })
         val capabilities = BridgeCapabilities.adapter {
             val r=readiness()
-            // Report only verified, registered model adapters. The current worker
-            // has no model/runtime fingerprint registry, so advertise none.
+            // Advertise only concrete adapters registered by the service.
             BridgeCapabilities.Snapshot(r.availableMiB,r.totalMiB,ready(minMiB),
-                app.filesDir.usableSpace / 1048576L,emptySet())
+                app.filesDir.usableSpace / 1048576L,descriptors.toSet())
         }
         val worker = BridgePeer.Worker(adapters + capabilities) { ready(minMiB) }
         val listener = BridgeWire.listen(tls, InetSocketAddress(localAddress, port))
