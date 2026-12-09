@@ -47,8 +47,16 @@ internal object BridgeGenerationAllocation {
             Offer(it.readBoolean(),it.readLong(),it.readLong(),it.readBoolean(),it.readBoolean(),it.readBoolean(),it.readLong()).also(::valid)
         }
     }
-    fun eligible(o:Offer)=o.compatible && o.runtimeReady && o.thermalReady && o.idle &&
-        o.availableMiB>=o.requiredMiB && o.storageMiB>=1024
+    /** Same conservative memory estimate at preflight and at render start. */
+    fun requiredMiB(loadedBytes:Long):Long {
+        require(loadedBytes>0)
+        val whole=loadedBytes/1048576L
+        val remainder=if(loadedBytes%1048576L==0L)0L else 1L
+        return (whole+remainder+1024L).coerceAtLeast(2048L)
+    }
+    fun resourcesReady(availableMiB:Long,requiredMiB:Long,thermalReady:Boolean,storageMiB:Long)=
+        requiredMiB>=2048L && availableMiB>=requiredMiB && thermalReady && storageMiB>=1024L
+    fun eligible(o:Offer)=o.compatible && o.runtimeReady && o.idle && resourcesReady(o.availableMiB,o.requiredMiB,o.thermalReady,o.storageMiB)
     fun choose(phone:Offer,tablet:Offer?,phoneSeconds:Double?=null,tabletSeconds:Double?=null):Lane? {
         val p=eligible(phone);val t=tablet!=null && eligible(tablet)
         if(!p && !t)return null

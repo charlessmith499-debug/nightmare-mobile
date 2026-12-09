@@ -62,9 +62,6 @@ internal class AppGenerationSafety(private val context:Context) {
     }
 
     fun offer(q:BridgeGenerationAllocation.Query):BridgeGenerationAllocation.Offer {
-        val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val memory=ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
-        val pm=context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val spec=ModelCatalog.byId(q.model)
         val compatible=spec!=null && fingerprintFor(q.model)==q.fingerprint &&
             (q.kind!=BridgeGenerateJob.Kind.VIDEO ||
@@ -74,7 +71,11 @@ internal class AppGenerationSafety(private val context:Context) {
         val runtime=compatible && runCatching{workerRuntimeFingerprint(q.model)}.isSuccess
         // Conservative estimate, not a measured peak or NPU memory guarantee.
         val loaded=if(spec!=null)runCatching{spec.loadedBytes(context)}.getOrDefault(Long.MAX_VALUE/4) else Long.MAX_VALUE/4
-        val need=(loaded/1048576L+1024L).coerceAtLeast(2048L)
+        val need=BridgeGenerationAllocation.requiredMiB(loaded.takeIf{it>0} ?: Long.MAX_VALUE/4)
+        // Hashing multi-GB weights takes time; sample resources AFTER that work.
+        val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memory=ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
+        val pm=context.getSystemService(Context.POWER_SERVICE) as PowerManager
         return BridgeGenerationAllocation.Offer(compatible,memory.availMem/1048576L,need,
             !memory.lowMemory && Build.VERSION.SDK_INT>=29 && pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE,
             RunLock.heldBy==null,runtime,context.cacheDir.usableSpace/1048576L)
@@ -88,6 +89,19 @@ internal class AppGenerationSafety(private val context:Context) {
         }
     }
 
+    fun assertReadyForModel(modelId:String) {
+        val spec=requireNotNull(ModelCatalog.byId(modelId))
+        val need=BridgeGenerationAllocation.requiredMiB(spec.loadedBytes(context))
+        val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memory=ActivityManager.MemoryInfo().also{am.getMemoryInfo(it)}
+        val pm=context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val thermal=!memory.lowMemory && Build.VERSION.SDK_INT>=29 &&
+            pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE
+        require(BridgeGenerationAllocation.resourcesReady(memory.availMem/1048576L,need,thermal,
+            context.cacheDir.usableSpace/1048576L)) {
+            "Device resources changed: require approximately $need MiB available RAM, safe temperature and 1 GiB free working storage"
+        }
+    }
     fun <T> exclusiveRun(block:()->T):T {
         val owner="duo-remote-generation"
         check(RunLock.tryAcquire(owner)) { "Local backend is busy" }

@@ -84,6 +84,7 @@ internal class AppGenerateAdapter(
             val ops=HarnessOps(context.applicationContext,object:HarnessOps.Sink {
                 override fun say(text:String,bad:Boolean) { /* no prompt or output logging */ }
             })
+            safety.assertReadyForModel(r.modelId)
             progress("Preparing generation backend")
             val output=runBlocking {
                 check(ops.ensureBackendFor(graph)){"Backend refused requested job"}
