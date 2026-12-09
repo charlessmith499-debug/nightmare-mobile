@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V6 Identity Stable APK
+name: Build Nightmare Duo V7 Dynamic Stable APK
 on:
   workflow_dispatch:
   push:
@@ -80,8 +80,8 @@ jobs:
               assert s.count(old) == 1, f'Expected one anchor in {p}: {old[:100]}'
               p.write_text(s.replace(old, new, 1), encoding='utf-8')
           gradle = Path('app/build.gradle.kts')
-          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.6"')
-          edit(gradle, 'versionCode = 671', 'versionCode = 678')
+          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.7"')
+          edit(gradle, 'versionCode = 671', 'versionCode = 679')
           # A stable separate package protects all data in the old debug-signed edition.
           edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
           strings = base / 'res/values/strings.xml'
@@ -121,7 +121,7 @@ jobs:
                   runCatching {
                       loggedControls.clear()
                       report(context).writeText(JSONObject().put("event", "start")
-                          .put("schema", 2).put("build", "Duo V6 / 1.6.364-two-person.6")
+                          .put("schema", 3).put("build", "Duo V7 / 1.6.364-two-person.7")
                           .put("mode", mode).put("fps", fps).put("frames_requested", count)
                           .put("start_ms", startMs).put("follow", follow).put("align", align)
                           .put("output_width", w).put("output_height", h).toString() + "\\n")
@@ -173,7 +173,7 @@ jobs:
                           return
                       }
                       val dir = File(context.cacheDir, "share").apply { mkdirs() }
-                      val file = File(dir, "duo-tracking-v6-" + System.currentTimeMillis() + ".txt")
+                      val file = File(dir, "duo-tracking-v7-" + System.currentTimeMillis() + ".txt")
                       source.copyTo(file, overwrite = true)
                       val uri = FileProvider.getUriForFile(context, context.packageName + ".share", file)
                       val send = Intent(Intent.ACTION_SEND).apply {
@@ -843,6 +843,154 @@ jobs:
           print('V6 tracking, 150-second motion and separate appearance reference installed')
           
           PY
+      - name: Install V7 dynamic multi-person tracking and regression tests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1, f'V7 anchor missing/ambiguous: {p}: {old[:150]}'
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          (base/'npu/DynamicTracker.kt').write_text("package com.abrah.nightmare.npu\n\nimport kotlin.math.abs\nimport kotlin.math.hypot\n\n/** Per-clip IDs are monotonic. A missing track never blocks a new entrant. */\ninternal class DynamicTracker(private val maxMissing: Int, private val maxIds: Int = 32) {\n    data class Detection(val box: FloatArray, val pose: FloatArray?, val appearance: FloatArray? = null)\n    private data class State(var detection: Detection, var vx: Float = 0f, var vy: Float = 0f, var missed: Int = 0)\n    private val tracks = mutableListOf<State>()\n    private fun cx(b: FloatArray) = (b[0]+b[2])/2f\n    private fun cy(b: FloatArray) = (b[1]+b[3])/2f\n    private fun h(b: FloatArray) = (b[3]-b[1]).coerceAtLeast(1f)\n    private fun cost(t: State, d: Detection): Float {\n        val a=t.detection.box; val b=d.box\n        val scale=h(a)\n        val dt=(t.missed+1).coerceAtMost(5)\n        val dx=cx(b)-cx(a)-(t.vx*dt).coerceIn(-scale*.55f,scale*.55f)\n        val dy=cy(b)-cy(a)-(t.vy*dt).coerceIn(-scale*.55f,scale*.55f)\n        val dist=hypot(dx.toDouble(),dy.toDouble()).toFloat()/scale\n        val size=abs(h(b)/scale-1f)\n        if(dist>0.62f+0.025f*t.missed.coerceAtMost(12) || size>0.85f) return Float.POSITIVE_INFINITY\n        val aa=t.detection.appearance; val ab=d.appearance\n        val look=if(aa!=null && ab!=null && aa.size==ab.size) aa.indices.sumOf { abs(aa[it]-ab[it]).toDouble() }.toFloat()/6f else 0f\n        return dist+0.22f*size+0.35f*look+0.004f*t.missed\n    }\n    fun step(input: List<Detection>): List<Detection?> {\n        val ds=input.filter { d -> d.box.size==4 && d.box.all { it.isFinite() } && d.box[2]>d.box[0] && d.box[3]>d.box[1] }.take(6)\n        val eligible=tracks.indices.filter { tracks[it].missed<=maxMissing }\n        // Exact one-to-one assignment across up to six detector candidates. Null is a real state.\n        val masks=1 shl ds.size\n        val memo=Array(eligible.size+1) { FloatArray(masks) { Float.NaN } }\n        val choices=Array(eligible.size) { IntArray(masks) { -1 } }\n        fun solve(i:Int,mask:Int):Float {\n            if(i==eligible.size) return 0f\n            if(!memo[i][mask].isNaN()) return memo[i][mask]\n            var best=0.88f+solve(i+1,mask); var selected=-1\n            for(j in ds.indices) if(mask and (1 shl j)==0) {\n                val v=cost(tracks[eligible[i]],ds[j])+solve(i+1,mask or (1 shl j))\n                if(v<best) {best=v; selected=j}\n            }\n            memo[i][mask]=best; choices[i][mask]=selected; return best\n        }\n        solve(0,0)\n        var mask=0\n        val output=MutableList<Detection?>(tracks.size) { null }\n        for(i in eligible.indices) {\n            val id=eligible[i]; val t=tracks[id]; val j=choices[i][mask]\n            if(j<0) { t.missed++; continue }\n            val d=ds[j]; val dt=(t.missed+1).toFloat()\n            t.vx=.25f*t.vx+.75f*(cx(d.box)-cx(t.detection.box))/dt\n            t.vy=.25f*t.vy+.75f*(cy(d.box)-cy(t.detection.box))/dt\n            t.detection=d; t.missed=0\n            output[id]=d; mask=mask or (1 shl j)\n        }\n        for(j in ds.indices.filter { mask and (1 shl it)==0 }.sortedBy { cx(ds[it].box) }) {\n            check(tracks.size<maxIds) { \"Too many distinct tracks in one clip; maximum $maxIds.\" }\n            tracks.add(State(ds[j])); output.add(ds[j])\n        }\n        return output\n    }\n\n    companion object {\n        fun pad(frames: List<List<FloatArray?>>): List<List<FloatArray?>> {\n            val size=frames.maxOfOrNull { it.size } ?: 0\n            return frames.map { row -> List(size) { row.getOrNull(it) } }\n        }\n    }\n}\n",encoding='utf-8')
+          (tests/'DynamicTrackerMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass DynamicTrackerMotionTrackTest {\n    private fun d(x:Float)=DynamicTracker.Detection(floatArrayOf(x-12,0f,x+12,100f),null)\n    private fun x(d:DynamicTracker.Detection?)=d!!.box[0]+12\n    @Test fun soloThenSecondThenThirdAndExit() {\n        val t=DynamicTracker(4)\n        assertEquals(1,t.step(listOf(d(300f))).size)\n        val two=t.step(listOf(d(50f),d(305f)))\n        assertEquals(305f,x(two[0]),.001f); assertEquals(50f,x(two[1]),.001f)\n        val three=t.step(listOf(d(520f),d(55f),d(310f)))\n        assertEquals(520f,x(three[2]),.001f)\n        val exit=t.step(listOf(d(315f),d(525f)))\n        assertNull(exit[1]); assertEquals(525f,x(exit[2]),.001f)\n        val back=t.step(listOf(d(530f),d(65f),d(320f)))\n        assertEquals(65f,x(back[1]),.001f)\n    }\n    @Test fun expiredTrackGetsNewIdNotOldSlot() {\n        val t=DynamicTracker(1)\n        t.step(listOf(d(50f))); t.step(emptyList()); t.step(emptyList())\n        val row=t.step(listOf(d(50f)))\n        assertNull(row[0]); assertNotNull(row[1])\n    }\n    @Test fun noInventedOpeningOrTrailingPeople() {\n        fun p(x:Float)=floatArrayOf(x,0f,.9f)\n        val rows=DynamicTracker.pad(listOf(listOf(p(1f)), listOf(p(2f),p(10f)), listOf(p(3f),null,p(20f)), listOf(p(4f),p(12f),p(21f)),listOf(p(5f))))\n        val repaired=PairTracker.bridge(rows,1)\n        assertNull(repaired[0][1]); assertNull(repaired[0][2]); assertEquals(11f,repaired[2][1]!![0],.001f)\n        assertNull(repaired.last()[1]); assertNull(repaired.last()[2])\n    }\n}\n",encoding='utf-8')
+          
+          track=base/'npu/MotionTrack.kt'
+          edit(track,'val pairTracker = if (maxPeople == 2 && wholeBody) PairTracker() else null','val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*2).coerceAtLeast(1)) else null')
+          s=track.read_text(encoding='utf-8')
+          start=s.index('                if (pairTracker != null) {')
+          end=s.index('                } else {\n                    val people =',start)
+          s=s[:start]+'''                if (pairTracker != null) {
+                              val limit = if (context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true) 3 else maxPeople.coerceIn(1,6)
+                              val candidates = com.abrah.nightmare.pose.PoseDetector.personBoxes(context,src,limit)
+                              val observations = mutableListOf<DynamicTracker.Detection>()
+                              var duplicateDropped = false
+                              for (box in candidates) {
+                                  val pose = com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)
+                                  val duplicate = pose != null && observations.any { other ->
+                                      other.pose != null && PairTracker.duplicate(pose,other.pose,minOf(box[3]-box[1],other.box[3]-other.box[1]))
+                                  }
+                                  if (duplicate) { duplicateDropped = true; continue }
+                                  // Coarse local color histogram, never a face identity or cloud lookup.
+                                  val hist = FloatArray(12)
+                                  for (iy in 1..5) for (ix in 1..5) {
+                                      val x = (box[0]+(box[2]-box[0])*(0.25f+ix*0.075f)).toInt().coerceIn(0,srcW-1)
+                                      val y = (box[1]+(box[3]-box[1])*(0.20f+iy*0.055f)).toInt().coerceIn(0,srcH-1)
+                                      val c=src.getPixel(x,y)
+                                      hist[(c shr 22) and 3]+=0.04f
+                                      hist[4+((c shr 14) and 3)]+=0.04f
+                                      hist[8+((c shr 6) and 3)]+=0.04f
+                                  }
+                                  observations.add(DynamicTracker.Detection(box,pose,hist))
+                              }
+                              val assigned=pairTracker.step(observations)
+                              val poses=assigned.map { it?.pose }
+                              boxes.add(groupBox(assigned.mapNotNull { it?.box }))
+                              com.abrah.nightmare.DuoTrackingReport.frame(context,i,srcW,srcH,candidates,assigned.map { it?.box },poses,duplicateDropped)
+                              pairFrames.add(poses)
+                              points.add(poses.filterNotNull())
+          '''+s[end:]
+          start=s.index('            if (pairTracker != null) {')
+          end=s.index('            return Track(srcW, srcH, boxes, points)',start)
+          s=s[:start]+'''            if (pairTracker != null) {
+                          val padded=DynamicTracker.pad(pairFrames)
+                          val repaired=PairTracker.bridge(padded,(fps*3/4).coerceIn(1,24))
+                          val raw=padded.count { row -> row.count { it!=null }>=2 }
+                          com.abrah.nightmare.DuoTrackingReport.note(context,"active_count_histogram",0,
+                              padded.groupingBy { row -> row.count { it!=null } }.eachCount().toSortedMap().toString())
+                          com.abrah.nightmare.DuoTrackingReport.note(context,"distinct_tracks",0,(padded.firstOrNull()?.size ?: 0).toString())
+                          com.abrah.nightmare.DuoTrackingReport.summary(context,raw,repaired.count { row -> row.count { it!=null }>=2 },count)
+                          return Track(srcW,srcH,boxes,repaired.map { it.filterNotNull() },raw,repaired,padded)
+                      }
+          '''+s[end:]
+          track.write_text(s,encoding='utf-8')
+          edit(base/'npu/PairTracker.kt','for (slot in 0..1) {','for (slot in 0 until (result.firstOrNull()?.size ?: 0)) {')
+          node=base/'npu/WanVideoNode.kt'
+          edit(node,'maxPeople = if (pair) 2 else 1','maxPeople = if (pair) 6 else 1')
+          edit(node,'DuoV6.prepare(android, framed, pairTrack, { i -> plan.windowAt(i, pairTrack.srcW, pairTrack.srcH) }, w, h, motion.fps)','DuoV6.prepareDynamic(android, framed, pairTrack, { i -> plan.windowAt(i, pairTrack.srcW, pairTrack.srcH) }, w, h, motion.fps, motion.align)')
+          report=base/'DuoTrackingReport.kt'
+          edit(report,'.put("candidates", boxes(candidates)).put("slots", boxes(assigned))','.put("candidates", boxes(candidates)).put("slots", boxes(assigned))\n                    .put("track_ids", JSONArray().apply { assigned.forEachIndexed { id, b -> put(if (b == null) JSONObject.NULL else id+1) } })\n                    .put("active_subjects", assigned.count { it != null })')
+          duo=base/'npu/DuoV6.kt'
+          edit(duo,'    fun prepare(c: Context, photo: Bitmap, track: MotionTrack.Track,','''    /** Variable population: no minimum count, no pair-only anchoring or forced group fitting. */
+              fun prepareDynamic(c: Context, photo: Bitmap, track: MotionTrack.Track,
+                                 window: (Int)->MotionTrack.Window, w:Int,h:Int,fps:Int,align:Boolean) {
+                  previewFile(c).delete(); animationFile(c).delete()
+                  val source=track.pairSlots ?: error("Duo V7: missing dynamic tracks")
+                  val mapped=source.mapIndexed { i, row -> row.map { p -> p?.let { MotionTrack.inWindow(it,window(i),w,h) } } }
+                  val stable=repairLegs(mapped,(fps/3).coerceIn(2,8))
+                  // Align a common opening group only if requested and unambiguous in count.
+                  val first=stable.firstOrNull()?.mapNotNull { it?.let(::anchor) }.orEmpty()
+                  val target=if(align && first.isNotEmpty()) PoseDetector.personBoxes(c,photo,6) else emptyList()
+                  val transform=if(align && first.isNotEmpty() && first.size==target.size) {
+                      val fromX=first.map { it.x }.average().toFloat(); val fromY=first.map { it.y }.average().toFloat()
+                      val toX=target.map { (it[0]+it[2])/2f }.average().toFloat()
+                      val toY=target.map { (it[1]+it[3])/2f }.average().toFloat()
+                      val scale=(target.map { it[3]-it[1] }.average()/first.map { it.h }.average()).toFloat().coerceIn(.5f,2f)
+                      floatArrayOf(scale,toX-fromX*scale,toY-fromY*scale)
+                  } else floatArrayOf(1f,0f,0f)
+                  if(align && first.size!=target.size) DuoTrackingReport.note(c,"alignment_skipped",0,"different opening subject counts")
+                  val corrected=stable.map { row -> row.map { p -> p?.let {
+                      val out=shift(it,transform[0],transform[1],transform[2])
+                      for(k in 0 until out.size/3) {
+                          val j=k*3
+                          if(!out[j].isFinite() || !out[j+1].isFinite() || !out[j+2].isFinite() || out[j]<0f || out[j]>=w || out[j+1]<0f || out[j+1]>=h) {
+                              out[j]=0f; out[j+1]=0f; out[j+2]=0f
+                          }
+                      }
+                      out
+                  } } }
+                  track.pairControl=corrected
+                  track.pairLog={ i,row -> DuoTrackingReport.control(c,i,row) }
+                  DuoTrackingReport.note(c,"invalid_control_frames",0,"0")
+                  savePreview(c,photo,corrected,w,h)
+                  saveAnimation(c,corrected,w,h,fps)
+                  if(previewArmed(c)) corrected.forEachIndexed { i,row -> DuoTrackingReport.control(c,i,row) }
+              }
+              fun prepare(c: Context, photo: Bitmap, track: MotionTrack.Track,''')
+          edit(duo,'for (slot in 0..1) for (joint in 13..22)','for (slot in 0 until (frames.firstOrNull()?.size ?: 0)) for (joint in 13..22)')
+          edit(duo,'out.writeInt(frames.size); out.writeInt(w); out.writeInt(h); out.writeInt(fps)\n            for(pair in frames) for(j in 0..1) for(k in 0 until VALUES)','out.writeInt(frames.size); out.writeInt(w); out.writeInt(h); out.writeInt(fps)\n            val slots=frames.firstOrNull()?.size ?: 0\n            out.writeInt(slots)\n            for(pair in frames) for(j in 0 until slots) for(k in 0 until VALUES)')
+          edit(duo,'input.seek(16L+index.toLong()*2*VALUES*4)','val slots=input.readInt()\n                require(slots in 0..32)\n                input.seek(20L+index.toLong()*slots*VALUES*4)')
+          edit(duo,'for(j in 0..1) {\n                    val p=FloatArray(VALUES)','for(j in 0 until slots) {\n                    val p=FloatArray(VALUES)')
+          edit(duo,'paint.color=if(j==0) Color.CYAN else Color.MAGENTA','paint.color=Color.HSVToColor(floatArrayOf((180f+j*137.5f)%360f,.85f,1f))')
+          edit(duo,'paint.color = if(slot==0) Color.CYAN else Color.MAGENTA','paint.color = Color.HSVToColor(floatArrayOf((180f+slot*137.5f)%360f,.85f,1f))')
+          # Use a new preview file to avoid decoding old format.
+          edit(duo,'"duo-v6-preview.bin"','"duo-v7-preview.bin"')
+          ui=base/'canvas/NodeInspector.kt'
+          s=ui.read_text(encoding='utf-8').replace('Duo V6 • tracking tools','Duo V7 • dynamic tracking tools').replace('Duo V6 pose preview','Duo V7 pose preview').replace('Pair pose preview','Multi-person pose preview').replace(' | Cyan: 1  Magenta: 2',' | Colors identify tracks').replace('Duo V6 • Appearance references','Duo V7 • Appearance references')
+          s=s.replace('Keep the wide scene as the normal input. Select a clear photo of both faces, or both separate portraits in starting left/right order. Optional; applies to Duo Pose runs on this device.','Keep the wide scene as normal input. Optionally select a group photo or individual portraits in order of entry (left to right for simultaneous entrants). The model receives one combined appearance image.')
+          s=s.replace('listOf("pair" to "Both people (preferred)", "s1" to "S1 portrait (starts left)", "s2" to "S2 portrait (starts right)")','(listOf("pair" to "Group photo (preferred)") + (1..6).map { "s$it" to "Subject $it portrait" })')
+          s=s.replace('Active: clear two-person reference','Active: group appearance reference').replace('Active: combined S1/S2 portraits','Active: combined selected portraits')
+          ui.write_text(s,encoding='utf-8')
+          ref=base/'npu/DuoIdentityReference.kt'
+          edit(ref,'require(slot in listOf("pair","s1","s2"))','require(slot == "pair" || slot in (1..6).map { "s$it" })')
+          edit(ref,'fun mode(c: Context): String = choose(has(c,"pair"),has(c,"s1"),has(c,"s2"))','fun mode(c: Context): String = if(has(c,"pair")) "pair" else if((1..6).any { has(c,"s$it") }) "portraits" else "scene"')
+          edit(ref,'''                val a=read(c,"s1")
+                          try { draw(canvas,a,RectF(0f,0f,w/2f,h.toFloat()),paint) } finally { a.recycle() }
+                          val b=read(c,"s2")
+                          try { draw(canvas,b,RectF(w/2f,0f,w.toFloat(),h.toFloat()),paint) } finally { b.recycle() }''','''                val selectedSlots=(1..6).map { "s$it" }.filter { has(c,it) }
+                          val columns=if(selectedSlots.size<=3) selectedSlots.size else 3
+                          val rows=(selectedSlots.size+columns-1)/columns
+                          selectedSlots.forEachIndexed { i,slot ->
+                              val a=read(c,slot)
+                              val left=(i%columns)*w.toFloat()/columns; val top=(i/columns)*h.toFloat()/rows
+                              try { draw(canvas,a,RectF(left,top,left+w.toFloat()/columns,top+h.toFloat()/rows),paint) } finally { a.recycle() }
+                          }''')
+          # Preserve mode ID for old projects; change only user-facing label/help.
+          p=Path('app/src/main/res/values-ja/strings.xml')
+          s=p.read_text(encoding='utf-8').replace('Pose (two people)','Pose (dynamic people)').replace('Detects up to two people in each frame and draws both skeletons. Use a wide fixed crop and disable Align for a reference picture with two dancers.','Detects a changing number of people, up to six, with persistent track IDs and natural entry or exit. Use a wide fixed crop.')
+          p.write_text(s,encoding='utf-8')
+          # Distinct launcher badge, same application ID and signing.
+          p=Path('app/src/main/res/drawable/duo_v6_badge.xml')
+          s=p.read_text(encoding='utf-8')
+          import re
+          s=re.sub(r'android:pathData="M35,8[^"]+"','android:pathData="M10,8H39V15L22,42H13L30,15H10Z"',s)
+          s=s.replace('#FF136F63','#FF4559A8')
+          p.write_text(s,encoding='utf-8')
+          print('V7 dynamic tracker, variable preview and regression tests installed')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -898,25 +1046,25 @@ jobs:
           set -euo pipefail
           bash gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V6-Stable-1.6.364-678.apk
+          apk=../output/Nightmare-Duo-V7-Stable-1.6.364-679.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='678' versionName='1.6.364-two-person.6'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='679' versionName='1.6.364-two-person.7'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V6', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v6-preview.bin', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V7', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v7-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V6-Stable-1.6.364-678.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V7-Stable-1.6.364-679.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -936,7 +1084,7 @@ jobs:
       - name: Upload signed APK and verification output
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V6-Identity-Stable-APK
+          name: Nightmare-Duo-V7-Dynamic-Stable-APK
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -944,7 +1092,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V6-Test-Reports
+          name: Nightmare-Duo-V7-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
