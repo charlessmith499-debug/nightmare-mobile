@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.8"')
-          edit(p,'versionCode = 682','versionCode = 707')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.9"')
+          edit(p,'versionCode = 682','versionCode = 708')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.8')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.9')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3218,14 +3218,86 @@ jobs:
           """,encoding='utf-8')
           print('V12.8 paired crowded anchor admission guarded by actual mask ownership and reliable torso support')
           PY
+      - name: V12.9 bound cut matching to each neighboring shot
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('app/src/main/java/com/abrah/nightmare/npu/DuoOfflineLinker.kt')
+          s=p.read_text(encoding='utf-8')
+          old='''val pre=(maxOf(0,cut-fps*2) until cut).toList()
+                  val post=(cut until minOf(forward.size,cut+fps*2)).toList()
+                  if(cuts.any{it!=cut && it in (pre+post)})continue'''
+          pat=r'\n[ \t]*'.join(re.escape(line.lstrip() if i else line) for i,line in enumerate(old.split('\n')))
+          matches=list(re.finditer(pat,s));assert len(matches)==1,len(matches)
+          m=matches[0]
+          new='''val previousCut=cuts.filter{it<cut}.maxOrNull()?:0
+                  val nextCut=cuts.filter{it>cut}.minOrNull()?:forward.size
+                  val pre=(maxOf(previousCut,cut-fps*2) until cut).toList()
+                  val post=(cut until minOf(nextCut,cut+fps*2)).toList()'''
+          s=s[:m.start()]+new+s[m.end():]
+          assert s.count('if((a+b).any{it.size<6})continue')==1
+          s=s.replace('if((a+b).any{it.size<6})continue','if((a+b).any{it.size<5})continue')
+          p.write_text(s,encoding='utf-8')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V129RapidCutMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V129RapidCutMotionTrackTest {
+              private fun d(x:Float,id:Int)=DynamicTracker.Detection(
+                  floatArrayOf(x,0f,x+30f,100f),FloatArray(51){if(it%3==2).9f else x},
+                  FloatArray(512){if(it==id)1f else 0f},.9f)
+              @Test fun adjacentCutsUseOnlyTheirOwnShots(){
+                  val rows=List(24){i->
+                      val shot=i/8
+                      List<DynamicTracker.Detection?>(6){j->
+                          if(j==shot*2)d(0f,if(shot%2==0)1 else 2)
+                          else if(j==shot*2+1)d(80f,if(shot%2==0)2 else 1)
+                          else null
+                      }
+                  }
+                  val result=DuoOfflineLinker.reconcile(rows,List(24){emptyList()},setOf(8,16),24,cancelled={false})
+                  assertEquals(4,result.merges)
+                  assertEquals(2,result.rows[0].size)
+                  assertEquals(80f,result.rows[8][0]!![0],0f)
+                  assertEquals(0f,result.rows[16][0]!![0],0f)
+              }
+              @Test fun insufficientEvidenceLeavesFragmentsSeparate(){
+                  val rows=List(8){i->if(i<4)listOf(d(0f,1),d(80f,2),null,null)
+                      else listOf(null,null,d(80f,1),d(0f,2))}
+                  val result=DuoOfflineLinker.reconcile(rows,List(8){emptyList()},setOf(4),24,cancelled={false})
+                  assertEquals(0,result.merges)
+              }
+          }
+          """,encoding='utf-8')
+          PY
+      - name: Compute dependency cache key independent of app version
+        working-directory: source
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re,hashlib
+          root=Path('.')
+          paths=set(root.rglob('*.gradle.kts'))|set(root.rglob('gradle-wrapper.properties'))|set(root.rglob('libs.versions.toml'))|set(root.rglob('gradle.properties'))
+          manifest=[]
+          for p in sorted(paths):
+              if any(x in ('.git','.gradle','build') for x in p.parts):continue
+              content=p.read_text(encoding='utf-8')
+              if p==Path('app/build.gradle.kts'):
+                  content=re.sub(r'(?m)^([ \t]*versionCode[ \t]*=[ \t]*)\d+[ \t]*$',r'\g<1>VERSION',content)
+                  content=re.sub(r'(?m)^([ \t]*versionName[ \t]*=[ \t]*)"[^"]*"[ \t]*$',r'\g<1>"VERSION"',content)
+              manifest.append(str(p)+':'+hashlib.sha256(content.encode()).hexdigest())
+          assert manifest
+          Path('.duo-gradle-dependency-key').write_text('\n'.join(manifest)+'\n')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-          cache-dependency-path: |
-            source/**/*.gradle.kts
-            source/**/gradle-wrapper.properties
+          cache-dependency-path: source/.duo-gradle-dependency-key
       - name: Set up Android command-line tools
         uses: android-actions/setup-android@v3
         with:
@@ -3375,16 +3447,25 @@ jobs:
             if [ "$attempt" -eq 3 ] || ! grep -Eqi '429|Too Many Requests|Read timed out|Connect timed out|Connection reset|status code 50[234]|could not resolve plugin artifact' "$RUNNER_TEMP/duo-assemble.log"; then
               exit 1
             fi
+            if grep -Eqi '429|Too Many Requests' "$RUNNER_TEMP/duo-assemble.log"; then
+              # Alternate official Central hostname after throttling.
+              python3 - <<'PY'
+          from pathlib import Path
+          p=Path('settings.gradle.kts')
+          s=p.read_text()
+          p.write_text(s.replace('mavenCentral()', 'maven { url = uri("https://repo1.maven.org/maven2") }'))
+          PY
+            fi
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-707.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-708.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='707' versionName='1.6.364-two-person.12.8'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='708' versionName='1.6.364-two-person.12.9'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3405,7 +3486,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-707.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-708.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
