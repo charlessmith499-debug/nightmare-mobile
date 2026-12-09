@@ -2342,7 +2342,7 @@ jobs:
           edit(p,'val visualEngine = DuoVisualEngine(context)','val visualEngine = DuoVisualEngine(context)\n        val poseOffload=com.abrah.nightmare.bridge.AppPoseOffload(context)')
           edit(p,'val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*10).coerceAtLeast(1)) else null\n                      val poseOffload=com.abrah.nightmare.bridge.AppPoseOffload(context)','val pairTracker = if (maxPeople > 1 && wholeBody) DynamicTracker((fps*10).coerceAtLeast(1)) else null')
           edit(p,'val remoteFrame=poseOffload.frame(src,limit)','val remoteFrame=poseOffload.frame(i,src,limit,if(i+1<count)driver.peek(startMs+(i+1)*1000L/fps) else null,isCancelled)')
-          edit(p,'runCatching { r.release() }','runCatching { poseOffload.close() }\n            runCatching { r.release() }')
+          edit(p,'runCatching { visualEngine.close() }\n            runCatching { r.release() }','runCatching { poseOffload.close() }\n            runCatching { visualEngine.close() }\n            runCatching { r.release() }')
           # Preflight is paired TLS only and includes no prompt or reference.
           edit(worker,'listOf(AndroidImageResizeAdapter,pose,\n','listOf(AndroidImageResizeAdapter,pose,AppGenerationSafety(applicationContext).preflightAdapter(),\n')
           edit(bridgeUi,'        button("Submit remote generation job") {','''        button("Automatically allocate generation job") {
