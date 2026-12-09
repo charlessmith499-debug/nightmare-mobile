@@ -45,7 +45,15 @@ internal class AndroidBridgeWorker(context: Context) : AutoCloseable {
         require(localAddress.isSiteLocalAddress || localAddress.isLinkLocalAddress)
         require(controllerPin.size == 32 && minMiB > 0 && adapters.isNotEmpty())
         val pin = controllerPin.copyOf()
-        val worker = BridgePeer.Worker(adapters) { ready(minMiB) }
+        require(adapters.none { it.id == BridgeCapabilities.ADAPTER })
+        val capabilities = BridgeCapabilities.adapter {
+            val r=readiness()
+            // Report only verified, registered model adapters. The current worker
+            // has no model/runtime fingerprint registry, so advertise none.
+            BridgeCapabilities.Snapshot(r.availableMiB,r.totalMiB,ready(minMiB),
+                app.filesDir.usableSpace / 1048576L,emptySet())
+        }
+        val worker = BridgePeer.Worker(adapters + capabilities) { ready(minMiB) }
         val listener = BridgeWire.listen(tls, InetSocketAddress(localAddress, port))
         server = listener
         executor.submit {
