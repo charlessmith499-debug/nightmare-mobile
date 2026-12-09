@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.3"')
-          edit(p,'versionCode = 682','versionCode = 686')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.4"')
+          edit(p,'versionCode = 682','versionCode = 687')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.3')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.4')
           edit(report,'duo-tracking-v10-','duo-tracking-v11-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2181,6 +2181,40 @@ jobs:
                               if(remoteFrame!=null) com.abrah.nightmare.DuoTrackingReport.note(context,"v11_remote_pose_frame",i,"paired worker; "+remoteFrame.people.size+" candidates")''')
           edit(p,'val pose = com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)','''val pose=if(remoteFrame!=null) remoteFrame.people[candidates.indexOf(box)].points
                                   else com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)''')
+          # The upstream canvas and HTTP API already share RunLock. Headless ops
+          # must also participate before a remote renderer can own the backend.
+          headless=base/'OpService.kt'
+          edit(headless,'        scope.launch {\n            // ⭐ A whole op is one use:','''        if (!RunLock.tryAcquire("headless")) {
+                      Log.w(TAG, "Headless operation refused: rendering backend busy")
+                      busy.set(false)
+                      stopSelf(startId)
+                      return START_NOT_STICKY
+                  }
+                  scope.launch {
+                      // ⭐ A whole op is one use:''')
+          edit(headless,'                BackendIdle.end()\n                busy.set(false)','                try { BackendIdle.end() } finally { RunLock.release("headless") }\n                busy.set(false)')
+          # Generation code is compiled, but deliberately not registered on the
+          # worker until full lifecycle / cancellation and runtime checks pass.
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V11BridgeOwnershipMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import com.abrah.nightmare.RunLock
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V11BridgeOwnershipMotionTrackTest {
+              @Test fun localAndRemoteDoNotShareBackend() {
+                  assertTrue(RunLock.tryAcquire("duo-remote-generation"))
+                  try {
+                      assertFalse(RunLock.tryAcquire("canvas", reentrant=true))
+                      assertFalse(RunLock.tryAcquire("api"))
+                      assertFalse(RunLock.tryAcquire("headless"))
+                      assertFalse(RunLock.tryAcquire("duo-remote-generation"))
+                  } finally { RunLock.release("duo-remote-generation") }
+                  assertTrue(RunLock.tryAcquire("canvas"))
+                  try { assertFalse(RunLock.tryAcquire("duo-remote-generation")) }
+                  finally { RunLock.release("canvas") }
+              }
+          }
+          """,encoding='utf-8')
           print('V11 patches and Android bridge foundation staged')
           PY
       - uses: actions/setup-java@v4
@@ -2343,20 +2377,20 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-686.apk
+          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-687.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='686' versionName='1.6.364-two-person.11.3'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='687' versionName='1.6.364-two-person.11.4'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AppPoseFrameAdapter', b'AppPoseOffload', b'v11_remote_pose_frame', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test tablet image processing', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AppPoseFrameAdapter', b'AppPoseOffload', b'v11_remote_pose_frame', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test parallel phone + tablet processing', b'ParallelPipelineExecutor', b'AppGenerationSafety', b'AppGenerateAdapter', b'BridgeModelManifest', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
               import hashlib
               temporal=[n for n in z.namelist() if n.endswith('/edgetam_single_anchor_attention.onnx')]
@@ -2370,7 +2404,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-686.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-687.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
