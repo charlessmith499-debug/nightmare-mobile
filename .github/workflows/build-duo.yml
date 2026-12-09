@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.2"')
-          edit(p,'versionCode = 682','versionCode = 701')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.3"')
+          edit(p,'versionCode = 682','versionCode = 702')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.2')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.3')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2659,6 +2659,93 @@ jobs:
           """,encoding='utf-8')
           print('V12.2 pixel-mask pose isolation, merged-detection suppression and bounded bidirectional joint recovery staged')
           PY
+      - name: V12.3 sustained occlusion and independent mask ownership
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          p=npu/'DynamicTracker.kt'
+          edit(p,'tracks[it].confirmations>=2 && tracks[it].missed<=4','tracks[it].confirmations>=2 && tracks[it].missed<=minOf(maxMissing,maxOf(4,maxMissing*2/5))')
+          # Multiple seconds of close-contact dancing are possible. A geometrically
+          # ambiguous union must not contaminate an established subject profile.
+          p=npu/'DuoOcclusion.kt'
+          edit(p,'fun maskContains(mask:FloatArray,w:Int,h:Int,x:Float,y:Float):Boolean {','''fun maskIoU(a:FloatArray,b:FloatArray):Float {
+                  if(a.size!=65536||b.size!=65536)return 0f
+                  var both=0;var either=0
+                  for(i in a.indices){
+                      val x=a[i]>0f;val y=b[i]>0f
+                      if(x||y)either++
+                      if(x&&y)both++
+                  }
+                  return both.toFloat()/either.coerceAtLeast(1)
+              }
+              fun maskContains(mask:FloatArray,w:Int,h:Int,x:Float,y:Float):Boolean {''')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'private var lastMask:FloatArray?=null','''private var lastMask:FloatArray?=null
+              private val maskClaims=mutableMapOf<Int,FloatArray>()
+              fun beginFrame(){maskClaims.clear();lastMask=null}''')
+          edit(p,'history:DuoMemoryHistory.Window<DuoTemporalAttention.Anchor>?=null):FloatArray? {','history:DuoMemoryHistory.Window<DuoTemporalAttention.Anchor>?=null,subjectId:Int?=null):FloatArray? {')
+          edit(p,'lastMask=values(out[0],mask).takeIf { it.size==65536 && it.all { v->v.isFinite() } } ?: return null','''val acceptedMask=values(out[0],mask).takeIf { it.size==65536 && it.all { v->v.isFinite() } } ?: return null
+                      // A second ID must not accept the same foreground object or
+                      // save its mask as identity memory. Partial overlap is allowed.
+                      if(subjectId!=null && maskClaims.any { (id,other)->id!=subjectId && DuoOcclusion.maskIoU(acceptedMask,other)>.75f })return null
+                      if(subjectId!=null)maskClaims[subjectId]=acceptedMask
+                      lastMask=acceptedMask''')
+          p=npu/'MotionTrack.kt'
+          edit(p,'val temporalAssigned=if(segment && edgeMask.temporalAvailable()) rawAssigned.mapIndexed','edgeMask.beginFrame()\n                val temporalAssigned=if(segment && edgeMask.temporalAvailable()) rawAssigned.mapIndexed')
+          edit(p,'edgeMask.refine(src,d.box,saveAnchor={ anchor ->','edgeMask.refine(src,d.box,subjectId=id,saveAnchor={ anchor ->')
+          edit(p,'edgeMask.refine(src,d.box,history.initial.data,saveAnchor={ next ->','edgeMask.refine(src,d.box,history.initial.data,subjectId=id,saveAnchor={ next ->')
+          edit(p,'edgeMask.refine(src,d.box,entry!!.data)','edgeMask.refine(src,d.box,entry!!.data,subjectId=id)')
+          edit(p,'edgeMask.refine(src,predicted,anchor,history=history)','edgeMask.refine(src,predicted,anchor,history=history,subjectId=p.id)')
+          edit(p,'pairTracker.recoveryCandidates((fps*2).coerceAtLeast(1))','pairTracker.recoveryCandidates((fps*4).coerceAtLeast(1))')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V123SustainedOcclusionMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V123SustainedOcclusionMotionTrackTest {
+              private fun d(x:Float,id:Int)=DynamicTracker.Detection(
+                  floatArrayOf(x,0f,x+40f,100f),null,FloatArray(512){if(it==id)1f else 0f})
+              @Test fun sustainedMergedDetectionDoesNotSpawnThirdTrack(){
+                  val t=DynamicTracker(240)
+                  repeat(3){t.step(listOf(d(0f,1),d(40f,2)))}
+                  val union=DynamicTracker.Detection(floatArrayOf(0f,0f,80f,100f),null,FloatArray(512){if(it==1)1f else 0f})
+                  repeat(70){
+                      val row=t.step(listOf(union))
+                      assertEquals(2,row.size)
+                      assertTrue(row.all{it==null})
+                  }
+                  val row=t.step(listOf(d(40f,2),d(0f,1)))
+                  assertEquals(2,row.size)
+                  assertEquals(0f,row[0]!!.box[0],.1f)
+                  assertEquals(40f,row[1]!!.box[0],.1f)
+              }
+              @Test fun separateNewPersonCanStillEnter(){
+                  val t=DynamicTracker(240)
+                  repeat(3){t.step(listOf(d(0f,1),d(40f,2)))}
+                  val row=t.step(listOf(d(0f,1),d(40f,2),d(180f,3)))
+                  assertEquals(3,row.size)
+                  assertEquals(180f,row[2]!!.box[0],.1f)
+              }
+              @Test fun duplicateMasksDifferFromPartialOverlap(){
+                  val a=FloatArray(65536){if(it%256<128)1f else -1f}
+                  val b=FloatArray(65536){if(it%256 in 96..223)1f else -1f}
+                  assertEquals(1f,DuoOcclusion.maskIoU(a,a),.0001f)
+                  assertEquals(1f/7f,DuoOcclusion.maskIoU(a,b),.0001f)
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.3 sustained merged-detection guard and duplicate mask ownership protection staged')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -2819,13 +2906,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-701.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-702.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='701' versionName='1.6.364-two-person.12.2'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='702' versionName='1.6.364-two-person.12.3'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -2846,7 +2933,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-701.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-702.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
