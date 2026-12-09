@@ -1604,6 +1604,42 @@ jobs:
           print('V10 diagnostic videos saved before generation; output share does not repeat tracking or encoding')
           
           PY
+      - name: Prepare Android EdgeTAM temporal tensor bridge
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare/npu')
+          (base/'DuoMemoryLayout.kt').write_text("package com.abrah.nightmare.npu\n\n/** Tensor layout conversions between Qualcomm's TFLite exports and the\n * ONNX attention graph. No model approximation or synthetic memory. */\ninternal object DuoMemoryLayout {\n    fun nhwcToNchw(src:FloatArray,h:Int,w:Int,c:Int):FloatArray {\n        require(h>0 && w>0 && c>0 && src.size==h*w*c)\n        return FloatArray(src.size){i->\n            val ch=i/(h*w);val pixel=i%(h*w)\n            src[pixel*c+ch]\n        }\n    }\n    fun nchwToNhwc(src:FloatArray,h:Int,w:Int,c:Int):FloatArray {\n        require(h>0 && w>0 && c>0 && src.size==h*w*c)\n        return FloatArray(src.size){i->src[(i%c)*h*w+i/c]}\n    }\n    fun binaryUpscale(src:FloatArray,h:Int,w:Int,outH:Int,outW:Int):FloatArray {\n        require(h>0 && w>0 && outH>0 && outW>0 && src.size==h*w)\n        val dst=FloatArray(outH*outW)\n        for(y in 0 until outH) {\n            val yy=((y+.5f)*h/outH-.5f).coerceIn(0f,(h-1).toFloat())\n            val y0=yy.toInt();val y1=minOf(y0+1,h-1);val fy=yy-y0\n            for(x in 0 until outW) {\n                val xx=((x+.5f)*w/outW-.5f).coerceIn(0f,(w-1).toFloat())\n                val x0=xx.toInt();val x1=minOf(x0+1,w-1);val fx=xx-x0\n                val a=src[y0*w+x0]*(1-fx)+src[y0*w+x1]*fx\n                val b=src[y1*w+x0]*(1-fx)+src[y1*w+x1]*fx\n                dst[y*outW+x]=if(a*(1-fy)+b*fy>0f)1f else 0f\n            }\n        }\n        return dst\n    }\n}\n",encoding='utf-8')
+          (base/'DuoTemporalAttention.kt').write_text("package com.abrah.nightmare.npu\n\nimport android.content.Context\nimport ai.onnxruntime.OrtEnvironment\nimport ai.onnxruntime.OrtSession\nimport ai.onnxruntime.OnnxTensor\nimport java.io.File\nimport java.nio.FloatBuffer\n\n/** Actual single-anchor attention graph, loaded only when a verified graph\n * is bundled. Until then the prompted EdgeTAM path remains active. */\ninternal class DuoTemporalAttention(private val context:Context):AutoCloseable {\n    data class Anchor(val memory:FloatArray,val pointer:FloatArray)\n    private var session:OrtSession?=null\n    private var unavailable=false\n    fun available():Boolean {\n        if(unavailable) return false\n        if(session!=null) return true\n        try {\n            val name=\"edgetam_single_anchor_attention.onnx\"\n            if(context.assets.list(\"duo_visual\")?.contains(name)!=true) { unavailable=true;return false }\n            val target=File(context.codeCacheDir,name)\n            context.assets.open(\"duo_visual/$name\").use { src->target.outputStream().use { src.copyTo(it) } }\n            session=OrtSession.SessionOptions().use { opt->\n                opt.setIntraOpNumThreads(2)\n                OrtEnvironment.getEnvironment().createSession(target.absolutePath,opt)\n            }\n            check(session!!.inputNames==setOf(\"raw_embeddings\",\"mask_memory\",\"object_pointer\"))\n            return true\n        } catch(e:Exception) {\n            unavailable=true;close()\n            android.util.Log.w(\"DuoTemporal\",\"Attention runtime unavailable\",e)\n            return false\n        }\n    }\n    fun condition(rawNhwc:FloatArray,anchor:Anchor):FloatArray? {\n        if(!available())return null\n        return try {\n            require(rawNhwc.size==64*64*256 && anchor.memory.size==512*64 && anchor.pointer.size==256)\n            val env=OrtEnvironment.getEnvironment()\n            val raw=DuoMemoryLayout.nhwcToNchw(rawNhwc,64,64,256)\n            OnnxTensor.createTensor(env,FloatBuffer.wrap(raw),longArrayOf(1,256,64,64)).use { a->\n                OnnxTensor.createTensor(env,FloatBuffer.wrap(anchor.memory),longArrayOf(1,512,64)).use { b->\n                    OnnxTensor.createTensor(env,FloatBuffer.wrap(anchor.pointer),longArrayOf(1,256)).use { p->\n                        session!!.run(mapOf(\"raw_embeddings\" to a,\"mask_memory\" to b,\"object_pointer\" to p)).use { out->\n                            val t=out[0] as OnnxTensor\n                            val result=FloatArray(64*64*256)\n                            t.floatBuffer.get(result)\n                            check(result.all { it.isFinite() })\n                            DuoMemoryLayout.nchwToNhwc(result,64,64,256)\n                        }\n                    }\n                }\n            }\n        } catch(e:Exception) {\n            unavailable=true;close()\n            android.util.Log.w(\"DuoTemporal\",\"Attention inference failed\",e)\n            null\n        }\n    }\n    override fun close(){session?.close();session=null}\n}\n",encoding='utf-8')
+          (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10MemoryLayoutMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10MemoryLayoutMotionTrackTest {\n    @Test fun channelLayoutRoundTrip() {\n        val nhwc=floatArrayOf(1f,10f,2f,20f,3f,30f,4f,40f)\n        val nchw=DuoMemoryLayout.nhwcToNchw(nhwc,2,2,2)\n        assertArrayEquals(floatArrayOf(1f,2f,3f,4f,10f,20f,30f,40f),nchw,0f)\n        assertArrayEquals(nhwc,DuoMemoryLayout.nchwToNhwc(nchw,2,2,2),0f)\n    }\n    @Test fun resizeThenThresholdPreservesSign() {\n        val binary=DuoMemoryLayout.binaryUpscale(floatArrayOf(-1f,1f,-1f,1f),2,2,4,4)\n        assertArrayEquals(FloatArray(16){if(it%4>=2)1f else 0f},binary,0f)\n    }\n}\n",encoding='utf-8')
+          p=base/'DuoEdgeMask.kt'
+          def edit(old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(old[:100],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          edit('private var decoder:Interpreter?=null','''private var decoder:Interpreter?=null
+              private var memoryEncoder:Interpreter?=null
+              private val temporal=DuoTemporalAttention(context)
+              private fun values(src:ByteBuffer,t:Tensor):FloatArray {
+                  src.rewind()
+                  return FloatArray(t.shape().fold(1){a,b->a*b}) { get(src,t) }
+              }
+              internal fun makeAnchor(rawNhwc:FloatArray,maskLogits:FloatArray,pointer:FloatArray):DuoTemporalAttention.Anchor {
+                  val m=memoryEncoder ?: load("memory_encoder.tflite").also { memoryEncoder=it }
+                  val raw=DuoMemoryLayout.nhwcToNchw(rawNhwc,64,64,256)
+                  val binary=DuoMemoryLayout.binaryUpscale(maskLogits,256,256,1024,1024)
+                  val out=outputs(m)
+                  invoke(m,arrayOf(input(m.getInputTensor(0),raw),input(m.getInputTensor(1),binary)),out)
+                  val memory=values(out[0],m.getOutputTensor(0))
+                  check(memory.size==512*64 && pointer.size==256 && memory.all { it.isFinite() })
+                  return DuoTemporalAttention.Anchor(memory,pointer)
+              }''')
+          edit('override fun close() { encoder?.close(); decoder?.close(); encoder=null; decoder=null }','override fun close() { encoder?.close(); decoder?.close(); memoryEncoder?.close(); temporal.close(); encoder=null; decoder=null; memoryEncoder=null }')
+          print('V10 temporal adapter and quantized memory tensor bridge prepared; verified attention asset and per-track wiring still required')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
