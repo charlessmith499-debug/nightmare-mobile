@@ -134,6 +134,19 @@ class AndroidBridgeActivity : Activity() {
             AndroidGenerationApproval.arm()
             message("Individual approvals enabled. Keep this screen open to review requests.")
         }
+        button("Allow up to 3 paired-phone renders for 30 minutes") {
+            require(AndroidBridgeService.running) { "Enable the local worker first" }
+            val peer=requireNotNull(identity.pairedPin()) { "Pair both devices first" }
+            AlertDialog.Builder(this)
+                .setTitle("Enable a limited automatic generation session?")
+                .setMessage("Allow this verified phone to submit up to three supported image or video jobs over encrypted local Wi-Fi without approving each job on the tablet. New jobs are blocked after 30 minutes, three accepted requests, disarming or stopping the worker. An accepted render can finish after expiry. No model uploads, arbitrary code or permanent permission.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Enable limited session"){_,_->safe {
+                    require(AndroidBridgeService.running && identity.pairedPin()?.contentEquals(peer)==true)
+                    AndroidGenerationApproval.armSession(peer)
+                    message("Automatic generation session enabled: up to 3 accepted jobs / 30 minutes. Stop worker or disarm to revoke new jobs.")
+                }}.show()
+        }
         button("Disarm generation approvals") {
             AndroidGenerationApproval.disarm();message("Generation approvals disabled.")
         }
@@ -250,7 +263,7 @@ class AndroidBridgeActivity : Activity() {
     override fun onStop() {
         visible=false;approvalHandler.removeCallbacks(approvalPoll)
         approvalDialog?.dismiss();approvalDialog=null;approvalToken=null
-        AndroidGenerationApproval.disarm()
+        AndroidGenerationApproval.leaveScreen()
         // The document picker may temporarily cover this activity during import.
         stopSession();super.onStop()
     }

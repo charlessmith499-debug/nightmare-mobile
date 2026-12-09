@@ -20,6 +20,20 @@ internal object BridgePermitSmoke {
         permits.approve(peer,request)
         permits.revoke()
         check(!permits.consume(peer,request))
-        println("One-shot local generation consent tests passed")
+        val session=BridgeGenerationSession{clock}
+        check(!session.consume(peer,request))
+        session.arm(peer,10,2)
+        check(!session.consume(other,request))
+        check(session.consume(peer,request))
+        check(session.consume(peer,request.copy(seed=43)))
+        check(!session.consume(peer,request))
+        check(!session.active())
+        session.arm(peer,1,3)
+        clock+=1_000_000_000L
+        check(!session.consume(peer,request))
+        session.arm(peer)
+        session.revoke()
+        check(!session.active())
+        println("One-shot and bounded session generation consent tests passed")
     }
 }
