@@ -1008,7 +1008,14 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
-      - name: Build Foxlet translation library
+      - name: Restore precompiled Foxlet library
+        id: foxlet-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/foxlet-cache
+          key: foxlet-aar-v1-${{ runner.os }}-${{ runner.arch }}-3e6b7b0-jdk17-sdk35-ndk29.0.14206865-cmake4.1.2-${{ hashFiles('source/tools/foxlet-overrides.patch') }}
+      - name: Build Foxlet translation library (cache miss only)
+        if: steps.foxlet-cache.outputs.cache-hit != 'true'
         working-directory: source
         run: |
           set -euo pipefail
@@ -1038,8 +1045,22 @@ jobs:
           # Keep the original translation implementation and license packaging.
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$FOXLET_DIR/local.properties"
           (cd "$FOXLET_DIR" && PYTHONUTF8=1 bash gradlew --no-daemon :foxlet:assembleRelease)
+          mkdir -p "$RUNNER_TEMP/foxlet-cache"
+          cp "$FOXLET_DIR/foxlet/build/outputs/aar/foxlet-release.aar" "$RUNNER_TEMP/foxlet-cache/foxlet-release.aar"
+          (cd "$RUNNER_TEMP/foxlet-cache" && sha256sum foxlet-release.aar > SHA256.txt)
+      - name: Verify and install cached Foxlet library
+        working-directory: source
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/foxlet-cache" && sha256sum -c SHA256.txt && unzip -tq foxlet-release.aar)
           mkdir -p app/libs
-          cp "$FOXLET_DIR/foxlet/build/outputs/aar/foxlet-release.aar" app/libs/
+          cp "$RUNNER_TEMP/foxlet-cache/foxlet-release.aar" app/libs/
+      - name: Save verified precompiled Foxlet library
+        if: steps.foxlet-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/foxlet-cache
+          key: ${{ steps.foxlet-cache.outputs.cache-primary-key }}
       - name: Assemble and verify APK
         working-directory: source
         run: |
