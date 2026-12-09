@@ -110,4 +110,48 @@ internal object DuoLimbImage {
         }
         return added
     }
+
+    /** Prevent the later generic interpolation pass from restoring a transferred
+     * limb to the wrong dancer. Keep original data intact; suppress output-only
+     * conflicts, never suppress independent measured evidence. */
+    fun protect(original:List<List<FloatArray?>>,evidence:List<List<FloatArray?>>,
+                reconstructed:List<List<FloatArray?>>,pixelScale:Float,
+                cancelled:()->Boolean={false}):List<List<FloatArray?>> {
+        val out=reconstructed.map{r->r.map{it?.copyOf()}}
+        for(i in out.indices){
+            if(cancelled())throw java.io.IOException("cancelled")
+            for(id in out[i].indices){
+                val a=original.getOrNull(i)?.getOrNull(id)?:continue
+                val b=evidence.getOrNull(i)?.getOrNull(id)?:continue
+                val c=out[i][id]?:continue
+                for(k in 0..16){
+                    if(a.size<k*3+3||b.size<k*3+3||c.size<k*3+3)continue
+                    if(DuoArticulated.visible(a,k)&&!DuoArticulated.visible(b,k)&&
+                        abs(a[k*3]-b[k*3])<.001f&&abs(a[k*3+1]-b[k*3+1])<.001f){
+                        for(q in 0..2)c[k*3+q]=b[k*3+q]
+                    }
+                }
+            }
+            for(id in out[i].indices){
+                val r=evidence.getOrNull(i)?.getOrNull(id)?:continue
+                val a=original.getOrNull(i)?.getOrNull(id)
+                for(side in 0..1){
+                    val (k0,k1)=legs[side];val xy=chain(r,side)?:continue
+                    if(chain(a,side)!=null||listOf(k0,k1).none{abs(r[it*3+2]-.47f)<.001f})continue
+                    for(j in out[i].indices){
+                        if(j==id)continue
+                        val p=out[i][j]?:continue
+                        val e=evidence.getOrNull(i)?.getOrNull(j)
+                        for(s in 0..1){
+                            val other=chain(p,s)?:continue
+                            if(!near(other,xy,10f*pixelScale))continue
+                            val(u,v)=legs[s]
+                            for(k in listOf(u,v))if(!DuoArticulated.visible(e,k))p[k*3+2]=0f
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
 }
