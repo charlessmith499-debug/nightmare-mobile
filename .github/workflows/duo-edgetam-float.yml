@@ -1,0 +1,26 @@
+name: Prepare public float EdgeTAM models for private local benchmark
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/duo-edgetam-float.yml'
+permissions:
+  contents: read
+jobs:
+  models:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download float release from Qualcomm public asset index
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/edgetam/releases/v0.68.0/edgetam-tflite-float.zip -o edgetam-float.zip
+          unzip -t edgetam-float.zip
+          sha256sum edgetam-float.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EdgeTAM-v068-float-public-models
+          path: |
+            edgetam-float.zip
+            SHA256SUMS
+          retention-days: 7
+          compression-level: 0
