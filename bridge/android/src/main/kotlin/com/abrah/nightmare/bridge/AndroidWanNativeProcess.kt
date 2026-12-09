@@ -10,7 +10,8 @@ import java.util.concurrent.TimeUnit
  * No downloaded or peer-specified executable paths. Cancellation terminates the
  * child, not the app's production backend. Caller must acquire app run ownership,
  * authorize remote stages and enforce actual available RAM/thermal/storage gates. */
-internal class AndroidWanNativeProcess(context:Context,private val weights:Weights) {
+internal class AndroidWanNativeProcess(context:Context,private val weights:Weights,private val backend:Backend=Backend.CPU) {
+    enum class Backend(val arg:String) { CPU("cpu"), VULKAN("vulkan") }
     data class Weights(val diffusion:File,val textEncoder:File,val vae:File)
     private val app=context.applicationContext
     private val executable=File(app.applicationInfo.nativeLibraryDir,"libduo_wan_stage.so")
@@ -47,8 +48,8 @@ internal class AndroidWanNativeProcess(context:Context,private val weights:Weigh
         try {
             val args=listOf(executable.absolutePath,mode,weights.diffusion.absolutePath,weights.textEncoder.absolutePath,
                 weights.vae.absolutePath,source?.absolutePath ?: "-",output.absolutePath,r.width.toString(),r.height.toString(),
-                r.frames.toString(),r.fps.toString(),seed.toString())
-            progress(if(mode=="sample")"Native CPU sampling" else "Native CPU VAE decoding")
+                r.frames.toString(),r.fps.toString(),seed.toString(),backend.arg)
+            progress("Native "+backend.name+if(mode=="sample")" sampling" else " VAE decoding")
             val child=ProcessBuilder(args).directory(dir).redirectErrorStream(true)
                 .redirectOutput(File("/dev/null")).start()
             process=child

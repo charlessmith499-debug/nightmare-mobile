@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <stdexcept>
+#include <vector>
 
 static std::string read_text() {
     unsigned char b[4];
@@ -24,7 +25,15 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--version")==0) {
         std::puts("duo-wan-stage-cpu-v1"); return 0;
     }
-    if(argc!=12) return 2;
+    if(argc==2 && std::strcmp(argv[1],"--devices")==0) {
+        const size_t size=sd_list_devices(nullptr,0);
+        if(size==0 || size>65536) return 8;
+        std::vector<char> names(size+1,0);
+        if(sd_list_devices(names.data(),names.size())>names.size()) return 8;
+        std::fputs(names.data(),stdout);
+        return 0;
+    }
+    if(argc!=13) return 2;
     try {
         bool sample=std::strcmp(argv[1],"sample")==0;
         if(!sample && std::strcmp(argv[1],"decode")!=0) return 2;
@@ -46,6 +55,19 @@ int main(int argc,char** argv) {
         config.vae_path=argv[4];
         config.enable_mmap=true;
         config.n_threads=4;
+        const bool gpu=std::strcmp(argv[12],"vulkan")==0;
+        if(!gpu && std::strcmp(argv[12],"cpu")!=0) return 2;
+        if(gpu) {
+            const size_t size=sd_list_devices(nullptr,0);
+            if(size==0 || size>65536) return 8;
+            std::vector<char> names(size+1,0);
+            if(sd_list_devices(names.data(),names.size())>names.size()) return 8;
+            const std::string devices(names.data());
+            if(devices.find("Vulkan0\t")==std::string::npos) return 8;
+        }
+        const char* placement=gpu?(sample?"all=CPU,diffusion=Vulkan0":"all=CPU,vae=Vulkan0"):"CPU";
+        config.backend=placement;
+        config.params_backend=placement;
         std::unique_ptr<sd_ctx_t,decltype(&free_sd_ctx)> ctx(new_sd_ctx(&config),&free_sd_ctx);
         if(!ctx) return 3;
         sd_vid_gen_params_t gen;

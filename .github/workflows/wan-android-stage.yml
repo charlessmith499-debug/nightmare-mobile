@@ -9,7 +9,15 @@ permissions:
 jobs:
   arm64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: cpu
+            vulkan: 'OFF'
+          - backend: vulkan
+            vulkan: 'ON'
     steps:
       - uses: actions/checkout@v4
       - name: Fetch exact source and apply split interfaces
@@ -35,12 +43,20 @@ jobs:
           set -euo pipefail
           sdkmanager 'ndk;29.0.14206865'
           test -f "$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake"
-      - name: Configure ARM64 Android CPU worker
+      - name: Install host Vulkan shader tooling
+        if: matrix.backend == 'vulkan'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc spirv-headers
+      - name: Configure ARM64 Android worker
         run: |
           cmake -S bridge/native -B stage-build -G Ninja \
             -DSDCPP_DIR="$PWD/sdcpp" \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+            -DSD_VULKAN=${{ matrix.vulkan }} \
+            -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc || true)" \
+            -DSPIRV-Headers_DIR=/usr/share/cmake/SPIRV-Headers \
             -DCMAKE_BUILD_TYPE=Release
       - name: Compile and link isolated native worker
         run: cmake --build stage-build --target duo_wan_stage --parallel 2
@@ -58,11 +74,11 @@ jobs:
           (cd stage-build/stage && sha256sum libduo_wan_stage.so > SHA256.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: experimental-wan-arm64-cpu-stage
+          name: experimental-wan-arm64-${{ matrix.backend }}-stage
           path: |
             stage-build/stage/libduo_wan_stage.so
             stage-build/stage/SHA256.txt
             elf.txt
           if-no-files-found: error
       - name: Record scope
-        run: echo "Experimental CPU-only executable, not the production NPU engine; no model execution or decoder-only memory claim." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Experimental ${{ matrix.backend }} executable, not the production NPU engine; no model execution or decoder-only memory claim." >> "$GITHUB_STEP_SUMMARY"
