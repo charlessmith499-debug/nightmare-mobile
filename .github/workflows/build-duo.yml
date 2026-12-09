@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.1"')
-          edit(p,'versionCode = 682','versionCode = 700')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.2"')
+          edit(p,'versionCode = 682','versionCode = 701')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.1')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.2')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2471,6 +2471,194 @@ jobs:
           """,encoding='utf-8')
           print('V12 overlap-aware pose selection, adaptive memory cadence and bounded recovery staged')
           PY
+      - name: V12.2 independent mask inference and occlusion-safe temporal tracking
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          (npu/'DuoOcclusion.kt').write_text("""package com.abrah.nightmare.npu
+          import kotlin.math.hypot
+          internal object DuoOcclusion {
+              fun area(b:FloatArray)=(b[2]-b[0]).coerceAtLeast(0f)*(b[3]-b[1]).coerceAtLeast(0f)
+              fun coverage(a:FloatArray,b:FloatArray):Float {
+                  val w=(minOf(a[2],b[2])-maxOf(a[0],b[0])).coerceAtLeast(0f)
+                  val h=(minOf(a[3],b[3])-maxOf(a[1],b[1])).coerceAtLeast(0f)
+                  return w*h/area(b).coerceAtLeast(1f)
+              }
+              fun merged(candidate:FloatArray,expected:List<FloatArray>):Boolean =
+                  expected.count { coverage(candidate,it)>=.75f && area(candidate)>=area(it)*1.35f }>=2
+              fun maskContains(mask:FloatArray,w:Int,h:Int,x:Float,y:Float):Boolean {
+                  if(w<=0||h<=0||!x.isFinite()||!y.isFinite()||x<0f||y<0f||x>=w||y>=h||mask.size!=65536)return false
+                  val ix=(x*256/w).toInt().coerceIn(0,255);val iy=(y*256/h).toInt().coerceIn(0,255)
+                  for(dy in -1..1)for(dx in -1..1){
+                      val a=ix+dx;val b=iy+dy
+                      if(a in 0..255 && b in 0..255 && mask[b*256+a]>0f)return true
+                  }
+                  return false
+              }
+              fun gatePose(p:FloatArray,mask:FloatArray,w:Int,h:Int):FloatArray {
+                  val out=p.copyOf()
+                  for(k in 0 until out.size/3)if(!maskContains(mask,w,h,out[k*3],out[k*3+1])){
+                      out[k*3]=0f;out[k*3+1]=0f;out[k*3+2]=0f
+                  }
+                  return out
+              }
+              private fun visible(p:FloatArray?,k:Int):Boolean =
+                  p!=null && p.size>=k*3+3 && p[k*3].isFinite() && p[k*3+1].isFinite() &&
+                      p[k*3+2].isFinite() && p[k*3+2]>=.45f
+              private fun scale(p:FloatArray):Float? {
+                  if(p.size<51)return null
+                  val ks=(5..16).filter{visible(p,it)}
+                  if(ks.size<4)return null
+                  return hypot((ks.maxOf{p[it*3]}-ks.minOf{p[it*3]}).toDouble(),
+                      (ks.maxOf{p[it*3+1]}-ks.minOf{p[it*3+1]}).toDouble()).toFloat().takeIf{it>=8f}
+              }
+              fun bridge(rows:List<List<FloatArray?>>,maxGap:Int,cancelled:()->Boolean={false}):List<List<FloatArray?>> {
+                  if(rows.isEmpty())return rows
+                  val slots=rows.maxOf{it.size}
+                  val out=rows.map{r->MutableList<FloatArray?>(slots){r.getOrNull(it)?.copyOf()}}
+                  // Read only original observations, never use our estimates as new anchors.
+                  for(id in 0 until slots){
+                      val joints=rows.maxOfOrNull{it.getOrNull(id)?.size?:0}?.div(3)?:0
+                      for(k in 0 until joints){
+                          if(cancelled())throw java.io.IOException("cancelled")
+                          var i=0
+                          while(i<rows.size){
+                              if(visible(rows[i].getOrNull(id),k)){i++;continue}
+                              val first=i
+                              while(i<rows.size&&!visible(rows[i].getOrNull(id),k))i++
+                              if(first==0||i==rows.size||i-first>maxGap)continue
+                              val a=rows[first-1][id]?:continue;val b=rows[i][id]?:continue
+                              if(a.size!=b.size)continue
+                              val sa=scale(a)?:continue;val sb=scale(b)?:continue
+                              if(maxOf(sa,sb)>minOf(sa,sb)*1.7f)continue
+                              val j=k*3
+                              val delta=hypot((a[j]-b[j]).toDouble(),(a[j+1]-b[j+1]).toDouble())
+                              if(delta>maxOf(sa,sb)*1.2f)continue
+                              // Interpolate only bounded gaps; never extrapolate entries or exits.
+                              for(f in first until i){
+                                  val t=(f-first+1).toFloat()/(i-first+1)
+                                  val p=out[f][id]?:FloatArray(a.size).also{out[f][id]=it}
+                                  if(p.size!=a.size)continue
+                                  p[j]=a[j]+(b[j]-a[j])*t;p[j+1]=a[j+1]+(b[j+1]-a[j+1])*t
+                                  p[j+2]=minOf(a[j+2],b[j+2],.49f)
+                              }
+                          }
+                      }
+                  }
+                  // Do not turn a single interpolated joint into a new person.
+                  for(i in out.indices)for(id in 0 until slots){
+                      val p=out[i][id]?:continue
+                      if(rows[i].getOrNull(id)==null && (5..16).count{visible(p,it)}<4)out[i][id]=null
+                  }
+                  return out
+              }
+          }
+          """,encoding='utf-8')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'private var decoder:Interpreter?=null','''private var decoder:Interpreter?=null
+              private var lastMask:FloatArray?=null
+              fun isolatedPose(frame:Bitmap,box:FloatArray):FloatArray? {
+                  val mask=lastMask ?: return null
+                  val w=frame.width;val h=frame.height
+                  val pixels=IntArray(w*h)
+                  frame.getPixels(pixels,0,w,0,0,w,h)
+                  for(y in 0 until h){
+                      val row=(y.toLong()*256/h).toInt()*256
+                      for(x in 0 until w)if(mask[row+(x.toLong()*256/w).toInt()]<=0f)
+                          pixels[y*w+x]=android.graphics.Color.BLACK
+                  }
+                  val isolated=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+                  try {
+                      val pose=com.abrah.nightmare.pose.WholeBodyPose.points(context,isolated,box) ?: return null
+                      return DuoOcclusion.gatePose(pose,mask,w,h)
+                  } finally { isolated.recycle() }
+              }''')
+          edit(p,'if(unavailable) return null','''lastMask=null
+                  if(unavailable) return null''')
+          edit(p,'if(DuoOfflineLinker.iou(box,refined)<.50f)return null','''if(DuoOfflineLinker.iou(box,refined)<.50f)return null
+                      lastMask=values(out[0],mask).takeIf { it.size==65536 && it.all { v->v.isFinite() } } ?: return null''')
+          p=npu/'MotionTrack.kt'
+          s=p.read_text(encoding='utf-8')
+          old='com.abrah.nightmare.pose.WholeBodyPose.points(context,src,refined)'
+          assert s.count(old)==2,s.count(old)
+          s=s.replace(old,'edgeMask.isolatedPose(src,refined)')
+          p.write_text(s,encoding='utf-8')
+          # Do not use a contaminated overlapping detection as a fresh memory anchor.
+          edit(p,'if(refresh && d.pose?.let { p->intArrayOf(5,6,11,12).count{k->p.getOrElse(k*3+2){0f}>=.45f}>=3 }!=true) return@mapIndexed d','''if(refresh && (DuoV12Quality.crowded(d.box,rivals) ||
+                                  d.pose?.let { p->intArrayOf(5,6,11,12).count{k->p.getOrElse(k*3+2){0f}>=.45f}>=3 }!=true)) return@mapIndexed d''')
+          edit(p,'PairTracker.bridge(padded.subList(a,b),(fps*2).coerceIn(1,90))','DuoOcclusion.bridge(padded.subList(a,b),(fps/2).coerceIn(1,18),isCancelled)')
+          p=npu/'DynamicTracker.kt'
+          edit(p,'val ds=input.filter { d -> d.box.size==4','val rawDetections=input.filter { d -> d.box.size==4')
+          edit(p,'eligible.forEach { id -> if(!cameraCut) tracks[id].filter.predict(cameraDx,cameraDy,cameraAffine) }','''eligible.forEach { id -> if(!cameraCut) tracks[id].filter.predict(cameraDx,cameraDy,cameraAffine) }
+                  val expected=if(cameraCut)emptyList() else eligible.filter{tracks[it].confirmations>=2 && tracks[it].missed<=4}
+                      .map{tracks[it].filter.box()}
+                  // An oversized union of two established subjects must not update either ID or spawn a new ID.
+                  val ds=rawDetections.filterNot{DuoOcclusion.merged(it.box,expected)}''')
+          edit(p,'if(good || fresh.size>=128) FloatArray(old.size){k->.85f*old[k]+.15f*fresh[k]} else old','''if((good || fresh.size>=128) && ds.none{it!==d && DuoOfflineLinker.iou(it.box,d.box)>.20f})
+                              FloatArray(old.size){k->.85f*old[k]+.15f*fresh[k]} else old''')
+          p=npu/'DuoOfflineLinker.kt'
+          edit(p,'val v=rev.indexOfFirst { it === d }','''val candidates=rev.indices.filter{ j->
+                              val rd=rev[j]
+                              rd!=null && (rd===d || (rd.box===d.box && rd.pose===d.pose))
+                          }
+                          val v=candidates.singleOrNull() ?: -1''')
+          # Add focused JVM tests; no bridge changes.
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V122OcclusionMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V122OcclusionMotionTrackTest {
+              private fun b(x:Float)=floatArrayOf(x,0f,x+40f,100f)
+              private fun pose(x:Float)=FloatArray(51).also{p->
+                  for(k in 0..16){p[k*3]=x+(k%3)*8;p[k*3+1]=10f+k*5;p[k*3+2]=.9f}
+              }
+              @Test fun unionDoesNotBecomeThirdIdentity(){
+                  val t=DynamicTracker(24)
+                  fun d(x:Float,id:Int)=DynamicTracker.Detection(b(x),pose(x),FloatArray(512){if(it==id)1f else 0f})
+                  t.step(listOf(d(0f,1),d(40f,2)));t.step(listOf(d(0f,1),d(40f,2)))
+                  val union=DynamicTracker.Detection(floatArrayOf(0f,0f,80f,100f),pose(0f),FloatArray(512){if(it==1)1f else 0f})
+                  assertTrue(DuoOcclusion.merged(union.box,listOf(b(0f),b(40f))))
+                  assertEquals(2,t.step(listOf(union)).size)
+                  val result=t.step(listOf(d(40f,2),d(0f,1)))
+                  assertEquals(2,result.size)
+                  assertEquals(0f,result[0]!!.box[0],.1f)
+                  assertEquals(40f,result[1]!!.box[0],.1f)
+              }
+              @Test fun pixelMaskRejectsOtherDancersJoints(){
+                  val mask=FloatArray(65536){if(it%256<128)1f else -1f}
+                  val p=floatArrayOf(10f,10f,.9f,90f,10f,.9f)
+                  assertArrayEquals(floatArrayOf(10f,10f,.9f,0f,0f,0f),DuoOcclusion.gatePose(p,mask,100,100),0f)
+              }
+              @Test fun reconstructsOnlyBracketedMissingJoints(){
+                  val a=pose(10f);val mid=pose(12f);val b=pose(14f)
+                  mid[7*3+2]=0f
+                  val rows=listOf(listOf(null),listOf(a),listOf(mid),listOf(b),listOf(null))
+                  val result=DuoOcclusion.bridge(rows,2)
+                  assertNull(result.first()[0]);assertNull(result.last()[0])
+                  assertEquals(.49f,result[2][0]!![7*3+2],.001f)
+                  assertEquals(mid[0],result[2][0]!![0],0f)
+                  assertEquals(0f,mid[7*3+2],0f)
+              }
+              @Test fun reconstructsShortWholePoseGapButNotLongGap(){
+                  val a=pose(10f);val b=pose(14f)
+                  assertNotNull(DuoOcclusion.bridge(listOf(listOf(a),listOf(null),listOf(b)),1)[1][0])
+                  assertNull(DuoOcclusion.bridge(listOf(listOf(a),listOf(null),listOf(null),listOf(b)),1)[1][0])
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.2 pixel-mask pose isolation, merged-detection suppression and bounded bidirectional joint recovery staged')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -2631,13 +2819,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-700.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-701.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='700' versionName='1.6.364-two-person.12.1'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='701' versionName='1.6.364-two-person.12.2'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -2658,7 +2846,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-700.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-701.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
