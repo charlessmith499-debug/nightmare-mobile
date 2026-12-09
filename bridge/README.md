@@ -1,6 +1,6 @@
 # Nightmare Duo Bridge
 
-Status: experimental scheduler, pinned mutual-TLS transport, bounded request/result protocol, controller leases, and Android worker lifecycle source. Not integrated into an Android APK. Based on the V10 build-32 device-test branch. Do not alter that candidate while device validation is underway.
+Status: V11 build 33 compiled the initial scheduler, transport and worker foundation. Subsequent source adds authenticated readiness exchange, Android NSD discovery, Android Keystore identity, explicit full-fingerprint pin verification and a capability-only controller/worker path. These later changes are not yet included in build 33.
 
 ## User experience
 Both devices run the same compatible Nightmare Mobile edition. Enable Worker mode on the tablet, pair once from the phone using a QR code or authenticated local pairing, then operate the normal image/video workflow entirely from the phone. The worker displays status and an explicit stop/disconnect button. Results are returned to the controller; no cloud relay or public listener.
@@ -23,4 +23,10 @@ Both devices run the same compatible Nightmare Mobile edition. Enable Worker mod
 4. Integrate general image/video graph adapters in the actual upstream runtime, then VAE/encoder/upscale and independent job support; compare output to local baseline.
 5. Investigate single-model partitioning only where backend support and benchmarks establish feasibility.
 
-Standalone scheduler and mutual-TLS loopback tests passed GitHub Actions run 48325395058. Android worker source checks ActivityManager available memory and Android thermal status, and exposes explicit start/close lifecycle hooks; SDK compilation is separately checked in CI. No Android foreground service, pairing interface, capability advertisement, model adapter, chunked tensor transfer, or distributed AI inference is complete. Current messages are bounded to 16 MiB; larger artifacts require an authenticated streaming extension. In-flight native cancellation and end-to-end device validation remain necessary. No new APK. Test fixtures are synthetic, not device benchmarks.
+Standalone scheduler and mutual-TLS loopback tests passed GitHub Actions run 48325395058. Android worker source checks ActivityManager available memory and Android thermal status, and exposes explicit start/close lifecycle hooks; SDK compilation is separately checked in CI. No Android foreground service, pairing interface, model adapter, chunked tensor transfer, or distributed AI inference is complete. The capability endpoint reports actual readiness and advertises no unverified model adapter. Current messages are bounded to 16 MiB; larger artifacts require an authenticated streaming extension. In-flight native cancellation and end-to-end device validation remain necessary. Build 33 is an internal APK candidate. Test fixtures are synthetic, not device benchmarks.
+
+## Pairing and discovery implementation
+- Both users must independently verify the other device's complete SHA-256 certificate fingerprint before storing the pin. No trust-on-first-use and no shortened PIN claim; QR/manual UI is still pending. Keys are non-exportable Android Keystore EC keys; TLS requires matching certificate pins on both sides.
+- DNS-SD lists nearby explicitly advertised workers, and resolves the selected endpoint. Discovered service names and addresses are not trusted identities. No media, prompts, model data or keys are advertised.
+- Capability-only worker supports an authenticated connection test with no remote inference adapters registered; controller reports memory, storage and thermal readiness even when execution is blocked. Stop active sessions before revoking pairing. No listener starts by itself.
+- Current SDK uses legacy NSD discovery; Android 17 target SDK 37+ requires local-network permission or a supported system service picker. On-device permission/lifecycle/UI verification remains required.
