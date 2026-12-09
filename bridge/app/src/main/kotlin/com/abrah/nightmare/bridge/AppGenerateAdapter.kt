@@ -26,8 +26,10 @@ internal class AppGenerateAdapter(
     private val safety=AppGenerationSafety(context.applicationContext)
     override val id=kind.adapterId
     override fun executeFile(input:ByteArray):File = executeFile(input){}
-    override fun executeFile(input:ByteArray,progress:(String)->Unit):File {
-        val r=BridgeGenerateJob.decode(input)
+    override fun executeFile(input:ByteArray,progress:(String)->Unit):File = render(BridgeGenerateJob.decode(input),true,progress)
+    fun executeLocal(r:BridgeGenerateJob.Request,progress:(String)->Unit):File = render(r,false,progress)
+    private fun render(r:BridgeGenerateJob.Request,remote:Boolean,progress:(String)->Unit):File {
+        BridgeGenerateJob.encode(r)
         require(r.kind==kind)
         r.referencePng?.let { png ->
             val b=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
@@ -37,10 +39,13 @@ internal class AppGenerateAdapter(
                 "Reference and output aspect ratios must match"
             }
         }
-        val peer=requireNotNull(pairedPin())
-        progress("Waiting for tablet approval")
-        require(AndroidGenerationApproval.approveExact(peer,r)) { "Local approval denied or expired" }
-        require(permit.consume(peer,r)) { "Local approval required for this exact generation job" }
+        if(remote) {
+            val peer=requireNotNull(pairedPin())
+            progress("Waiting for tablet approval")
+            require(AndroidGenerationApproval.approveExact(peer,r)) { "Local approval denied or expired" }
+            require(permit.consume(peer,r)) { "Local approval required for this exact generation job" }
+        }
+        check(!Thread.currentThread().isInterrupted)
         progress("Checking model and runtime compatibility")
         return safety.exclusiveRun {
             check(!Thread.currentThread().isInterrupted)
