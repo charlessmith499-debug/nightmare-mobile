@@ -23,10 +23,22 @@ internal object BridgeNetworkSmoke {
         tm.init(trust)
         return SSLContext.getInstance("TLS").apply { init(km.keyManagers, tm.trustManagers, null) }
     }
+    private fun pinnedContext(keys: KeyStore, pin: ByteArray): SSLContext {
+        val km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        km.init(keys,password)
+        return SSLContext.getInstance("TLS").apply {
+            init(km.keyManagers,arrayOf(BridgePairing.trust(pin)),null)
+        }
+    }
     @JvmStatic fun main(args: Array<String>) {
         val phone = store(args[0]); val tablet = store(args[1]); val trust = store(args[2])
         val phonePin = BridgeWire.digest(phone.getCertificate("phone").encoded)
         val tabletPin = BridgeWire.digest(tablet.getCertificate("tablet").encoded)
+        val phoneText=BridgePairing.format(phonePin)
+        val tabletText=BridgePairing.format(tabletPin)
+        check(BridgePairing.confirm(phoneText,phoneText.uppercase()).contentEquals(phonePin))
+        check(runCatching { BridgePairing.confirm(phoneText,tabletText) }.isFailure)
+        check(runCatching { BridgePairing.parse("123456") }.isFailure)
         val phoneContext = context(phone, trust); val tabletContext = context(tablet, trust)
         val loop = InetAddress.getLoopbackAddress()
         val pool = Executors.newSingleThreadExecutor()
@@ -60,6 +72,17 @@ internal object BridgeNetworkSmoke {
                 }
                 runCatching { BridgeWire.connect(phoneContext, address, tabletPin).close() }
                 fourth.get(15, TimeUnit.SECONDS)
+            }
+            BridgeWire.listen(pinnedContext(tablet,phonePin), InetSocketAddress(loop,0)).use { server ->
+                val address=InetSocketAddress(loop,server.localPort)
+                val accepted=pool.submit { BridgeWire.accept(server,phonePin).close() }
+                BridgeWire.connect(pinnedContext(phone,tabletPin),address,tabletPin).close()
+                accepted.get(15,TimeUnit.SECONDS)
+                val rejected=pool.submit {
+                    check(runCatching { BridgeWire.accept(server,phonePin).close() }.isFailure)
+                }
+                check(runCatching { BridgeWire.connect(pinnedContext(phone,phonePin),address,tabletPin).close() }.isFailure)
+                rejected.get(15,TimeUnit.SECONDS)
             }
         } finally { pool.shutdownNow() }
         println("Bridge mutual TLS, job round trip, retries and pin rejection passed")
