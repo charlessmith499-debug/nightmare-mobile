@@ -29,4 +29,8 @@ internal class AndroidBridgeController(private val identity:AndroidBridgeIdentit
         require(bounds.outMimeType=="image/png" && bounds.outWidth==request.width && bounds.outHeight==request.height)
         return bytes
     }
+    fun pose(address:InetSocketAddress,request:BridgePoseFrame.Request):BridgePoseFrame.Result {
+        val bytes=exchange(address,BridgePoseFrame.ID,BridgePoseFrame.encodeRequest(request))
+        return BridgePoseFrame.decodeResult(bytes).also { require(it.people.size<=request.limit) }
+    }
 }
