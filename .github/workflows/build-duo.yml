@@ -3877,6 +3877,50 @@ jobs:
           """,encoding='utf-8')
           print('V12.13 appearance and temporal limb evidence integrated; full-pose and memory gates retained')
           PY
+      - name: V12.13 preserve transferred limb ownership after reconstruction
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/abrah/nightmare/npu/MotionTrack.kt')
+          s=p.read_text(encoding='utf-8')
+          old='DuoArticulated.reconstruct(evidence,fps,srcW,srcH,isCancelled)'
+          assert s.count(old)==1,s.count(old)
+          s=s.replace(old,'''val reconstructed=DuoArticulated.reconstruct(evidence,fps,srcW,srcH,isCancelled)
+                                  if(segment)DuoLimbImage.protect(shot,evidence,reconstructed,srcH/540f,isCancelled) else reconstructed''')
+          p.write_text(s,encoding='utf-8')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V1213OwnershipMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V1213OwnershipMotionTrackTest {
+              private fun limb(x:Float,side:Int,score:Float):FloatArray {
+                  val p=FloatArray(51);val k=if(side==0)13 else 14
+                  p[k*3]=x;p[k*3+1]=350f;p[k*3+2]=score
+                  p[(k+2)*3]=x+10f;p[(k+2)*3+1]=450f;p[(k+2)*3+2]=score
+                  return p
+              }
+              @Test fun transferredLegCannotReturnThroughInterpolation(){
+                  val old=limb(500f,1,.9f)
+                  val evidence=old.copyOf().also{it[14*3+2]=0f;it[16*3+2]=0f}
+                  val recovered=limb(500f,0,.47f)
+                  val result=DuoLimbImage.protect(listOf(listOf(old,null)),listOf(listOf(evidence,recovered)),
+                      listOf(listOf(old.copyOf(),recovered)),1f)
+                  assertEquals(0f,result[0][0]!![14*3+2],0f)
+                  assertEquals(.47f,result[0][1]!![13*3+2],0f)
+                  assertEquals(.9f,old[14*3+2],0f)
+              }
+              @Test fun independentOriginalLimbIsNotSuppressed(){
+                  val own=limb(650f,0,.9f);val rival=limb(500f,0,.47f)
+                  val out=DuoLimbImage.protect(listOf(listOf(own,null)),listOf(listOf(own,rival)),
+                      listOf(listOf(own,rival)),1f)
+                  assertEquals(.9f,out[0][0]!![13*3+2],0f)
+                  assertEquals(.47f,out[0][1]!![13*3+2],0f)
+              }
+          }
+          """,encoding='utf-8')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
