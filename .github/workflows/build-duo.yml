@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: write
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -1704,6 +1705,29 @@ jobs:
           print('Per-subject single-anchor temporal wiring added, gated on verified attention asset; no missing-detector propagation yet')
           
           PY
+      - name: Restore verified EdgeTAM temporal attention model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/duo-temporal"
+          gh run download 48307224024 --repo "$GITHUB_REPOSITORY" --name v10-edgetam-temporal-attention --dir "$RUNNER_TEMP/duo-temporal"
+          python3 - <<'PY'
+          import hashlib,json,pathlib,os,shutil
+          d=pathlib.Path(os.environ["RUNNER_TEMP"])/"duo-temporal"
+          p=d/"edgetam_single_anchor_attention.onnx"
+          r=json.loads((d/"attention-report.json").read_text())
+          expected="e71a2f188351d022e7afe02461b9f9179bc4ea96936f62fe23f023daae9e2ee4"
+          assert hashlib.file_digest(p.open("rb"),"sha256").hexdigest()==expected==r["sha256"]
+          assert r["scope"]=="one conditioning frame; not full video bank"
+          assert r["max_abs_error"]<.005 and r["memory_dependency"]>1e-7
+          assert r["reference_shape"]==[1,256,64,64]
+          target=pathlib.Path("app/src/main/assets/duo_visual")
+          shutil.copy2(p,target/p.name)
+          shutil.copy2(d/"attention-report.json",target/"temporal-verification.json")
+          print("Verified single-anchor EdgeTAM temporal asset packaged:",p.stat().st_size)
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1879,6 +1903,10 @@ jobs:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
               for marker in (b'Duo V10', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
+              import hashlib
+              temporal=[n for n in z.namelist() if n.endswith('/edgetam_single_anchor_attention.onnx')]
+              assert len(temporal)==1,temporal
+              assert hashlib.sha256(z.read(temporal[0])).hexdigest()=='e71a2f188351d022e7afe02461b9f9179bc4ea96936f62fe23f023daae9e2ee4'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
