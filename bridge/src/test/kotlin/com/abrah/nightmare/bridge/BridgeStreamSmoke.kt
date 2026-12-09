@@ -27,7 +27,7 @@ internal object BridgeStreamSmoke {
             rejects(max=1024)
             var checks=0
             rejects(cancelled={++checks>4})
-            RandomAccessFile(wire,"rw").use{f->f.seek(f.length()-1);f.write(f.read().xor(1))}
+            RandomAccessFile(wire,"rw").use{f->val last=f.length()-1;f.seek(last);val old=f.read();f.seek(last);f.write(old xor 1)}
             rejects()
             RandomAccessFile(wire,"rw").use{it.setLength(1024)}
             rejects()
