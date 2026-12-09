@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.6"')
-          edit(p,'versionCode = 682','versionCode = 689')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.11.7"')
+          edit(p,'versionCode = 682','versionCode = 690')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.6')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V11 / 1.6.364-two-person.11.7')
           edit(report,'duo-tracking-v10-','duo-tracking-v11-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2238,6 +2238,48 @@ jobs:
                       }
                   })
                   val prompt=field("Prompt")''')
+          # Preserve the current workflow: append a normal media source after
+          # restoration; never silently replace a canvas or invoke a render.
+          vm=base/'HarnessViewModel.kt'
+          edit(vm,'    private var restored = false','''    private var restored = false
+              private var duoRestoreReady=false
+              internal fun acceptDuoCanvasInbox() {
+                  if(!duoRestoreReady || busy)return
+                  val ctx=getApplication<Application>()
+                  runCatching {
+                      val item=com.abrah.nightmare.bridge.BridgeCanvasInbox.peek(ctx) ?: return
+                      val path=item.file.absolutePath
+                      if(canvas.workflow.graph.nodes.none{it.params["uri"]==path}) {
+                          val type=if(item.kind==com.abrah.nightmare.bridge.BridgeGenerateJob.Kind.IMAGE)"core.image" else "core.video"
+                          val media=Node(canvas.workflow.graph.freeId("duo_remote"),type,mapOf("uri" to path))
+                          editCanvas { state ->
+                              val x=(state.workflow.positions.values.maxOfOrNull{it.x} ?: -360f)+360f
+                              state.copy(workflow=state.workflow.copy(
+                                  graph=state.workflow.graph.copy(nodes=state.workflow.graph.nodes+media),
+                                  positions=state.workflow.positions+(media.id to com.abrah.nightmare.canvas.Pt(x,0f))),
+                                  editing=media.id,selection=emptySet())
+                          }
+                      }
+                      flushAutosave()
+                      com.abrah.nightmare.bridge.BridgeCanvasInbox.acknowledge(ctx,item)
+                      setCanvasVisible(true)
+                      say("Verified Duo media added to canvas")
+                  }.onFailure{say("Duo canvas import failed; media retained",bad=true)}
+              }''')
+          edit(vm,'        restored = true\n        viewModelScope.launch {\n            val loaded = try {','        restored = true\n        viewModelScope.launch {\n            try {\n            val loaded = try {')
+          edit(vm,'        }\n    }\n\n    /** Per-node outcome and progress from the last run, for the canvas to draw. */','            } finally {\n                duoRestoreReady=true\n                acceptDuoCanvasInbox()\n            }\n        }\n    }\n\n    /** Per-node outcome and progress from the last run, for the canvas to draw. */')
+          main=base/'MainActivity.kt'
+          edit(main,'        BackendIdle.visible()\n    }','''        BackendIdle.visible()
+                  if(runCatching { com.abrah.nightmare.bridge.BridgeCanvasInbox.peek(this)!=null }.getOrDefault(false)) {
+                      window.decorView.post {
+                          val vm=androidx.lifecycle.ViewModelProvider(
+                              AppViewModels, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+                          )[HarnessViewModel::class.java]
+                          vm.restoreWorkflow()
+                          vm.acceptDuoCanvasInbox()
+                      }
+                  }
+              }''')
           print('V11 patches and Android bridge foundation staged')
           PY
       - uses: actions/setup-java@v4
@@ -2400,20 +2442,20 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-689.apk
+          apk=../output/Nightmare-Duo-V11-Stable-1.6.364-690.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='689' versionName='1.6.364-two-person.11.6'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='690' versionName='1.6.364-two-person.11.7'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AppPoseFrameAdapter', b'AppPoseOffload', b'v11_remote_pose_frame', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test parallel phone + tablet processing', b'ParallelPipelineExecutor', b'AppGenerationSafety', b'AppGenerateAdapter', b'BridgeModelManifest', b'BridgeArtifactStream', b'BridgeStreamSession', b'BridgeGenerationPermit', b'BridgeApprovalQueue', b'AndroidGenerationApproval', b'Submit remote generation job', b'Import verified result', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V11', b'v11_stage_profile', b'AndroidBridgeWorker', b'AppPoseFrameAdapter', b'AppPoseOffload', b'v11_remote_pose_frame', b'AndroidBridgeActivity', b'AndroidBridgeService', b'AndroidImageResizeAdapter', b'Test parallel phone + tablet processing', b'ParallelPipelineExecutor', b'AppGenerationSafety', b'AppGenerateAdapter', b'BridgeModelManifest', b'BridgeArtifactStream', b'BridgeStreamSession', b'BridgeGenerationPermit', b'BridgeApprovalQueue', b'BridgeCanvasInbox', b'Verified Duo media added to canvas', b'Wan image to video', b'AndroidGenerationApproval', b'Submit remote generation job', b'Import verified result', b'Connect phone / tablet', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
               import hashlib
               temporal=[n for n in z.namelist() if n.endswith('/edgetam_single_anchor_attention.onnx')]
@@ -2427,7 +2469,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-689.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V11-Stable-1.6.364-690.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
