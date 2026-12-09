@@ -78,6 +78,51 @@ jobs:
               out2=model.video_decoder(ref,h1,h2,sp)
               assert torch.isfinite(ref).all()
               assert torch.isfinite(out2[0]).all()
+              # ONNX does not represent complex tensors in this exporter. Preserve the
+              # trained projections, attention and rotary math, replacing complex
+              # multiplication by paired real arithmetic. Freeze frequencies only
+              # after the original reference forward established the correct shape.
+              import types
+              from sam2.modeling.sam.transformer import RoPEAttention, RoPEAttentionv2
+              def rotate_real(x, cos, sin, repeat):
+                  if x.shape[-2]==0: return x
+                  b,h,n,d=x.shape
+                  f=cos.shape[0]
+                  assert repeat>0 and n%repeat==0 and n//repeat>=f
+                  group=x.reshape(b,h,repeat,n//repeat,d)
+                  lead=group[...,:n//repeat-f,:]
+                  tail=group[...,n//repeat-f:,:].float()
+                  even,odd=tail[...,0::2],tail[...,1::2]
+                  y=torch.stack((even*cos-odd*sin,even*sin+odd*cos),dim=-1).flatten(-2).to(x.dtype)
+                  return torch.cat((lead,y),dim=3).reshape(b,h,n,d)
+              def real_forward(self,q,k,v,num_k_exclude_rope=0,rope_k_repeat=-1):
+                  q=self._separate_heads(self.q_proj(q),self.num_heads)
+                  k=self._separate_heads(self.k_proj(k),self.num_heads)
+                  v=self._separate_heads(self.v_proj(v),self.num_heads)
+                  q=rotate_real(q,self.export_qcos,self.export_qsin,1)
+                  n=k.shape[-2]-num_k_exclude_rope
+                  if n>0:
+                      repeats=rope_k_repeat if self.export_v2 else (n//self.export_kcos.shape[0] if self.rope_k_repeat else 1)
+                      prefix=rotate_real(k[...,:n,:],self.export_kcos,self.export_ksin,repeats)
+                      k=torch.cat((prefix,k[...,n:,:]),dim=-2)
+                  out=torch.nn.functional.scaled_dot_product_attention(q,k,v,dropout_p=0.0)
+                  return self.out_proj(self._recombine_heads(out))
+              patched=0
+              # Also support qualified module copies loaded by Qualcomm's repo loader.
+              for layer in sam.memory_attention.modules():
+                  kind=type(layer).__name__
+                  if kind not in ('RoPEAttention','RoPEAttentionv2'): continue
+                  layer.export_v2=kind=='RoPEAttentionv2'
+                  fq=layer.freqs_cis_q if layer.export_v2 else layer.freqs_cis
+                  fk=layer.freqs_cis_k if layer.export_v2 else layer.freqs_cis
+                  for key,value in [('qcos',fq.real),('qsin',fq.imag),('kcos',fk.real),('ksin',fk.imag)]:
+                      layer.register_buffer('export_'+key,value.detach().contiguous().float())
+                  layer.forward=types.MethodType(real_forward,layer)
+                  patched+=1
+              assert patched>0
+              real_ref=wrapper(raw2,mem,ptr)
+              torch.testing.assert_close(real_ref,ref,rtol=.001,atol=.002)
+              print('Real rotary parity passed; patched layers:',patched,flush=True)
               graph=root/"edgetam_single_anchor_attention.onnx"
               torch.onnx.export(wrapper,(raw2,mem,ptr),str(graph),
                   input_names=["raw_embeddings","mask_memory","object_pointer"],
