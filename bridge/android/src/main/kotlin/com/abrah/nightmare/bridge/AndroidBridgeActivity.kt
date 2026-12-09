@@ -3,6 +3,8 @@ package com.abrah.nightmare.bridge
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
@@ -25,7 +27,7 @@ class AndroidBridgeActivity : Activity() {
     private lateinit var devices: LinearLayout
     private lateinit var fingerprint: TextView
     private var discovery: AndroidBridgeDiscovery?=null
-    private var worker: AndroidBridgeWorker?=null
+    private var selectedWorker:java.net.InetSocketAddress?=null
     private val executor=Executors.newSingleThreadExecutor()
     private var generation=0
     private var visible=false
@@ -67,16 +69,16 @@ class AndroidBridgeActivity : Activity() {
                 .setMessage("Compare this value directly with the other device's own screen:\n\n"+pin+"\n\nConfirm only if every character matches.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("I verified the full fingerprint") { _,_ -> safe {
-                    stopSession()
+                    stopSession();stopWorker()
                     identity.confirmPeer(pin,pin)
                     peerInput.text.clear();showPair();message("Peer saved. Confirm this device on the other device too.")
                 }}.show()
         }
         button("Forget peer / disconnect") {
-            stopSession();identity.forgetPeer();showPair();message("Peer removed.")
+            stopSession();stopWorker();identity.forgetPeer();showPair();message("Peer removed.")
         }
-        label("Tablet: enable worker while this screen remains open. Phone: discover the tablet and select it to verify the encrypted connection.")
-        button("Enable worker (connection test only)") {
+        label("Tablet: enable worker; it can remain active after leaving this screen. Phone: discover and select the tablet.")
+        button("Enable local worker") {
             require(identity.pairedPin()!=null) { "Pair both devices first" }
             val addresses=localAddresses()
             require(addresses.isNotEmpty()) { "Connect to a local Wi-Fi or Ethernet network first" }
@@ -100,9 +102,14 @@ class AndroidBridgeActivity : Activity() {
                 })
             },::message)
         }
-        button("Stop connection / discovery") { stopSession();message("Stopped.") }
+        button("Stop connection / discovery") { stopSession();stopWorker();message("Stopped.") }
+        button("Refresh worker status") { message(AndroidBridgeService.status) }
+        button("Test tablet image processing") {
+            val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
+            testResize(address)
+        }
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;root.addView(this) }
-        label("Experimental: connection and capability reporting only. No remote AI execution or model uploads.")
+        label("Experimental: encrypted CPU image resize test only. No remote AI inference or model uploads.")
         setContentView(ScrollView(this).apply { addView(root) })
         safe { fingerprint.text="This device: "+identity.fingerprint();showPair() }
     }
@@ -117,16 +124,38 @@ class AndroidBridgeActivity : Activity() {
     }
     private fun startWorker(address:InetAddress) {
         stopSession()
-        val w=AndroidBridgeWorker(this)
-        worker=w
-        try {
-            val pin=requireNotNull(identity.pairedPin())
-            val port=w.start(address,0,identity.tls(),pin,256L,emptyList())
-            val d=AndroidBridgeDiscovery(this);discovery=d
-            d.advertise(port,::message)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            message("Worker enabled on "+address.hostAddress+". Keep this screen open.")
-        } catch(e:Exception) { stopSession();throw e }
+        val intent=Intent(this,AndroidBridgeService::class.java).setAction(AndroidBridgeService.ACTION_START)
+            .putExtra(AndroidBridgeService.EXTRA_ADDRESS,address.hostAddress)
+        if(Build.VERSION.SDK_INT>=26)startForegroundService(intent) else startService(intent)
+        message("Worker starting. Use Refresh worker status or the stop notification.")
+    }
+    private fun stopWorker() {
+        stopService(Intent(this,AndroidBridgeService::class.java))
+    }
+    private fun testResize(address:java.net.InetSocketAddress) {
+        val epoch=++generation
+        message("Sending generated test image to paired tablet…")
+        executor.submit {
+            val result=runCatching {
+                val png=java.io.ByteArrayOutputStream()
+                val bitmap=android.graphics.Bitmap.createBitmap(16,16,android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.eraseColor(android.graphics.Color.rgb(42,100,180))
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,png))
+                } finally { bitmap.recycle() }
+                val start=System.nanoTime()
+                val output=AndroidBridgeController(identity).resize(address,BridgeImageResize.Request(64,64,png.toByteArray()))
+                val decoded=requireNotNull(android.graphics.BitmapFactory.decodeByteArray(output,0,output.size))
+                try { check(decoded.getPixel(32,32)==android.graphics.Color.rgb(42,100,180)) }
+                finally { decoded.recycle() }
+                (System.nanoTime()-start)/1000000L
+            }
+            runOnUiThread {
+                if(!visible || epoch!=generation)return@runOnUiThread
+                message(result.fold({ "Remote CPU image resize verified: 16×16 → 64×64, "+it+" ms including transport." },
+                    { "Remote processing failed: "+(it.message ?: it.javaClass.simpleName) }))
+            }
+        }
     }
     private fun query(address:java.net.InetSocketAddress) {
         val epoch=++generation
@@ -136,9 +165,10 @@ class AndroidBridgeActivity : Activity() {
             runOnUiThread {
                 if(!visible || epoch!=generation)return@runOnUiThread
                 message(result.fold({ s ->
+                    selectedWorker=address
                     "Verified encrypted connection. Available RAM: "+s.availableMiB+" MiB / "+s.totalMiB+
                     " MiB; free storage: "+s.freeStorageMiB+" MiB; thermal ready: "+s.thermalReady+
-                    "; registered AI adapters: "+s.adapters.size
+                    "; registered processing adapters: "+s.adapters.size
                 }, { e -> "Connection failed: "+(e.message ?: e.javaClass.simpleName) }))
             }
         }
@@ -146,11 +176,11 @@ class AndroidBridgeActivity : Activity() {
     private fun stopSession() {
         generation++
         discovery?.close();discovery=null
-        worker?.close();worker=null
+        selectedWorker=null
         devices.removeAllViews()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
-    override fun onStart() { super.onStart();visible=true }
+    override fun onStart() { super.onStart();visible=true;if(AndroidBridgeService.running)message(AndroidBridgeService.status) }
     override fun onStop() { visible=false;stopSession();super.onStop() }
     override fun onDestroy() { executor.shutdownNow();super.onDestroy() }
 }
