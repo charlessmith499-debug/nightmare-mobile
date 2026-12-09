@@ -41,3 +41,29 @@ internal class BridgeAdaptiveAllocator {
     @Synchronized fun summary():String="local_ms="+(localNs/1e6).toLong()+";remote_ms="+(remoteNs/1e6).toLong()+
         ";local_samples="+localCount+";remote_samples="+remoteCount+";remote_blocked="+remoteBlocked
 }
+
+/** Bounded wait shared by the Android path and executable host regression. */
+internal object BridgeRemoteWait {
+    class Expired:java.io.IOException("Remote stage exceeded recovery budget")
+    fun <T> await(future:java.util.concurrent.Future<T>,budgetMillis:Long,
+        cancelled:()->Boolean,onAbandon:()->Unit):T {
+        require(budgetMillis in 1L..5000L)
+        val started=System.nanoTime()
+        val budget=java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMillis)
+        try {
+            while(true) {
+                if(cancelled() || Thread.currentThread().isInterrupted)
+                    throw java.io.InterruptedIOException("Cancelled")
+                val left=budget-(System.nanoTime()-started)
+                if(left<=0 && !future.isDone)throw Expired()
+                try {
+                    return future.get(minOf(100L,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(left).coerceAtLeast(1L)),
+                        java.util.concurrent.TimeUnit.MILLISECONDS)
+                } catch(_:java.util.concurrent.TimeoutException) { }
+            }
+        } catch(e:Exception) {
+            try { onAbandon() } finally { future.cancel(true) }
+            throw e
+        }
+    }
+}

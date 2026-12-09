@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /** One prefetched frame at most. Encode before leaving the decoder thread;
  * the worker never retains or reads a recycled DriverFrames bitmap.
@@ -35,29 +33,17 @@ internal class AppPoseOffload(private val context:Context):AutoCloseable {
         if(future!=null) {
             if(pendingIndex!=index){cancelPending();return null}
             try {
-                val started=System.nanoTime()
-                val waitNs=TimeUnit.MILLISECONDS.toNanos(allocator.overlapWaitMillis())
-                while(true) {
-                    if(isCancelled() || Thread.currentThread().isInterrupted) {
-                        cancelPending();throw java.io.IOException("cancelled")
-                    }
-                    try {
-                        val remaining=waitNs-(System.nanoTime()-started)
-                        if(remaining<=0 && !future.isDone) {
-                            waitFallbacks++
-                            failed=true
-                            allocator.disableRemote()
-                            cancelPending()
-                            android.util.Log.w("DuoBridge","Remote pose wait exceeded local recovery budget; remaining frames stay local")
-                            return null
-                        }
-                        val result=future.get(minOf(100L,TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1L)),TimeUnit.MILLISECONDS)
-                        if(result!=null && result.width==bitmap.width && result.height==bitmap.height) {
-                            consumed++;return result
-                        }
-                        return null
-                    } catch(_:TimeoutException) { /* poll cancellation */ }
+                val result=BridgeRemoteWait.await(future,allocator.overlapWaitMillis(),isCancelled){cancelPending()}
+                if(result!=null && result.width==bitmap.width && result.height==bitmap.height) {
+                    consumed++;return result
                 }
+                return null
+            } catch(e:BridgeRemoteWait.Expired) {
+                waitFallbacks++
+                failed=true
+                allocator.disableRemote()
+                android.util.Log.w("DuoBridge","Remote pose wait exceeded local recovery budget; remaining frames stay local")
+                return null
             } catch(e:java.io.IOException) { throw e }
             catch(e:Exception) { failed=true;allocator.disableRemote();return null }
             finally {pending=null;pendingIndex=-1;signal=null}
