@@ -39,6 +39,41 @@ internal class AndroidBridgeController(private val identity:AndroidBridgeIdentit
         val bytes=exchange(address,BridgePoseFrame.ID,BridgePoseFrame.encodeRequest(request),cancellation)
         return BridgePoseFrame.decodeResult(bytes).also { require(it.people.size<=request.limit) }
     }
+    /** Experimental controller route; only used by a future explicitly enabled
+     * split runtime. The shipping service does not yet advertise this adapter. */
+    fun decodeWan(address:InetSocketAddress,request:WanDecodeStage.Request,contract:WanDecodeStage.Contract,
+        latent:java.io.File,privateDir:java.io.File,cancellation:BridgeStreamSession.Cancellation,
+        onProgress:(String)->Unit={}):java.io.File {
+        val host=requireNotNull(address.address)
+        require(host.isSiteLocalAddress || host.isLinkLocalAddress)
+        require(address.port in 1..65535)
+        val pin=requireNotNull(identity.pairedPin())
+        val local=WanLatentArtifact.verify(latent,WanDecodeStage.shape(request,contract),
+            WanDecodeStage.size(request,contract),{cancellation.cancelled})
+        require(local.sha256==request.latentHash && !cancellation.cancelled)
+        val caps=query(address,cancellation)
+        require(caps.thermalReady && caps.adapters.any{it.id==WanDecodeStage.ID && it.fingerprint==request.fingerprint})
+        require(identity.pairedPin()?.contentEquals(pin)==true && !cancellation.cancelled)
+        val job=BridgeWire.Message(BridgeWire.Type.UPLOAD_REQUEST,UUID.randomUUID().toString(),
+            "wan-decode",1,WanDecodeStage.ID,WanDecodeStage.encode(request))
+        val output=BridgeStreamSession.exchangeUpload(BridgeWire.connect(identity.tls(),address,pin),
+            job,latent,privateDir,cancellation,onProgress=onProgress)
+        try {
+            require(!cancellation.cancelled)
+            val m=android.media.MediaMetadataRetriever()
+            try {
+                m.setDataSource(output.absolutePath)
+                require(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()==request.width)
+                require(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()==request.height)
+                val duration=requireNotNull(m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull())
+                require(kotlin.math.abs(duration-request.frames*1000L/request.fps)<=maxOf(100L,2000L/request.fps))
+                val count=m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull()
+                require(count==null || count==request.frames)
+            } finally {m.release()}
+            return output
+        } catch(e:Throwable) {output.delete();throw e}
+    }
+
     /** Internal only: no remote generation UI until device validation and
      * local approval flow are implemented. Caller owns the returned file. */
     fun generate(address:InetSocketAddress,request:BridgeGenerateJob.Request,privateDir:java.io.File,
