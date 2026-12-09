@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.13"')
-          edit(p,'versionCode = 682','versionCode = 712')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.14"')
+          edit(p,'versionCode = 682','versionCode = 713')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.13')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.14')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3921,6 +3921,88 @@ jobs:
           }
           """,encoding='utf-8')
           PY
+      - name: V12.14 reference-first body-part evidence from both sides of a gap
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          shutil.copyfile('../duo-repo/tools/duo/DuoReferenceGate.kt',npu/'DuoReferenceGate.kt')
+          p=npu/'DuoArticulatedRecovery.kt'
+          s=p.read_text(encoding='utf-8')
+          def edit(a,b):
+              global s
+              assert s.count(a)==1,(a[:120],s.count(a))
+              s=s.replace(a,b,1)
+          edit('for((a,b) in gaps.sortedByDescending{it.second-it.first}.take(4))for(direction in intArrayOf(-1,1)){','''for((a,b) in gaps.sortedByDescending{it.second-it.first}.take(4)){
+              val directions=mutableMapOf<Int,Map<Int,Map<DuoReferenceGate.Key,DuoLimbEvidence.Match>>>()
+              var gapScale=1f
+              for(direction in intArrayOf(-1,1)){''')
+          edit('val limbRefs=mutableMapOf<DuoLimbEvidence.Key,MutableList<DuoLimbEvidence.Candidate>>()','''val limbRefs=mutableMapOf<DuoLimbEvidence.Key,MutableList<DuoLimbEvidence.Candidate>>()
+                          val atlas=List(4){mutableMapOf<DuoLimbEvidence.Key,MutableList<DuoLimbEvidence.Candidate>>()}
+                          val proposals=List(4){mutableListOf<List<DuoLimbEvidence.Candidate>>()}''')
+          edit('val pixelScale=refIm.height/540f','''val pixelScale=refIm.height/540f
+                          gapScale=pixelScale''')
+          edit('DuoLimbImage.references(refIm,refPoses,start.map{it.mask},limbRefs)','''DuoLimbImage.references(refIm,refPoses,start.map{it.mask},limbRefs)
+                          for(g in atlas.indices)DuoLimbImage.references(refIm,refPoses,start.map{it.mask},atlas[g],DuoReferenceGate.groups[g])''')
+          edit('DuoLimbImage.references(im,listOf(p,q),listOf(x.mask,y.mask),limbRefs)','''DuoLimbImage.references(im,listOf(p,q),listOf(x.mask,y.mask),limbRefs)
+                              for(g in atlas.indices)DuoLimbImage.references(im,listOf(p,q),listOf(x.mask,y.mask),atlas[g],DuoReferenceGate.groups[g])''')
+          edit('limbCandidates.add(DuoLimbImage.candidates(im,rows[at]+listOf(x?.pose,y?.pose)))','''limbCandidates.add(DuoLimbImage.candidates(im,rows[at]+listOf(x?.pose,y?.pose)))
+                          for(g in atlas.indices)proposals[g].add(DuoLimbImage.candidates(im,rows[at]+listOf(x?.pose,y?.pose),DuoReferenceGate.groups[g]))''')
+          edit('android.util.Log.i("DuoArticulated","partial_limb_recovery: added body joints="+added)\n            }','''android.util.Log.i("DuoArticulated","partial_limb_recovery: added body joints="+added)
+            }
+            if(limbFrames.isNotEmpty()){
+                val groups=atlas.indices.map{g->DuoLimbEvidence.match(atlas[g],proposals[g].asReversed(),pixelScale,cancelled)}+
+                    listOf(DuoLimbEvidence.match(limbRefs,limbCandidates.asReversed(),pixelScale,cancelled))
+                directions[direction]=limbFrames.asReversed().mapIndexed{i,at->
+                    val evidence=groups.flatMapIndexed{g,v->v[i].map{(k,m)->DuoReferenceGate.Key(g,k.subject,k.side) to m}}.toMap()
+                    at to DuoReferenceGate.validate(evidence,pixelScale)
+                }.toMap()
+            }
+            }
+            val span=(a until b).toList()
+            val matched=span.map{i->DuoReferenceGate.fuse(directions[-1]?.get(i).orEmpty(),directions[1]?.get(i).orEmpty(),gapScale)}
+            for(g in 0..3){
+                val part=matched.map{row->row.filterKeys{it.group==g}.mapKeys{(k,_)->DuoLimbEvidence.Key(k.subject,k.side)}}
+                val added=DuoLimbImage.apply(out,rows,ids,span,part,a,b,gapScale,DuoReferenceGate.groups[g])
+                if(added>0)android.util.Log.i("DuoArticulated","reference_body_part="+g+" added="+added)
+            }''')
+          p.write_text(s,encoding='utf-8')
+          p=npu/'MotionTrack.kt'
+          s=p.read_text(encoding='utf-8')
+          old='if(segment)DuoLimbImage.protect(shot,evidence,reconstructed,srcH/540f,isCancelled) else reconstructed'
+          assert s.count(old)==1
+          s=s.replace(old,'''if(segment){
+                                      var protected=DuoLimbImage.protect(shot,evidence,reconstructed,srcH/540f,isCancelled)
+                                      for(g in 0..3)protected=DuoLimbImage.protect(shot,evidence,protected,srcH/540f,isCancelled,DuoReferenceGate.groups[g])
+                                      protected
+                                  }else reconstructed''')
+          p.write_text(s,encoding='utf-8')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V1214ReferenceMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V1214ReferenceMotionTrackTest {
+              private fun m(x:Float)=DuoLimbEvidence.Match(DuoLimbEvidence.Candidate(floatArrayOf(x,20f,x+20f,60f),FloatArray(6)),4f)
+              @Test fun oppositeDirectionsMustAgree(){
+                  val k=DuoReferenceGate.Key(2,0,0)
+                  assertTrue(DuoReferenceGate.fuse(mapOf(k to m(30f)),mapOf(k to m(70f)),1f).isEmpty())
+                  assertEquals(1,DuoReferenceGate.fuse(mapOf(k to m(30f)),mapOf(k to m(34f)),1f).size)
+              }
+              @Test fun singleDirectionCanSupplyRealEvidence(){
+                  val k=DuoReferenceGate.Key(0,0,0)
+                  assertEquals(1,DuoReferenceGate.fuse(emptyMap(),mapOf(k to m(30f)),1f).size)
+              }
+              @Test fun conflictingSideLabelsAreRejected(){
+                  val a=DuoReferenceGate.Key(0,0,1)
+                  val b=DuoReferenceGate.Key(2,0,0)
+                  assertTrue(DuoReferenceGate.validate(mapOf(a to m(30f),b to m(30f)),1f).isEmpty())
+              }
+          }
+          """,encoding='utf-8')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -4088,13 +4170,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-712.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-713.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='712' versionName='1.6.364-two-person.12.13'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='713' versionName='1.6.364-two-person.12.14'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -4115,7 +4197,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-712.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-713.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
