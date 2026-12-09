@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.3"')
-          edit(p,'versionCode = 682','versionCode = 702')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.4"')
+          edit(p,'versionCode = 682','versionCode = 703')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.3')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.4')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -2746,6 +2746,93 @@ jobs:
           """,encoding='utf-8')
           print('V12.3 sustained merged-detection guard and duplicate mask ownership protection staged')
           PY
+      - name: V12.4 independent missing-dancer recovery and diagnostics
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          (npu/'DuoRecoveryGate.kt').write_text("""package com.abrah.nightmare.npu
+          internal object DuoRecoveryGate {
+              fun search(b:FloatArray,w:Int,h:Int):FloatArray {
+                  val dx=(b[2]-b[0])*.20f;val dy=(b[3]-b[1])*.15f
+                  return floatArrayOf((b[0]-dx).coerceIn(0f,w.toFloat()),(b[1]-dy).coerceIn(0f,h.toFloat()),
+                      (b[2]+dx).coerceIn(0f,w.toFloat()),(b[3]+dy).coerceIn(0f,h.toFloat()))
+              }
+              fun geometry(predicted:FloatArray,candidate:FloatArray):Boolean {
+                  val ratio=DuoOcclusion.area(candidate)/DuoOcclusion.area(predicted).coerceAtLeast(1f)
+                  return ratio in .30f..1.8f && DuoOfflineLinker.iou(predicted,candidate)>=.28f &&
+                      DuoOcclusion.coverage(predicted,candidate)>=.55f
+              }
+              fun identity(look:Float,rival:Float?,anchored:Boolean):Boolean =
+                  look.isFinite() && look<=(if(anchored).18f else .12f) &&
+                      (rival==null || rival-look>=(if(anchored).04f else .06f))
+              fun independent(predicted:FloatArray,rivals:List<FloatArray>):Boolean =
+                  rivals.none { DuoOcclusion.coverage(it,predicted)>.60f }
+          }
+          """,encoding='utf-8')
+          p=npu/'DynamicTracker.kt'
+          edit(p,'if(t.missed in 1..limit && !t.afterCut && a!=null && a.size>=128)',
+              'if(t.confirmations>=2 && t.missed in 1..limit && !t.afterCut && a!=null && a.size>=128)')
+          edit(p,'fun acceptRecovery(id:Int,d:Detection):Boolean {','fun acceptRecovery(id:Int,d:Detection,anchored:Boolean=true):Boolean {')
+          edit(p,'if(look>.12f || DuoOfflineLinker.iou(t.filter.box(),d.box)<.50f)return false',
+              'if(!DuoRecoveryGate.geometry(t.filter.box(),d.box))return false')
+          edit(p,'if(rival!=null && rival-look<.05f)return false','if(!DuoRecoveryGate.identity(look,rival,anchored))return false')
+          p=npu/'MotionTrack.kt'
+          edit(p,'val anchor=history?.initial?.data ?: subjectMemory.get(p.id,i,p.appearance)?.data ?: continue',
+              'val anchor=history?.initial?.data ?: subjectMemory.get(p.id,i,p.appearance)?.data')
+          edit(p,'val refined=edgeMask.refine(src,predicted,anchor,history=history,subjectId=p.id) ?: continue','''val rivals=assigned.mapNotNull{it?.box}
+                                  if(anchor==null && !DuoRecoveryGate.independent(predicted,rivals)) {
+                                      com.abrah.nightmare.DuoTrackingReport.note(context,"v124_recovery_no_safe_prompt",i,"track "+(p.id+1))
+                                      continue
+                                  }
+                                  val search=DuoRecoveryGate.search(predicted,srcW,srcH)
+                                  val refined=edgeMask.refine(src,search,anchor,history=history,subjectId=p.id,recovery=true)
+                                  if(refined==null || !DuoRecoveryGate.geometry(predicted,refined)){
+                                      com.abrah.nightmare.DuoTrackingReport.note(context,"v124_recovery_mask_rejected",i,"track "+(p.id+1))
+                                      continue
+                                  }''')
+          edit(p,'if(pairTracker.acceptRecovery(p.id,recovered)) {','if(pairTracker.acceptRecovery(p.id,recovered,anchored=anchor!=null)) {')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'subjectId:Int?=null):FloatArray? {','subjectId:Int?=null,recovery:Boolean=false):FloatArray? {')
+          edit(p,'if(total<64 || inside<total*.75f || right<left || bottom<top) return null',
+              'if(total<64 || inside<total*(if(recovery).65f else .75f) || right<left || bottom<top) return null')
+          edit(p,'if(DuoOfflineLinker.iou(box,refined)<.50f)return null',
+              'if(DuoOfflineLinker.iou(box,refined)<(if(recovery).25f else .50f))return null')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V124RecoveryMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V124RecoveryMotionTrackTest {
+              private fun b(x:Float)=floatArrayOf(x,0f,x+40f,100f)
+              @Test fun expandedSearchClipsToFrame(){
+                  assertArrayEquals(floatArrayOf(0f,0f,48f,115f),DuoRecoveryGate.search(b(0f),200,200),.001f)
+              }
+              @Test fun shiftedRecoveryAllowedButUnionAndUnrelatedRejected(){
+                  assertTrue(DuoRecoveryGate.geometry(b(0f),b(12f)))
+                  assertFalse(DuoRecoveryGate.geometry(b(0f),floatArrayOf(0f,0f,100f,100f)))
+                  assertFalse(DuoRecoveryGate.geometry(b(0f),b(90f)))
+              }
+              @Test fun spatialFallbackRequiresIndependentRegionAndStrongerAppearance(){
+                  assertTrue(DuoRecoveryGate.independent(b(0f),listOf(b(80f))))
+                  assertFalse(DuoRecoveryGate.independent(b(0f),listOf(b(4f))))
+                  assertTrue(DuoRecoveryGate.identity(.15f,.24f,true))
+                  assertFalse(DuoRecoveryGate.identity(.15f,.24f,false))
+                  assertFalse(DuoRecoveryGate.identity(.08f,.09f,true))
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.4 expanded detector-independent recovery, conservative spatial fallback and rejection diagnostics staged')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -2906,13 +2993,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-702.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-703.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='702' versionName='1.6.364-two-person.12.3'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='703' versionName='1.6.364-two-person.12.4'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -2933,7 +3020,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-702.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-703.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
