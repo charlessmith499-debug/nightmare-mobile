@@ -1551,6 +1551,59 @@ jobs:
           print('V10 two-stage assignment, reverse camera compensation and conservative duplicate suppression installed')
           
           PY
+      - name: Save optional diagnostic videos during original processing
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:120],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          (base/'npu/DuoDiagnosticVideo.kt').write_text("package com.abrah.nightmare.npu\n\nimport android.content.Context\nimport android.content.Intent\nimport android.content.ClipData\nimport android.graphics.*\nimport android.widget.Toast\nimport androidx.core.content.FileProvider\nimport com.abrah.nightmare.DuoTrackingReport\nimport java.io.File\nimport kotlin.math.abs\n\n/** Opt-in diagnostics only: retain the actual control frames and sample visual\n * tracking overlays from the first processing pass. No second inference pass. */\ninternal object DuoDiagnosticVideo {\n    private fun dir(c:Context)=File(c.cacheDir,\"share\").apply { mkdirs() }\n    fun skeleton(c:Context)=File(dir(c),\"duo-v10-skeleton.mp4\")\n    fun visual(c:Context)=File(dir(c),\"duo-v10-visual-tracking.mp4\")\n    fun reset(c:Context) { skeleton(c).delete();visual(c).delete() }\n    fun saveSkeleton(c:Context,frames:List<List<FloatArray?>>,w:Int,h:Int,fps:Int,cancelled:()->Boolean) {\n        val out=skeleton(c);out.delete()\n        if(frames.isEmpty()) return\n        var previous:Bitmap?=null\n        try {\n            VideoWriter.encode(frames.size,w,h,fps,out,isCancelled=cancelled){i->\n                previous?.recycle()\n                com.abrah.nightmare.pose.OpenPoseRender.renderWholeBody(frames[i].filterNotNull(),w,h).also { previous=it }\n            }\n            DuoTrackingReport.note(c,\"diagnostic_skeleton_saved\",0,\"${frames.size} control frames\")\n        } catch(e:Exception) {\n            out.delete()\n            if(cancelled()) throw e\n            DuoTrackingReport.note(c,\"diagnostic_skeleton_error\",0,e.javaClass.simpleName)\n        } finally { previous?.recycle() }\n    }\n    fun share(c:Context,file:File,label:String) {\n        if(!file.isFile || file.length()==0L) {\n            Toast.makeText(c,\"No saved $label. Enable Diagnostic Mode before running.\",Toast.LENGTH_LONG).show();return\n        }\n        runCatching {\n            val uri=FileProvider.getUriForFile(c,c.packageName+\".share\",file)\n            val send=Intent(Intent.ACTION_SEND).apply {\n                type=\"video/mp4\";putExtra(Intent.EXTRA_STREAM,uri)\n                clipData=ClipData.newRawUri(label,uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)\n            }\n            c.startActivity(Intent.createChooser(send,\"Share $label\").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))\n        }.onFailure { Toast.makeText(c,\"Unable to share $label\",Toast.LENGTH_LONG).show() }\n    }\n    class VisualCapture(private val c:Context,private val fps:Int):AutoCloseable {\n        private val scratch=File(c.cacheDir,\"duo-v10-visual-frames\").apply { deleteRecursively();mkdirs() }\n        private val stride=(1..fps.coerceAtLeast(1)).filter { fps%it==0 }.minByOrNull { abs(fps/it-6) } ?: 1\n        private val rate=(fps/stride).coerceAtLeast(1)\n        private val samples=mutableListOf<File>()\n        private var w=0;private var h=0;private var failed=false\n        fun sample(i:Int,src:Bitmap,assigned:List<DynamicTracker.Detection?>) {\n            if(failed || i%stride!=0) return\n            var bitmap:Bitmap?=null\n            try {\n                if(w==0) { w=(minOf(416,src.width)/2*2).coerceAtLeast(2);h=((src.height.toFloat()*w/src.width).toInt()/2*2).coerceAtLeast(2) }\n                val image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);bitmap=image\n                val canvas=Canvas(image);val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)\n                canvas.drawBitmap(src,null,Rect(0,0,w,h),p)\n                assigned.forEachIndexed { id,d->\n                    if(d!=null) {\n                        val b=d.box;val x=b[0]*w/src.width;val y=b[1]*h/src.height\n                        p.color=Color.HSVToColor(floatArrayOf((180f+id*137.5f)%360f,.85f,1f))\n                        p.strokeWidth=2f;p.style=Paint.Style.STROKE\n                        canvas.drawRect(x,y,b[2]*w/src.width,b[3]*h/src.height,p)\n                        p.style=Paint.Style.FILL;p.textSize=13f\n                        canvas.drawText(\"ID ${id+1}\",x.coerceAtLeast(0f),(y-3f).coerceAtLeast(13f),p)\n                    }\n                }\n                p.style=Paint.Style.FILL;p.color=Color.WHITE;p.textSize=11f\n                canvas.drawText(\"Forward tracking | frame $i\",4f,(h-5).toFloat(),p)\n                val file=File(scratch,\"${samples.size}.jpg\")\n                file.outputStream().use { check(image.compress(Bitmap.CompressFormat.JPEG,80,it)) }\n                samples.add(file)\n            } catch(e:Exception) {\n                failed=true;DuoTrackingReport.note(c,\"diagnostic_visual_error\",i,e.javaClass.simpleName)\n            } finally { bitmap?.recycle() }\n        }\n        fun finish(cancelled:()->Boolean) {\n            val out=visual(c);out.delete()\n            if(failed || samples.isEmpty()) return\n            var previous:Bitmap?=null\n            try {\n                VideoWriter.encode(samples.size,w,h,rate,out,isCancelled=cancelled){i->\n                    previous?.recycle()\n                    (BitmapFactory.decodeFile(samples[i].absolutePath) ?: error(\"Missing diagnostic frame\")).also { previous=it }\n                }\n                DuoTrackingReport.note(c,\"diagnostic_visual_saved\",0,\"${samples.size} forward tracking samples at $rate fps\")\n            } catch(e:Exception) {\n                out.delete()\n                if(cancelled()) throw e\n                DuoTrackingReport.note(c,\"diagnostic_visual_error\",0,e.javaClass.simpleName)\n            } finally { previous?.recycle() }\n        }\n        override fun close() { scratch.deleteRecursively() }\n    }\n}\n",encoding='utf-8')
+          p=base/'DuoTrackingReport.kt'
+          edit(p,'loggedControls.clear()','loggedControls.clear()\n            if(mode=="pose_pair") com.abrah.nightmare.npu.DuoDiagnosticVideo.reset(context)')
+          edit(p,'if (!loggedControls.add(i)) return','if (!capture(context) || !loggedControls.add(i)) return')
+          p=base/'npu/MotionTrack.kt'
+          edit(p,'val edgeMask=DuoEdgeMask(context)','''val edgeMask=DuoEdgeMask(context)
+                  val diagnostic=if(maxPeople>1 && wholeBody && com.abrah.nightmare.DuoTrackingReport.capture(context)) DuoDiagnosticVideo.VisualCapture(context,fps) else null''')
+          edit(p,'val assigned=pairTracker.step(observations,cut,cameraDx,cameraDy)','val assigned=pairTracker.step(observations,cut,cameraDx,cameraDy)\n                diagnostic?.sample(i,src,assigned)')
+          edit(p,'val linked=if(bidirectional) try {','''edgeMask.close()
+                          visualEngine.close()
+                          diagnostic?.finish(isCancelled)
+                          val linked=if(bidirectional) try {''')
+          edit(p,'runCatching { edgeMask.close() }','runCatching { diagnostic?.close() }\n            runCatching { edgeMask.close() }')
+          p=base/'npu/DuoV6.kt'
+          edit(p,'window: (Int)->MotionTrack.Window, w:Int,h:Int,fps:Int,align:Boolean) {','window: (Int)->MotionTrack.Window, w:Int,h:Int,fps:Int,align:Boolean,cancelled:()->Boolean={false}) {')
+          edit(p,'if(DuoTrackingReport.capture(c)) { savePreview(c,photo,corrected,w,h); saveAnimation(c,corrected,w,h,fps) }','''if(DuoTrackingReport.capture(c)) {
+                      savePreview(c,photo,corrected,w,h); saveAnimation(c,corrected,w,h,fps)
+                      corrected.forEachIndexed { i,row -> DuoTrackingReport.control(c,i,row) }
+                      DuoDiagnosticVideo.saveSkeleton(c,corrected,w,h,fps,cancelled)
+                  }''')
+          edit(p,'track.pairLog={ i,row -> DuoTrackingReport.control(c,i,row) }','track.pairLog=if(DuoTrackingReport.capture(c)) { i,row -> DuoTrackingReport.control(c,i,row) } else null')
+          p=base/'npu/WanVideoNode.kt'
+          # Use cancellation from current node scope if exposed; default retains safe encoder stall watchdog.
+          s=p.read_text(encoding='utf-8')
+          anchor='DuoV6.prepareDynamic(android, framed, pairTrack, { i -> plan.windowAt(i, pairTrack.srcW, pairTrack.srcH) }, w, h, motion.fps, motion.align)'
+          assert anchor in s
+          # No assumption about local variable names here; verified below by compilation.
+          p=base/'npu/DuoPoseShare.kt'
+          p.write_text('''package com.abrah.nightmare.npu
+          import android.content.Context
+          object DuoPoseShare {
+              fun share(context:Context) = DuoDiagnosticVideo.share(context,DuoDiagnosticVideo.skeleton(context),"skeletal control video")
+          }
+          ''',encoding='utf-8')
+          p=base/'canvas/NodeInspector.kt'
+          edit(p,'Text("S  Share skeleton")','''Text("S  Share skeleton")
+                      }
+                      TextButton(onClick={ com.abrah.nightmare.npu.DuoDiagnosticVideo.share(context,com.abrah.nightmare.npu.DuoDiagnosticVideo.visual(context),"visual tracking video") }) {
+                          Text("V  Share visual")''')
+          print('V10 diagnostic videos saved before generation; output share does not repeat tracking or encoding')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1724,7 +1777,7 @@ jobs:
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V10', b'S  Share skeleton', b'DuoPoseShare', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V10', b'S  Share skeleton', b'DuoPoseShare', b'DuoDiagnosticVideo', b'diagnostic_skeleton_saved', b'V  Share visual', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
