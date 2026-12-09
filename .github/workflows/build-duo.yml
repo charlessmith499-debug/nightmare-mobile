@@ -1455,6 +1455,71 @@ jobs:
           print('V10 reverse association and prompted EdgeTAM refinement installed; full temporal attention and full BoT-SORT still pending')
           
           PY
+      - name: Add Android-native BoT-SORT-style motion and confidence association
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(str(p),old[:120],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          (base/'npu/DuoKalman.kt').write_text("package com.abrah.nightmare.npu\n\nimport kotlin.math.abs\n\n/** Constant-velocity Kalman state for center x/y, width and height.\n * Four independent 2x2 covariance blocks avoid an extra native dependency. */\ninternal class DuoKalman(box:FloatArray) {\n    private val pos=measure(box)\n    private val vel=FloatArray(4)\n    private val p=Array(4){floatArrayOf(100f,0f,0f,25f)}\n    private fun measure(b:FloatArray)=floatArrayOf((b[0]+b[2])/2,(b[1]+b[3])/2,b[2]-b[0],b[3]-b[1])\n    fun predict(dx:Float=0f,dy:Float=0f) {\n        val scale=pos[3].coerceAtLeast(10f)\n        val q=(scale*.035f)*(scale*.035f)\n        for(i in 0..3) {\n            pos[i]+=vel[i]\n            val c=p[i];val a=c[0];val b=c[1];val d=c[3]\n            c[0]=a+2*b+d+q;c[1]=b+d;c[2]=c[1];c[3]=d+q*.25f\n        }\n        pos[0]+=dx;pos[1]+=dy\n        pos[2]=pos[2].coerceAtLeast(2f);pos[3]=pos[3].coerceAtLeast(2f)\n    }\n    fun correct(box:FloatArray,confidence:Float) {\n        val z=measure(box);val scale=z[3].coerceAtLeast(10f)\n        val r=(scale*.05f)*(scale*.05f)/confidence.coerceIn(.1f,1f)\n        for(i in 0..3) {\n            val c=p[i];val a=c[0];val b=c[1];val d=c[3];val s=(a+r).coerceAtLeast(.001f)\n            val k0=a/s;val k1=b/s;val err=z[i]-pos[i]\n            pos[i]+=k0*err;vel[i]+=k1*err\n            c[0]=(1-k0)*a;c[1]=(1-k0)*b;c[2]=c[1];c[3]=(d-k1*b).coerceAtLeast(.001f)\n        }\n    }\n    fun box():FloatArray {\n        val w=pos[2].coerceAtLeast(2f);val h=pos[3].coerceAtLeast(2f)\n        return floatArrayOf(pos[0]-w/2,pos[1]-h/2,pos[0]+w/2,pos[1]+h/2)\n    }\n}\n\n/** Conservative translation-only global motion compensation from small background luma grids.\n * Never estimates camera motion from pixels inside detected people. */\ninternal class DuoCameraMotion {\n    companion object { const val W=40;const val H=24 }\n    private var previous:IntArray?=null\n    private var previousMask:BooleanArray?=null\n    fun update(frame:android.graphics.Bitmap,boxes:List<FloatArray>,cut:Boolean):Pair<Float,Float> {\n        val curr=IntArray(W*H);val mask=BooleanArray(W*H)\n        for(y in 0 until H) for(x in 0 until W) {\n            val sx=((x+.5f)*frame.width/W).toInt().coerceIn(0,frame.width-1)\n            val sy=((y+.5f)*frame.height/H).toInt().coerceIn(0,frame.height-1)\n            val c=frame.getPixel(sx,sy);val i=y*W+x\n            curr[i]=(77*((c shr 16) and 255)+150*((c shr 8) and 255)+29*(c and 255)) shr 8\n            mask[i]=boxes.any { sx>=it[0] && sx<=it[2] && sy>=it[1] && sy<=it[3] }\n        }\n        val old=previous;val oldMask=previousMask;previous=curr;previousMask=mask\n        if(cut || old==null || oldMask==null) return 0f to 0f\n        fun score(dx:Int,dy:Int):Float {\n            var sum=0;var n=0\n            for(y in 3 until H-3) for(x in 3 until W-3) {\n                val a=y*W+x;val b=(y+dy)*W+x+dx\n                if(oldMask[a]||mask[b]) continue\n                sum+=abs(old[a]-curr[b]);n++\n            }\n            return if(n>=100) sum.toFloat()/n else Float.POSITIVE_INFINITY\n        }\n        val zero=score(0,0);var best=zero;var bx=0;var by=0\n        for(dy in -3..3) for(dx in -3..3) {\n            val s=score(dx,dy)+.25f*(abs(dx)+abs(dy))\n            if(s<best) {best=s;bx=dx;by=dy}\n        }\n        if(!zero.isFinite() || zero-best<2f || best>zero*.85f) return 0f to 0f\n        return bx*frame.width.toFloat()/W to by*frame.height.toFloat()/H\n    }\n}\n",encoding='utf-8')
+          (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10KalmanMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10KalmanMotionTrackTest {\n    @Test fun predictsMovementAndCameraPan() {\n        val k=DuoKalman(floatArrayOf(0f,0f,40f,100f))\n        for(i in 1..10) {k.predict();k.correct(floatArrayOf(i*5f,0f,i*5f+40f,100f),.95f)}\n        val before=k.box()\n        k.predict(20f,0f)\n        assertTrue(k.box()[0]>before[0]+20f)\n    }\n    @Test fun weakDetectionCannotStartNewTrack() {\n        val t=DynamicTracker(20)\n        val low=DynamicTracker.Detection(floatArrayOf(0f,0f,40f,100f),null,null,.15f)\n        assertTrue(t.step(listOf(low)).isEmpty())\n        val hi=low.copy(confidence=.9f)\n        assertEquals(1,t.step(listOf(hi)).size)\n        assertNotNull(t.step(listOf(low))[0])\n    }\n}\n",encoding='utf-8')
+          # Retain the original personBoxes API for all non-Duo callers.
+          p=base/'pose/PoseModel.kt'
+          edit(p,'fun personBoxes(image: Bitmap, limit: Int = 2, instThreshold: Float = INST_THRESHOLD): List<FloatArray> {','''fun personBoxes(image: Bitmap, limit: Int = 2, instThreshold: Float = INST_THRESHOLD): List<FloatArray> =
+                  personScoredBoxes(image,limit,instThreshold).map { it.copyOf(4) }
+          
+              fun personScoredBoxes(image: Bitmap, limit: Int = 6, instThreshold: Float = .10f): List<FloatArray> {''')
+          edit(p,'people.add(floatArrayOf(x0, y0, x1, y1))','people.add(floatArrayOf(x0, y0, x1, y1, raw[base + STRIDE - 1]))')
+          edit(p,'return people.sortedByDescending { (it[2] - it[0]) * (it[3] - it[1]) }.take(limit.coerceIn(1, SLOTS))','return people.sortedByDescending { (it[2] - it[0]) * (it[3] - it[1]) }.take(limit.coerceIn(1, SLOTS))')
+          p=base/'pose/PoseDetector.kt'
+          edit(p,'fun personBoxes(context: Context, frame: Bitmap, limit: Int = 2): List<FloatArray> {','''fun personScoredBoxes(context:Context,frame:Bitmap,limit:Int=6):List<FloatArray> {
+                  idle.begin()
+                  try { return model(context)?.personScoredBoxes(frame,limit) ?: emptyList() }
+                  finally { idle.end() }
+              }
+          
+              fun personBoxes(context: Context, frame: Bitmap, limit: Int = 2): List<FloatArray> {''')
+          p=base/'npu/DynamicTracker.kt'
+          edit(p,'val appearance: FloatArray? = null)','val appearance: FloatArray? = null, val confidence: Float = 1f)')
+          edit(p,'var afterCut: Boolean = false)','var afterCut: Boolean = false, var filter:DuoKalman = DuoKalman(detection.box))')
+          edit(p,'val a=t.detection.box; val b=d.box','val a=t.detection.box; val b=d.box; val predicted=t.filter.box()')
+          edit(p,'val dx=cx(b)-cx(a)-(t.vx*dt).coerceIn(-scale*.55f,scale*.55f)','val dx=cx(b)-cx(predicted)')
+          edit(p,'val dy=cy(b)-cy(a)-(t.vy*dt).coerceIn(-scale*.55f,scale*.55f)','val dy=cy(b)-cy(predicted)')
+          edit(p,'val overlap=DuoOfflineLinker.iou(t.detection.box,d.box)','val overlap=DuoOfflineLinker.iou(predicted,d.box)')
+          edit(p,'fun step(input: List<Detection>, cameraCut: Boolean = false): List<Detection?> {','fun step(input: List<Detection>, cameraCut: Boolean = false, cameraDx:Float=0f,cameraDy:Float=0f): List<Detection?> {')
+          edit(p,'val eligible=tracks.indices.filter { tracks[it].missed<=maxMissing }','''val eligible=tracks.indices.filter { tracks[it].missed<=maxMissing }
+                  eligible.forEach { id -> if(!cameraCut) tracks[id].filter.predict(cameraDx,cameraDy) }
+                  // High-confidence association precedes low-confidence recovery. Weak detections
+                  // may maintain an active identity but never create a new one.
+                  val high=ds.indices.filter { ds[it].confidence>=.25f }.toSet()''')
+          edit(p,'val v=cost(tracks[eligible[i]],ds[j])+solve(i+1,mask or (1 shl j))','''val t=tracks[eligible[i]]
+                          val matchCost=if(j in high) cost(t,ds[j]) else if(t.missed==0 && !t.afterCut) {
+                              val overlap=DuoOfflineLinker.iou(t.filter.box(),ds[j].box)
+                              if(overlap>=.45f) .72f+.10f*(1f-overlap) else Float.POSITIVE_INFINITY
+                          } else Float.POSITIVE_INFINITY
+                          val v=matchCost+solve(i+1,mask or (1 shl j))''')
+          # Prioritize high confidence lexicographically by penalizing a weak assignment
+          # when the same track has a valid strong candidate. Global exact assignment retained.
+          edit(p,'if(overlap>=.45f) .72f+.10f*(1f-overlap) else Float.POSITIVE_INFINITY','if(overlap>=.45f && high.none { cost(t,ds[it])<.88f }) .72f+.10f*(1f-overlap) else Float.POSITIVE_INFINITY')
+          edit(p,'if(t.afterCut) { t.vx=0f; t.vy=0f }; t.afterCut=false; t.detection=d.copy(appearance=blended); t.missed=0','if(t.afterCut) { t.vx=0f; t.vy=0f; t.filter=DuoKalman(d.box) } else t.filter.correct(d.box,d.confidence); t.afterCut=false; t.detection=d.copy(appearance=if(d.confidence>=.25f) blended else old); t.missed=0')
+          edit(p,'for(j in ds.indices.filter { mask and (1 shl it)==0 }.sortedBy { cx(ds[it].box) }) {','for(j in ds.indices.filter { it in high && mask and (1 shl it)==0 }.sortedBy { cx(ds[it].box) }) {')
+          p=base/'npu/MotionTrack.kt'
+          edit(p,'var previousSignature: IntArray? = null','var previousSignature: IntArray? = null\n            val cameraMotion=DuoCameraMotion()')
+          edit(p,'val candidates = com.abrah.nightmare.pose.PoseDetector.personBoxes(context,src,limit)','''val scored=com.abrah.nightmare.pose.PoseDetector.personScoredBoxes(context,src,limit)
+                              val candidates=scored.map { it.copyOf(4) }
+                              val (cameraDx,cameraDy)=cameraMotion.update(src,candidates,cut)
+                              if(cameraDx!=0f || cameraDy!=0f) com.abrah.nightmare.DuoTrackingReport.note(context,"camera_translation",i,"$cameraDx,$cameraDy")''')
+          edit(p,'observations.add(DynamicTracker.Detection(box,pose,visual ?: hist))','observations.add(DynamicTracker.Detection(box,pose,visual ?: hist,scored[candidates.indexOf(box)][4]))')
+          edit(p,'val assigned=pairTracker.step(observations,cut)','val assigned=pairTracker.step(observations,cut,cameraDx,cameraDy)')
+          print('V10 Android-native Kalman motion, background camera compensation and confidence-aware association added')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
