@@ -35,3 +35,15 @@ jobs:
             keytool -importcert -alias "$alias" -file "$alias.cer" -keystore trust.p12 -storetype PKCS12 -storepass bridge-test-only -noprompt
           done
           java -cp bridge.jar com.abrah.nightmare.bridge.BridgeNetworkSmoke phone.p12 tablet.p12 trust.p12
+      - name: Compile Android worker against installed Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          platform=$(find "$sdk/platforms" -name android.jar -print | sort -V | tail -1)
+          test -f "$platform"
+          if ! command -v kotlinc >/dev/null; then
+            export PATH="$RUNNER_TEMP/kotlinc/bin:$PATH"
+          fi
+          kotlinc $(find bridge/src/main bridge/android/src/main -name '*.kt' -print) -classpath "$platform" -d "$RUNNER_TEMP/android-worker.jar"
