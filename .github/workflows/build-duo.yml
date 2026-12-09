@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V2 APK
+name: Build Nightmare Duo V3 APK
 on:
   workflow_dispatch:
   push:
@@ -51,6 +51,154 @@ jobs:
           printf '%s' 'ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBzeXMsIHppcGZpbGUsIGhhc2hsaWIKcm9vdD1QYXRoLmN3ZCgpCmFwaz1QYXRoKHN5cy5hcmd2WzFdKQpleHBlY3RlZD0iMWIzMjI5NDdiYWIzMDc2NTgyOWVjNTBiYWY4NWNiOGEwNTVmMTQxYWYxMGI3YmE2YmQyYTE1NGVlZjFhOGM4MCIKYXNzZXJ0IGhhc2hsaWIuc2hhMjU2KGFway5yZWFkX2J5dGVzKCkpLmhleGRpZ2VzdCgpPT1leHBlY3RlZCwgIk9yaWdpbmFsIEFQSyBoYXNoIG1pc21hdGNoIgpwPXJvb3QvImFwcC9idWlsZC5ncmFkbGUua3RzIgpzPXAucmVhZF90ZXh0KGVuY29kaW5nPSJ1dGYtOC1zaWciKQphc3NlcnQgJ2FwcGxpY2F0aW9uSWQgPSAiY29tLmFicmFoLm5pZ2h0bWFyZSInIGluIHMKcz1zLnJlcGxhY2UoJ2FwcGxpY2F0aW9uSWQgPSAiY29tLmFicmFoLm5pZ2h0bWFyZSInLCdhcHBsaWNhdGlvbklkID0gImNvbS5hYnJhaC5uaWdodG1hcmUudHdvcGVyc29uIicsMSkucmVwbGFjZSgndmVyc2lvbk5hbWUgPSAiMS42LjM2NCInLCd2ZXJzaW9uTmFtZSA9ICIxLjYuMzY0LXR3by1wZXJzb24uMSInLDEpCiMgRGlzYWJsZSBvbmx5IG5hdGl2ZSBjb21waWxhdGlvbjogdGhlIGV4aXN0aW5nIGJpbmFyeSBpbnRlcmZhY2VzIGFyZSB1bmNoYW5nZWQuCmE9JyAgICAgICAgZXh0ZXJuYWxOYXRpdmVCdWlsZCB7XG4gICAgICAgICAgICBjbWFrZSB7IGFyZ3VtZW50cyArPSAiLURBTkRST0lEX1NUTD1jKytfc3RhdGljIiB9XG4gICAgICAgIH0nCmI9JyAgICBleHRlcm5hbE5hdGl2ZUJ1aWxkIHtcbiAgICAgICAgY21ha2Uge1xuICAgICAgICAgICAgcGF0aCA9IGZpbGUoInNyYy9tYWluL2NwcC9DTWFrZUxpc3RzLnR4dCIpXG4gICAgICAgICAgICB2ZXJzaW9uID0gIjMuMjIuMSJcbiAgICAgICAgfVxuICAgIH0nCmFzc2VydCBhIGluIHMgYW5kIGIgaW4gcwpzPXMucmVwbGFjZShhLCIiLDEpLnJlcGxhY2UoYiwiIiwxKQpwLndyaXRlX3RleHQocyxlbmNvZGluZz0idXRmLTgiKQpmb3IgcCBpbiAocm9vdC8iYXBwL3NyYy9tYWluL3JlcyIpLmdsb2IoInZhbHVlcyovc3RyaW5ncy54bWwiKToKICAgIHM9cC5yZWFkX3RleHQoZW5jb2Rpbmc9InV0Zi04LXNpZyIpCiAgICBzPXMucmVwbGFjZSgnPHN0cmluZyBuYW1lPSJhcHBfbmFtZSI+TmlnaHRtYXJlPC9zdHJpbmc+JywnPHN0cmluZyBuYW1lPSJhcHBfbmFtZSI+TmlnaHRtYXJlIER1bzwvc3RyaW5nPicpCiAgICBpZiBwLnBhcmVudC5uYW1lPT0idmFsdWVzIjoKICAgICAgICBhc3NlcnQgJ25hbWU9Indhbl9tb3Rpb25fcG9zZV9wYWlyIicgbm90IGluIHMKICAgICAgICBzPXMucmVwbGFjZSgiPC9yZXNvdXJjZXM+IiwgJyAgICA8c3RyaW5nIG5hbWU9Indhbl9tb3Rpb25fcG9zZV9wYWlyIj5Qb3NlICh0d28gcGVvcGxlKTwvc3RyaW5nPlxuICAgIDxzdHJpbmcgbmFtZT0ibW90aW9uX2luZm9fcG9zZV9wYWlyIj5EZXRlY3RzIHVwIHRvIHR3byBwZW9wbGUgaW4gZWFjaCBmcmFtZSBhbmQgZHJhd3MgYm90aCBza2VsZXRvbnMuIFVzZSBhIHdpZGUgZml4ZWQgY3JvcCBhbmQgZGlzYWJsZSBBbGlnbiBmb3IgYSByZWZlcmVuY2UgcGljdHVyZSB3aXRoIHR3byBkYW5jZXJzLjwvc3RyaW5nPlxuPC9yZXNvdXJjZXM+JykKICAgIHAud3JpdGVfdGV4dChzLGVuY29kaW5nPSJ1dGYtOCIpCndpdGggemlwZmlsZS5aaXBGaWxlKGFwaykgYXMgejoKICAgIHNlbGVjdGVkPVsibGliL2FybTY0LXY4YS8iK25hbWUgZm9yIG5hbWUgaW4gKCJsaWJzdGFibGVfZGlmZnVzaW9uX2NvcmUuc28iLCJsaWJubXFubi5zbyIsImxpYm5tanMuc28iKV0KICAgIHNlbGVjdGVkICs9IFtuIGZvciBuIGluIHoubmFtZWxpc3QoKSBpZiBuLnN0YXJ0c3dpdGgoKCJhc3NldHMvZGl0bGlicy8iLCJhc3NldHMvbnB1LyIpKSBhbmQgbm90IG4uZW5kc3dpdGgoIi8iKV0KICAgIGZvciBuIGluIHNlbGVjdGVkOgogICAgICAgIGRzdD1yb290LyJhcHAvc3JjL21haW4iLyhuLnJlcGxhY2UoImxpYi8iLCJqbmlMaWJzLyIsMSkgaWYgbi5zdGFydHN3aXRoKCJsaWIvIikgZWxzZSBuKQogICAgICAgIGRzdC5wYXJlbnQubWtkaXIocGFyZW50cz1UcnVlLGV4aXN0X29rPVRydWUpCiAgICAgICAgZHN0LndyaXRlX2J5dGVzKHoucmVhZChuKSkKICAgICAgICBwcmludCgic3RhZ2VkIixkc3QucmVsYXRpdmVfdG8ocm9vdCkpCnByaW50KCJJbmRlcGVuZGVudCBhcHBsaWNhdGlvbiBJRCBjb25maWd1cmVkOyBuYXRpdmUgbGlicmFyaWVzIHJldXNlZC4iKQo=' | base64 -d > /tmp/prepare-duo.py
           python3 /tmp/prepare-duo.py /tmp/original.apk
           sed -i 's/1\.6\.364-two-person\.1/1.6.364-two-person.2/g' app/build.gradle.kts
+      - name: Add Duo V3 version badge and opt-in tracking report
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base = Path('app/src/main')
+          java = base / 'java/com/abrah/nightmare'
+          def edit(p, old, new):
+              s = p.read_text(encoding='utf-8')
+              assert s.count(old) == 1, f'Expected one anchor in {p}: {old[:100]}'
+              p.write_text(s.replace(old, new, 1), encoding='utf-8')
+          gradle = Path('app/build.gradle.kts')
+          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.3"')
+          edit(gradle, 'versionCode = 671', 'versionCode = 674')
+          drawable = base / 'res/drawable'
+          drawable.mkdir(parents=True, exist_ok=True)
+          (drawable / 'duo_v3_badge.xml').write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#FF006B65" android:pathData="M0,0h48v48h-48z"/>
+              <path android:fillColor="#FFFFFFFF" android:pathData="M12,9h11c8,0 12,5 12,10s-3,8 -7,9c5,1 8,4 8,10h-7c0,-4 -2,-6 -6,-6h-5v-6h5c3,0 5,-2 5,-5s-2,-5 -5,-5h-11z"/>
+          </vector>''', encoding='utf-8')
+          (drawable / 'duo_v3_launcher.xml').write_text('''<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:drawable="@mipmap/ic_launcher"/>
+              <item android:gravity="bottom|end" android:width="24dp" android:height="24dp" android:drawable="@drawable/duo_v3_badge"/>
+          </layer-list>''', encoding='utf-8')
+          manifest = base / 'AndroidManifest.xml'
+          edit(manifest, 'android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/duo_v3_launcher"')
+          edit(manifest, 'android:roundIcon="@mipmap/ic_launcher_round"', 'android:roundIcon="@drawable/duo_v3_launcher"')
+          (java / 'DuoTrackingReport.kt').write_text('''package com.abrah.nightmare
+
+          import android.content.Context
+          import android.content.Intent
+          import android.content.ClipData
+          import android.widget.Toast
+          import androidx.core.content.FileProvider
+          import java.io.File
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          /** Local, latest-run JSON lines. No media, prompts, tokens, URI or filesystem paths in report. */
+          internal object DuoTrackingReport {
+              private fun report(context: Context) = File(context.filesDir, "duo-tracking-latest.jsonl")
+
+              @Synchronized
+              fun start(context: Context, mode: String, fps: Int, count: Int, startMs: Long,
+                        follow: Boolean, align: Boolean, w: Int, h: Int) {
+                  runCatching {
+                      report(context).writeText(JSONObject().put("event", "start")
+                          .put("schema", 1).put("build", "Duo V3 / 1.6.364-two-person.3")
+                          .put("mode", mode).put("fps", fps).put("frames_requested", count)
+                          .put("start_ms", startMs).put("follow", follow).put("align", align)
+                          .put("output_width", w).put("output_height", h).toString() + "\\n")
+                  }
+              }
+
+              private fun arr(values: FloatArray?): Any {
+                  if (values == null) return JSONObject.NULL
+                  return JSONArray().apply {
+                      values.forEach { put(if (it.isFinite()) it.toDouble() else JSONObject.NULL) }
+                  }
+              }
+
+              private fun boxes(values: List<FloatArray?>): JSONArray =
+                  JSONArray().apply { values.forEach { put(arr(it)) } }
+
+              @Synchronized
+              private fun append(context: Context, data: JSONObject) {
+                  runCatching {
+                      val f = report(context)
+                      if (f.exists() && f.length() < 12_000_000) f.appendText(data.toString() + "\\n")
+                  }
+              }
+
+              fun frame(context: Context, i: Int, w: Int, h: Int, candidates: List<FloatArray>,
+                        assigned: List<FloatArray?>, poses: List<FloatArray?>, duplicateDropped: Boolean) {
+                  runCatching {
+                      append(context, JSONObject().put("event", "frame").put("index", i)
+                          .put("source_width", w).put("source_height", h)
+                          .put("candidates", boxes(candidates)).put("slots", boxes(assigned))
+                          .put("pose_keypoints_xy_score", boxes(poses))
+                          .put("duplicate_dropped", duplicateDropped))
+                  }
+              }
+
+              fun summary(context: Context, raw: Int, recovered: Int, count: Int) {
+                  runCatching {
+                      append(context, JSONObject().put("event", "summary").put("direct_pair_frames", raw)
+                          .put("recovered_pair_frames", recovered).put("total_frames", count))
+                  }
+              }
+
+              @Synchronized
+              fun share(context: Context) {
+                  runCatching {
+                      val source = report(context)
+                      if (!source.exists() || source.length() == 0L) {
+                          Toast.makeText(context, "No tracking report yet. Run Duo Pose first.", Toast.LENGTH_LONG).show()
+                          return
+                      }
+                      val dir = File(context.cacheDir, "share").apply { mkdirs() }
+                      val file = File(dir, "duo-tracking-v3-" + System.currentTimeMillis() + ".txt")
+                      source.copyTo(file, overwrite = true)
+                      val uri = FileProvider.getUriForFile(context, context.packageName + ".share", file)
+                      val send = Intent(Intent.ACTION_SEND).apply {
+                          type = "text/plain"
+                          putExtra(Intent.EXTRA_STREAM, uri)
+                          clipData = ClipData.newRawUri("Duo tracking report", uri)
+                          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      }
+                      context.startActivity(Intent.createChooser(send, "Share tracking report"))
+                  }.onFailure {
+                      Toast.makeText(context, "Unable to share tracking report", Toast.LENGTH_LONG).show()
+                  }
+              }
+          }
+          ''', encoding='utf-8')
+          main = java / 'MainActivity.kt'
+          edit(main, '                            HarnessScreen(op = pending, nonce = pendingNonce, vm = vm)', '''                            Column(Modifier.fillMaxSize()) {
+                                  Row(
+                                      Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(horizontal = 10.dp),
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.SpaceBetween,
+                                  ) {
+                                      Text("Duo V3 • tracking build", style = MaterialTheme.typography.labelMedium)
+                                      OutlinedButton(onClick = { DuoTrackingReport.share(this@MainActivity) }) {
+                                          Text("T  Share tracking")
+                                      }
+                                  }
+                                  Box(Modifier.weight(1f)) {
+                                      HarnessScreen(op = pending, nonce = pendingNonce, vm = vm)
+                                  }
+                              }''')
+          track = java / 'npu/MotionTrack.kt'
+          edit(track, '                    val assigned = pairTracker.step(com.abrah.nightmare.pose.PoseDetector.personBoxes(context, src, 4))', '''                    val candidates = com.abrah.nightmare.pose.PoseDetector.personBoxes(context, src, 4)
+                              val assigned = pairTracker.step(candidates)''')
+          edit(track, '                    val a = poses[0]', '''                    var duplicateDropped = false
+                              val a = poses[0]''')
+          edit(track, '                            poses[drop] = null', '''                            poses[drop] = null
+                                      duplicateDropped = true''')
+          edit(track, '                    pairFrames.add(poses)', '''                    com.abrah.nightmare.DuoTrackingReport.frame(context, i, srcW, srcH, candidates, assigned, poses, duplicateDropped)
+                              pairFrames.add(poses)''')
+          edit(track, '                return Track(srcW, srcH, boxes, repaired.map { it.filterNotNull() }, raw)', '''                com.abrah.nightmare.DuoTrackingReport.summary(context, raw, repaired.count { it.count { pose -> pose != null } == 2 }, count)
+                          return Track(srcW, srcH, boxes, repaired.map { it.filterNotNull() }, raw)''')
+          node = java / 'npu/WanVideoNode.kt'
+          edit(node, '        val pair = m.mode == WanFun.Mode.POSE_PAIR', '''        val pair = m.mode == WanFun.Mode.POSE_PAIR
+                  com.abrah.nightmare.DuoTrackingReport.start(app, m.mode.id, m.fps, count, m.startMs, m.follow, m.align, w, h)''')
+          print('Duo V3 local diagnostics and launcher badge installed')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -115,7 +263,7 @@ jobs:
       - name: Upload signed APK and verification output
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V2-APK
+          name: Nightmare-Duo-V3-APK
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -139,7 +287,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V2-Test-Reports
+          name: Nightmare-Duo-V3-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
