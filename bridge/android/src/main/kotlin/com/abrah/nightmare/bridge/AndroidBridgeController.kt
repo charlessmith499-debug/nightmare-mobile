@@ -36,16 +36,17 @@ internal class AndroidBridgeController(private val identity:AndroidBridgeIdentit
     /** Internal only: no remote generation UI until device validation and
      * local approval flow are implemented. Caller owns the returned file. */
     fun generate(address:InetSocketAddress,request:BridgeGenerateJob.Request,privateDir:java.io.File,
-        cancellation:BridgeStreamSession.Cancellation):java.io.File {
+        cancellation:BridgeStreamSession.Cancellation,onProgress:(String)->Unit={}):java.io.File {
         val host=requireNotNull(address.address)
         require(host.isSiteLocalAddress || host.isLinkLocalAddress)
         require(address.port in 1..65535)
         val pin=requireNotNull(identity.pairedPin())
         val job=BridgeWire.Message(BridgeWire.Type.STREAM_REQUEST,UUID.randomUUID().toString(),
             "generate",1,request.kind.adapterId,BridgeGenerateJob.encode(request))
-        val output=BridgeStreamSession.exchange(BridgeWire.connect(identity.tls(),address,pin),job,privateDir,cancellation)
+        val output=BridgeStreamSession.exchange(BridgeWire.connect(identity.tls(),address,pin),job,privateDir,cancellation,onProgress=onProgress)
         try {
             require(!cancellation.cancelled)
+            onProgress("Verifying returned media")
             when(request.kind) {
                 BridgeGenerateJob.Kind.IMAGE -> {
                     val b=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
