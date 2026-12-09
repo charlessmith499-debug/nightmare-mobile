@@ -29,6 +29,14 @@ internal class AppGenerateAdapter(
     override fun executeFile(input:ByteArray,progress:(String)->Unit):File {
         val r=BridgeGenerateJob.decode(input)
         require(r.kind==kind)
+        r.referencePng?.let { png ->
+            val b=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            android.graphics.BitmapFactory.decodeByteArray(png,0,png.size,b)
+            require(b.outMimeType=="image/png" && BridgeImageResize.validSize(b.outWidth,b.outHeight))
+            require(b.outWidth.toLong()*r.height==b.outHeight.toLong()*r.width) {
+                "Reference and output aspect ratios must match"
+            }
+        }
         val peer=requireNotNull(pairedPin())
         progress("Waiting for tablet approval")
         require(AndroidGenerationApproval.approveExact(peer,r)) { "Local approval denied or expired" }
@@ -43,6 +51,13 @@ internal class AppGenerateAdapter(
             // No implicit LoRA selection from embedded prompt markup.
             require(!r.prompt.contains("<lora:",ignoreCase=true) && !r.negative.contains("<lora:",ignoreCase=true))
             val params=mapOf("seed" to r.seed.toString(),"width" to r.width.toString(),"height" to r.height.toString())
+            val reference=r.referencePng?.let { png ->
+                val dir=File(context.cacheDir,"duo-generation-input").apply{mkdirs()}
+                File.createTempFile("reference-",".png",dir).also { f ->
+                    try { f.writeBytes(png) } catch(e:Throwable){f.delete();throw e}
+                }
+            }
+            try {
             val sample=when(kind) {
                 BridgeGenerateJob.Kind.IMAGE -> {
                     require(ModelCatalog.all.any{it.id==spec.id})
@@ -53,11 +68,12 @@ internal class AppGenerateAdapter(
                     require(spec.id==ModelCatalog.WAN22.id && r.steps==spec.steps)
                     require(r.width>=WanVideoNode.MIN_SIDE && r.height>=WanVideoNode.MIN_SIDE)
                     Node("generate",WanVideoNode.name,params+("seconds" to r.seconds.toString()),
-                        mapOf("prompt" to Source("prompt")))
+                        mapOf("prompt" to Source("prompt")) + if(reference!=null)mapOf("image" to Source("reference"))else emptyMap())
                 }
             }
             // Fixed built-in recipe; no output node (would publish to worker gallery).
-            val graph=Graph(listOf(Node("prompt","core.prompt",mapOf("prompt" to r.prompt,"negative" to r.negative)),sample))
+            val graph=Graph(listOf(Node("prompt","core.prompt",mapOf("prompt" to r.prompt,"negative" to r.negative)))+
+                listOfNotNull(reference?.let{Node("reference","core.image",mapOf("uri" to it.absolutePath))})+sample)
             val ops=HarnessOps(context.applicationContext,object:HarnessOps.Sink {
                 override fun say(text:String,bad:Boolean) { /* no prompt or output logging */ }
             })
@@ -111,6 +127,7 @@ internal class AppGenerateAdapter(
                 check(!Thread.currentThread().isInterrupted)
                 target
             } catch(e:Throwable) { target.delete();throw e }
+            } finally { reference?.delete() }
         }
     }
 }
