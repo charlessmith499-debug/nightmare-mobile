@@ -2300,6 +2300,35 @@ jobs:
           edit(bridgeUi,'64-character model/runtime fingerprint','64-character model content fingerprint')
           edit(bridgeUi,'Calculate installed model fingerprint','Calculate installed model fingerprint')
           edit(bridgeUi,'exact model/runtime fingerprints','exact model content fingerprints')
+          # This APK pipeline runs only the explicitly selected tracking/Wan
+          # regressions, not UI screenshot generation. Decouple those from
+          # Roborazzi's unavailable Gradle plugin and screenshot libraries.
+          # The upstream files remain intact in Git; only the runner checkout
+          # is scoped. Keep all tracking classes, including the bridge lock test.
+          rootGradle=Path('build.gradle.kts')
+          appGradle=Path('app/build.gradle.kts')
+          edit(rootGradle,'    id("io.github.takahirom.roborazzi") version "1.26.0" apply false\n','')
+          edit(appGradle,'    id("io.github.takahirom.roborazzi")\n','')
+          gradleText=appGradle.read_text(encoding='utf-8')
+          import re
+          gradleText,n=re.subn(r'(?m)^\s*testImplementation\("io\.github\.takahirom\.roborazzi:[^"]+"\)\s*\n','\n',gradleText)
+          assert n==3,n
+          appGradle.write_text(gradleText,encoding='utf-8')
+          # Keep the complete test tree archived on the runner; compile the
+          # exact regression classes that this workflow actually invokes.
+          testRoot=Path('app/src/test')
+          archived=Path('../duo-focused-test-source-archive')
+          archived.mkdir(exist_ok=True)
+          selected=[f for f in testRoot.rglob('*.kt') if f.name.endswith('MotionTrackTest.kt') or f.name=='WanFunTest.kt']
+          assert any(f.name=='MotionTrackTest.kt' for f in selected)
+          assert any(f.name=='WanFunTest.kt' for f in selected)
+          assert any(f.name=='V11BridgeOwnershipMotionTrackTest.kt' for f in selected)
+          for f in list(testRoot.rglob('*.kt')):
+              if f in selected: continue
+              dest=archived/f.relative_to(testRoot)
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              shutil.move(str(f),str(dest))
+          print('Focused tracking regression sources:', ', '.join(sorted(f.name for f in selected)))
           print('V11 patches and Android bridge foundation staged')
           PY
       - uses: actions/setup-java@v4
