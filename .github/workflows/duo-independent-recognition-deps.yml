@@ -1,0 +1,31 @@
+name: Duo independent recognition public dependencies
+on:
+  push:
+    branches: [nightmare-duo-v12]
+    paths: ['.github/workflows/duo-independent-recognition-deps.yml']
+permissions:
+  contents: read
+jobs:
+  rtmo:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir -p bundle
+          curl -fL --retry 2 'https://download.openmmlab.com/mmpose/v1/projects/rtmo/onnx_sdk/rtmo-l_16xb16-600e_body7-640x640-b37118ce_20231211.zip' -o /tmp/rtmo.zip
+          unzip -j /tmp/rtmo.zip '*.onnx' -d bundle
+          ls -lh bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duo-rtmo-public
+          path: bundle
+  rtmw3d:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir -p bundle
+          curl -fL --retry 2 'https://huggingface.co/bukuroo/RTMW3D-ONNX/resolve/main/rtmw3d-x-384.onnx' -o bundle/rtmw3d.onnx
+          curl -fL --retry 2 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx' -o bundle/yolox_s.onnx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duo-rtmw3d-public
+          path: bundle
