@@ -20,6 +20,7 @@ internal object BridgeStreamSession {
     }
     class Cancellation : Closeable {
         private var socket:SSLSocket?=null
+        private var localThread:Thread?=null
         @Volatile var cancelled=false
             private set
         @Synchronized fun attach(s:SSLSocket) {
@@ -28,8 +29,15 @@ internal object BridgeStreamSession {
             socket=s
         }
         @Synchronized fun detach(s:SSLSocket) { if(socket===s)socket=null }
+        @Synchronized fun attachLocalThread() {
+            check(localThread==null)
+            if(cancelled)throw java.io.InterruptedIOException("Cancelled")
+            localThread=Thread.currentThread()
+        }
+        @Synchronized fun detachLocalThread(){if(localThread===Thread.currentThread())localThread=null}
         @Synchronized override fun close() {
             cancelled=true
+            localThread?.interrupt()
             runCatching{socket?.close()}
         }
     }
