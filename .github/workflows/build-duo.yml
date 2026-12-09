@@ -2367,8 +2367,17 @@ jobs:
           base=Path('app/src/main/java/com/abrah/nightmare')
           def edit(p,old,new):
               s=p.read_text(encoding='utf-8')
-              assert s.count(old)==1,(str(p),old[:120],s.count(old))
-              p.write_text(s.replace(old,new,1),encoding='utf-8')
+              if s.count(old)==1:
+                  p.write_text(s.replace(old,new,1),encoding='utf-8')
+                  return
+              # Generated Kotlin indentation can differ between prior patch stages.
+              # Only normalize horizontal whitespace after line breaks; still require a unique match.
+              import re
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
           npu=base/'npu'
           (npu/'DuoV12Quality.kt').write_text("""package com.abrah.nightmare.npu
           import kotlin.math.hypot
