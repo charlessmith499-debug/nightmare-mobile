@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.10"')
-          edit(p,'versionCode = 682','versionCode = 709')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.11"')
+          edit(p,'versionCode = 682','versionCode = 710')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.10')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.11')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3373,6 +3373,126 @@ jobs:
           """,encoding='utf-8')
           print('V12.10 short-shot identity matching with strong appearance, torso and non-concurrency guards')
           PY
+      - name: V12.11 mask-validated singleton identity association
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          p=npu/'DynamicTracker.kt'
+          edit(p,'data class Detection(val box: FloatArray, val pose: FloatArray?, val appearance: FloatArray? = null, val confidence: Float = 1f)',
+              'data class Detection(val box: FloatArray, val pose: FloatArray?, val appearance: FloatArray? = null, val confidence: Float = 1f, var maskedAppearance:FloatArray?=null)')
+          (npu/'DuoMaskedLinkGate.kt').write_text("""package com.abrah.nightmare.npu
+          internal object DuoMaskedLinkGate {
+              fun accept(best:Float,rivals:List<Float>,alternatives:List<Float>):Boolean =
+                  best.isFinite() && best<=.08f && rivals.isNotEmpty() &&
+                      rivals.all{it.isFinite()} && rivals.minOrNull()!!-best>=.05f &&
+                      alternatives.none{!it.isFinite()||it-best<.04f}
+              fun supported(p:FloatArray?,mask:FloatArray,w:Int,h:Int):Boolean {
+                  if(p==null || p.size<51)return false
+                  val visible=(0..16).filter{k->p[k*3+2]>=.45f &&
+                      DuoOcclusion.maskContains(mask,w,h,p[k*3],p[k*3+1])}
+                  return visible.size>=8 && visible.count{it in intArrayOf(5,6,11,12)}>=2
+              }
+          }
+          """,encoding='utf-8')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'fun isolatedPose(frame:Bitmap,box:FloatArray):FloatArray? {','''// Separate appearance evidence only; never use this weaker torso
+              // requirement to initialize temporal memory or replace a pose.
+              fun identityEvidence(frame:Bitmap,observation:DynamicTracker.Detection,visual:DuoVisualEngine):Pair<FloatArray,FloatArray>? {
+                  val refined=refine(frame,observation.box,recovery=true)?:return null
+                  val mask=lastMask?:return null
+                  val w=frame.width;val h=frame.height
+                  if(!DuoMaskedLinkGate.supported(observation.pose,mask,w,h))return null
+                  val pixels=IntArray(w*h)
+                  frame.getPixels(pixels,0,w,0,0,w,h)
+                  for(y in 0 until h){
+                      val row=(y.toLong()*256/h).toInt()*256
+                      for(x in 0 until w)if(mask[row+(x.toLong()*256/w).toInt()]<=0f)
+                          pixels[y*w+x]=android.graphics.Color.BLACK
+                  }
+                  val isolated=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+                  try {
+                      val desc=visual.describe(isolated,refined)?:return null
+                      if(desc.size<128 || desc.any{!it.isFinite()})return null
+                      return mask to desc
+                  } finally { isolated.recycle() }
+              }
+              fun isolatedPose(frame:Bitmap,box:FloatArray):FloatArray? {''')
+          p=npu/'MotionTrack.kt'
+          edit(p,'val v11ObserveEnd=System.nanoTime()','''// Only sparse samples immediately after a camera cut. Both masks
+                          // must independently validate before storing either descriptor.
+                          val sinceCut=cutFrames.maxOrNull()?.let{i-it}?:Int.MAX_VALUE
+                          if(segment && bidirectional && remoteFrame==null && sinceCut in 0..fps*2 &&
+                              sinceCut%6==0 && observations.size==2 && observations.all{it.confidence>=.18f}){
+                              val first=edgeMask.identityEvidence(src,observations[0],visualEngine)
+                              val second=edgeMask.identityEvidence(src,observations[1],visualEngine)
+                              if(first!=null && second!=null && DuoOcclusion.maskIoU(first.first,second.first)<=.25f){
+                                  observations[0].maskedAppearance=first.second
+                                  observations[1].maskedAppearance=second.second
+                                  com.abrah.nightmare.DuoTrackingReport.note(context,"v1211_mask_identity_pair",i,"independent paired appearance evidence")
+                              }
+                          }
+                          val v11ObserveEnd=System.nanoTime()''')
+          p=npu/'DuoOfflineLinker.kt'
+          edit(p,'val roots=(0 until n).map(::root).distinct()','''// A singleton with paired validated mask descriptors can be linked only
+                  // to a stable, non-concurrent track in the same shot with reverse evidence.
+                  for(a in 0 until n){
+                      if(cancelled())throw java.io.IOException("cancelled")
+                      if(root(a)!=a || times[a].cardinality()!=1)continue
+                      val f=times[a].nextSetBit(0);val d=forward[f].getOrNull(a)?:continue
+                      val descriptor=d.maskedAppearance?:continue
+                      val reverseId=votes[a].entries.singleOrNull()?.takeIf{it.value==1}?.key?:continue
+                      val rivals=forward[f].mapIndexedNotNull{id,o->if(id!=a && o!=null)distance(descriptor,o.maskedAppearance)else null}
+                      if(rivals.isEmpty())continue
+                      val start=maxOf(cuts.filter{it<=f}.maxOrNull()?:0,f-fps*2)
+                      val end=minOf(cuts.filter{it>f}.minOrNull()?:forward.size,f+fps*2+1)
+                      val candidates=mutableMapOf<Int,MutableList<Float>>()
+                      for(i in start until end)for((id,o) in forward[i].withIndex()){
+                          if(o==null || id==a || times[root(id)].intersects(times[a]))continue
+                          if(majority(id)!=reverseId)continue
+                          val v=distance(descriptor,o.maskedAppearance)?:continue
+                          candidates.getOrPut(root(id)){mutableListOf()}.add(v)
+                      }
+                      val scored=candidates.mapNotNull{(id,ds)->if(ds.size<3)null else id to ds.sorted()[ds.size/2]}.sortedBy{it.second}
+                      val best=scored.firstOrNull()?:continue
+                      if(!DuoMaskedLinkGate.accept(best.second,rivals,scored.drop(1).map{it.second}))continue
+                      parent[a]=best.first;times[best.first].or(times[a]);merges++
+                  }
+                  val roots=(0 until n).map(::root).distinct()''')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V1211MaskedIdentityMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V1211MaskedIdentityMotionTrackTest {
+              @Test fun independentAppearanceMustBeatRivalAndAlternatives(){
+                  assertTrue(DuoMaskedLinkGate.accept(.049f,listOf(.179f),emptyList()))
+                  assertFalse(DuoMaskedLinkGate.accept(.049f,listOf(.066f),emptyList()))
+                  assertFalse(DuoMaskedLinkGate.accept(.049f,listOf(.179f),listOf(.07f)))
+                  assertFalse(DuoMaskedLinkGate.accept(.12f,listOf(.20f),emptyList()))
+                  assertFalse(DuoMaskedLinkGate.accept(.049f,emptyList(),emptyList()))
+              }
+              @Test fun appearanceOnlyRequiresBodyAndTorsoSupport(){
+                  val mask=FloatArray(65536){if(it%256<128)1f else -1f}
+                  val p=FloatArray(51)
+                  for(k in 0..16){p[k*3]=40f;p[k*3+1]=80f;p[k*3+2]=.9f}
+                  assertTrue(DuoMaskedLinkGate.supported(p,mask,256,256))
+                  for(k in intArrayOf(5,6,11)){p[k*3]=200f}
+                  assertFalse(DuoMaskedLinkGate.supported(p,mask,256,256))
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.11 separate validated mask descriptors for offline singleton reassociation')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -3540,13 +3660,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-709.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-710.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='709' versionName='1.6.364-two-person.12.10'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='710' versionName='1.6.364-two-person.12.11'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3567,7 +3687,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-709.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-710.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
