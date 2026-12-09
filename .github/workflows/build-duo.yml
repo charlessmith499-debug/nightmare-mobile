@@ -1539,13 +1539,13 @@ jobs:
           p=base/'npu/MotionTrack.kt'
           edit(p,'val observationFrames=ArrayList<List<DynamicTracker.Detection>>(count)','val observationFrames=ArrayList<List<DynamicTracker.Detection>>(count)\n            val cameraOffsets=ArrayList<Pair<Float,Float>>(count)')
           edit(p,'observationFrames.add(observations)','observationFrames.add(observations)\n                    cameraOffsets.add(cameraDx to cameraDy)')
-          edit(p,'DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,isCancelled)','DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,isCancelled,cameraOffsets)')
+          edit(p,'DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,isCancelled)','DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,cameraOffsets,isCancelled)')
           # Pose overlap alone is insufficient evidence to discard a distinct person.
           edit(p,'other.pose != null && PairTracker.duplicate(pose,other.pose,minOf(box[3]-box[1],other.box[3]-other.box[1]))','''other.pose != null && DuoOfflineLinker.iou(box,other.box)>.80f &&
                               (DuoOfflineLinker.distance(visual,other.appearance)?.let { it<.10f } ?: true) &&
                               PairTracker.duplicate(pose,other.pose,minOf(box[3]-box[1],other.box[3]-other.box[1]))''')
           p=base/'npu/DuoOfflineLinker.kt'
-          edit(p,'cancelled:()->Boolean):Result {','cancelled:()->Boolean,cameraOffsets:List<Pair<Float,Float>> = emptyList()):Result {')
+          edit(p,'cancelled:()->Boolean):Result {','cameraOffsets:List<Pair<Float,Float>> = emptyList(),cancelled:()->Boolean):Result {')
           edit(p,'val rev=backward.step(observations[i],(i+1) in cuts)','val shift=cameraOffsets.getOrNull(i+1) ?: (0f to 0f)\n            val rev=backward.step(observations[i],(i+1) in cuts,-shift.first,-shift.second)')
           (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10AssociationMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10AssociationMotionTrackTest {\n    private fun d(x:Float,k:Int,score:Float=1f)=DynamicTracker.Detection(floatArrayOf(x,0f,x+40f,100f),null,FloatArray(512){if(it==k)1f else 0f},score)\n    @Test fun highConfidenceMatchesCannotBeDisplacedByWeakDetections() {\n        val t=DynamicTracker(24)\n        t.step(listOf(d(0f,1),d(60f,2)))\n        val a=d(5f,1);val b=d(55f,2);val weak=d(0f,1,.15f)\n        val result=t.step(listOf(weak,b,a))\n        assertSame(a,result[0]);assertSame(b,result[1]);assertEquals(2,result.size)\n    }\n    @Test fun weakConflictingAppearanceCannotClaimExistingTrack() {\n        val t=DynamicTracker(24);t.step(listOf(d(0f,1)))\n        val r=t.step(listOf(d(0f,2,.15f)))\n        assertNull(r[0]);assertEquals(1,r.size)\n    }\n}\n",encoding='utf-8')
           print('V10 two-stage assignment, reverse camera compensation and conservative duplicate suppression installed')
