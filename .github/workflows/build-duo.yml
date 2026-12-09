@@ -1377,6 +1377,84 @@ jobs:
           print('V10 visual descriptor runtime and diagnostic gate applied')
           
           PY
+      - name: Integrate reverse identity pass and EdgeTAM foreground refinement
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil,hashlib
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new,first=False):
+              s=p.read_text(encoding='utf-8')
+              assert old in s and (first or s.count(old)==1),(str(p),old[:120],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          settings=Path('settings.gradle.kts')
+          edit(settings,'pluginManagement {','''pluginManagement {
+              resolutionStrategy {
+                  eachPlugin {
+                      if (requested.id.id == "io.github.takahirom.roborazzi") {
+                          useModule("io.github.takahirom.roborazzi:roborazzi-gradle-plugin:${requested.version}")
+                      }
+                  }
+              }''')
+          (base/'npu/DuoOfflineLinker.kt').write_text("package com.abrah.nightmare.npu\n\n/** Offline forward/reverse association. Only merge non-overlapping fragments\n *  supported by reverse identity evidence; never fabricate detections. */\ninternal object DuoOfflineLinker {\n    data class Result(val rows:List<List<FloatArray?>>,val merges:Int)\n    fun iou(a:FloatArray,b:FloatArray):Float {\n        val w=(minOf(a[2],b[2])-maxOf(a[0],b[0])).coerceAtLeast(0f)\n        val h=(minOf(a[3],b[3])-maxOf(a[1],b[1])).coerceAtLeast(0f)\n        val area=w*h\n        val aa=(a[2]-a[0]).coerceAtLeast(0f)*(a[3]-a[1]).coerceAtLeast(0f)\n        val bb=(b[2]-b[0]).coerceAtLeast(0f)*(b[3]-b[1]).coerceAtLeast(0f)\n        return area/(aa+bb-area).coerceAtLeast(1f)\n    }\n    fun distance(a:FloatArray?,b:FloatArray?):Float? {\n        if(a==null || b==null || a.size!=b.size || a.size<128) return null\n        val dot=a.indices.sumOf { (a[it]*b[it]).toDouble() }\n        val na=kotlin.math.sqrt(a.sumOf { (it*it).toDouble() })\n        val nb=kotlin.math.sqrt(b.sumOf { (it*it).toDouble() })\n        return if(na*nb>1e-9) ((1-dot/(na*nb))/2).toFloat().coerceIn(0f,1f) else null\n    }\n    fun reconcile(forward:List<List<DynamicTracker.Detection?>>,\n                  observations:List<List<DynamicTracker.Detection>>,cuts:Set<Int>,fps:Int,\n                  cancelled:()->Boolean):Result {\n        require(forward.size==observations.size)\n        val n=forward.maxOfOrNull { it.size } ?: 0\n        if(n==0) return Result(forward.map { emptyList() },0)\n        val backward=DynamicTracker((fps*6).coerceAtLeast(1))\n        val votes=Array(n){mutableMapOf<Int,Int>()}\n        val times=Array(n){java.util.BitSet(forward.size)}\n        val samples=Array(n){mutableListOf<FloatArray>()}\n        for(i in forward.indices.reversed()) {\n            if(cancelled()) throw java.io.IOException(\"cancelled\")\n            val rev=backward.step(observations[i],(i+1) in cuts)\n            forward[i].forEachIndexed { id,d ->\n                if(d!=null) {\n                    times[id].set(i)\n                    val v=rev.indexOfFirst { it === d }\n                    if(v>=0) votes[id][v]=(votes[id][v] ?: 0)+1\n                    val a=d.appearance\n                    if(a!=null && a.size>=128 && samples[id].size<12 &&\n                        (samples[id].isEmpty() || i%maxOf(1,fps/2)==0)) samples[id].add(a)\n                }\n            }\n        }\n        val parent=IntArray(n){it}\n        fun root(i:Int):Int { var k=i; while(parent[k]!=k) k=parent[k]; return k }\n        fun majority(i:Int):Int? {\n            val row=votes[i]; val top=row.maxByOrNull { it.value } ?: return null\n            return top.key.takeIf { top.value>=2 && top.value*4>=row.values.sum()*3 }\n        }\n        fun appearance(a:Int,b:Int):Boolean {\n            val ds=samples[a].flatMap { x -> samples[b].mapNotNull { y -> distance(x,y) } }.sorted()\n            return ds.isNotEmpty() && ds[ds.size/2] <= .16f\n        }\n        var merges=0\n        for(a in 0 until n) for(b in a+1 until n) {\n            val ra=root(a); val rb=root(b)\n            if(ra==rb || times[ra].intersects(times[rb])) continue\n            val v=majority(a) ?: continue\n            if(v!=majority(b) || !appearance(a,b)) continue\n            parent[rb]=ra; times[ra].or(times[rb]); merges++\n        }\n        val roots=(0 until n).map(::root).distinct()\n        val rows=forward.map { row ->\n            val out=MutableList<FloatArray?>(roots.size){null}\n            row.forEachIndexed { i,d -> if(d!=null) out[roots.indexOf(root(i))]=d.pose }\n            out.toList()\n        }\n        return Result(rows,merges)\n    }\n}\n",encoding='utf-8')
+          (base/'npu/DuoEdgeMask.kt').write_text("package com.abrah.nightmare.npu\n\nimport android.content.Context\nimport android.graphics.Bitmap\nimport android.graphics.Color\nimport java.nio.ByteBuffer\nimport java.nio.ByteOrder\nimport org.tensorflow.lite.Interpreter\nimport org.tensorflow.lite.Tensor\nimport org.tensorflow.lite.DataType\nimport kotlin.math.roundToInt\n\n/** Prompted, single-frame EdgeTAM foreground refinement.\n *  Full temporal attention is NOT part of the three exported TFLite graphs.\n *  The tracker uses masks as supporting observations, not synthetic people. */\ninternal class DuoEdgeMask(private val context:Context):AutoCloseable {\n    private var encoder:Interpreter?=null\n    private var decoder:Interpreter?=null\n    private var unavailable=false\n    private fun allocate(n:Int)=ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())\n    private fun load(name:String):Interpreter {\n        val data=context.assets.open(\"duo_visual/\"+name).use { it.readBytes() }\n        val b=allocate(data.size); b.put(data); b.rewind()\n        return Interpreter(b,Interpreter.Options().setNumThreads(2))\n    }\n    private fun put(b:ByteBuffer,t:Tensor,v:Float) {\n        when(t.dataType()) {\n            DataType.FLOAT32 -> b.putFloat(v)\n            DataType.UINT8, DataType.INT8 -> {\n                val q=t.quantizationParams()\n                check(q.scale>0f)\n                val x=(v/q.scale+q.zeroPoint).roundToInt()\n                b.put(if(t.dataType()==DataType.UINT8) x.coerceIn(0,255).toByte() else x.coerceIn(-128,127).toByte())\n            }\n            else -> error(\"Unsupported EdgeTAM tensor\")\n        }\n    }\n    private fun get(b:ByteBuffer,t:Tensor):Float = when(t.dataType()) {\n        DataType.FLOAT32 -> b.float\n        DataType.UINT8 -> ((b.get().toInt() and 255)-t.quantizationParams().zeroPoint)*t.quantizationParams().scale\n        DataType.INT8 -> (b.get().toInt()-t.quantizationParams().zeroPoint)*t.quantizationParams().scale\n        else -> error(\"Unsupported EdgeTAM tensor\")\n    }\n    private fun input(t:Tensor,v:FloatArray):ByteBuffer {\n        check(t.shape().fold(1){a,b->a*b}==v.size)\n        val b=allocate(t.numBytes()); v.forEach { put(b,t,it) }; b.rewind(); return b\n    }\n    private fun outputs(m:Interpreter)=MutableList(m.outputTensorCount){allocate(m.getOutputTensor(it).numBytes())}\n    private fun invoke(m:Interpreter,ins:Array<Any>,outs:List<ByteBuffer>) {\n        m.runForMultipleInputsOutputs(ins,outs.mapIndexed { i,b->i to (b as Any) }.toMap())\n        outs.forEach { it.rewind() }\n    }\n    private fun transfer(src:ByteBuffer,from:Tensor,to:Tensor):ByteBuffer {\n        check(from.shape().contentEquals(to.shape()))\n        val b=allocate(to.numBytes()); src.rewind()\n        repeat(from.shape().fold(1){a,x->a*x}) { put(b,to,get(src,from)) }\n        b.rewind(); return b\n    }\n    fun refine(frame:Bitmap,box:FloatArray):FloatArray? {\n        if(unavailable) return null\n        try {\n            val e=encoder ?: load(\"encoder.tflite\").also { encoder=it }\n            val d=decoder ?: load(\"video_decoder.tflite\").also { decoder=it }\n            check(e.inputTensorCount==3 && e.outputTensorCount==5 && d.inputTensorCount==4 && d.outputTensorCount==4)\n            val im=e.getInputTensor(0)\n            check(im.shape().contentEquals(intArrayOf(1,1024,1024,3)))\n            val scaled=Bitmap.createScaledBitmap(frame,1024,1024,true)\n            val px=IntArray(1024*1024)\n            try { scaled.getPixels(px,0,1024,0,0,1024,1024) } finally { if(scaled!==frame) scaled.recycle() }\n            val image=allocate(im.numBytes())\n            for(p in px) { put(image,im,Color.red(p)/255f); put(image,im,Color.green(p)/255f); put(image,im,Color.blue(p)/255f) }\n            image.rewind()\n            val x=((box[0]+box[2])/2f/frame.width).coerceIn(0f,1f)\n            val y1=((box[1]+(box[3]-box[1])*.35f)/frame.height).coerceIn(0f,1f)\n            val y2=((box[1]+(box[3]-box[1])*.65f)/frame.height).coerceIn(0f,1f)\n            val eo=outputs(e)\n            invoke(e,arrayOf(image,input(e.getInputTensor(1),floatArrayOf(x,y1,x,y2)),input(e.getInputTensor(2),floatArrayOf(1f,1f))),eo)\n            // Export order documented by Qualcomm SAM2Encoder.get_output_spec:\n            // raw embeddings, high-res 1, high-res 2, sparse prompt, conditioned pix_feat.\n            val order=intArrayOf(4,1,2,3)\n            val din=Array<Any>(4){i->transfer(eo[order[i]],e.getOutputTensor(order[i]),d.getInputTensor(i))}\n            val out=outputs(d); invoke(d,din,out)\n            val mask=d.getOutputTensor(0)\n            check(mask.shape().contentEquals(intArrayOf(1,256,256,1)))\n            if(get(out[3],d.getOutputTensor(3))<=0f) return null\n            var left=256;var top=256;var right=-1;var bottom=-1;var inside=0;var total=0\n            for(yy in 0 until 256) for(xx in 0 until 256) {\n                if(get(out[0],mask)<=0f) continue\n                total++\n                val fx=(xx+.5f)*frame.width/256f; val fy=(yy+.5f)*frame.height/256f\n                if(fx>=box[0] && fx<=box[2] && fy>=box[1] && fy<=box[3]) inside++\n                left=minOf(left,xx);right=maxOf(right,xx);top=minOf(top,yy);bottom=maxOf(bottom,yy)\n            }\n            if(total<64 || inside<total*.75f || right<left || bottom<top) return null\n            val refined=floatArrayOf(left*frame.width/256f,top*frame.height/256f,(right+1)*frame.width/256f,(bottom+1)*frame.height/256f)\n            return refined.takeIf { DuoOfflineLinker.iou(box,it)>=.50f }\n        } catch(e:Exception) {\n            unavailable=true; close()\n            android.util.Log.w(\"DuoEdgeMask\",\"EdgeTAM mask unavailable\",e)\n            com.abrah.nightmare.DuoTrackingReport.note(context,\"segmentation_fallback\",0,\"EdgeTAM prompted mask unavailable\")\n            return null\n        }\n    }\n    override fun close() { encoder?.close(); decoder?.close(); encoder=null; decoder=null }\n}\n",encoding='utf-8')
+          (Path('app/src/test/java/com/abrah/nightmare/npu')/'V10OfflineMotionTrackTest.kt').write_text("package com.abrah.nightmare.npu\nimport org.junit.Assert.*\nimport org.junit.Test\nclass V10OfflineMotionTrackTest {\n    private fun d(x:Float,k:Int)=DynamicTracker.Detection(floatArrayOf(x,0f,x+40,100f),floatArrayOf(x,10f,1f),FloatArray(512){if(it==k)1f else 0f})\n    @Test fun reversePassNeverCreatesPeople() {\n        val a=d(10f,1);val b=d(100f,2)\n        val result=DuoOfflineLinker.reconcile(listOf(listOf(a),listOf(a,b),listOf(null,b)),listOf(listOf(a),listOf(a,b),listOf(b)),emptySet(),24){false}\n        assertEquals(listOf(1,2,1),result.rows.map { row->row.count { it!=null } })\n        assertEquals(0,result.merges)\n    }\n    @Test fun reversePassMergesNonOverlappingFragments() {\n        val a=d(10f,1)\n        val f=listOf(listOf(a),listOf(a),listOf(null,a),listOf(null,a))\n        val result=DuoOfflineLinker.reconcile(f,List(4){listOf(a)},emptySet(),24){false}\n        assertEquals(1,result.merges)\n        assertTrue(result.rows.all{it.size==1 && it[0]!=null})\n    }\n    @Test fun iouIdenticalAndSeparate() {\n        assertEquals(1f,DuoOfflineLinker.iou(d(0f,1).box,d(0f,1).box),.001f)\n        assertEquals(0f,DuoOfflineLinker.iou(d(0f,1).box,d(100f,1).box),.001f)\n    }\n}\n",encoding='utf-8')
+          assets=Path('app/src/main/assets/duo_visual')
+          for name,sha in [('encoder.tflite','bd698159fcfb057b2f5424b0d13cf062e07062bcc7b8db8c9a22758a4c967abc'),('video_decoder.tflite','afd49a235500fe0982e6b30cee9ffaf9988e155cdced870dd726a89fa7f8629b'),('memory_encoder.tflite','7753dd9c618c781a9943ebf14dea8e38898432b1cfbfb68a4f340cfca1f3800e')]:
+              p=Path('../output/edgetam-staged')/name
+              assert hashlib.sha256(p.read_bytes()).hexdigest()==sha,name
+              shutil.copy2(p,assets/name)
+          assert hashlib.sha256((assets/'osnet.tflite').read_bytes()).hexdigest()=='b84b45c5459a801676cafb3a4bbb27490f675458289b4c7f03a210c693f8a0a2'
+          track=base/'npu/MotionTrack.kt'
+          edit(track,'val visualEngine = DuoVisualEngine(context)','''val visualEngine = DuoVisualEngine(context)
+                  val edgeMask=DuoEdgeMask(context)
+                  val visualPrefs=context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE)
+                  val segment=visualPrefs.getBoolean("segment",true) && visualPrefs.getString("engine","auto")!="legacy"
+                  val bidirectional=visualPrefs.getBoolean("bidirectional",true) && visualPrefs.getString("engine","auto")!="legacy"''')
+          edit(track,'runCatching { visualEngine.close() }','runCatching { edgeMask.close() }\n            runCatching { visualEngine.close() }')
+          edit(track,'val pairFrames = ArrayList<List<FloatArray?>>(count)','''val pairFrames = ArrayList<List<FloatArray?>>(count)
+                      val forwardFrames=ArrayList<List<DynamicTracker.Detection?>>(count)
+                      val observationFrames=ArrayList<List<DynamicTracker.Detection>>(count)''')
+          edit(track,'val visual = visualEngine.describe(src,box)','''val maskBox=if(segment && (i%maxOf(1,fps)==0 || (i%4==0 && candidates.any { it !== box && DuoOfflineLinker.iou(it,box)>.20f }))) edgeMask.refine(src,box) else null
+                              if(maskBox!=null) com.abrah.nightmare.DuoTrackingReport.note(context,"segmentation_refinement",i,"foreground crop accepted")
+                              val visual = visualEngine.describe(src,maskBox ?: box)''')
+          edit(track,'val assigned=pairTracker.step(observations,cut)','''val assigned=pairTracker.step(observations,cut)
+                          if(bidirectional) {
+                              forwardFrames.add(assigned)
+                              observationFrames.add(observations)
+                          }''')
+          edit(track,'val padded=DynamicTracker.pad(pairFrames)','''val linked=if(bidirectional) try {
+                              DuoOfflineLinker.reconcile(forwardFrames,observationFrames,cutFrames,fps,isCancelled)
+                          } catch(e:IllegalStateException) {
+                              com.abrah.nightmare.DuoTrackingReport.note(context,"reverse_fallback",0,"reverse track capacity reached")
+                              null
+                          } else null
+                          if(linked!=null) com.abrah.nightmare.DuoTrackingReport.note(context,"bidirectional_merges",0,linked.merges.toString())
+                          val padded=DynamicTracker.pad(linked?.rows ?: pairFrames)''')
+          tracker=base/'npu/DynamicTracker.kt'
+          edit(tracker,'val shape=shapeDistance(t.detection.pose,d.pose)','''val learned=look!=null && (d.appearance?.size ?: 0)>=128
+                  val shape=if(learned) 0f else shapeDistance(t.detection.pose,d.pose)
+                  val overlap=DuoOfflineLinker.iou(t.detection.box,d.box)''')
+          edit(tracker,'return dist+.18f*size+.80f*(look ?: 0f)+.08f*shape+.0015f*t.missed.coerceAtMost(60)','''if(learned && look!!>.40f) return Float.POSITIVE_INFINITY
+                  return if(learned) .65f*dist+.10f*size+1.15f*look!!+.12f*(1f-overlap)+.0015f*t.missed.coerceAtMost(60)
+                  else dist+.18f*size+.80f*(look ?: 0f)+.08f*shape+.0015f*t.missed.coerceAtMost(60)''')
+          ui=base/'canvas/NodeInspector.kt'
+          edit(ui,'var engine by remember {','''var segment by remember { mutableStateOf(context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE).getBoolean("segment",true)) }
+                  var reverse by remember { mutableStateOf(context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE).getBoolean("bidirectional",true)) }
+                  Row(verticalAlignment=Alignment.CenterVertically) {
+                      Checkbox(checked=segment,onCheckedChange={ segment=it; context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE).edit().putBoolean("segment",it).apply() })
+                      Text("EdgeTAM foreground refinement")
+                  }
+                  Row(verticalAlignment=Alignment.CenterVertically) {
+                      Checkbox(checked=reverse,onCheckedChange={ reverse=it; context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE).edit().putBoolean("bidirectional",it).apply() })
+                      Text("Forward / reverse identity check")
+                  }
+                  var engine by remember {''')
+          print('V10 reverse association and prompted EdgeTAM refinement installed; full temporal attention and full BoT-SORT still pending')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1531,7 +1609,7 @@ jobs:
             if bash gradlew --no-daemon --console=plain :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/duo-assemble.log"; then
               break
             fi
-            if [ "$attempt" -eq 3 ] || ! grep -Eqi '429|Too Many Requests|Read timed out|Connect timed out|Connection reset|status code 50[234]' "$RUNNER_TEMP/duo-assemble.log"; then
+            if [ "$attempt" -eq 3 ] || ! grep -Eqi '429|Too Many Requests|Read timed out|Connect timed out|Connection reset|status code 50[234]|could not resolve plugin artifact' "$RUNNER_TEMP/duo-assemble.log"; then
               exit 1
             fi
             sleep "$((30 * attempt))"
