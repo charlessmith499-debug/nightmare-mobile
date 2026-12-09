@@ -23,7 +23,7 @@ internal object BridgePeer {
                 val request = BridgeWire.read(input)
                 require(request.type == BridgeWire.Type.REQUEST)
                 val adapter = registered[request.adapter]
-                val result = if (adapter == null || !ready()) {
+                val result = if (adapter == null || (request.adapter != BridgeCapabilities.ADAPTER && !ready())) {
                     request.copy(type = BridgeWire.Type.ERROR, payload = byteArrayOf())
                 } else try {
                     val bytes = adapter.execute(request.payload)
