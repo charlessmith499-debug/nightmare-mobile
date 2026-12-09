@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V8 Recovery Stable APK
+name: Build Nightmare Duo V9 Identity Stable APK
 on:
   workflow_dispatch:
   push:
@@ -81,8 +81,8 @@ jobs:
               assert s.count(old) == 1, f'Expected one anchor in {p}: {old[:100]}'
               p.write_text(s.replace(old, new, 1), encoding='utf-8')
           gradle = Path('app/build.gradle.kts')
-          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.8"')
-          edit(gradle, 'versionCode = 671', 'versionCode = 680')
+          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.9"')
+          edit(gradle, 'versionCode = 671', 'versionCode = 681')
           # A stable separate package protects all data in the old debug-signed edition.
           edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
           strings = base / 'res/values/strings.xml'
@@ -122,7 +122,7 @@ jobs:
                   runCatching {
                       loggedControls.clear()
                       report(context).writeText(JSONObject().put("event", "start")
-                          .put("schema", 3).put("build", "Duo V8 / 1.6.364-two-person.8")
+                          .put("schema", 3).put("build", "Duo V9 / 1.6.364-two-person.9")
                           .put("mode", mode).put("fps", fps).put("frames_requested", count)
                           .put("start_ms", startMs).put("follow", follow).put("align", align)
                           .put("output_width", w).put("output_height", h).toString() + "\\n")
@@ -1056,10 +1056,10 @@ jobs:
                   return result
               }
               private const val VALUES=399''')
-          edit(duo,'"duo-v7-preview.bin"','"duo-v8-preview.bin"')
+          edit(duo,'"duo-v7-preview.bin"','"duo-v9-preview.bin"')
           edit(duo,'val tw=minOf(w,416); val th=(h.toFloat()*tw/w).toInt().coerceAtLeast(1)','val tw=(minOf(w,416)/2*2).coerceAtLeast(2); val th=((h.toFloat()*tw/w).toInt()/2*2).coerceAtLeast(2)')
           ui=base/'canvas/NodeInspector.kt'
-          edit(ui,'Text("Duo V7 • dynamic tracking tools",','Text("Duo V8 • recovery tracking tools",')
+          edit(ui,'Text("Duo V7 • dynamic tracking tools",','Text("Duo V9 • recovery tracking tools",')
           edit(ui,'Text("T  Share tracking")\n            }','''Text("T  Share tracking")
                       }
                   }
@@ -1067,7 +1067,7 @@ jobs:
                       TextButton(onClick = { com.abrah.nightmare.npu.DuoPoseShare.share(context) }) {
                           Text("S  Share skeleton")
                       }''')
-          s=ui.read_text(encoding='utf-8').replace('Duo V7 pose preview','Duo V8 pose preview').replace('Duo V7 • Appearance references','Duo V8 • Appearance references')
+          s=ui.read_text(encoding='utf-8').replace('Duo V7 pose preview','Duo V9 pose preview').replace('Duo V7 • Appearance references','Duo V9 • Appearance references')
           ui.write_text(s,encoding='utf-8')
           (base/'npu/DuoPoseShare.kt').write_text('''package com.abrah.nightmare.npu
 
@@ -1157,6 +1157,136 @@ jobs:
           s=p.read_text(encoding='utf-8').replace('M10,8H39V15L22,42H13L30,15H10Z','M24,7C14,7 10,12 10,19C10,24 13,27 17,29C12,31 9,35 9,40C9,47 39,47 39,40C39,35 36,31 31,29C35,27 38,24 38,19C38,12 34,7 24,7ZM24,13C30,13 31,16 31,19C31,23 28,25 24,25C20,25 17,23 17,19C17,16 18,13 24,13ZM24,32C29,32 32,35 32,39C32,43 16,43 16,39C16,35 19,32 24,32Z').replace('#FF4559A8','#FF8053A0').replace('android:pathData="M24,7','android:fillType="evenOdd" android:pathData="M24,7')
           p.write_text(s,encoding='utf-8')
           print('V8 recovery, joint repair, skeletal MP4 sharing and tests installed')
+          PY
+      - name: Apply V9 cut-aware persistent identity tracking
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              if s.count(old)==1:
+                  s=s.replace(old,new,1)
+              else:
+                  import re
+                  pattern=r'\n[ \t]*'.join(re.escape(x.strip()) for x in old.split('\n'))
+                  s,n=re.subn(pattern,lambda _:new,s)
+                  assert n==1, f'V9 anchor missing/ambiguous: {p}: {old[:120]}'
+              p.write_text(s,encoding='utf-8')
+          t=base/'npu/DynamicTracker.kt'
+          edit(t,'var missed: Int = 0)','var missed: Int = 0, var afterCut: Boolean = false)')
+          edit(t,'    private fun cost(t: State, d: Detection): Float {','''    private fun appearanceDistance(a: FloatArray?, b: FloatArray?): Float? {
+                  if(a==null || b==null || a.size!=b.size || a.isEmpty()) return null
+                  val denom=(a.sum()+b.sum()).coerceAtLeast(.001f)
+                  return a.indices.sumOf { abs(a[it]-b[it]).toDouble() }.toFloat()/denom
+              }
+              // Compare limb proportions, not absolute scale, screen position, or facial identity.
+              private fun shapeDistance(a: FloatArray?, b: FloatArray?): Float {
+                  if(a==null || b==null || a.size<51 || b.size<51) return 0f
+                  fun length(p:FloatArray,i:Int,j:Int):Float? {
+                      if(p[i*3+2]<.45f || p[j*3+2]<.45f) return null
+                      return hypot((p[i*3]-p[j*3]).toDouble(),(p[i*3+1]-p[j*3+1]).toDouble()).toFloat()
+                  }
+                  val sa=length(a,5,11) ?: length(a,6,12) ?: return 0f
+                  val sb=length(b,5,11) ?: length(b,6,12) ?: return 0f
+                  if(sa<1f || sb<1f) return 0f
+                  val diffs=listOf(5 to 7,6 to 8,11 to 13,12 to 14,13 to 15,14 to 16).mapNotNull { (i,j) ->
+                      val x=length(a,i,j); val y=length(b,i,j)
+                      if(x==null || y==null) null else abs(x/sa-y/sb).coerceAtMost(1f)
+                  }
+                  return if(diffs.size>=2) diffs.average().toFloat() else 0f
+              }
+              private fun cost(t: State, d: Detection): Float {''')
+          edit(t,'''        if(dist>0.62f+0.025f*t.missed.coerceAtMost(24) || size>1.05f) return Float.POSITIVE_INFINITY
+                  val aa=t.detection.appearance; val ab=d.appearance
+                  val look=if(aa!=null && ab!=null && aa.size==ab.size) aa.indices.sumOf { abs(aa[it]-ab[it]).toDouble() }.toFloat()/6f else 0f
+                  return dist+0.18f*size+0.55f*look+0.0015f*t.missed.coerceAtMost(60)'''.replace('\n          ','\n'),'''        val look=appearanceDistance(t.detection.appearance,d.appearance)
+                  val shape=shapeDistance(t.detection.pose,d.pose)
+                  val geometryOK=dist<=0.62f+0.025f*t.missed.coerceAtMost(24) && size<=1.05f
+                  if(t.afterCut || !geometryOK) {
+                      if(look==null) return if(geometryOK) dist+.18f*size else Float.POSITIVE_INFINITY
+                      // Only use an appearance-based jump if this track is a distinctly better match.
+                      val rival=tracks.filter { it !== t && it.missed<=maxMissing }
+                          .mapNotNull { appearanceDistance(it.detection.appearance,d.appearance) }.minOrNull()
+                      if(look>.28f || (rival!=null && rival-look<.07f)) return Float.POSITIVE_INFINITY
+                      if(!t.afterCut && t.missed<2) return Float.POSITIVE_INFINITY
+                      return .20f+1.25f*look+.10f*shape+.05f*size.coerceAtMost(2f)
+                  }
+                  return dist+.18f*size+.80f*(look ?: 0f)+.08f*shape+.0015f*t.missed.coerceAtMost(60)'''.replace('\n          ','\n'))
+          edit(t,'fun step(input: List<Detection>): List<Detection?> {','''fun step(input: List<Detection>, cameraCut: Boolean = false): List<Detection?> {
+                  if(cameraCut) tracks.forEach { it.afterCut=true; it.vx=0f; it.vy=0f }'''.replace('\n          ','\n'))
+          edit(t,'t.detection=d.copy(appearance=blended); t.missed=0','if(t.afterCut) { t.vx=0f; t.vy=0f }; t.afterCut=false; t.detection=d.copy(appearance=blended); t.missed=0')
+          track=base/'npu/MotionTrack.kt'
+          edit(track,'val pairFrames = ArrayList<List<FloatArray?>>(count)','''val pairFrames = ArrayList<List<FloatArray?>>(count)
+                      val cutFrames=mutableSetOf<Int>()
+                      var previousSignature: IntArray? = null'''.replace('\n          ','\n'))
+          edit(track,'val candidates = com.abrah.nightmare.pose.PoseDetector.personBoxes(context,src,limit)','''val signature=IntArray(64) { k -> src.getPixel(((k%8+.5f)*srcW/8).toInt().coerceIn(0,srcW-1),((k/8+.5f)*srcH/8).toInt().coerceIn(0,srcH-1)) }
+                                  val prev=previousSignature
+                                  val cut=prev!=null && signature.indices.sumOf { k ->
+                                      val a=signature[k]; val b=prev[k]
+                                      kotlin.math.abs(((a shr 16) and 255)-((b shr 16) and 255))+
+                                      kotlin.math.abs(((a shr 8) and 255)-((b shr 8) and 255))+
+                                      kotlin.math.abs((a and 255)-(b and 255))
+                                  } / (64f*3f*255f) > .24f
+                                  previousSignature=signature
+                                  if(cut) { cutFrames.add(i); com.abrah.nightmare.DuoTrackingReport.note(context,"camera_cut",i,"appearance reassociation") }
+                                  val candidates = com.abrah.nightmare.pose.PoseDetector.personBoxes(context,src,limit)'''.replace('\n          ','\n'))
+          edit(track,'val hist = FloatArray(12)','val hist = FloatArray(24)')
+          edit(track,'''hist[(c shr 22) and 3]+=0.04f
+                                      hist[4+((c shr 14) and 3)]+=0.04f
+                                      hist[8+((c shr 6) and 3)]+=0.04f'''.replace('\n          ','\n'),'''val offset=if(iy<=2) 0 else 12
+                                      hist[offset+((c shr 22) and 3)]+=0.04f
+                                      hist[offset+4+((c shr 14) and 3)]+=0.04f
+                                      hist[offset+8+((c shr 6) and 3)]+=0.04f'''.replace('\n          ','\n'))
+          edit(track,'val assigned=pairTracker.step(observations)','val assigned=pairTracker.step(observations,cut)')
+          edit(track,'val repaired=PairTracker.bridge(padded,(fps*3/2).coerceIn(1,90))','''val boundaries=(listOf(0)+cutFrames.filter { it in 1 until padded.size }.sorted()+listOf(padded.size)).distinct()
+                          val repaired=boundaries.zipWithNext().flatMap { (a,b) -> PairTracker.bridge(padded.subList(a,b),(fps*3/2).coerceIn(1,90)) }'''.replace('\n          ','\n'))
+          edit(track,'var pairControl: List<List<FloatArray?>>? = null','var pairControl: List<List<FloatArray?>>? = null\n        var cameraCuts: Set<Int> = emptySet()')
+          edit(track,'return Track(srcW,srcH,boxes,repaired.map { it.filterNotNull() },raw,repaired,padded)','return Track(srcW,srcH,boxes,repaired.map { it.filterNotNull() },raw,repaired,padded).also { it.cameraCuts=cutFrames.toSet() }')
+          duo=base/'npu/DuoV6.kt'
+          edit(duo,'val stable=repairBodyGaps(repairLegs(mapped,(fps/3).coerceIn(2,8)),(fps/2).coerceIn(2,30))','''val boundaries=(listOf(0)+track.cameraCuts.filter { it in 1 until mapped.size }.sorted()+listOf(mapped.size)).distinct()
+                  val stable=boundaries.zipWithNext().flatMap { (a,b) ->
+                      repairBodyGaps(repairLegs(mapped.subList(a,b),(fps/3).coerceIn(2,8)),(fps/2).coerceIn(2,30))
+                  }'''.replace('\n          ','\n'))
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V9IdentityMotionTrackTest.kt').write_text('''package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V9IdentityMotionTrackTest {
+              private fun d(x:Float,h:Float,k:Int)=DynamicTracker.Detection(floatArrayOf(x-12,0f,x+12,h),null,FloatArray(12) { if(it==k) 1f else 0f })
+              @Test fun reassignsAfterCutAndScaleChange() {
+                  val t=DynamicTracker(144)
+                  t.step(listOf(d(100f,100f,1),d(300f,100f,2)))
+                  val row=t.step(listOf(d(900f,280f,2),d(650f,240f,1)),true)
+                  assertEquals(2,row.size)
+                  assertEquals(638f,row[0]!!.box[0],.01f)
+                  assertEquals(888f,row[1]!!.box[0],.01f)
+              }
+              @Test fun genuineThirdPersonCanEnter() {
+                  val t=DynamicTracker(144)
+                  t.step(listOf(d(100f,100f,1),d(300f,100f,2)))
+                  val row=t.step(listOf(d(100f,100f,1),d(300f,100f,2),d(700f,100f,3)))
+                  assertEquals(3,row.size)
+                  assertEquals(688f,row[2]!!.box[0],.01f)
+              }
+              @Test fun missingAcrossCutReacquiresOldIdentity() {
+                  val t=DynamicTracker(144)
+                  t.step(listOf(d(100f,100f,1),d(300f,100f,2)))
+                  t.step(listOf(d(800f,280f,1)),true)
+                  val row=t.step(listOf(d(810f,280f,1),d(1100f,250f,2)))
+                  assertEquals(2,row.size)
+                  assertNotNull(row[1])
+              }
+          }
+          ''',encoding='utf-8')
+          p=Path('app/src/main/res/drawable/duo_v6_badge.xml')
+          s=p.read_text(encoding='utf-8')
+          import re
+          s=re.sub(r'android:pathData="M24,7C14,7[^"]+"','android:pathData="M24,7C11,7 8,15 8,23C8,33 22,39 31,29L23,45H13L23,32C9,35 5,19 13,11ZM24,13C16,13 15,27 24,27C33,27 33,13 24,13Z"',s).replace('#FF8053A0','#FF246B83')
+          p.write_text(s,encoding='utf-8')
+          print('V9 cut-aware identity matching and segmented recovery installed')
           PY
       - uses: actions/setup-java@v4
         with:
@@ -1318,25 +1448,25 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V8-Stable-1.6.364-680.apk
+          apk=../output/Nightmare-Duo-V9-Stable-1.6.364-681.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='680' versionName='1.6.364-two-person.8'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='681' versionName='1.6.364-two-person.9'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V8', b'S  Share skeleton', b'DuoPoseShare', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v8-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V9', b'S  Share skeleton', b'DuoPoseShare', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V8-Stable-1.6.364-680.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V9-Stable-1.6.364-681.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -1356,7 +1486,7 @@ jobs:
       - name: Upload signed APK and verification output
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V8-Recovery-Stable-APK
+          name: Nightmare-Duo-V9-Identity-Stable-APK
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -1364,7 +1494,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V8-Test-Reports
+          name: Nightmare-Duo-V9-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
