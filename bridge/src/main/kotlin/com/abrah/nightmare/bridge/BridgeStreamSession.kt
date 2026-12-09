@@ -14,6 +14,7 @@ internal object BridgeStreamSession {
     interface Adapter : BridgePeer.Adapter {
         /** Return an owned temporary output file, deleted by the session. */
         fun executeFile(input:ByteArray):File
+        fun executeFile(input:ByteArray, progress:(String)->Unit):File = executeFile(input)
         override fun execute(input:ByteArray):ByteArray =
             throw UnsupportedOperationException("Streaming required")
     }
@@ -33,7 +34,8 @@ internal object BridgeStreamSession {
         }
     }
     fun exchange(socket:SSLSocket,request:BridgeWire.Message,dir:File,
-        cancellation:Cancellation,maxBytes:Long=BridgeArtifactStream.MAX_BYTES):File = socket.use {
+        cancellation:Cancellation,maxBytes:Long=BridgeArtifactStream.MAX_BYTES,
+        onProgress:(String)->Unit={}):File = socket.use {
         require(request.type==BridgeWire.Type.STREAM_REQUEST)
         cancellation.attach(socket)
         try {
@@ -42,12 +44,20 @@ internal object BridgeStreamSession {
             val out=DataOutputStream(socket.outputStream)
             val input=DataInputStream(socket.inputStream)
             BridgeWire.write(out,request)
-            val response=BridgeWire.read(input)
-            require(response.job==request.job && response.stage==request.stage &&
-                response.attempt==request.attempt && response.adapter==request.adapter)
+            var response=BridgeWire.read(input)
+            fun matches(m:BridgeWire.Message)=m.job==request.job && m.stage==request.stage &&
+                m.attempt==request.attempt && m.adapter==request.adapter
+            var updates=0
+            while(response.type==BridgeWire.Type.STREAM_PROGRESS) {
+                require(matches(response) && response.payload.size in 1..256 && ++updates<=10000)
+                onProgress(response.payload.toString(Charsets.UTF_8))
+                response=BridgeWire.read(input)
+            }
+            require(matches(response))
             require(response.type==BridgeWire.Type.STREAM_RESULT && response.payload.isEmpty()) {
                 "Worker refused or failed generation"
             }
+            onProgress("Receiving verified result")
             BridgeArtifactStream.receive(input,dir,{cancellation.cancelled},maxBytes)
         } finally { cancellation.detach(socket) }
     }
@@ -70,7 +80,13 @@ internal object BridgeStreamSession {
         var file:File?=null
         var started=false
         try {
-            file=adapter.executeFile(request.payload)
+            var updates=0
+            file=adapter.executeFile(request.payload) { phase ->
+                check(!cancelled.get() && !jobThread.isInterrupted)
+                val bytes=phase.toByteArray(Charsets.UTF_8)
+                require(bytes.size in 1..256 && ++updates<=10000)
+                BridgeWire.write(out,request.copy(type=BridgeWire.Type.STREAM_PROGRESS,payload=bytes))
+            }
             check(!cancelled.get() && !jobThread.isInterrupted)
             require(file.isFile && file.length() in 1..BridgeArtifactStream.MAX_BYTES)
             BridgeWire.write(out,request.copy(type=BridgeWire.Type.STREAM_RESULT,payload=byteArrayOf()))
