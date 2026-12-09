@@ -34,6 +34,7 @@ class AndroidBridgeActivity : Activity() {
     private var renderCancellation:BridgeStreamSession.Cancellation?=null
     private var pendingOutput:java.io.File?=null
     private var pendingKind:BridgeGenerateJob.Kind?=null
+    private var importing=false
     private val approvalHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private var approvalDialog:AlertDialog?=null
     private var approvalToken:Long?=null
@@ -81,7 +82,7 @@ class AndroidBridgeActivity : Activity() {
                 }}.show()
         }
         button("Forget peer / disconnect") {
-            stopSession();stopWorker();identity.forgetPeer();showPair();message("Peer removed.")
+            stopSession();stopWorker();AndroidBridgeSession.disable();identity.forgetPeer();showPair();message("Peer removed.")
         }
         label("Tablet: enable worker; it can remain active after leaving this screen. Phone: discover and select the tablet.")
         button("Enable local worker") {
@@ -108,7 +109,7 @@ class AndroidBridgeActivity : Activity() {
                 })
             },::message)
         }
-        button("Stop connection / discovery") { stopSession();stopWorker();message("Stopped.") }
+        button("Stop connection / discovery") { stopSession();stopWorker();AndroidBridgeSession.disable();message("Stopped.") }
         button("Refresh worker status") { message(AndroidBridgeService.status) }
         button("Enable tablet pose offload") {
             val address=requireNotNull(selectedWorker) { "Discover and select your paired worker first" }
@@ -142,7 +143,7 @@ class AndroidBridgeActivity : Activity() {
             renderCancellation?.close();message("Cancellation requested.")
         }
         button("Import verified result") { importResult() }
-        button("Discard verified result") { pendingOutput?.delete();pendingOutput=null;pendingKind=null;message("Result discarded.") }
+        button("Discard verified result") { check(!importing){"Import in progress"};pendingOutput?.delete();pendingOutput=null;pendingKind=null;message("Result discarded.") }
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;root.addView(this) }
         label("Experimental: remote text-to-image and Wan text-to-video require individual tablet approval and exact model/runtime fingerprints. No model uploads.")
         setContentView(ScrollView(this).apply { addView(root) })
@@ -227,7 +228,6 @@ class AndroidBridgeActivity : Activity() {
     private fun stopSession() {
         generation++
         renderCancellation?.close();renderCancellation=null
-        AndroidBridgeSession.disable()
         discovery?.close();discovery=null
         selectedWorker=null
         devices.removeAllViews()
@@ -295,7 +295,7 @@ class AndroidBridgeActivity : Activity() {
     }
     private fun submitGeneration(address:java.net.InetSocketAddress,request:BridgeGenerateJob.Request) {
         check(renderCancellation==null){"A remote generation job is already active"}
-        check(pendingOutput==null){"Import or discard the previous verified result first"}
+        check(pendingOutput==null && !importing){"Import or discard the previous verified result first"}
         val signal=BridgeStreamSession.Cancellation()
         renderCancellation=signal
         val epoch=++generation
@@ -323,6 +323,7 @@ class AndroidBridgeActivity : Activity() {
         }
     }
     private fun importResult() {
+        check(!importing){"Import in progress"}
         val file=requireNotNull(pendingOutput){"No verified result available"}
         require(file.isFile)
         val kind=requireNotNull(pendingKind)
@@ -336,12 +337,14 @@ class AndroidBridgeActivity : Activity() {
         if(requestCode!=4911 || resultCode!=RESULT_OK)return
         val uri=data?.data ?: return
         val file=pendingOutput ?: return
+        importing=true
         executor.submit {
             val saved=runCatching {
                 val out=requireNotNull(contentResolver.openOutputStream(uri,"w"))
                 out.use{dest->file.inputStream().use{it.copyTo(dest,256*1024)}}
             }
             runOnUiThread {
+                importing=false
                 saved.fold({
                     file.delete();pendingOutput=null;pendingKind=null
                     message("Verified remote result imported to selected destination.")
