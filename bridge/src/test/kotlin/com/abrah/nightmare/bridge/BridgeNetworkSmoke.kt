@@ -84,6 +84,49 @@ internal object BridgeNetworkSmoke {
                 check(runCatching { BridgeWire.connect(pinnedContext(phone,phonePin),address,tabletPin).close() }.isFailure)
                 rejected.get(15,TimeUnit.SECONDS)
             }
+            val streamDir=java.nio.file.Files.createTempDirectory("duo-tls-stream").toFile()
+            try {
+                val began=java.util.concurrent.CountDownLatch(1)
+                val cancelled=java.util.concurrent.CountDownLatch(1)
+                val adapter=object:BridgeStreamSession.Adapter {
+                    override val id="stream-v1"
+                    override fun executeFile(input:ByteArray):File {
+                        if(input.contentEquals(byteArrayOf(1))) {
+                            began.countDown()
+                            try { Thread.sleep(60000);error("Cancellation did not reach worker") }
+                            catch(e:InterruptedException){cancelled.countDown();throw e}
+                        }
+                        return File.createTempFile("result-",".bin",streamDir).apply {
+                            outputStream().use{out->repeat(68){out.write(ByteArray(256*1024){7})}}
+                        }
+                    }
+                }
+                val worker=BridgePeer.Worker(listOf(adapter)){true}
+                BridgeWire.listen(pinnedContext(tablet,phonePin),InetSocketAddress(loop,0)).use{server->
+                    val address=InetSocketAddress(loop,server.localPort)
+                    fun request(payload:ByteArray)=BridgeWire.Message(BridgeWire.Type.STREAM_REQUEST,"streamjob","render",1,adapter.id,payload)
+                    val serving=pool.submit{worker.serveOne(BridgeWire.accept(server,phonePin))}
+                    val output=BridgeStreamSession.exchange(BridgeWire.connect(pinnedContext(phone,tabletPin),address,tabletPin),
+                        request(byteArrayOf()),streamDir,BridgeStreamSession.Cancellation())
+                    serving.get(20,TimeUnit.SECONDS)
+                    check(output.length()==68L*256*1024);output.delete()
+                    val serving2=pool.submit{worker.serveOne(BridgeWire.accept(server,phonePin))}
+                    val signal=BridgeStreamSession.Cancellation()
+                    val clientPool=Executors.newSingleThreadExecutor()
+                    try {
+                        val client=clientPool.submit<Boolean>{
+                            runCatching{BridgeStreamSession.exchange(BridgeWire.connect(pinnedContext(phone,tabletPin),address,tabletPin),
+                                request(byteArrayOf(1)),streamDir,signal)}.isFailure
+                        }
+                        check(began.await(10,TimeUnit.SECONDS))
+                        signal.close()
+                        check(cancelled.await(10,TimeUnit.SECONDS))
+                        check(client.get(10,TimeUnit.SECONDS))
+                        serving2.get(10,TimeUnit.SECONDS)
+                    } finally {signal.close();clientPool.shutdownNow()}
+                    check(streamDir.listFiles()!!.isEmpty())
+                }
+            } finally {streamDir.deleteRecursively()}
         } finally { pool.shutdownNow() }
         println("Bridge mutual TLS, job round trip, retries and pin rejection passed")
     }
