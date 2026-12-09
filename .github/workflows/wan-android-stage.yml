@@ -1,0 +1,57 @@
+name: Wan experimental Android ARM64 stage build
+on:
+  push:
+    branches: [nightmare-duo-v11]
+    paths: ['bridge/native/**', '.github/workflows/wan-android-stage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact source and apply split interfaces
+        run: |
+          git init sdcpp
+          git -C sdcpp remote add origin https://github.com/happyyzy/stable-diffusion.cpp.git
+          git -C sdcpp fetch --depth 1 origin 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git -C sdcpp checkout --detach FETCH_HEAD
+          git -C sdcpp submodule update --init --recursive --depth 1
+          python3 bridge/native/apply_wan_split.py sdcpp
+          git -C sdcpp diff --check
+      - name: Install pinned Android NDK
+        run: |
+          sdkmanager 'ndk;29.0.14206865'
+      - name: Configure ARM64 Android CPU worker
+        run: |
+          cmake -S bridge/native -B stage-build -G Ninja \
+            -DSDCPP_DIR="$PWD/sdcpp" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release
+      - name: Compile and link isolated native worker
+        run: cmake --build stage-build --target duo_wan_stage --parallel 2
+      - name: Verify Android ARM64 executable and native entry points
+        run: |
+          p=stage-build/stage/libduo_wan_stage.so
+          test -s "$p"
+          tools="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$tools/llvm-readelf" -h "$p" | tee elf.txt
+          grep -F 'AArch64' elf.txt
+          "$tools/llvm-readelf" -l "$p" | grep -F 'INTERP'
+          "$tools/llvm-nm" "$p" > symbols.txt
+          grep -E '[[:space:]]duo_wan_sample_file$' symbols.txt
+          grep -E '[[:space:]]duo_wan_decode_file$' symbols.txt
+          (cd stage-build/stage && sha256sum libduo_wan_stage.so > SHA256.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-wan-arm64-cpu-stage
+          path: |
+            stage-build/stage/libduo_wan_stage.so
+            stage-build/stage/SHA256.txt
+            elf.txt
+          if-no-files-found: error
+      - name: Record scope
+        run: echo "Experimental CPU-only executable, not the production NPU engine; no model execution or decoder-only memory claim." >> "$GITHUB_STEP_SUMMARY"
