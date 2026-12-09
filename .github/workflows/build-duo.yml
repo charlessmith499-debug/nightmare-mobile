@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V3 APK
+name: Build Nightmare Duo V3 Stable APK
 on:
   workflow_dispatch:
   push:
@@ -11,6 +11,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Require permanent Duo signing key
+        env:
+          DUO_SIGNING_KEY_B64: ${{ secrets.DUO_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DUO_SIGNING_KEY_B64" ]; then
+            echo "::error::Set the repository Actions secret DUO_SIGNING_KEY_B64 before building. No debug-signed APK will be published."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$DUO_SIGNING_KEY_B64" | base64 --decode > "$RUNNER_TEMP/duo-signing.p12"
+          fingerprint=$(keytool -exportcert -alias duo -keystore "$RUNNER_TEMP/duo-signing.p12" -storepass duo-keystore-v1 | sha256sum | cut -d' ' -f1)
+          test "$fingerprint" = fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
       - name: Fetch exact upstream version
         run: |
           set -euo pipefail
@@ -66,6 +79,10 @@ jobs:
           gradle = Path('app/build.gradle.kts')
           edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.3"')
           edit(gradle, 'versionCode = 671', 'versionCode = 674')
+          # A stable separate package protects all data in the old debug-signed edition.
+          edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
+          strings = base / 'res/values/strings.xml'
+          edit(strings, '<string name="app_name">Nightmare Duo</string>', '<string name="app_name">Nightmare Duo Stable</string>')
           drawable = base / 'res/drawable'
           drawable.mkdir(parents=True, exist_ok=True)
           (drawable / 'duo_v3_badge.xml').write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
@@ -254,19 +271,25 @@ jobs:
           set -euo pipefail
           bash gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p ../output
-          cp app/build/outputs/apk/debug/app-debug.apk ../output/Nightmare-Duo.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose ../output/Nightmare-Duo.apk
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging ../output/Nightmare-Duo.apk | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.twoperson'" ../output/package-info.txt
+          apk=../output/Nightmare-Duo-V3-Stable-1.6.364-674.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
+          grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
+          "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='674' versionName='1.6.364-two-person.3'" ../output/package-info.txt
+          grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
+          grep -F "res/drawable/duo_v3_launcher.xml" ../output/package-info.txt
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
+              for marker in (b'Duo V3', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport'):
+                  assert marker in dex, f'Compiled APK missing {marker!r}'
+          print('Compiled tracking UI and report markers verified')
+          PY
           cp LICENSE NOTICE ../output/
-          sha256sum ../output/Nightmare-Duo.apk > ../output/SHA256.txt
-      - name: Upload signed APK and verification output
-        uses: actions/upload-artifact@v4
-        with:
-          name: Nightmare-Duo-V3-APK
-          path: output/
-          if-no-files-found: error
-          retention-days: 7
+          (cd ../output && sha256sum Nightmare-Duo-V3-Stable-1.6.364-674.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -283,6 +306,13 @@ jobs:
             if [ "$attempt" -lt 3 ]; then sleep $((30 * attempt)); fi
           done
           exit 1
+      - name: Upload signed APK and verification output
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nightmare-Duo-V3-Stable-APK
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload tracking test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -291,3 +321,7 @@ jobs:
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Remove signing key from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/duo-signing.p12"
