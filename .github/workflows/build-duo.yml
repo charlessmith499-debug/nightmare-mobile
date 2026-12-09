@@ -2026,10 +2026,10 @@ jobs:
               assert s.count(old)==1,(str(p),old[:120],s.count(old))
               p.write_text(s.replace(old,new,1),encoding='utf-8')
           p=Path('app/build.gradle.kts')
-          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.7"')
-          edit(p,'versionCode = 682','versionCode = 706')
+          edit(p,'versionName = "1.6.364-two-person.10"','versionName = "1.6.364-two-person.12.8"')
+          edit(p,'versionCode = 682','versionCode = 707')
           report=base/'DuoTrackingReport.kt'
-          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.7')
+          edit(report,'Duo V10 / 1.6.364-two-person.10','Duo V12 / 1.6.364-two-person.12.8')
           edit(report,'duo-tracking-v10-','duo-tracking-v12-')
           ui=base/'canvas/NodeInspector.kt'
           s=ui.read_text(encoding='utf-8')
@@ -3143,6 +3143,81 @@ jobs:
           """,encoding='utf-8')
           print('V12.7 conservative joint matching of independently observed pairs across camera cuts staged')
           PY
+      - name: V12.8 validate paired crowded anchors using masks and torso support
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          npu=Path('app/src/main/java/com/abrah/nightmare/npu')
+          def edit(p,old,new):
+              s=p.read_text(encoding='utf-8')
+              pattern=r'\n[ \t]*'.join(re.escape(line.lstrip(' \t') if i else line) for i,line in enumerate(old.split('\n')))
+              matches=list(re.finditer(pattern,s))
+              assert len(matches)==1,(str(p),old[:120],len(matches))
+              m=matches[0]
+              p.write_text(s[:m.start()]+new+s[m.end():],encoding='utf-8')
+          p=npu/'DuoMaskOwnership.kt'
+          edit(p,'private val pending=mutableMapOf<Int,()->Unit>()','''private val pending=mutableMapOf<Int,()->Unit>()
+              private val requiredPeers=mutableMapOf<Int,Int>()
+              fun requirePeer(id:Int,peer:Int){if(id!=peer)requiredPeers[id]=peer}''')
+          edit(p,'fun clear(){masks.clear();disputed.clear();pending.clear()}','fun clear(){masks.clear();disputed.clear();pending.clear();requiredPeers.clear()}')
+          edit(p,'val conflicts=disputed.toSet()','''val conflicts=disputed.toMutableSet()
+                  requiredPeers.forEach{(id,peer)->
+                      if(id !in masks || peer !in masks || id in disputed || peer in disputed){conflicts.add(id);conflicts.add(peer)}
+                  }''')
+          p=npu/'DuoOcclusion.kt'
+          edit(p,'fun gatePose(p:FloatArray,mask:FloatArray,w:Int,h:Int):FloatArray {','''fun torsoSupport(p:FloatArray,mask:FloatArray,w:Int,h:Int):Int =
+                  intArrayOf(5,6,11,12).count{k->
+                      p.size>=k*3+3 && p[k*3+2]>=.45f && maskContains(mask,w,h,p[k*3],p[k*3+1])
+                  }
+              fun gatePose(p:FloatArray,mask:FloatArray,w:Int,h:Int):FloatArray {''')
+          p=npu/'DuoEdgeMask.kt'
+          edit(p,'fun finishFrame():Set<Int> = maskOwnership.finish()','''fun finishFrame():Set<Int> = maskOwnership.finish()
+              fun requirePeer(id:Int,peer:Int)=maskOwnership.requirePeer(id,peer)''')
+          edit(p,'subjectId:Int?=null,recovery:Boolean=false):FloatArray? {','subjectId:Int?=null,recovery:Boolean=false,supportPose:FloatArray?=null):FloatArray? {')
+          edit(p,'if(subjectId!=null && !maskOwnership.claim(subjectId,acceptedMask))return null','''if(supportPose!=null && DuoOcclusion.torsoSupport(supportPose,acceptedMask,frame.width,frame.height)<3)return null
+                      if(subjectId!=null && !maskOwnership.claim(subjectId,acceptedMask))return null''')
+          p=npu/'MotionTrack.kt'
+          edit(p,'if(refresh && (DuoV12Quality.crowded(d.box,rivals) ||\n    d.pose?.let { p->intArrayOf(5,6,11,12).count{k->p.getOrElse(k*3+2){0f}>=.45f}>=3 }!=true)) return@mapIndexed d','''val crowded=DuoV12Quality.crowded(d.box,rivals)
+                    fun reliableTorso(p:FloatArray?)=p?.let{v->intArrayOf(5,6,11,12).count{k->v.getOrElse(k*3+2){0f}>=.45f}>=3}==true
+                    val pairedCrowd=crowded && rawAssigned.count{it!=null}==2 &&
+                        rawAssigned.filterNotNull().all{it.confidence>=.25f && (it.appearance?.size?:0)>=128 && reliableTorso(it.pose)}
+                    if(refresh && (!reliableTorso(d.pose) || (crowded && (!pairedCrowd || i%6!=0))))return@mapIndexed d
+                    val supportPose=if(pairedCrowd)d.pose else null
+                    if(pairedCrowd)edgeMask.requirePeer(id,rawAssigned.indices.first{it!=id && rawAssigned[it]!=null})''')
+          edit(p,'edgeMask.refine(src,d.box,subjectId=id,saveAnchor={ anchor ->','edgeMask.refine(src,d.box,subjectId=id,supportPose=supportPose,saveAnchor={ anchor ->')
+          edit(p,'edgeMask.refine(src,d.box,history.initial.data,subjectId=id,saveAnchor={ next ->','edgeMask.refine(src,d.box,history.initial.data,subjectId=id,supportPose=supportPose,saveAnchor={ next ->')
+          edit(p,'edgeMask.refine(src,d.box,entry!!.data,subjectId=id)','edgeMask.refine(src,d.box,entry!!.data,subjectId=id,supportPose=supportPose)')
+          tests=Path('app/src/test/java/com/abrah/nightmare/npu')
+          (tests/'V128AnchorMotionTrackTest.kt').write_text("""package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class V128AnchorMotionTrackTest {
+              private fun mask(left:Boolean)=FloatArray(65536){if((it%256<128)==left)1f else -1f}
+              @Test fun missingPeerDiscardsCrowdedAnchor(){
+                  val t=DuoMaskOwnership();var writes=0
+                  t.requirePeer(0,1);assertTrue(t.claim(0,mask(true)));t.defer(0){writes++}
+                  assertEquals(setOf(0,1),t.finish());assertEquals(0,writes)
+              }
+              @Test fun independentPeerMasksCommitTogether(){
+                  val t=DuoMaskOwnership();var writes=0
+                  t.requirePeer(0,1);t.requirePeer(1,0)
+                  assertTrue(t.claim(0,mask(true)));t.defer(0){writes++}
+                  assertTrue(t.claim(1,mask(false)));t.defer(1){writes++}
+                  assertTrue(t.finish().isEmpty());assertEquals(2,writes)
+              }
+              @Test fun torsoMustBelongToOwnMask(){
+                  val p=FloatArray(51)
+                  for(k in intArrayOf(5,6,11,12)){p[k*3]=32f;p[k*3+1]=64f;p[k*3+2]=.9f}
+                  assertEquals(4,DuoOcclusion.torsoSupport(p,mask(true),256,256))
+                  assertEquals(0,DuoOcclusion.torsoSupport(p,mask(false),256,256))
+              }
+          }
+          """,encoding='utf-8')
+          print('V12.8 paired crowded anchor admission guarded by actual mask ownership and reliable torso support')
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -3303,13 +3378,13 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-706.apk
+          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-707.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='706' versionName='1.6.364-two-person.12.7'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='707' versionName='1.6.364-two-person.12.8'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -3330,7 +3405,7 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-706.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-707.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
