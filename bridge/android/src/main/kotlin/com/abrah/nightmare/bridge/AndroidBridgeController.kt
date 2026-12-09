@@ -22,6 +22,10 @@ internal class AndroidBridgeController(private val identity:AndroidBridgeIdentit
     }
     fun query(address:InetSocketAddress,cancellation:BridgeStreamSession.Cancellation?=null):BridgeCapabilities.Snapshot =
         BridgeCapabilities.decode(exchange(address,BridgeCapabilities.ADAPTER,byteArrayOf(),cancellation))
+    fun generationOffer(address:InetSocketAddress,request:BridgeGenerationAllocation.Query,
+        cancellation:BridgeStreamSession.Cancellation?=null):BridgeGenerationAllocation.Offer =
+        BridgeGenerationAllocation.decodeOffer(exchange(address,BridgeGenerationAllocation.ADAPTER,
+            BridgeGenerationAllocation.encode(request),cancellation))
     fun resize(address:InetSocketAddress,request:BridgeImageResize.Request):ByteArray {
         val capability=query(address)
         require(capability.thermalReady && BridgeImageResize.descriptor in capability.adapters) { "Worker is not ready for compatible image processing" }
