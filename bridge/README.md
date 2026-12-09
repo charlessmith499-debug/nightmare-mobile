@@ -1,6 +1,6 @@
 # Nightmare Duo Bridge
 
-Status: experimental planning core only; not integrated into an Android APK. Based on the V10 build-32 device-test branch. Do not alter that candidate while device validation is underway.
+Status: experimental scheduler, pinned mutual-TLS transport, bounded request/result protocol, controller leases, and Android worker lifecycle source. Not integrated into an Android APK. Based on the V10 build-32 device-test branch. Do not alter that candidate while device validation is underway.
 
 ## User experience
 Both devices run the same compatible Nightmare Mobile edition. Enable Worker mode on the tablet, pair once from the phone using a QR code or authenticated local pairing, then operate the normal image/video workflow entirely from the phone. The worker displays status and an explicit stop/disconnect button. Results are returned to the controller; no cloud relay or public listener.
@@ -23,4 +23,4 @@ Both devices run the same compatible Nightmare Mobile edition. Enable Worker mod
 4. Integrate general image/video graph adapters in the actual upstream runtime, then VAE/encoder/upscale and independent job support; compare output to local baseline.
 5. Investigate single-model partitioning only where backend support and benchmarks establish feasibility.
 
-Current source is standalone. No distributed inference, network connection, Android integration, or new APK is claimed complete. Smoke test fixtures are synthetic; they are not device benchmarks.
+Standalone scheduler and mutual-TLS loopback tests passed GitHub Actions run 48325395058. Android worker source checks ActivityManager available memory and Android thermal status, and exposes explicit start/close lifecycle hooks; SDK compilation is separately checked in CI. No Android foreground service, pairing interface, capability advertisement, model adapter, chunked tensor transfer, or distributed AI inference is complete. Current messages are bounded to 16 MiB; larger artifacts require an authenticated streaming extension. In-flight native cancellation and end-to-end device validation remain necessary. No new APK. Test fixtures are synthetic, not device benchmarks.
