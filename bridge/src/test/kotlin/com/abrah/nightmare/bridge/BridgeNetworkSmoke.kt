@@ -126,6 +126,41 @@ internal object BridgeNetworkSmoke {
                     } finally {signal.close();clientPool.shutdownNow()}
                     check(streamDir.listFiles()!!.isEmpty())
                 }
+                // Independent large input + small output; never allocates input as a ByteArray.
+                val uploadSource=File(streamDir,"source.bin").apply {
+                    outputStream().use { out->repeat(68){out.write(ByteArray(256*1024){9})} }
+                }
+                val workerDir=File(streamDir,"worker").apply{mkdirs()}
+                val receivedDir=File(streamDir,"client").apply{mkdirs()}
+                val upload=object:BridgeStreamSession.UploadAdapter {
+                    override val id="test-upload-v1"
+                    override fun prepare(metadata:ByteArray):BridgeStreamSession.UploadAdapter.Intake {
+                        require(metadata.contentEquals(byteArrayOf(1)))
+                        return BridgeStreamSession.UploadAdapter.Intake(workerDir,20L*1024*1024)
+                    }
+                    override fun executeUploaded(metadata:ByteArray,source:File,progress:(String)->Unit):File {
+                        check(source.length()==uploadSource.length())
+                        check(BridgeModelManifest.fingerprint(listOf("test"),listOf(BridgeModelManifest.Entry("input",source)))==
+                              BridgeModelManifest.fingerprint(listOf("test"),listOf(BridgeModelManifest.Entry("input",uploadSource))))
+                        return File.createTempFile("decoded-",".bin",workerDir).apply{writeBytes(byteArrayOf(4,5,6))}
+                    }
+                }
+                val uploadWorker=BridgePeer.Worker(listOf(upload)){true}
+                BridgeWire.listen(pinnedContext(tablet,phonePin),InetSocketAddress(loop,0)).use{server->
+                    val address=InetSocketAddress(loop,server.localPort)
+                    fun request(metadata:ByteArray)=BridgeWire.Message(BridgeWire.Type.UPLOAD_REQUEST,"latent","decode",1,upload.id,metadata)
+                    val serving=pool.submit{uploadWorker.serveOne(BridgeWire.accept(server,phonePin))}
+                    val result=BridgeStreamSession.exchangeUpload(BridgeWire.connect(pinnedContext(phone,tabletPin),address,tabletPin),
+                        request(byteArrayOf(1)),uploadSource,receivedDir,BridgeStreamSession.Cancellation())
+                    serving.get(20,TimeUnit.SECONDS)
+                    check(result.readBytes().contentEquals(byteArrayOf(4,5,6)));result.delete()
+                    check(workerDir.listFiles()!!.isEmpty())
+                    val denied=pool.submit{uploadWorker.serveOne(BridgeWire.accept(server,phonePin))}
+                    check(runCatching{BridgeStreamSession.exchangeUpload(BridgeWire.connect(pinnedContext(phone,tabletPin),address,tabletPin),
+                        request(byteArrayOf(0)),uploadSource,receivedDir,BridgeStreamSession.Cancellation())}.isFailure)
+                    denied.get(10,TimeUnit.SECONDS)
+                    check(workerDir.listFiles()!!.isEmpty() && receivedDir.listFiles()!!.isEmpty())
+                }
             } finally {streamDir.deleteRecursively()}
         } finally { pool.shutdownNow() }
         println("Bridge mutual TLS, job round trip, retries and pin rejection passed")

@@ -15,7 +15,7 @@ internal object BridgeWire {
     const val MAX_PAYLOAD = 16 * 1024 * 1024
     private const val MAGIC = 0x4e444231
     private const val VERSION = 1
-    enum class Type { REQUEST, RESULT, ERROR, STREAM_REQUEST, STREAM_RESULT, STREAM_PROGRESS }
+    enum class Type { REQUEST, RESULT, ERROR, STREAM_REQUEST, STREAM_RESULT, STREAM_PROGRESS, UPLOAD_REQUEST, UPLOAD_READY }
     data class Message(val type: Type, val job: String, val stage: String, val attempt: Long,
         val adapter: String, val payload: ByteArray)
     fun digest(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)

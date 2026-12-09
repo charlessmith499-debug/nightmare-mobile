@@ -22,6 +22,12 @@ internal object BridgePeer {
                 val output = DataOutputStream(it.outputStream)
                 val request = BridgeWire.read(input)
                 val adapter = registered[request.adapter]
+                if(request.type==BridgeWire.Type.UPLOAD_REQUEST) {
+                    if(adapter is BridgeStreamSession.UploadAdapter && ready()) {
+                        BridgeStreamSession.serveUpload(it,request,adapter,ready)
+                    } else BridgeWire.write(output,request.copy(type=BridgeWire.Type.ERROR,payload=byteArrayOf()))
+                    return
+                }
                 if(request.type==BridgeWire.Type.STREAM_REQUEST) {
                     if(adapter is BridgeStreamSession.Adapter && ready()) {
                         BridgeStreamSession.serve(it,request,adapter)
