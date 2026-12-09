@@ -1,4 +1,4 @@
-name: Build Nightmare Duo V9 Identity Stable APK
+name: Build Nightmare Duo V10 integration candidate
 on:
   workflow_dispatch:
   push:
@@ -81,8 +81,8 @@ jobs:
               assert s.count(old) == 1, f'Expected one anchor in {p}: {old[:100]}'
               p.write_text(s.replace(old, new, 1), encoding='utf-8')
           gradle = Path('app/build.gradle.kts')
-          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.9"')
-          edit(gradle, 'versionCode = 671', 'versionCode = 681')
+          edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.10"')
+          edit(gradle, 'versionCode = 671', 'versionCode = 682')
           # A stable separate package protects all data in the old debug-signed edition.
           edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
           strings = base / 'res/values/strings.xml'
@@ -122,7 +122,7 @@ jobs:
                   runCatching {
                       loggedControls.clear()
                       report(context).writeText(JSONObject().put("event", "start")
-                          .put("schema", 3).put("build", "Duo V9 / 1.6.364-two-person.9")
+                          .put("schema", 3).put("build", "Duo V10 / 1.6.364-two-person.10")
                           .put("mode", mode).put("fps", fps).put("frames_requested", count)
                           .put("start_ms", startMs).put("follow", follow).put("align", align)
                           .put("output_width", w).put("output_height", h).toString() + "\\n")
@@ -1059,7 +1059,7 @@ jobs:
           edit(duo,'"duo-v7-preview.bin"','"duo-v9-preview.bin"')
           edit(duo,'val tw=minOf(w,416); val th=(h.toFloat()*tw/w).toInt().coerceAtLeast(1)','val tw=(minOf(w,416)/2*2).coerceAtLeast(2); val th=((h.toFloat()*tw/w).toInt()/2*2).coerceAtLeast(2)')
           ui=base/'canvas/NodeInspector.kt'
-          edit(ui,'Text("Duo V7 • dynamic tracking tools",','Text("Duo V9 • recovery tracking tools",')
+          edit(ui,'Text("Duo V7 • dynamic tracking tools",','Text("Duo V10 • recovery tracking tools",')
           edit(ui,'Text("T  Share tracking")\n            }','''Text("T  Share tracking")
                       }
                   }
@@ -1067,7 +1067,7 @@ jobs:
                       TextButton(onClick = { com.abrah.nightmare.npu.DuoPoseShare.share(context) }) {
                           Text("S  Share skeleton")
                       }''')
-          s=ui.read_text(encoding='utf-8').replace('Duo V7 pose preview','Duo V9 pose preview').replace('Duo V7 • Appearance references','Duo V9 • Appearance references')
+          s=ui.read_text(encoding='utf-8').replace('Duo V7 pose preview','Duo V10 pose preview').replace('Duo V7 • Appearance references','Duo V10 • Appearance references')
           ui.write_text(s,encoding='utf-8')
           (base/'npu/DuoPoseShare.kt').write_text('''package com.abrah.nightmare.npu
 
@@ -1288,6 +1288,95 @@ jobs:
           p.write_text(s,encoding='utf-8')
           print('V9 cut-aware identity matching and segmented recovery installed')
           PY
+      - name: Stage pinned visual model assets and integrate runtime
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/duo_visual
+          curl --fail --retry 3 -L https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/osnet/releases/v0.68.0/osnet-tflite-w8a8.zip -o /tmp/duo-osnet.zip
+          curl --fail --retry 3 -L https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/edgetam/releases/v0.68.0/edgetam-tflite-w8a8.zip -o /tmp/duo-edgetam.zip
+          git clone --no-checkout https://github.com/viplix3/BoTSORT-cpp.git /tmp/duo-botsort
+          git -C /tmp/duo-botsort checkout --detach 06b739af279fb343fb50658fb19fc2bf532b6daf
+          cp /tmp/duo-botsort/assets/osnet_x0_25_market1501.onnx app/src/main/assets/duo_visual/
+          cp /tmp/duo-botsort/LICENSE app/src/main/assets/duo_visual/BoTSORT-LICENSE.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          d=Path('app/src/main/assets/duo_visual')
+          # EdgeTAM assets staged outside APK until chained mask inference is validated.
+          edge=Path('../output/edgetam-staged'); edge.mkdir(parents=True,exist_ok=True)
+          for archive,target in [('/tmp/duo-osnet.zip',d),('/tmp/duo-edgetam.zip',edge)]:
+              with zipfile.ZipFile(archive) as z:
+                  for n in z.namelist():
+                      if n.endswith('.tflite'):
+                          (target/Path(n).name).write_bytes(z.read(n))
+          assert (d/'osnet.tflite').stat().st_size==2787680
+          assert (edge/'encoder.tflite').exists() and (edge/'video_decoder.tflite').exists() and (edge/'memory_encoder.tflite').exists()
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          base=Path('app/src/main/java/com/abrah/nightmare')
+          def edit(p,old,new,first=False):
+              s=p.read_text(encoding='utf-8')
+              if first:
+                  assert old in s, (str(p),old[:100])
+              else:
+                  assert s.count(old)==1, (str(p),old[:100],s.count(old))
+              p.write_text(s.replace(old,new,1),encoding='utf-8')
+          (base/'npu/DuoVisualEngine.kt').write_text("package com.abrah.nightmare.npu\n\nimport android.content.Context\nimport android.graphics.Bitmap\nimport android.graphics.Canvas\nimport android.graphics.Color\nimport android.graphics.Paint\nimport android.graphics.Rect\nimport java.nio.ByteBuffer\nimport java.nio.ByteOrder\nimport java.nio.FloatBuffer\nimport org.tensorflow.lite.Interpreter\nimport ai.onnxruntime.OrtEnvironment\nimport ai.onnxruntime.OrtSession\nimport ai.onnxruntime.OnnxTensor\nimport kotlin.math.sqrt\nimport kotlin.math.roundToInt\n\n/** Clip-local appearance descriptors. No names, biometric gallery or network access. */\ninternal class DuoVisualEngine(private val context: Context): AutoCloseable {\n    private var primary: Interpreter? = null\n    private var fallback: OrtSession? = null\n    private var primaryFailed = false\n    private var fallbackFailed = false\n    private val prefs = context.getSharedPreferences(\"duo_visual_v10\", Context.MODE_PRIVATE)\n    private val mode = prefs.getString(\"engine\", \"auto\") ?: \"auto\"\n    private fun asset(name: String) = context.assets.open(\"duo_visual/\"+name).use { it.readBytes() }\n    private fun direct(bytes: ByteArray): ByteBuffer =\n        ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).apply { put(bytes); rewind() }\n    private fun pixels(frame: Bitmap, box: FloatArray): IntArray {\n        val x=box[0].toInt().coerceIn(0,frame.width-1)\n        val y=box[1].toInt().coerceIn(0,frame.height-1)\n        val r=box[2].toInt().coerceIn(x+1,frame.width)\n        val b=box[3].toInt().coerceIn(y+1,frame.height)\n        val small=Bitmap.createBitmap(128,256,Bitmap.Config.ARGB_8888)\n        try {\n            Canvas(small).drawBitmap(frame,Rect(x,y,r,b),Rect(0,0,128,256),Paint(Paint.FILTER_BITMAP_FLAG))\n            return IntArray(128*256).also { small.getPixels(it,0,128,0,0,128,256) }\n        } finally { small.recycle() }\n    }\n    private fun unit(values: FloatArray): FloatArray {\n        val norm=sqrt(values.sumOf { (it*it).toDouble() }).toFloat()\n        check(norm.isFinite() && norm>1e-8f) { \"invalid visual embedding\" }\n        return FloatArray(values.size) { values[it]/norm }\n    }\n    private fun tflite(px: IntArray): FloatArray {\n        val model=primary ?: Interpreter(direct(asset(\"osnet.tflite\")),Interpreter.Options().setNumThreads(2)).also { primary=it }\n        val it=model.getInputTensor(0)\n        check(it.shape().contentEquals(intArrayOf(1,256,128,3)))\n        val iq=it.quantizationParams()\n        val input=ByteBuffer.allocateDirect(it.numBytes()).order(ByteOrder.nativeOrder())\n        val floating=it.dataType()==org.tensorflow.lite.DataType.FLOAT32\n        for(p in px) for(v in intArrayOf(Color.red(p),Color.green(p),Color.blue(p))) {\n            val real=v/255f\n            if(floating) input.putFloat(real)\n            else {\n                check(iq.scale>0f)\n                val q=(real/iq.scale+iq.zeroPoint).roundToInt()\n                input.put(if(it.dataType()==org.tensorflow.lite.DataType.UINT8) q.coerceIn(0,255).toByte() else q.coerceIn(-128,127).toByte())\n            }\n        }\n        input.rewind()\n        val ot=model.getOutputTensor(0)\n        val out=ByteBuffer.allocateDirect(ot.numBytes()).order(ByteOrder.nativeOrder())\n        model.run(input,out); out.rewind()\n        val oq=ot.quantizationParams()\n        val result=FloatArray(ot.shape().fold(1){a,b->a*b}) {\n            when(ot.dataType()) {\n                org.tensorflow.lite.DataType.FLOAT32 -> out.float\n                org.tensorflow.lite.DataType.UINT8 -> ((out.get().toInt() and 255)-oq.zeroPoint)*oq.scale\n                org.tensorflow.lite.DataType.INT8 -> (out.get().toInt()-oq.zeroPoint)*oq.scale\n                else -> error(\"unsupported embedding tensor\")\n            }\n        }\n        check(result.size==512)\n        return unit(result)\n    }\n    private fun onnx(px: IntArray): FloatArray {\n        val env=OrtEnvironment.getEnvironment()\n        val session=fallback ?: OrtSession.SessionOptions().use { options ->\n            options.setIntraOpNumThreads(2)\n            env.createSession(asset(\"osnet_x0_25_market1501.onnx\"),options)\n        }.also { fallback=it }\n        val data=FloatArray(px.size*3)\n        val means=floatArrayOf(.485f,.456f,.406f)\n        val std=floatArrayOf(.229f,.224f,.225f)\n        for(i in px.indices) {\n            val p=px[i]; val rgb=intArrayOf(Color.red(p),Color.green(p),Color.blue(p))\n            for(c in 0..2) data[c*px.size+i]=(rgb[c]/255f-means[c])/std[c]\n        }\n        OnnxTensor.createTensor(env,FloatBuffer.wrap(data),longArrayOf(1,3,256,128)).use { tensor ->\n            session.run(mapOf(session.inputNames.first() to tensor)).use { result ->\n                val value=result[0].value\n                val f=when(value) {\n                    is FloatArray -> value\n                    is Array<*> -> value.first() as FloatArray\n                    else -> error(\"unexpected OSNet output\")\n                }\n                check(f.size>=128)\n                // Distinct length prevents comparing embeddings from different networks.\n                return unit(f).copyOf(f.size+1)\n            }\n        }\n    }\n    fun describe(frame: Bitmap, box: FloatArray): FloatArray? {\n        if(mode==\"legacy\" || (primaryFailed && fallbackFailed)) return null\n        val px=pixels(frame,box)\n        if(mode!=\"fallback\" && !primaryFailed) {\n            try { return tflite(px) } catch(e: Exception) {\n                primaryFailed=true; primary?.close(); primary=null\n                android.util.Log.w(\"DuoVisualV10\",\"OSNet TFLite unavailable\",e)\n                com.abrah.nightmare.DuoTrackingReport.note(context,\"visual_fallback\",0,\"OSNet TFLite unavailable\")\n            }\n        }\n        if(!fallbackFailed) {\n            try { return onnx(px) } catch(e: Exception) {\n                fallbackFailed=true; fallback?.close(); fallback=null\n                android.util.Log.w(\"DuoVisualV10\",\"OSNet ONNX unavailable\",e)\n                com.abrah.nightmare.DuoTrackingReport.note(context,\"visual_fallback\",0,\"OSNet ONNX unavailable; legacy appearance\")\n            }\n        }\n        return null\n    }\n    override fun close() { primary?.close(); primary=null; fallback?.close(); fallback=null }\n}\n",encoding='utf-8')
+          gradle=Path('app/build.gradle.kts')
+          edit(gradle,'dependencies {','dependencies {\n    implementation("com.google.ai.edge.litert:litert:1.4.1")',True)
+          # Upstream has ORT for its existing pose/segmenter runtime.
+          assert 'onnxruntime-android' in gradle.read_text(encoding='utf-8')
+          track=base/'npu/MotionTrack.kt'
+          edit(track,'val r = MediaMetadataRetriever()','val visualEngine = DuoVisualEngine(context)\n        val r = MediaMetadataRetriever()',True)
+          edit(track,'runCatching { r.release() }','runCatching { visualEngine.close() }\n            runCatching { r.release() }',True)
+          edit(track,'val pose = com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)','val visual = visualEngine.describe(src,box)\n                    val pose = com.abrah.nightmare.pose.WholeBodyPose.points(context,src,box)')
+          edit(track,'observations.add(DynamicTracker.Detection(box,pose,hist))','observations.add(DynamicTracker.Detection(box,pose,visual ?: hist))')
+          tracker=base/'npu/DynamicTracker.kt'
+          edit(tracker,'val denom=(a.sum()+b.sum()).coerceAtLeast(.001f)','''if(a.size>=128) {
+                          val dot=a.indices.sumOf { (a[it]*b[it]).toDouble() }
+                          val na=kotlin.math.sqrt(a.sumOf { (it*it).toDouble() })
+                          val nb=kotlin.math.sqrt(b.sumOf { (it*it).toDouble() })
+                          return if(na*nb>1e-9) ((1.0-dot/(na*nb))/2.0).toFloat().coerceIn(0f,1f) else null
+                      }
+                      val denom=(a.sum()+b.sum()).coerceAtLeast(.001f)''')
+          # Learned appearance participates independently of low-confidence pose.
+          edit(tracker,'if(reliable) FloatArray(old.size)','if(reliable || fresh.size>=128) FloatArray(old.size)')
+          # Report capture is opt-in, and preview-only is itself a diagnostic request.
+          report=base/'DuoTrackingReport.kt'
+          edit(report,'private val loggedControls = HashSet<Int>()','''private val loggedControls = HashSet<Int>()
+              fun enabled(c: Context)=c.getSharedPreferences("duo_visual_v10",Context.MODE_PRIVATE).getBoolean("diagnostic",false)
+              fun setEnabled(c: Context,value:Boolean) { c.getSharedPreferences("duo_visual_v10",Context.MODE_PRIVATE).edit().putBoolean("diagnostic",value).apply() }
+              fun capture(c: Context)=enabled(c) || com.abrah.nightmare.npu.DuoV6.previewArmed(c)''')
+          edit(report,'loggedControls.clear()','''loggedControls.clear()
+                      if(!capture(context)) { report(context).delete(); return }''')
+          edit(report,'duo-tracking-v8-','duo-tracking-v10-')
+          duo=base/'npu/DuoV6.kt'
+          # Gate only the active dynamic path. Preview data is already generated from actual control frames.
+          s=duo.read_text(encoding='utf-8')
+          a=s.index('fun prepareDynamic('); b=s.index('fun prepare(',a)
+          part=s[a:b]
+          part,n=re.subn(r'savePreview\(c,photo,corrected,w,h\)\s+saveAnimation\(c,corrected,w,h,fps\)', 'if(DuoTrackingReport.capture(c)) { savePreview(c,photo,corrected,w,h); saveAnimation(c,corrected,w,h,fps) }',part)
+          assert n==1,n
+          duo.write_text(s[:a]+part+s[b:],encoding='utf-8')
+          ui=base/'canvas/NodeInspector.kt'
+          edit(ui,'var previewOnly by remember {','var diagnostic by remember { mutableStateOf(com.abrah.nightmare.DuoTrackingReport.enabled(context)) }\n    var previewOnly by remember {')
+          edit(ui,'Text("Duo V10 • recovery tracking tools", style = MaterialTheme.typography.labelMedium)','''Text("Duo V10 • visual tracking tools", style = MaterialTheme.typography.labelMedium)
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      Checkbox(checked=diagnostic,onCheckedChange={ diagnostic=it; com.abrah.nightmare.DuoTrackingReport.setEnabled(context,it) })
+                      Text("Diagnostic mode (capture during generation)")
+                  }
+                  var engine by remember { mutableStateOf(context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE).getString("engine","auto") ?: "auto") }
+                  Row {
+                      for ((label,value) in listOf("Auto" to "auto","Light" to "fallback","Legacy" to "legacy")) {
+                          TextButton(onClick={ engine=value; context.getSharedPreferences("duo_visual_v10",android.content.Context.MODE_PRIVATE).edit().putString("engine",value).apply() }) { Text(if(engine==value) "• "+label else label) }
+                      }
+                  }''')
+          print('V10 visual descriptor runtime and diagnostic gate applied')
+          
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1448,25 +1537,25 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V9-Stable-1.6.364-681.apk
+          apk=../output/Nightmare-Duo-V10-Stable-1.6.364-682.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='681' versionName='1.6.364-two-person.9'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='682' versionName='1.6.364-two-person.10'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V9', b'S  Share skeleton', b'DuoPoseShare', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
+              for marker in (b'Duo V10', b'S  Share skeleton', b'DuoPoseShare', b'body_joint_repairs', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v9-preview.bin', b'DynamicTracker', b'active_count_histogram', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V9-Stable-1.6.364-681.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V10-Stable-1.6.364-682.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -1483,10 +1572,10 @@ jobs:
             if [ "$attempt" -lt 3 ]; then sleep $((30 * attempt)); fi
           done
           exit 1
-      - name: Upload signed APK and verification output
+      - name: Upload internal integration candidate (not final V10)
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V9-Identity-Stable-APK
+          name: Nightmare-Duo-V10-INTERNAL-integration-candidate
           path: output/
           if-no-files-found: error
           retention-days: 7
@@ -1494,7 +1583,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V9-Test-Reports
+          name: Nightmare-Duo-V10-Test-Reports
           path: source/app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7
