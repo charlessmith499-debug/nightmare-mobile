@@ -1,9 +1,12 @@
-name: Build Nightmare Duo V6 Stable APK
+name: Build Nightmare Duo V6 Identity Stable APK
 on:
   workflow_dispatch:
   push:
     paths:
       - '.github/workflows/build-duo.yml'
+concurrency:
+  group: nightmare-duo-stable-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -78,7 +81,7 @@ jobs:
               p.write_text(s.replace(old, new, 1), encoding='utf-8')
           gradle = Path('app/build.gradle.kts')
           edit(gradle, 'versionName = "1.6.364-two-person.2"', 'versionName = "1.6.364-two-person.6"')
-          edit(gradle, 'versionCode = 671', 'versionCode = 677')
+          edit(gradle, 'versionCode = 671', 'versionCode = 678')
           # A stable separate package protects all data in the old debug-signed edition.
           edit(gradle, 'applicationId = "com.abrah.nightmare.twoperson"', 'applicationId = "com.abrah.nightmare.duo"')
           strings = base / 'res/values/strings.xml'
@@ -708,7 +711,136 @@ jobs:
               }
           }
           ''',encoding='utf-8')
-          print('V6 tracking fixes and 150-second motion window installed')
+          # V6 identity reference: preserve opening scene and supply the separate appearance reference
+          # through the existing native Wan Fun ref_conv argument on EVERY generation part.
+          edit(node, '        val refPng = h3Ref ?: framedPng.takeIf { motion != null }', '''        val duoIdentity = if (motion?.mode == WanFun.Mode.POSE_PAIR)
+                      DuoIdentityReference.load(android, w, h) else null
+                  val refPng = h3Ref ?: duoIdentity ?: framedPng.takeIf { motion != null }
+                  if (duoIdentity != null) ctx.say("Duo V6: separate appearance reference active for every motion part")''')
+          edit(node, '                motion?.let { m -> "motion2=${m.fps}/${m.follow}/${m.align}/${m.keepAudio}" },', '''                motion?.let { m -> "motion2=${m.fps}/${m.follow}/${m.align}/${m.keepAudio}" },
+                          duoIdentity?.let { bytes -> "duo_identity=" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) } },''')
+          edit(ui, '        if (node.type == com.abrah.nightmare.MediaOutputNode.name) {\n            DuoV6OutputControls()\n        }', '''        if (node.type == com.abrah.nightmare.MediaOutputNode.name) {
+                      DuoV6OutputControls()
+                  }
+                  if (node.type == com.abrah.nightmare.npu.WanFunNode.name) {
+                      DuoIdentityReferenceControls()
+                  }''')
+          with ui.open('a',encoding='utf-8') as out:
+              out.write("""
+          @Composable
+          private fun DuoIdentityReferenceControls() {
+              val context = LocalContext.current
+              var revision by remember { mutableStateOf(0) }
+              var target by remember { mutableStateOf("pair") }
+              val picker = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+                  if (uri != null) {
+                      val saved = runCatching { com.abrah.nightmare.npu.DuoIdentityReference.save(context,target,uri) }.isSuccess
+                      if (saved) revision++
+                      android.widget.Toast.makeText(context,if(saved) "Appearance reference saved locally" else "Unable to read reference image",android.widget.Toast.LENGTH_SHORT).show()
+                  }
+              }
+              Column {
+                  Text("Duo V6 • Appearance references",style=MaterialTheme.typography.labelMedium)
+                  Text("Keep the wide scene as the normal input. Select a clear photo of both faces, or both separate portraits in starting left/right order. Optional; applies to Duo Pose runs on this device.")
+                  for ((slot,label) in listOf("pair" to "Both people (preferred)", "s1" to "S1 portrait (starts left)", "s2" to "S2 portrait (starts right)")) {
+                      val present=remember(revision,slot) { com.abrah.nightmare.npu.DuoIdentityReference.has(context,slot) }
+                      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                          TextButton(onClick={ target=slot; picker.launch("image/*") }) { Text(label + if(present) " — selected" else " — select") }
+                          if(present) TextButton(onClick={ com.abrah.nightmare.npu.DuoIdentityReference.clear(context,slot); revision++ }) { Text("Clear") }
+                      }
+                  }
+                  val mode=remember(revision) { com.abrah.nightmare.npu.DuoIdentityReference.mode(context) }
+                  Text(when(mode) {
+                      "pair" -> "Active: clear two-person reference"
+                      "portraits" -> "Active: combined S1/S2 portraits"
+                      "incomplete" -> "Select both portraits, or one photo of both people."
+                      else -> "Active: original scene only"
+                  })
+              }
+          }
+          """)
+          (base / 'npu/DuoIdentityReference.kt').write_text('''package com.abrah.nightmare.npu
+          
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.ImageDecoder
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.net.Uri
+          import java.io.ByteArrayOutputStream
+          import java.io.File
+          
+          /** Local appearance input. Wan Fun has ONE native appearance-image argument, not identity embeddings. */
+          internal object DuoIdentityReference {
+              private fun file(c: Context,slot: String): File {
+                  require(slot in listOf("pair","s1","s2"))
+                  return File(c.filesDir,"duo-identity-"+slot+".png")
+              }
+              fun has(c: Context,slot: String): Boolean = file(c,slot).isFile
+              fun clear(c: Context,slot: String) { file(c,slot).delete() }
+              internal fun choose(pair: Boolean,s1: Boolean,s2: Boolean): String =
+                  if(pair) "pair" else if(s1 && s2) "portraits" else if(s1 || s2) "incomplete" else "scene"
+              fun mode(c: Context): String = choose(has(c,"pair"),has(c,"s1"),has(c,"s2"))
+              fun save(c: Context,slot: String,uri: Uri) {
+                  val bmp=ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver,uri)) { decoder,info,_ ->
+                      decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                      val size=info.size
+                      val scale=minOf(1f,1600f/maxOf(size.width,size.height))
+                      decoder.setTargetSize((size.width*scale).toInt().coerceAtLeast(1),(size.height*scale).toInt().coerceAtLeast(1))
+                  }
+                  val dest=file(c,slot)
+                  val tmp=File(c.filesDir,dest.name+".tmp")
+                  try {
+                      tmp.outputStream().use { check(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                      check(tmp.renameTo(dest)) { "Could not store appearance reference" }
+                  } finally { bmp.recycle(); tmp.delete() }
+              }
+              private fun read(c: Context,slot: String): Bitmap =
+                  BitmapFactory.decodeFile(file(c,slot).absolutePath) ?: error("Duo V6: cannot read "+slot+" reference")
+              private fun draw(canvas: Canvas,bmp: Bitmap,area: RectF,paint: Paint) {
+                  val scale=minOf(area.width()/bmp.width,area.height()/bmp.height)
+                  val width=bmp.width*scale; val height=bmp.height*scale
+                  val x=area.centerX()-width/2; val y=area.centerY()-height/2
+                  canvas.drawBitmap(bmp,null,RectF(x,y,x+width,y+height),paint)
+              }
+              fun load(c: Context,w: Int,h: Int): ByteArray? {
+                  val selected=mode(c)
+                  if(selected=="scene") return null
+                  require(selected!="incomplete") { "Duo V6: select both portraits, one photo of both people, or clear the portrait slot." }
+                  val out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                  try {
+                      val canvas=Canvas(out); canvas.drawColor(Color.BLACK)
+                      val paint=Paint(Paint.FILTER_BITMAP_FLAG)
+                      if(selected=="pair") {
+                          val a=read(c,"pair")
+                          try { draw(canvas,a,RectF(0f,0f,w.toFloat(),h.toFloat()),paint) } finally { a.recycle() }
+                      } else {
+                          val a=read(c,"s1")
+                          try { draw(canvas,a,RectF(0f,0f,w/2f,h.toFloat()),paint) } finally { a.recycle() }
+                          val b=read(c,"s2")
+                          try { draw(canvas,b,RectF(w/2f,0f,w.toFloat(),h.toFloat()),paint) } finally { b.recycle() }
+                      }
+                      return ByteArrayOutputStream().also { check(out.compress(Bitmap.CompressFormat.PNG,100,it)) }.toByteArray()
+                  } finally { out.recycle() }
+              }
+          }
+          ''',encoding='utf-8')
+          (tests / 'DuoIdentityMotionTrackTest.kt').write_text('''package com.abrah.nightmare.npu
+          import org.junit.Assert.*
+          import org.junit.Test
+          class DuoIdentityMotionTrackTest {
+              @Test fun choosesSeparateReferenceWithoutReplacingScene() {
+                  assertEquals("scene",DuoIdentityReference.choose(false,false,false))
+                  assertEquals("incomplete",DuoIdentityReference.choose(false,true,false))
+                  assertEquals("portraits",DuoIdentityReference.choose(false,true,true))
+                  assertEquals("pair",DuoIdentityReference.choose(true,true,true))
+              }
+          }
+          ''',encoding='utf-8')
+          print('V6 tracking, 150-second motion and separate appearance reference installed')
           
           PY
       - uses: actions/setup-java@v4
@@ -766,25 +898,25 @@ jobs:
           set -euo pipefail
           bash gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V6-Stable-1.6.364-677.apk
+          apk=../output/Nightmare-Duo-V6-Stable-1.6.364-678.apk
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='677' versionName='1.6.364-two-person.6'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='678' versionName='1.6.364-two-person.6'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               dex = b''.join(z.read(n) for n in z.namelist() if n.startswith('classes') and n.endswith('.dex'))
-              for marker in (b'Duo V6', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v6-preview.bin', b'trajectory_rejected'):
+              for marker in (b'Duo V6', b'T  Share tracking', b'duo-tracking-latest.jsonl', b'DuoTrackingReport', b'DuoV6', b'View pose preview', b'final_output_keypoints_xy_score', b'invalid_control_frames', b'duo-v6-preview.bin', b'trajectory_rejected', b'DuoIdentityReference', b'Duo V6: separate appearance reference active for every motion part'):
                   assert marker in dex, f'Compiled APK missing {marker!r}'
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V6-Stable-1.6.364-677.apk > SHA256.txt)
+          (cd ../output && sha256sum Nightmare-Duo-V6-Stable-1.6.364-678.apk > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15
@@ -804,7 +936,7 @@ jobs:
       - name: Upload signed APK and verification output
         uses: actions/upload-artifact@v4
         with:
-          name: Nightmare-Duo-V6-Stable-APK
+          name: Nightmare-Duo-V6-Identity-Stable-APK
           path: output/
           if-no-files-found: error
           retention-days: 7
