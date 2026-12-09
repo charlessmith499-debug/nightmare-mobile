@@ -12,8 +12,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Built only with the real Nightmare app. Does not install or upload any model. */
-internal class AppPoseFrameAdapter(private val context:Context,
-    val descriptor:PipelinePlanner.Adapter):BridgePeer.Adapter {
+internal class AppPoseFrameAdapter(private val context:Context):BridgePeer.Adapter {
     override val id=BridgePoseFrame.ID
     companion object {
         private fun sha(file:File):String {
@@ -35,8 +34,16 @@ internal class AppPoseFrameAdapter(private val context:Context,
             val fingerprint=BridgePairing.format(BridgeWire.digest(combined.toByteArray(Charsets.US_ASCII)))
             return PipelinePlanner.Adapter(BridgePoseFrame.ID,fingerprint,PipelinePlanner.Backend.CPU)
         }
-        fun installed(context:Context):AppPoseFrameAdapter? =
-            descriptor(context)?.let { AppPoseFrameAdapter(context.applicationContext,it) }
+    }
+    private var cached:Pair<List<Long>,PipelinePlanner.Adapter>?=null
+    @Synchronized fun installedDescriptor():PipelinePlanner.Adapter? {
+        if(!PoseDetector.isInstalled(context) || !WholeBodyPose.isInstalled(context)){cached=null;return null}
+        val a=PoseDetector.file(context);val b=WholeBodyPose.file(context)
+        val stamp=listOf(a.length(),a.lastModified(),b.length(),b.lastModified())
+        cached?.let { if(it.first==stamp)return it.second }
+        val d=descriptor(context) ?: return null
+        cached=stamp to d
+        return d
     }
     override fun execute(input:ByteArray):ByteArray {
         check(!Thread.currentThread().isInterrupted)
@@ -47,6 +54,7 @@ internal class AppPoseFrameAdapter(private val context:Context,
         require(!memory.lowMemory && memory.availMem>=1024L*1024*1024 &&
             (Build.VERSION.SDK_INT<29 || pm.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE))
         val r=BridgePoseFrame.decodeRequest(input)
+        require(installedDescriptor()?.fingerprint==r.fingerprint) { "Pose model fingerprints differ" }
         val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeByteArray(r.png,0,r.png.size,bounds)
         require(bounds.outMimeType=="image/png" && BridgeImageResize.validSize(bounds.outWidth,bounds.outHeight))
