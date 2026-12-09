@@ -10,23 +10,23 @@ internal object BridgePoseFrame {
     const val ID="duo.pose.frame.v1"
     const val POINTS=133
     const val MAX_PEOPLE=6
-    data class Request(val limit:Int,val png:ByteArray)
+    data class Request(val limit:Int,val fingerprint:String,val png:ByteArray)
     data class Person(val box:FloatArray,val points:FloatArray?)
     data class Result(val width:Int,val height:Int,val people:List<Person>)
     fun encodeRequest(r:Request):ByteArray {
         require(r.limit in 1..MAX_PEOPLE && r.png.size in 8..BridgeImageResize.MAX_ENCODED && BridgeImageResize.isPng(r.png))
         return ByteArrayOutputStream().also { b->DataOutputStream(b).use { o->
-            o.writeInt(r.limit);o.writeInt(r.png.size);o.write(r.png)
+            o.writeInt(r.limit);o.write(BridgePairing.parse(r.fingerprint));o.writeInt(r.png.size);o.write(r.png)
         }}.toByteArray()
     }
     fun decodeRequest(bytes:ByteArray):Request {
-        require(bytes.size in 16..BridgeImageResize.MAX_ENCODED+8)
+        require(bytes.size in 48..BridgeImageResize.MAX_ENCODED+40)
         return DataInputStream(ByteArrayInputStream(bytes)).use { i->
-            val limit=i.readInt();val size=i.readInt()
-            require(limit in 1..MAX_PEOPLE && size in 8..BridgeImageResize.MAX_ENCODED && size==bytes.size-8)
+            val limit=i.readInt();val fingerprint=BridgePairing.format(ByteArray(32).also{i.readFully(it)});val size=i.readInt()
+            require(limit in 1..MAX_PEOPLE && size in 8..BridgeImageResize.MAX_ENCODED && size==bytes.size-40)
             val png=ByteArray(size).also{i.readFully(it)}
             require(BridgeImageResize.isPng(png))
-            Request(limit,png)
+            Request(limit,fingerprint,png)
         }
     }
     private fun validate(r:Result) {
