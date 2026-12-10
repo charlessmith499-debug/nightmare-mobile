@@ -1,0 +1,111 @@
+name: SAM3D QNN QDQ conversion experiment
+on:
+  push:
+    branches: [sam3d-acceleration-lab]
+    paths: ['.github/workflows/sam3d-qnn-qdq.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch public original float graph and weights
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
+          git -C source fetch --depth 1 origin 873367622bc37da3ad57371758401c9ce1010287
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 873367622bc37da3ad57371758401c9ce1010287
+          bash source/tools/fetch_model.sh cpu --onnx-dir "$PWD/onnx" --yes
+          python -m pip install 'onnxruntime==1.23.2' 'onnx==1.19.1' 'numpy<2.4' pillow scipy
+          mkdir -p calibration out
+          curl -fL --retry 3 https://ultralytics.com/images/bus.jpg -o calibration/bus.jpg
+          curl -fL --retry 3 https://ultralytics.com/images/zidane.jpg -o calibration/zidane.jpg
+          python tools/sam3d_lab/recover_mirror.py
+          df -h .
+          free -h
+      - name: Fixed batch and QNN static QDQ conversion (public smoke calibration)
+        run: |
+          set -euxo pipefail
+          python - <<'PY'
+          import gc, inspect, json, pathlib, collections
+          import numpy as np, onnx, onnxruntime as ort
+          from PIL import Image
+          from onnxruntime.tools.make_dynamic_shape_fixed import make_dim_param_fixed
+          from onnxruntime.quantization import CalibrationDataReader, QuantType, quantize
+          from onnxruntime.quantization.execution_providers.qnn import get_qnn_qdq_config, qnn_preprocess_model
+          root=pathlib.Path('onnx')
+          model=root/'backbone_fp32.onnx'
+          m=onnx.load(str(model),load_external_data=False)
+          symbols={d.dim_param for v in m.graph.input for d in v.type.tensor_type.shape.dim if d.dim_param}
+          assert symbols <= {'B'}, symbols
+          if 'B' in symbols: make_dim_param_fixed(m.graph,'B',1)
+          fixed=root/'backbone_fp32_b1.onnx'
+          onnx.save(m,str(fixed))
+          name=m.graph.input[0].name
+          del m
+          pre=root/'backbone_qnn_pre.onnx'
+          opts={}
+          sig=inspect.signature(qnn_preprocess_model)
+          if 'save_as_external_data' in sig.parameters: opts['save_as_external_data']=True
+          if 'external_data_location' in sig.parameters: opts['external_data_location']='backbone_qnn_pre.data'
+          if 'all_tensors_to_one_file' in sig.parameters: opts['all_tensors_to_one_file']=True
+          print('preprocess options',opts,flush=True)
+          if qnn_preprocess_model(str(fixed),str(pre),**opts):
+              fixed=pre
+          data=[]
+          for f in sorted(pathlib.Path('calibration').glob('*.jpg')):
+              im=Image.open(f).convert('RGB')
+              w,h=im.size
+              for cx,cy,frac in [(0.5,0.5,1.0),(.3,.5,.72),(.7,.5,.72)]:
+                  side=int(max(w,h)*frac)
+                  box=(int(w*cx-side/2),int(h*cy-side/2),int(w*cx+side/2),int(h*cy+side/2))
+                  crop=im.crop(box).resize((512,512),Image.Resampling.BILINEAR)
+                  x=np.asarray(crop,dtype=np.float32)/255
+                  x=(x-np.array([.485,.456,.406],np.float32))/np.array([.229,.224,.225],np.float32)
+                  data.append(np.ascontiguousarray(x.transpose(2,0,1)[None]))
+          class Reader(CalibrationDataReader):
+              def __init__(self): self.rewind()
+              def rewind(self): self.it=iter(data)
+              def get_next(self):
+                  x=next(self.it,None)
+                  return None if x is None else {name:x}
+          config=get_qnn_qdq_config(str(fixed),Reader(),activation_type=QuantType.QUInt16,weight_type=QuantType.QUInt8)
+          config.use_external_data_format=True
+          quantize(str(fixed),'out/backbone_qnn_qdq.onnx',config)
+          g=onnx.load('out/backbone_qnn_qdq.onnx',load_external_data=False)
+          ops=collections.Counter(n.op_type for n in g.graph.node)
+          print('QDQ graph ops',ops,flush=True)
+          assert ops['QuantizeLinear']>0 and ops['DequantizeLinear']>0
+          del g,config
+          gc.collect()
+          so=ort.SessionOptions();so.intra_op_num_threads=4
+          def run(p):
+              s=ort.InferenceSession(str(p),sess_options=so,providers=['CPUExecutionProvider'])
+              y=s.run(None,{s.get_inputs()[0].name:data[-1]})
+              assert all(np.isfinite(a).all() for a in y)
+              return y
+          # Public smoke comparison only; not a clinical or pose-accuracy validation.
+          ref=run(fixed); got=run('out/backbone_qnn_qdq.onnx')
+          assert len(ref)==len(got)
+          metrics=[]
+          for a,b in zip(ref,got):
+              assert a.shape==b.shape
+              aa=a.astype(np.float64).ravel(); bb=b.astype(np.float64).ravel()
+              metrics.append({'shape':list(a.shape),'relative_l2':float(np.linalg.norm(aa-bb)/max(np.linalg.norm(aa),1e-9)),'cosine':float(np.dot(aa,bb)/max(np.linalg.norm(aa)*np.linalg.norm(bb),1e-9))})
+          pathlib.Path('out/report.json').write_text(json.dumps({'status':'CPU smoke only; Snapdragon device validation required','calibration':'six public demo image crops; not production calibration','ops':dict(ops),'metrics':metrics},indent=2))
+          print(metrics,flush=True)
+          PY
+          (cd out && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-qnn-qdq-experimental
+          path: out/
+          compression-level: 0
+          retention-days: 30
