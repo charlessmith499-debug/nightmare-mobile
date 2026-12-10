@@ -8,7 +8,11 @@ on:
         type: boolean
         default: false
       tara_engine_run:
-        description: 'Run ID of the TARA engine build from this commit'
+        description: 'Run ID of the TARA engine build with matching engine sources'
+        type: string
+        required: false
+      tara_backend_run:
+        description: 'Optional run ID of a tested backend build with matching backend sources'
         type: string
         required: false
 concurrency:
@@ -2021,6 +2025,7 @@ jobs:
         with:
           path: duo-repo
           persist-credentials: false
+          fetch-depth: 0
       - name: Apply V11 tracking corrections and compile bridge foundation
         working-directory: source
         run: |
@@ -4028,6 +4033,9 @@ jobs:
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
       - name: Apply video memory changes and rebuild the Android backend
         if: github.ref_name == 'nightmare-duo-tara-lab'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARA_BACKEND_RUN: ${{ inputs.tara_backend_run }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -4036,6 +4044,9 @@ jobs:
           from tempfile import TemporaryDirectory
 
           root = Path("app/src/main/java/com/abrah/nightmare")
+          # Fork revision before this integration. Merge only the lab delta
+          # into Duo's pinned upstream source and its tracking overlays.
+          lab_base = "0d1a9b1797665f9330771f3e033954bd54be2803"
           png = "ByteArrayOutputStream().also { framed.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()"
           cleanup = "            } finally {\n                if (framed !== src) framed.recycle()\n            }\n"
           plain_png = f"            {png}\n"
@@ -4045,7 +4056,7 @@ jobs:
               for name in ("Backend.kt", "BackendProcess.kt", "CrashReport.kt", "Executor.kt", "npu/DriverFrames.kt",
                            "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/WanVideoNode.kt"):
                   file = root / name
-                  base_file.write_bytes(subprocess.check_output(["git", "-C", "source", "show", f"HEAD:{file}"]))
+                  base_file.write_bytes(subprocess.check_output(["git", "-C", "duo-repo", "show", f"{lab_base}:{file}"]))
                   incoming = (Path("duo-repo") / file).read_text()
                   if file.name == "WanVideoNode.kt":
                       assert incoming.count(wrapped_png) == 1
@@ -4069,13 +4080,28 @@ jobs:
                                          'versionName = "1.6.364-two-person.12.14-tara.2"')
                                 .replace("versionCode = 713", "versionCode = 715"))
           PY
-          sdkmanager 'ndk;27.2.12479018'
-          rustup target add aarch64-linux-android
-          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
-          bash duo-repo/backend/build.sh --no-stage
-          bash duo-repo/backend/tests/run.sh
-          cp duo-repo/backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so \
-            source/app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          if [ -n "$TARA_BACKEND_RUN" ]; then
+            [[ "$TARA_BACKEND_RUN" =~ ^[0-9]+$ ]]
+            head="$(gh run view "$TARA_BACKEND_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion,workflowName \
+              --jq 'select(.conclusion == "success" and .workflowName == "backend") | .headSha')"
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+            git -C duo-repo merge-base --is-ancestor "$head" "$GITHUB_SHA"
+            git -C duo-repo diff --exit-code "$head" "$GITHUB_SHA" -- backend .github/workflows/backend.yml
+            gh run download "$TARA_BACKEND_RUN" --repo "$GITHUB_REPOSITORY" \
+              --name libstable_diffusion_core --dir "$RUNNER_TEMP/tara-backend"
+            backend="$RUNNER_TEMP/tara-backend/libstable_diffusion_core.so"
+          else
+            head="$GITHUB_SHA"
+            sdkmanager 'ndk;27.2.12479018'
+            rustup target add aarch64-linux-android
+            export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
+            bash duo-repo/backend/build.sh --no-stage
+            bash duo-repo/backend/tests/run.sh
+            backend=duo-repo/backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so
+          fi
+          cp "$backend" source/app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          echo "TARA_BACKEND_SHA256=$(sha256sum "$backend" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "TARA_BACKEND_COMMIT=$head" >> "$GITHUB_ENV"
       - name: Stage the TARA engine for this Android build
         if: github.ref_name == 'nightmare-duo-tara-lab'
         env:
@@ -4086,11 +4112,17 @@ jobs:
           [[ "$TARA_ENGINE_RUN" =~ ^[0-9]+$ ]]
           head="$(gh run view "$TARA_ENGINE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion \
             --jq 'select(.conclusion == "success") | .headSha')"
-          test "$head" = "$GITHUB_SHA"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          git -C duo-repo merge-base --is-ancestor "$head" "$GITHUB_SHA"
+          git -C duo-repo diff --exit-code "$head" "$GITHUB_SHA" -- \
+            .github/workflows/dit-engine.yml backend-patches/dit backend/src/TaraEngine.h \
+            tools/tara_lab/apply_tara_h3.py tools/tara_lab/apply_tara_compact.py \
+            tools/tara_lab/apply_tara_android.py tools/tara_lab/tara_android_wire_probe.cpp
           gh run download "$TARA_ENGINE_RUN" --repo "$GITHUB_REPOSITORY" \
             --name dit-tara-engine-abi111 --dir "$RUNNER_TEMP/tara-engine"
           readelf --dyn-syms --wide "$RUNNER_TEMP/tara-engine/libdit_engine.so" | grep -F dit_generate_tara
           cp "$RUNNER_TEMP/tara-engine/libdit_engine.so" source/app/src/main/jniLibs/arm64-v8a/libdit_tara.so
+          echo "TARA_ENGINE_COMMIT=$head" >> "$GITHUB_ENV"
       - name: Restore precompiled Foxlet library
         id: foxlet-cache
         uses: actions/cache/restore@v4
@@ -4281,7 +4313,7 @@ jobs:
           cp LICENSE NOTICE ../output/
           backend_hash="$(unzip -p "$apk" lib/arm64-v8a/libstable_diffusion_core.so | sha256sum | cut -d' ' -f1)"
           if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
-            test "$backend_hash" = "$(sha256sum ../duo-repo/backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so | cut -d' ' -f1)"
+            test "$backend_hash" = "$TARA_BACKEND_SHA256"
             tara_hash="$(unzip -p "$apk" lib/arm64-v8a/libdit_tara.so | sha256sum | cut -d' ' -f1)"
             test "$tara_hash" = "$(sha256sum "$RUNNER_TEMP/tara-engine/libdit_engine.so" | cut -d' ' -f1)"
           fi
@@ -4291,7 +4323,11 @@ jobs:
             printf 'workflow_run=%s/actions/runs/%s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf 'workflow_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
             printf 'packaged_backend_sha256=%s\n' "$backend_hash"
-            if [ -n "${tara_hash:-}" ]; then printf 'packaged_tara_engine_sha256=%s\n' "$tara_hash"; fi
+            if [ -n "${tara_hash:-}" ]; then
+              printf 'tara_backend_commit=%s\n' "$TARA_BACKEND_COMMIT"
+              printf 'tara_engine_commit=%s\n' "$TARA_ENGINE_COMMIT"
+              printf 'packaged_tara_engine_sha256=%s\n' "$tara_hash"
+            fi
           } > ../output/build-provenance.txt
           (cd ../output && sha256sum "$filename" > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
