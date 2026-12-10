@@ -1,0 +1,72 @@
+name: SAM3D alternate detector and static graph audit
+on:
+  push:
+    branches: [sam3d-acceleration-lab]
+    paths: ['.github/workflows/sam3d-detector-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  alternative-detector:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve upstream alternate detector with pinned checksum
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          curl -fL --retry 3 https://huggingface.co/AmmarkoV/SAM3DBody-cpp-onnx-models/resolve/main/libreyolo9.onnx -o out/libreyolo9.onnx
+          echo '6e9d6e1dabd99547fcc0c0f5e3503a6c50fbcc624e653e1425800bf36e8bc024  out/libreyolo9.onnx' | sha256sum -c -
+          python -m pip install 'onnxruntime==1.23.2' 'numpy<2.4'
+          python - <<'PY'
+          import onnxruntime as ort,numpy as np
+          s=ort.InferenceSession('out/libreyolo9.onnx',providers=['CPUExecutionProvider'])
+          i=s.get_inputs()[0]
+          shape=[x if isinstance(x,int) and x>0 else (1 if n==0 else 640) for n,x in enumerate(i.shape)]
+          a=s.run(None,{i.name:np.zeros(shape,np.float32)})
+          assert all(np.isfinite(x).all() for x in a)
+          print('Alternate detector synthetic input/output:',shape,[x.shape for x in a])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-alternate-detector
+          path: out/
+          retention-days: 30
+  static-graph-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Audit fixed batch graph with external weights unloaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          gh run download 48449106945 --repo "$GITHUB_REPOSITORY" --name sam3d-batch-one-graph-and-cpu-benchmark --dir graph
+          python -m pip install 'onnx==1.19.1'
+          mkdir -p out
+          python - <<'PY'
+          import onnx,json,pathlib
+          m=onnx.load('graph/backbone_int8_b1.onnx',load_external_data=False)
+          def walk(g,scope):
+              producers={o:n for n in g.node for o in n.output}
+              def lineage(name,depth=0):
+                  n=producers.get(name)
+                  if n is None or depth>=8:return {'value':name}
+                  return {'op':n.op_type,'name':n.name,'inputs':[lineage(i,depth+1) for i in n.input if i]}
+              out=[]
+              for n in g.node:
+                  if n.op_type in ('If','Loop','Scan'):
+                      out.append({'scope':scope,'op':n.op_type,'name':n.name,'condition_lineage':[lineage(i) for i in n.input]})
+                  for a in n.attribute:
+                      if a.type==onnx.AttributeProto.GRAPH:out.extend(walk(a.g,scope+'/'+n.name+'/'+a.name))
+              return out
+          r=walk(m.graph,'backbone')
+          pathlib.Path('out/control-flow.json').write_text(json.dumps(r,indent=2))
+          print(json.dumps(r,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-static-control-flow-audit
+          path: out/
+          retention-days: 30
