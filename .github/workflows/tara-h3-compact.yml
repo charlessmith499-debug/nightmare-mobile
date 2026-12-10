@@ -1,0 +1,43 @@
+name: TARA integrated H3 compact graph
+on:
+  push:
+    branches: [nightmare-duo-tara-lab]
+    paths: ['.github/workflows/tara-h3-compact.yml','tools/tara_lab/apply_tara_compact.py','tools/tara_lab/tara_h3_graph_probe.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply both laboratory patches to exact H3 engine
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git ld
+          git -C ld submodule update --init --recursive --depth 1 -- app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          test "$(git -C "$SD" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          mkdir -p out
+          python tools/tara_lab/apply_tara_h3.py "$SD/src/model/diffusion/minimax_h3.hpp"
+          python tools/tara_lab/apply_tara_compact.py "$SD/src/model/diffusion/minimax_h3.hpp"
+          git -C "$SD" diff > out/h3-compact.patch
+          cp tools/tara_lab/tara_h3_graph_probe.cpp "$SD/"
+          cat >> "$SD/CMakeLists.txt" <<'CMAKE'
+          add_executable(tara_h3_graph_probe tara_h3_graph_probe.cpp)
+          target_link_libraries(tara_h3_graph_probe PRIVATE stable-diffusion)
+          CMAKE
+      - name: Compile integrated standalone engine and execute real H3 graph helper
+        run: |
+          set -euxo pipefail
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S "$SD" -B "$SD/build-tara" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
+          cmake --build "$SD/build-tara" --target tara_h3_graph_probe --parallel 2
+          "$SD/build-tara/bin/tara_h3_graph_probe" 2>&1 | tee out/graph-test.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tara-integrated-graph-results
+          path: out/
+          retention-days: 30
