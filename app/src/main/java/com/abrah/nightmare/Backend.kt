@@ -1039,6 +1039,8 @@ object Ops {
         /** ⭐ Backend 033: an NMV1 control video's PATH (too big for base64) and the reference picture. */
         controlVideo: String? = null,
         refPng: ByteArray? = null,
+        taraGuide: String? = null,
+        taraRefPng: ByteArray? = null,
     ): Result<Clip> {
         val body = JSONObject()
             .put("prompt", prompt)
@@ -1066,6 +1068,10 @@ object Ops {
                 if (controlVideo != null) put("control_video", controlVideo)
                 if (refPng != null) {
                     put("ref_image", android.util.Base64.encodeToString(refPng, android.util.Base64.NO_WRAP))
+                }
+                if (taraGuide != null) put("tara_guide", taraGuide)
+                if (taraRefPng != null) {
+                    put("tara_ref_image", android.util.Base64.encodeToString(taraRefPng, android.util.Base64.NO_WRAP))
                 }
                 if (loras.isNotEmpty()) {
                     put(

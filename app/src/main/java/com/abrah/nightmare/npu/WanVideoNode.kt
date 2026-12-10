@@ -1,8 +1,11 @@
 package com.abrah.nightmare.npu
 
+import android.app.ActivityManager
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import com.abrah.nightmare.ContextKey
+import com.abrah.nightmare.CrashReport
 import com.abrah.nightmare.ModelCatalog
 import com.abrah.nightmare.Node
 import com.abrah.nightmare.NodeCtx
@@ -587,6 +590,18 @@ object WanVideoNode : NodeType {
         // one on the 5B, a 14B one (Wan 2.1 or 2.2) on the 14B (the engine logs what it bound).
         val pos = PromptLoras.extract(wired.positive)
         val neg = PromptLoras.extract(wired.negative)
+        val referenceInput = inputs[H3Node.REFERENCE] as? Value.Image
+        val secondReference = inputs[H3Node.SECOND_REFERENCE] as? Value.Image
+        val guideVideo = inputs[H3Node.GUIDE_VIDEO] as? Value.Video
+        val tara = node.type == H3Node.name && (secondReference != null || guideVideo != null)
+        val firstFrame = inputs["image"] as? Value.Image
+        val h3Reference = referenceInput ?: firstFrame.takeIf { tara }
+        if (tara) {
+            require(h3Reference != null && secondReference != null && guideVideo != null &&
+                (referenceInput == null || firstFrame == null)) {
+                "H3 TARA needs a first identity in Reference or Image, a second identity, and a guide video."
+            }
+        }
         val loraDir = com.abrah.nightmare.BackendProcess.lorasDir(android)
         val installed = loraDir.list()?.toList().orEmpty()
         // ⭐⭐ Motion transfer takes NO LoRAs (the user's call, 2026-10-15): it has no picker, and its
@@ -632,7 +647,13 @@ object WanVideoNode : NodeType {
         }
         // ⭐ The NSFW 1.3B's CausVid LoRA rides on every clip ([ModelCatalog.CAUSVID_LORA]): part of the model, as Fun's
         // FastWan is, so it is sent and counted but never shown or advised against as the user's.
+        val taraAdapter = if (tara) {
+            val adapter = File(loraDir, "minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors")
+            require(adapter.isFile) { "Install the MiniMax H3 TARA motion-transfer adapter in the LoRA library." }
+            (adapter.absolutePath to 1.0).takeUnless { pair -> loras.any { it.first == pair.first } }
+        } else null
         val clipLoras = loras + listOfNotNull(
+            taraAdapter,
             (File(spec.dir(android), ModelCatalog.CAUSVID_LORA).absolutePath to 1.0).takeIf { node.type == WanNsfw13Node.name },
             // ⭐ A model's own LoRA ([com.abrah.nightmare.ModelSpec.ownLora]) rides on every clip, as on every picture
             // ([com.abrah.nightmare.BackendProcess.launchedOwnLora]): H3 Reference's 4-step turbo.
@@ -656,8 +677,13 @@ object WanVideoNode : NodeType {
             )
         }
         val frames = framesOf(node, p)
+        if (tara) require(H3Node.latentFrames(frames) <= 64) {
+            "H3 TARA supports up to 64 latent frames. Choose a shorter clip."
+        }
         // ⭐ MiniMax H3 reads a STRUCTURED prompt: its stated length set to the clip's, a plain one wrapped ([H3Prompt]).
-        val promptText = if (!sound) pos.text else H3Prompt.build(pos.text, frames, H3.fps, reference = inputs[H3Node.REFERENCE] != null)
+        val promptText = if (!sound) pos.text else H3Prompt.build(
+            pos.text, frames, H3.fps, reference = h3Reference != null, motionGuide = tara,
+        )
         val seed = p["seed"]?.toLongOrNull() ?: 0L
         // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
         // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
@@ -696,12 +722,27 @@ object WanVideoNode : NodeType {
                 "This clip streams its model whichever way Video: stream the model is set: it cannot be held whole on this phone's NPU."))
         }
 
-        val source = inputs["image"] as? Value.Image
+        // Resident weights may already be included in Android's available
+        // memory calculation. Use its pressure threshold without counting them
+        // again or changing the requested render settings.
+        fun checkMemoryPressure() {
+            val manager = android.getSystemService(ActivityManager::class.java) ?: return
+            val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+            check(!memory.lowMemory) {
+                "Android is low on memory (${memory.availMem shr 20} MB available). Video rendering stopped before allocating its working buffers."
+            }
+        }
+        checkMemoryPressure()
+        val source = firstFrame.takeUnless { tara }
         val motion = driving
         val cancelled = VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job])
         // ⭐⭐ Motion transfer reads its driving window FIRST ([MotionTrack]): the crop follows the person, and the
         // picture is lined up with where they start.
-        val plan = motion?.let { m -> readMotion(ctx, node, android, m, w, h, frames, cancelled) }
+        val plan = motion?.let { m ->
+            CrashReport.videoStage(android, "video motion tracking ($frames frames)")
+            readMotion(ctx, node, android, m, w, h, frames, cancelled)
+        }
+        CrashReport.videoStage(android, "video reference preparation")
         val framedPng: ByteArray? = source?.let { img ->
             val src = ctx.images.get(img.id)
                 ?: throw IllegalStateException("node \"${node.id}\": image ${img.id} is no longer in the store")
@@ -719,18 +760,24 @@ object WanVideoNode : NodeType {
                 src, fx, fy, fw, fh, w, h,
                 com.abrah.nightmare.CropNode.PAD_BLACK,
             ).first
-            ByteArrayOutputStream().also { framed.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            try {
+                ByteArrayOutputStream().also { framed.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            } finally {
+                if (framed !== src) framed.recycle()
+            }
         }
         // ⭐⭐ The picture starts the clip. On Motion transfer it is ALSO the reference (identity, the model's `ref_conv`):
         // as the first frame too it kept the strap and brooch the reference alone lost (the user's "A", 2026-10-27).
         val startPng = framedPng
         // ⭐ MiniMax H3's reference (Ref2VA, GitHub #82): the picture as it is; sd.cpp sizes it to the clip's area itself
         // and reads it through the encoder's vision tower as Picture 1. ⚠ Never with a first frame (sd.cpp refuses the mix).
-        val h3Ref: ByteArray? = (inputs[H3Node.REFERENCE] as? Value.Image)?.let { img ->
+        fun referencePng(img: Value.Image): ByteArray {
             val bmp = ctx.images.get(img.id)
                 ?: throw IllegalStateException("node \"${node.id}\": image ${img.id} is no longer in the store")
-            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         }
+        val h3Ref = h3Reference?.let(::referencePng)
+        val taraRef = secondReference?.takeIf { tara }?.let(::referencePng)
         if (h3Ref != null && source != null) throw IllegalArgumentException(
             "node \"${node.id}\": MiniMax H3 takes a first frame OR a reference picture, not both. Unwire one"
         )
@@ -784,6 +831,9 @@ object WanVideoNode : NodeType {
                 // ⚠ The MODEL, for the 14B: a 5B 2 s clip and a 14B 3 s clip are both 49 frames, so the same prompt,
                 // seed and size named one file. Turbo's and Fun's keys stay as they were (their cached clips).
                 spec.id.takeIf { profileOf(node.type) != TURBO }?.let { "model=$it" },
+                h3Reference?.let { "h3_reference=${it.address()}" },
+                secondReference?.takeIf { tara }?.let { "tara_reference=${it.address()}" },
+                guideVideo?.takeIf { tara }?.let { "tara_guide=${it.address()}" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
@@ -825,6 +875,18 @@ object WanVideoNode : NodeType {
             }
         }
         servedBy = com.abrah.nightmare.BackendProcess.processId
+        fun renderProgress(): (Ops.Progress) -> Unit {
+            var started = false
+            return { progress ->
+                if (!started && progress.step > 0) {
+                    started = true
+                    CrashReport.videoStage(android, "video sampling")
+                }
+                ctx.onProgress(progress)
+            }
+        }
+        CrashReport.videoStage(android, "video backend preparation (${w}x$h, $clipFrames frames, ${clipLoras.size} adapters)")
+        checkMemoryPressure()
         fun unwrap(r: Ops.Result<Ops.Clip>, file: File): Ops.Clip = when (r) {
             is Ops.Result.Ok -> r.value
             is Ops.Result.Err -> {
@@ -849,19 +911,45 @@ object WanVideoNode : NodeType {
         val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
         if ((motion == null || plan == null) && partCount > 1) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
-            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap,
-        ) else if (motion == null || plan == null) unwrap(
-            ctx.host.video(
-                prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
-                // ⚠ No tiling args = no temporal tiling: H3's VAE decodes in its own chunks ([WanProfile.sound]).
-                seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = if (sound) "" else TILING,
-                out = raw.absolutePath, startPng = startPng, loras = clipLoras,
-                onProgress = { pr -> ctx.onProgress(pr) },
-                vaeTileSize = vaeTile,
-                refPng = h3Ref,
-            ),
-            raw,
-        ) else {
+            startPng, clipLoras, vaeTile, dir, key, raw, ::checkMemoryPressure, ::unwrap,
+        ) else if (motion == null || plan == null) {
+            val guideFile = guideVideo?.takeIf { tara }?.let { File.createTempFile("tara-guide-", ".nmv", dir) }
+            try {
+                if (guideFile != null && guideVideo != null) {
+                    CrashReport.videoStage(android, "TARA guide preparation")
+                    val uri = Uri.fromFile(File(guideVideo.path))
+                    val guideW = (w / 64 * 32).coerceAtLeast(32)
+                    val guideH = (h / 64 * 32).coerceAtLeast(32)
+                    require((FilmJoin.fpsOf(File(guideVideo.path)) ?: fps).let { sourceFps ->
+                        sourceFps > 0 && (guideVideo.frames - 1L) * fps >= (clipFrames - 1L) * sourceFps
+                    }) { "The TARA guide is shorter than the requested clip." }
+                    MotionTrack.writeAsIs(android, uri, 0, fps,
+                        { _, sw, sh ->
+                            val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
+                            val spanW = guideW * scale
+                            val spanH = guideH * scale
+                            MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
+                        },
+                        0, clipFrames, guideW, guideH, guideFile, cancelled)
+                    checkMemoryPressure()
+                    CrashReport.videoStage(android, "TARA backend preparation")
+                }
+                unwrap(
+                    ctx.host.video(
+                        prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
+                        // H3's VAE decodes in its own chunks.
+                        seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+                        tilingArgs = if (sound) "" else TILING, out = raw.absolutePath,
+                        startPng = startPng, loras = clipLoras, onProgress = renderProgress(),
+                        vaeTileSize = vaeTile, refPng = h3Ref,
+                        taraGuide = guideFile?.absolutePath, taraRefPng = taraRef,
+                    ),
+                    raw,
+                )
+            } finally {
+                guideFile?.delete()
+            }
+        } else {
             // ⭐⭐ Motion transfer in PARTS ([WanFun.partsOf], the user's ask 2026-10-27: 30 s dance videos): each part
             // starts on a frame near the end of the one before, its poses continuing from there, the picture still the
             // reference, joined at the shared frame where the two match best ([WanFun.OVERLAP], `docs/VIDEO-GGML.md` §7).
@@ -916,17 +1004,21 @@ object WanVideoNode : NodeType {
                         servedBy = com.abrah.nightmare.BackendProcess.processId
                     }
                     try {
+                        checkMemoryPressure()
+                        CrashReport.videoStage(android, "video control preparation (part ${pi + 1}, $count frames)")
                         writeControl(android, motion, plan, first, count, w, h, controlFile, cancelled) { i, n ->
                             ctx.onProgress(Ops.Progress(i, n, 0L, phase = motion.mode.id.replace('_', ' ')))
                         }
                         ctx.onProgress(Ops.Progress(0, 0, 0L))
+                        CrashReport.videoStage(android, "video backend preparation (part ${pi + 1}, ${w}x$h, $count frames, ${funLoras.size} adapters)")
+                        checkMemoryPressure()
                         val c = unwrap(
                             ctx.host.video(
                                 prompt = pos.text, negative = neg.text, width = w, height = h, frames = count, fps = fps,
                                 seed = used, steps = WanFun.SIGMAS.size - 1, sampleMethod = "euler",
                                 sigmas = WanFun.SIGMAS, tilingArgs = TILING,
                                 out = partRaw.absolutePath, startPng = start, loras = funLoras,
-                                onProgress = { pr -> ctx.onProgress(pr) },
+                                onProgress = renderProgress(),
                                 vaeTileSize = vaeTile,
                                 controlVideo = controlFile.absolutePath,
                                 // ⚠ The PHOTO for every part, never the part's start frame: tried (2026-10-27), the joins
@@ -986,6 +1078,7 @@ object WanVideoNode : NodeType {
             Ops.Clip(raw.absolutePath, total, w, h, fps, ms)
         }
         }
+        CrashReport.videoStage(android, "video MP4 encoding")
         ctx.say("${clip.frames} frames in ${"%.1f".format(clip.serverMs / 1000.0)} s. Encoding")
         // ⚠ Opened only now: ~25 MB on the NPU, beside a backend that has finished its clip.
         val session = try {
@@ -1067,6 +1160,7 @@ object WanVideoNode : NodeType {
         ctx: NodeCtx, node: Node, spec: com.abrah.nightmare.ModelSpec, arch: Int, n: Int, prompts: List<String>,
         keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
         startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
+        checkMemoryPressure: () -> Unit,
         unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
     ): Ops.Clip {
         val bytes = w * h * 3
@@ -1116,6 +1210,7 @@ object WanVideoNode : NodeType {
                 ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
                 val partRaw = File(dir, "wan_${key}_p$pi.nmv")
                 try {
+                    checkMemoryPressure()
                     val c = unwrap(
                         ctx.host.video(
                             prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,

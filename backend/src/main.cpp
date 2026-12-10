@@ -503,8 +503,10 @@ static std::unique_ptr<Pipeline> createPipeline(const ServerOptions &opts,
     }
     setenv("NM_H3_CLIPPROJ", clipproj_path.c_str(), 1);
     if (opts.lib_dir.empty()) showHelpAndExit("Missing --lib_dir for DiT");
-    const std::string engine_path =
-        (std::filesystem::path(opts.lib_dir) / "libdit_engine.so").string();
+    const char *tara_engine = std::getenv("NM_TARA_ENGINE_PATH");
+    const std::string engine_path = tara_engine && *tara_engine
+        ? tara_engine
+        : (std::filesystem::path(opts.lib_dir) / "libdit_engine.so").string();
     if (!std::filesystem::exists(engine_path))
       showHelpAndExit("DiT engine not installed: " + engine_path);
     std::string backend = "diffusion=HTP0,te=CPU,vae=HTP0";

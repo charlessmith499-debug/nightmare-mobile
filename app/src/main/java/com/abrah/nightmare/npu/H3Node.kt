@@ -30,12 +30,18 @@ object H3Node : NodeType {
      * [ModelCatalog.MINIMAX_H3_REF]. ⚠ Not with `image`: sd.cpp refuses a first frame and references in one run.
      */
     const val REFERENCE = "reference"
+    const val SECOND_REFERENCE = "image_2"
+    const val GUIDE_VIDEO = "video"
 
-    override val inputs = listOf(Port("prompt", "PROMPT"), Port("image", "IMAGE"), Port(REFERENCE, "IMAGE"))
+    override val inputs = listOf(
+        Port("prompt", "PROMPT"), Port("image", "IMAGE"), Port(REFERENCE, "IMAGE"),
+        Port(SECOND_REFERENCE, "IMAGE"), Port(GUIDE_VIDEO, "VIDEO"),
+    )
 
     /** ⭐ The weights a node runs: the Ref2VA set with a reference wired, FastH3 otherwise. */
     fun specFor(node: Node): com.abrah.nightmare.ModelSpec =
-        if (node.inputs[REFERENCE] != null || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
+        if (node.inputs[REFERENCE] != null || node.inputs[SECOND_REFERENCE] != null ||
+            node.inputs[GUIDE_VIDEO] != null || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
 
     /** ⚠ Harness only (`h3_video_refw`, `h3_i2v_refw`): the Ref2VA weights with no reference, for the one-model A/B. */
     @Volatile internal var probeRefWeights = false
@@ -108,7 +114,7 @@ object H3Node : NodeType {
         runPorts(ctx, node, inputs).getValue("video")
 
     override suspend fun runPorts(ctx: NodeCtx, node: Node, inputs: Map<String, Value>): Map<String, Value> =
-        WanVideoNode.runClip(ctx, node, inputs, if (inputs[REFERENCE] != null || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3, null)
+        WanVideoNode.runClip(ctx, node, inputs, specFor(node), null)
 
     /**
      * ⚠ Pure: H3's frames for [seconds] at 24 fps, on its 17k+5 grid (5 frames, then 17 a latent step), the nearest
@@ -145,7 +151,7 @@ object H3Prompt {
     const val OFFICIAL = "integrated_multimodal_description:"
 
     /** ⚠ Pure: [prompt] for a clip of [frames]: a structured one with its length set, a plain one wrapped. */
-    fun build(prompt: String, frames: Int, fps: Int = 24, reference: Boolean = false): String {
+    fun build(prompt: String, frames: Int, fps: Int = 24, reference: Boolean = false, motionGuide: Boolean = false): String {
         val text = prompt.trim()
         val lasts = "The target video lasts " + String.format(java.util.Locale.ROOT, "%.2f", frames.toDouble() / fps) + " seconds."
         if ("subject_definitions:" in text) return if (LASTS.containsMatchIn(text)) text.replace(LASTS, lasts) else text
@@ -153,12 +159,20 @@ object H3Prompt {
         // `non_diegetic_music:`; `docs/HEXANIMA-H3.md` §3): passed as written, never wrapped in our six sections.
         if (OFFICIAL in text) return text
         val scene = sentence(text)
+        val summary = when {
+            motionGuide -> "Motion transfer with audio: the subjects from Picture 1 and Picture 2 follow Video 1. One continuous shot, no cut."
+            reference -> "Reference to video with audio: the subject of Picture 1 in a new scene. One continuous shot, no cut."
+            else -> "Text to video with audio. One continuous shot, no cut."
+        }
+        val retention = when {
+            motionGuide -> "Picture 1 and Picture 2: keep each subject's identity, face, hair, clothing and colours exactly. Video 1: preserve the subjects' motion and timing."
+            reference -> "Picture 1: keep the subject's identity, face, hair, clothing and colours exactly."
+            else -> "N/A - no reference images, video or audio are supplied; everything is generated."
+        }
         return listOf(
             "subject_definitions:\nN/A - no speaking character is defined.",
-            (if (reference) "summary:\nReference to video with audio: the subject of Picture 1 in a new scene. One continuous shot, no cut."
-            else "summary:\nText to video with audio. One continuous shot, no cut.") + (if (scene.isNotEmpty()) " $scene" else ""),
-            if (reference) "retention_analysis:\nPicture 1: keep the subject's identity, face, hair, clothing and colours exactly."
-            else "retention_analysis:\nN/A - no reference images, video or audio are supplied; everything is generated.",
+            "summary:\n$summary" + (if (scene.isNotEmpty()) " $scene" else ""),
+            "retention_analysis:\n$retention",
             "detailed_description:\n$lasts\n[Shot 1] $scene".trimEnd(),
             "overall_soundscape:\nDiegetic sound only: the natural sound of the scene.",
             "non_diegetic_music:\nN/A - no score, no soundtrack, no musical arrangement at any point.",

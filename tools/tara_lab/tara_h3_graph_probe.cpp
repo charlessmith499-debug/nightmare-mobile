@@ -7,6 +7,32 @@
 #include <iostream>
 #include <stdexcept>
 using namespace MiniMaxH3;
+
+static size_t planned_attention_bytes() {
+    constexpr int64_t width = 128, heads = 56, tokens = 40000, rank = 64;
+    auto* backend = ggml_backend_cpu_init();
+    auto* ctx = ggml_init({2 * 1024 * 1024, nullptr, true});
+    auto* q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, width, tokens, heads);
+    auto* k = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, width, tokens, heads);
+    auto* v = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, width, heads, tokens, 1);
+    auto* qf = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, rank, tokens);
+    auto* kf = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, rank, tokens);
+    for (auto* input : {q, k, v, qf, kf}) {
+        ggml_set_input(input);
+    }
+    auto* result = tara_flash(ctx, backend, q, k, v, qf, kf);
+    ggml_set_output(result);
+    auto* graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, result);
+    auto* allocator = ggml_gallocr_new(ggml_backend_cpu_buffer_type());
+    size_t bytes = 0;
+    ggml_gallocr_reserve_n_size(allocator, graph, nullptr, nullptr, &bytes);
+    ggml_gallocr_free(allocator);
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    return bytes;
+}
+
 int main(){
     constexpr int D=128,H=2,F=6;
     std::vector<sd::Tensor<float>> videos;
@@ -72,6 +98,8 @@ int main(){
         }
     }
     std::cout<<"Native H3 compact helper parity: tokens "<<n<<" rank "<<f.rank<<" error "<<maxerr<<std::endl;
+    std::cout << "CPU attention planner bytes (40000 tokens, 56 heads): "
+              << planned_attention_bytes() << std::endl;
     ggml_backend_buffer_free(buffer);ggml_free(c);ggml_backend_free(backend);
     return maxerr<.003f?0:1;
 }

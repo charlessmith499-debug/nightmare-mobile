@@ -34,9 +34,14 @@ replace("    struct Attention : public GGMLBlock {",'''    struct TaraAttentionI
             return ggml_repeat(c,f,ggml_new_tensor_3d(c,like->type,f->ne[0],n,heads*b));
         };
         q=ggml_concat(c,q,expand(qf,q),0);
-        k=ggml_concat(c,k,expand(kf,k),0);
         constexpr float kv_scale=1.f/128.f;
+        // Scale at the original precision, then widen the key in FP16.
+        // Widening first creates a full temporary FP32 key and repeats the
+        // feature for every head before the FP16 conversion.
+        auto key_feature=ggml_cast(c,kf,k->type);
+        key_feature=ggml_cast(c,ggml_ext_scale(c,key_feature,kv_scale),GGML_TYPE_F16);
         k=ggml_cast(c,ggml_ext_scale(c,k,kv_scale),GGML_TYPE_F16);
+        k=ggml_concat(c,k,expand(key_feature,k),0);
         v=ggml_cont(c,ggml_permute(c,v,0,2,1,3));
         v=ggml_reshape_3d(c,v,d,n,heads*b);
         v=ggml_cast(c,ggml_ext_scale(c,v,kv_scale),GGML_TYPE_F16);
@@ -51,11 +56,14 @@ replace("    struct Attention : public GGMLBlock {",'''    struct TaraAttentionI
 
     struct Attention : public GGMLBlock {''')
 replace("ggml_tensor* tara_mask = nullptr", "const TaraAttentionInputs* tara = nullptr",3)
-replace("            auto out = ggml_ext_attention_ext(ctx->ggml_ctx,",'''            if (tara && tara->query) {
+replace("            auto out = ggml_ext_attention_ext(ctx->ggml_ctx,\n",'''            if (tara && tara->query) {
                 if (!ctx->flash_attn_enabled) throw std::runtime_error("TARA compact requires flash attention");
                 return out_proj->forward(ctx,tara_flash(ctx->ggml_ctx,ctx->backend,q,k,v,tara->query,tara->key));
             }
-            auto out = ggml_ext_attention_ext(ctx->ggml_ctx,''')
+            auto out = ggml_ext_attention_ext(ctx->ggml_ctx,
+''')
+if "&& !tara_mask)" in s:
+    replace("&& !tara_mask)", "&& !tara)")
 replace("                                              tara_mask,","                                              tara ? tara->dense : nullptr,")
 replace("attn->forward(ctx, h, pe, tara_mask)","attn->forward(ctx, h, pe, tara)")
 replace("block->forward(ctx, h, t_emb, segments, pe, tara_mask)","block->forward(ctx, h, t_emb, segments, pe, tara)")
@@ -103,22 +111,28 @@ replace("            }\n            position_input_cache = sd::Tensor<float>(",'
                     for(const auto& b:reference_blocks)
                         if(b.kind==MiniMaxH3ReferenceKind::VIDEO||b.kind==MiniMaxH3ReferenceKind::VIDEO_AUDIO)guide=b.video_index;
                     auto f=tara_factor(layout,guide,video_input_cache.shape()[2],config.attention_head_dim);
-                    tara_query_input_cache=sd::Tensor<float>({f.rank,f.tokens},f.query);
-                    tara_key_input_cache=sd::Tensor<float>({f.rank,f.tokens},f.key);
+                    // Tensor owns its data vector. Move each factor to avoid staging
+                    // a second copy of both buffers before the backend upload.
+                    tara_query_input_cache=sd::Tensor<float>({f.rank,f.tokens},std::move(f.query));
+                    tara_key_input_cache=sd::Tensor<float>({f.rank,f.tokens},std::move(f.key));
                     tara_inputs.query=make_input(tara_query_input_cache);
                     tara_inputs.key=make_input(tara_key_input_cache);
                     tara=&tara_inputs;
                 }
             }
             position_input_cache = sd::Tensor<float>(''')
-replace("layout.audio_segment, tara_mask);","layout.audio_segment, tara);")
+if "video_sigma_next, tara_mask);" in s:
+    replace("video_sigma_next, tara_mask);", "video_sigma_next, tara);")
+else:
+    replace("layout.audio_segment, tara_mask);","layout.audio_segment, tara);")
 # Fix the upstream empty-tag default: tag 1 throughout the text span.
 # A -1 sentinel is valid only after the last token, never as a modulation row.
 replace("int current_tag   = text_tags.empty() ? 1 : text_tags[0];",
         """if (!text_tags.empty() && text_tags.numel()!=text_len)
             throw std::runtime_error("H3 text tag length mismatch");
         int current_tag   = text_tags.empty() ? 1 : text_tags[0];""")
-replace("int tag = i < text_len && !text_tags.empty() ? text_tags[i] : -1;",
-        "int tag = i < text_len ? (text_tags.empty() ? 1 : text_tags[i]) : -1;")
+tag_default = "int tag = i < text_len ? (text_tags.empty() ? 1 : text_tags[i]) : -1;"
+if tag_default not in s:
+    replace("int tag = i < text_len && !text_tags.empty() ? text_tags[i] : -1;", tag_default)
 p.write_text(s)
 print("H3 main transformer compact flash-attention graph integrated; strict support check enabled")

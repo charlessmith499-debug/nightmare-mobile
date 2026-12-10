@@ -7,6 +7,10 @@ on:
         required: true
         type: boolean
         default: false
+      tara_engine_run:
+        description: 'Run ID of the TARA engine build from this commit'
+        type: string
+        required: false
 concurrency:
   group: nightmare-duo-stable-${{ github.ref }}
   # Let the existing build finish and populate the cache before the next run.
@@ -4022,6 +4026,71 @@ jobs:
         run: |
           set -euo pipefail
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
+      - name: Apply video memory changes and rebuild the Android backend
+        if: github.ref_name == 'nightmare-duo-tara-lab'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          from tempfile import TemporaryDirectory
+
+          root = Path("app/src/main/java/com/abrah/nightmare")
+          png = "ByteArrayOutputStream().also { framed.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()"
+          cleanup = "            } finally {\n                if (framed !== src) framed.recycle()\n            }\n"
+          plain_png = f"            {png}\n"
+          wrapped_png = f"            try {{\n                {png}\n{cleanup}"
+          with TemporaryDirectory() as temp:
+              base_file, branch_file = (Path(temp) / name for name in ("base", "branch"))
+              for name in ("Backend.kt", "BackendProcess.kt", "CrashReport.kt", "Executor.kt", "npu/DriverFrames.kt",
+                           "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/WanVideoNode.kt"):
+                  file = root / name
+                  base_file.write_bytes(subprocess.check_output(["git", "-C", "source", "show", f"HEAD:{file}"]))
+                  incoming = (Path("duo-repo") / file).read_text()
+                  if file.name == "WanVideoNode.kt":
+                      assert incoming.count(wrapped_png) == 1
+                      incoming = incoming.replace(wrapped_png, plain_png, 1)
+                  branch_file.write_text(incoming)
+                  dest = Path("source") / file
+                  subprocess.run(["git", "merge-file", dest, base_file, branch_file], check=True)
+                  if file.name == "WanVideoNode.kt":
+                      # Duo added tracking beside the same compression call.
+                      # Recycle only after both tracking and compression finish.
+                      text = dest.read_text()
+                      start = text.index("            if (motion?.mode == WanFun.Mode.POSE_PAIR && plan != null) {")
+                      end = text.index(plain_png, start) + len(plain_png)
+                      body = "".join("    " + line for line in text[start:end].splitlines(keepends=True))
+                      dest.write_text(text[:start] + "            try {\n" + body + cleanup + text[end:])
+          gradle = Path("source/app/build.gradle.kts")
+          build = gradle.read_text()
+          assert build.count('versionName = "1.6.364-two-person.12.14"') == 1
+          assert build.count("versionCode = 713") == 1
+          gradle.write_text(build.replace('versionName = "1.6.364-two-person.12.14"',
+                                         'versionName = "1.6.364-two-person.12.14-tara.2"')
+                                .replace("versionCode = 713", "versionCode = 715"))
+          PY
+          sdkmanager 'ndk;27.2.12479018'
+          rustup target add aarch64-linux-android
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018"
+          bash duo-repo/backend/build.sh --no-stage
+          bash duo-repo/backend/tests/run.sh
+          cp duo-repo/backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so \
+            source/app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+      - name: Stage the TARA engine for this Android build
+        if: github.ref_name == 'nightmare-duo-tara-lab'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARA_ENGINE_RUN: ${{ inputs.tara_engine_run }}
+        run: |
+          set -euo pipefail
+          [[ "$TARA_ENGINE_RUN" =~ ^[0-9]+$ ]]
+          head="$(gh run view "$TARA_ENGINE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion \
+            --jq 'select(.conclusion == "success") | .headSha')"
+          test "$head" = "$GITHUB_SHA"
+          gh run download "$TARA_ENGINE_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name dit-tara-engine-abi111 --dir "$RUNNER_TEMP/tara-engine"
+          readelf --dyn-syms --wide "$RUNNER_TEMP/tara-engine/libdit_engine.so" | grep -F dit_generate_tara
+          cp "$RUNNER_TEMP/tara-engine/libdit_engine.so" source/app/src/main/jniLibs/arm64-v8a/libdit_tara.so
       - name: Restore precompiled Foxlet library
         id: foxlet-cache
         uses: actions/cache/restore@v4
@@ -4174,13 +4243,22 @@ jobs:
             sleep "$((30 * attempt))"
           done
           mkdir -p ../output
-          apk=../output/Nightmare-Duo-V12-Stable-1.6.364-713.apk
+          if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
+            filename=Nightmare-Duo-TARA-12.14-tara.2.apk
+            version=1.6.364-two-person.12.14-tara.2
+            version_code=715
+          else
+            filename=Nightmare-Duo-V12-Stable-1.6.364-713.apk
+            version=1.6.364-two-person.12.14
+            version_code=713
+          fi
+          apk="../output/$filename"
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/duo-signing.p12" --ks-type PKCS12 --ks-key-alias duo --ks-pass pass:duo-keystore-v1 --key-pass pass:duo-keystore-v1 --out "$apk" app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee ../output/signing-info.txt
           grep -F "Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f" ../output/signing-info.txt
           "$tools/aapt" dump badging "$apk" | tee ../output/package-info.txt
-          grep -F "package: name='com.abrah.nightmare.duo' versionCode='713' versionName='1.6.364-two-person.12.14'" ../output/package-info.txt
+          grep -F "package: name='com.abrah.nightmare.duo' versionCode='$version_code' versionName='$version'" ../output/package-info.txt
           grep -F "application-label:'Nightmare Duo Stable'" ../output/package-info.txt
           grep -F "res/drawable/duo_v6_launcher.xml" ../output/package-info.txt
           python3 - "$apk" <<'PY'
@@ -4201,7 +4279,21 @@ jobs:
           print('Compiled tracking UI and report markers verified')
           PY
           cp LICENSE NOTICE ../output/
-          (cd ../output && sha256sum Nightmare-Duo-V12-Stable-1.6.364-713.apk > SHA256.txt)
+          backend_hash="$(unzip -p "$apk" lib/arm64-v8a/libstable_diffusion_core.so | sha256sum | cut -d' ' -f1)"
+          if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
+            test "$backend_hash" = "$(sha256sum ../duo-repo/backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so | cut -d' ' -f1)"
+            tara_hash="$(unzip -p "$apk" lib/arm64-v8a/libdit_tara.so | sha256sum | cut -d' ' -f1)"
+            test "$tara_hash" = "$(sha256sum "$RUNNER_TEMP/tara-engine/libdit_engine.so" | cut -d' ' -f1)"
+          fi
+          {
+            printf 'duo_commit=%s\n' "$GITHUB_SHA"
+            printf 'upstream_commit=%s\n' "$(git rev-parse HEAD)"
+            printf 'workflow_run=%s/actions/runs/%s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf 'workflow_attempt=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'packaged_backend_sha256=%s\n' "$backend_hash"
+            if [ -n "${tara_hash:-}" ]; then printf 'packaged_tara_engine_sha256=%s\n' "$tara_hash"; fi
+          } > ../output/build-provenance.txt
+          (cd ../output && sha256sum "$filename" > SHA256.txt)
       - name: Run tracking tests (retry transient downloads)
         working-directory: source
         timeout-minutes: 15

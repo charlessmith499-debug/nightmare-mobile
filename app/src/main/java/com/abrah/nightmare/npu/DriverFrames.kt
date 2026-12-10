@@ -14,20 +14,28 @@ import android.media.MediaMetadataRetriever
  * ⚠ RGB_565 halves a batch (8 x 4 MB at 1080x1920); `getPixels` still gives ARGB.
  * ⚠ A frame from a batch is valid until the [at] that loads the next batch (the old one is
  * recycled then): use it before asking for another. Without a frame count (some containers),
- * one exact seek per frame, as before, and the caller owns that bitmap.
+ * one exact seek per frame. Seek frames belong to the caller unless
+ * [manageSeekFrames] is enabled.
  */
-internal class DriverFrames(private val r: MediaMetadataRetriever, private val durMs: Long, private val batch: Int = 8) {
+internal class DriverFrames(
+    private val r: MediaMetadataRetriever,
+    private val durMs: Long,
+    private val batch: Int = 8,
+    private val manageSeekFrames: Boolean = false,
+) {
     private val srcCount = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() ?: 0
     private val params = MediaMetadataRetriever.BitmapParams().apply { preferredConfig = Bitmap.Config.RGB_565 }
     private var start = -1
     private var held: List<Bitmap> = emptyList()
+    private var sought: Bitmap? = null
     private val distinct = HashSet<Int>()
     private var seeks = 0
 
     fun at(ms: Long): Bitmap? {
+        sought?.recycle()
+        sought = null
         if (srcCount <= 0 || durMs <= 0) {
-            seeks++
-            return r.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+            return seek(ms)
         }
         val i = (ms * srcCount / durMs).toInt().coerceIn(0, srcCount - 1)
         if (i !in start until start + held.size) {
@@ -35,12 +43,25 @@ internal class DriverFrames(private val r: MediaMetadataRetriever, private val d
             start = i
             held = runCatching { r.getFramesAtIndex(i, minOf(batch, srcCount - i), params) }.getOrDefault(emptyList())
             if (held.isEmpty()) {
-                seeks++
-                return r.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                return seek(ms)
             }
         }
         distinct += i
         return held[i - start]
+    }
+
+    private fun seek(ms: Long): Bitmap? {
+        seeks++
+        return r.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST).also {
+            if (manageSeekFrames) sought = it
+        }
+    }
+
+    fun releaseFrames() {
+        held.forEach { it.recycle() }
+        held = emptyList()
+        sought?.recycle()
+        sought = null
     }
 
     /** For the run log: how the driver was read. */

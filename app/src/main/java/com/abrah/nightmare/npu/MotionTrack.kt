@@ -221,10 +221,11 @@ object MotionTrack {
         onFrame: (Int, Int) -> Unit = { _, _ -> },
     ) {
         val r = MediaMetadataRetriever()
+        var frameReader: DriverFrames? = null
         try {
             r.setDataSource(context, uri)
             val duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val driver = DriverFrames(r, duration)
+            val driver = DriverFrames(r, duration, batch = 2, manageSeekFrames = true).also { frameReader = it }
             val px = IntArray(w * h)
             val rgb = ByteArray(w * h * 3)
             BufferedOutputStream(FileOutputStream(out), 1 shl 20).use { os ->
@@ -239,12 +240,19 @@ object MotionTrack {
                     val (b, _) = com.abrah.nightmare.CropNode.render(
                         src, win.x / sw, win.y / sh, win.w / sw, win.h / sh, w, h, com.abrah.nightmare.CropNode.PAD_BLACK,
                     )
-                    val sized = if (b.width != w || b.height != h) Bitmap.createScaledBitmap(b, w, h, true) else b
-                    os.write(rgbOf(sized, px, rgb, w, h))
+                    var sized = b
+                    try {
+                        if (b.width != w || b.height != h) sized = Bitmap.createScaledBitmap(b, w, h, true)
+                        os.write(rgbOf(sized, px, rgb, w, h))
+                    } finally {
+                        if (sized !== b) sized.recycle()
+                        if (b !== src) b.recycle()
+                    }
                     onFrame(i - first + 1, count)
                 }
             }
         } finally {
+            frameReader?.releaseFrames()
             runCatching { r.release() }
         }
     }

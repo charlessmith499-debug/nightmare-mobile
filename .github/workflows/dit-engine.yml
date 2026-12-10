@@ -39,6 +39,10 @@ on:
       patch:
         description: "Patch(es) to apply before building, space-separated, in order (blank = baseline build)"
         default: ""
+      tara:
+        description: "Build the Android H3 TARA engine using the pinned shipping patch series"
+        type: boolean
+        default: false
       cmake_args:
         description: "Extra CMake arguments for dit/build.sh (blank = none)"
         default: ""
@@ -188,7 +192,12 @@ jobs:
           # track anything inside a gitlink, so the patch would be skipped and
           # the step would still exit 0. That exact silent no-op cost run
           # 35600769616 a byte-identical rebuild reported as a success.
-          for rel in ${{ inputs.patch }}; do
+          patch_list="$PATCH_INPUT"
+          if [ "$TARA_BUILD" = true ]; then
+            patch_list="$(grep -v '^#' nightmare/backend-patches/dit/series | tr '\n' ' ')"
+          fi
+          read -r -a selected_patches <<< "$patch_list"
+          for rel in "${selected_patches[@]}"; do
             echo "--- $rel"
             case "$rel" in
               # ggml is a submodule of THAT submodule: same trap, one level down.
@@ -216,7 +225,10 @@ jobs:
           echo "files touched:"
           git -C local-dream diff --stat
           git -C "$SDCPP" diff --stat
-          echo "PATCH_APPLIED=${{ inputs.patch }}" >> "$GITHUB_ENV"
+          echo "PATCH_APPLIED=$patch_list" >> "$GITHUB_ENV"
+        env:
+          PATCH_INPUT: ${{ inputs.patch }}
+          TARA_BUILD: ${{ inputs.tara }}
 
       - name: Record the ABI version
         run: |
@@ -224,6 +236,23 @@ jobs:
           V=$(sed -n 's/^#define DIT_ENGINE_ABI_VERSION \([0-9]*\).*/\1/p' include/DitEngine.h)
           echo "ABI_VERSION=$V" >> "$GITHUB_ENV"
           echo "DIT_ENGINE_ABI_VERSION=$V"
+
+      - name: Add H3 TARA to the Android engine
+        if: inputs.tara
+        run: |
+          set -euo pipefail
+          cpp=local-dream/app/src/main/cpp
+          sd="$cpp/3rdparty/stable-diffusion.cpp"
+          test "$(git -C "$sd" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          test "$ABI_VERSION" = 111
+          model="$sd/src/model/diffusion/minimax_h3.hpp"
+          python3 nightmare/tools/tara_lab/apply_tara_h3.py "$model"
+          python3 nightmare/tools/tara_lab/apply_tara_compact.py "$model"
+          python3 nightmare/tools/tara_lab/apply_tara_android.py "$cpp/dit" "$model" nightmare/backend/src/TaraEngine.h
+          c++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            -I"$cpp/dit" -I"$cpp/include" -I"$sd/include" -I"$sd/ggml/include" \
+            nightmare/tools/tara_lab/tara_android_wire_probe.cpp -o "$RUNNER_TEMP/tara-android-wire-probe"
+          "$RUNNER_TEMP/tara-android-wire-probe"
 
       - name: Build
         run: |
@@ -306,6 +335,6 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: dit-engine-abi${{ env.ABI_VERSION }}
+          name: ${{ inputs.tara && 'dit-tara-engine-abi111' || format('dit-engine-abi{0}', env.ABI_VERSION) }}
           path: out/
           if-no-files-found: error

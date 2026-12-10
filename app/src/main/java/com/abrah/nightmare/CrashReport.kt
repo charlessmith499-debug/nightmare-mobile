@@ -3,6 +3,7 @@ package com.abrah.nightmare
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.os.Debug
 import android.util.Log
 import java.io.File
 
@@ -106,6 +107,7 @@ object CrashReport {
             header = runCatching { header(context) }.getOrNull()
             lowest = null
             lowestMb = Long.MAX_VALUE
+            activeStage = null
         }
         write(context)
         watchRam(context.applicationContext)
@@ -121,8 +123,11 @@ object CrashReport {
      * reporter's phone has to say it. A handful of lines per render.
      */
     fun backendEvent(context: Context, line: String) {
-        if (marked == null || "[lowram]" !in line) return
-        stage(context, "backend " + line.substringAfter("[lowram]").trim())
+        if (marked == null) return
+        when {
+            "[video-memory]" in line -> videoStage(context, line.substringAfter("[video-memory]").trim())
+            "[lowram]" in line -> stage(context, "backend " + line.substringAfter("[lowram]").trim())
+        }
     }
 
     /**
@@ -146,7 +151,13 @@ object CrashReport {
                     val mi = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
                     val mb = mi.availMem shr 20
                     val newLow = synchronized(stages) {
-                        (mb < lowestMb).also { if (it) { lowestMb = mb; lowest = "lowest $mb MB free at ${clock()}" } }
+                        (mb < lowestMb).also {
+                            if (it) {
+                                lowestMb = mb
+                                lowest = "lowest $mb MB free at ${clock()}" +
+                                    (activeStage?.let { stage -> " during $stage" } ?: "")
+                            }
+                        }
                     }
                     if (newLow) write(context)
                     try { Thread.sleep(RAM_TICK_MS) } catch (_: InterruptedException) { /* a new job: sample now */ }
@@ -160,6 +171,7 @@ object CrashReport {
     @Volatile private var watchContext: Context? = null
     @Volatile private var lowest: String? = null
     private var lowestMb = Long.MAX_VALUE
+    private var activeStage: String? = null
     private const val RAM_TICK_MS = 2_000L
 
     /**
@@ -172,9 +184,23 @@ object CrashReport {
      * ⚠ A no-op with no job marked; a handful of small writes per run.
      */
     fun stage(context: Context, step: String) {
+        recordStage(context, step, includeMemory = false)
+    }
+
+    fun videoStage(context: Context, step: String) {
+        recordStage(context, step, includeMemory = true)
+    }
+
+    private fun recordStage(context: Context, step: String, includeMemory: Boolean) {
         if (marked == null) return
+        val memory = freeRam(context)
+        val appMemory = if (includeMemory) {
+            ", app PSS ${Debug.getPss() shr 10} MB, native heap ${Debug.getNativeHeapAllocatedSize() shr 20} MB"
+        } else ""
         synchronized(stages) {
-            stages += "${clock()} $step, ${freeRam(context)}"
+            if (marked == null) return
+            activeStage = step
+            stages += "${clock()} $step, $memory$appMemory"
             while (stages.size > MAX_STAGES) stages.removeAt(0)
         }
         write(context)

@@ -27,6 +27,20 @@
 // few seconds, so the client's read timeout never fires on a long wait. A client gone ends the wait (and the render).
 static std::atomic<bool> g_video_paused{false};
 
+static void logVideoMemory(const char *stage) {
+  std::ifstream status("/proc/self/status");
+  std::string line, rss, peak;
+  while (std::getline(status, line)) {
+    if (line.rfind("VmRSS:", 0) == 0) rss = line.substr(6);
+    if (line.rfind("VmHWM:", 0) == 0) peak = line.substr(6);
+    if (!rss.empty() && !peak.empty()) break;
+  }
+  std::cout << "[video-memory] " << stage;
+  if (!rss.empty()) std::cout << ", backend RSS " << rss;
+  if (!peak.empty()) std::cout << ", backend lifetime peak RSS " << peak;
+  std::cout << std::endl;
+}
+
 static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                   std::mutex &generation_mutex) {
   svr.Post("/pause", [](const httplib::Request &request, httplib::Response &res) {
@@ -106,30 +120,31 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       // RGB8 frames): a 49-frame 704x1280 control video is 132 MB, too big for
       // base64 in a request body. "ref_image" is base64 like "image", any size.
       if (json.contains("control_video")) {
-        const std::string path = json["control_video"].get<std::string>();
-        std::ifstream cv(path, std::ios::binary);
-        char magic[4] = {};
-        int32_t head[4] = {};
-        cv.read(magic, 4);
-        cv.read(reinterpret_cast<char *>(head), sizeof(head));
-        // nightmare (041): bounded sides too, or `w*h*3*count` wrapped size_t on a corrupt header.
-        if (!cv || std::string(magic, 4) != "NMV1" || head[0] <= 0 || head[1] <= 0 ||
-            head[0] > 4096 || head[1] > 4096 || head[2] <= 0 || head[2] > 1000)
-          throw std::invalid_argument("control_video is not an NMV1 file: " + path);
-        const size_t bytes = static_cast<size_t>(head[0]) * head[1] * 3 * head[2];
-        req->control_rgb.resize(bytes);
-        cv.read(reinterpret_cast<char *>(req->control_rgb.data()),
-                static_cast<std::streamsize>(bytes));
-        if (!cv) throw std::invalid_argument("control_video is short: " + path);
-        req->control_width = head[0];
-        req->control_height = head[1];
-        req->control_count = head[2];
+        req->control = std::make_unique<ControlVideo>(
+            json["control_video"].get<std::string>());
       }
       if (json.contains("ref_image")) {
         const std::string dec_str = base64_decode(json["ref_image"].get<std::string>());
         const std::vector<uint8_t> dec_buf(dec_str.begin(), dec_str.end());
         decode_reference_image(dec_buf, req->ref_rgb, req->ref_width, req->ref_height);
         if (req->ref_rgb.empty()) throw std::invalid_argument("ref_image is not a picture");
+      }
+      if (json.contains("tara_guide") || json.contains("tara_ref_image")) {
+        if (!pipeline->supportsTara())
+          throw std::invalid_argument("This engine does not support H3 TARA");
+        if (!json.contains("tara_guide") || !json.contains("tara_ref_image") ||
+            req->ref_rgb.empty() || !req->start_rgb.empty() || req->control)
+          throw std::invalid_argument("H3 TARA needs two reference images and one guide video");
+        const auto decoded = base64_decode(json["tara_ref_image"].get<std::string>());
+        decode_reference_image(std::vector<uint8_t>(decoded.begin(), decoded.end()),
+                               req->second_ref_rgb, req->second_ref_width, req->second_ref_height);
+        if (req->second_ref_rgb.empty())
+          throw std::invalid_argument("tara_ref_image is not a picture");
+        req->tara_guide = std::make_unique<ControlVideo>(json["tara_guide"].get<std::string>());
+        if (req->fps != 24 || req->frames < 5 || req->frames > 209 ||
+            (req->frames - 5) % 17 != 0 || req->tara_guide->fps != req->fps ||
+            req->tara_guide->frames != req->frames)
+          throw std::invalid_argument("H3 TARA guide must match the 24 fps output frame grid");
       }
       if (json.contains("loras")) {
         for (const auto &entry : json["loras"]) {
@@ -149,7 +164,7 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                 << "x" << req->height << "x" << req->frames
                 << " Seed:" << req->seed
                 << " I2V:" << !req->start_rgb.empty()
-                << " Control:" << req->control_count
+                << " Control:" << (req->control ? req->control->frames : 0)
                 << " Ref:" << !req->ref_rgb.empty() << std::endl;
       res.set_header("Content-Type", "text/event-stream");
       res.set_header("Cache-Control", "no-cache");
@@ -166,9 +181,15 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
               // nightmare (051): a pause left set by a client that went away never holds the next clip.
               g_video_paused.store(false);
               std::ofstream file;
+              bool sampled = false;
+              logVideoMemory("backend preparing video");
               auto result = pipeline->generateVideo(
                   *req,
-                  [&sink, &req](int s, int t, const std::string &img) {
+                  [&sink, &req, &sampled](int s, int t, const std::string &img) {
+                    if (!sampled && s > 0) {
+                      sampled = true;
+                      logVideoMemory("backend sampling video");
+                    }
                     // nightmare (051): the battery-heat pause, between steps.
                     for (int waited = 0; g_video_paused.load(); ++waited) {
                       if (waited % 10 == 0) {
@@ -207,6 +228,7 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                static_cast<std::streamsize>(w) * h * 3);
                     if (!file) throw std::runtime_error("short write to " + out);
                   });
+              logVideoMemory("backend finished video");
               file.close();
               if (!file) throw std::runtime_error("cannot finish " + out);
               // nightmare (050): a soundtrack goes to "<out>.pcm": "NMA1", int32 little-endian sample rate,

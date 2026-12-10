@@ -14,7 +14,13 @@ replace("ggml_tensor* pe = nullptr) {","ggml_tensor* pe = nullptr,\n            
 replace("static_cast<int>(heads),\n                                              nullptr,","static_cast<int>(heads),\n                                              tara_mask,")
 replace("const std::vector<TokenModulationSpan>& segments,\n                             ggml_tensor* pe) {","const std::vector<TokenModulationSpan>& segments,\n                             ggml_tensor* pe, ggml_tensor* tara_mask = nullptr) {")
 replace("attn->forward(ctx, h, pe),","attn->forward(ctx, h, pe, tara_mask),")
-replace("const TokenModulationSpan& audio_segment) {\n            auto video_proj","const TokenModulationSpan& audio_segment,\n                                                      ggml_tensor* tara_mask = nullptr) {\n            auto video_proj")
+shipping = "float sigma_next) {\n            auto video_proj" in s
+if shipping:
+    replace("float sigma_next) {\n            auto video_proj",
+            "float sigma_next, ggml_tensor* tara_mask = nullptr) {\n            auto video_proj")
+    replace("rot_dim > 0 && !composed)", "rot_dim > 0 && !composed && !tara_mask)")
+else:
+    replace("const TokenModulationSpan& audio_segment) {\n            auto video_proj","const TokenModulationSpan& audio_segment,\n                                                      ggml_tensor* tara_mask = nullptr) {\n            auto video_proj")
 replace("block->forward(ctx, h, t_emb, segments, pe);","block->forward(ctx, h, t_emb, segments, pe, tara_mask);")
 replace("    struct MiniMaxH3Runner : public DiffusionModelRunner {",'''    // Experimental layout adapter. Preserve all non-motion coordinates.
     // The caller opts in explicitly, and must supply exactly one native video.
@@ -78,11 +84,15 @@ replace("            position_input_cache = sd::Tensor<float>(","""            g
                 auto values=tara_prepare(layout, reference_blocks, condition_videos, video_input_cache.shape()[2], mode=="oracle");
                 if (!values.empty()) {
                     const int64_t n=static_cast<int64_t>(layout.positions.size()/3);
-                    tara_mask_input_cache=sd::Tensor<float>({n,n},values);
+                    tara_mask_input_cache=sd::Tensor<float>({n,n},std::move(values));
                     tara_mask=make_input(tara_mask_input_cache);
                 }
             }
             position_input_cache = sd::Tensor<float>(""")
-replace("layout.audio_segment);\n            // Convert","layout.audio_segment, tara_mask);\n            // Convert")
+if shipping:
+    replace("video_sigma_next);\n            // Convert",
+            "video_sigma_next, tara_mask);\n            // Convert")
+else:
+    replace("layout.audio_segment);\n            // Convert","layout.audio_segment, tara_mask);\n            // Convert")
 p.write_text(s)
 print("Exact pin H3 layout, temporal RoPE and bounded additive bias patched")

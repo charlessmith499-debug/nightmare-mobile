@@ -8,11 +8,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "ControlVideo.hpp"
 #include "DitEngine.h"
 #include "Pipeline.hpp"
+#include "TaraEngine.h"
 
 // nightmare (backend 028): one text/image to video request for Wan 2.2 TI2V,
 // parsed by /video in main.cpp. Frames leave through a FrameSink as they are
@@ -43,13 +46,14 @@ struct VideoRequest {
   std::string preview_format = "jpeg";
   // nightmare (033): Wan 2.2 Fun Control (ABI 107). The control video's frames,
   // RGB8 back to back, and an optional reference picture; empty for none.
-  std::vector<uint8_t> control_rgb;
-  int control_count = 0;
-  int control_width = 0;
-  int control_height = 0;
+  std::unique_ptr<ControlVideo> control;
   std::vector<uint8_t> ref_rgb;
   int ref_width = 0;
   int ref_height = 0;
+  std::vector<uint8_t> second_ref_rgb;
+  int second_ref_width = 0;
+  int second_ref_height = 0;
+  std::unique_ptr<ControlVideo> tara_guide;
 };
 
 struct VideoResult {
@@ -230,6 +234,9 @@ class PipelineDit : public Pipeline {
   // nightmare (050): MiniMax-H3 (the launch with an audio VAE): frames on its 17k+5 grid, sides multiples of 32
   // (its VAE downsamples 16x, its DiT patches 2x2), and a soundtrack.
   bool isH3() const { return !audio_vae_path_.empty(); }
+  bool supportsTara() const {
+    return isH3() && handle_ && dlsym(handle_, "dit_generate_tara");
+  }
 
   VideoResult generateVideo(const VideoRequest &req,
                             const ProgressCallback &progress_callback,
@@ -270,11 +277,11 @@ class PipelineDit : public Pipeline {
     params.tiling_args = req.tiling_args.c_str();
     params.vae_tile_size = req.vae_tile_size;
     params.vae_tile_overlap = req.vae_tile_overlap;
-    if (req.control_count > 0 && !req.control_rgb.empty()) {
-      params.control_rgb = req.control_rgb.data();
-      params.control_count = req.control_count;
-      params.control_width = req.control_width;
-      params.control_height = req.control_height;
+    if (req.control) {
+      params.control_rgb = req.control->rgb();
+      params.control_count = req.control->frames;
+      params.control_width = req.control->width;
+      params.control_height = req.control->height;
     }
     if (!req.ref_rgb.empty()) {
       params.ref_image_rgb = req.ref_rgb.data();
@@ -304,12 +311,27 @@ class PipelineDit : public Pipeline {
     QNN_INFO("[dit] video %dx%dx%d fps=%d steps=%d %s vae_tile=%d/%.2f control=%d ref=%d",
              req.width, req.height, req.frames, req.fps, callbacks.sample_steps,
              req.start_rgb.empty() ? "t2v" : "i2v", req.vae_tile_size,
-             req.vae_tile_overlap, req.control_count, req.ref_rgb.empty() ? 0 : 1);
+             req.vae_tile_overlap, params.control_count, req.ref_rgb.empty() ? 0 : 1);
     const auto start = std::chrono::high_resolution_clock::now();
-    const bool ok = api_->generate_video(
-        ctx_, &params, &PipelineDit::forwardVideoProgress,
-        &PipelineDit::forwardVideoPreview, &PipelineDit::forwardVideoFrame,
-        &callbacks);
+    bool ok;
+    if (req.tara_guide) {
+      auto generate_tara = reinterpret_cast<dit_generate_tara_fn>(
+          dlsym(handle_, "dit_generate_tara"));
+      if (!isH3() || !generate_tara)
+        throw std::runtime_error("This engine does not support H3 TARA");
+      const auto &guide = *req.tara_guide;
+      const dit_tara_params tara{
+          req.second_ref_rgb.data(), req.second_ref_width, req.second_ref_height,
+          guide.rgb(), guide.width, guide.height, guide.frames, guide.fps};
+      ok = generate_tara(ctx_, &params, &tara, &PipelineDit::forwardVideoProgress,
+                         &PipelineDit::forwardVideoPreview,
+                         &PipelineDit::forwardVideoFrame, &callbacks);
+    } else {
+      ok = api_->generate_video(
+          ctx_, &params, &PipelineDit::forwardVideoProgress,
+          &PipelineDit::forwardVideoPreview, &PipelineDit::forwardVideoFrame,
+          &callbacks);
+    }
     if (!ok) {
       if (callbacks.pending) std::rethrow_exception(callbacks.pending);
       throw std::runtime_error(std::string("video generation failed: ") +

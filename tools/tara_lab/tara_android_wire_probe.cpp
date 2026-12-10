@@ -1,0 +1,75 @@
+// Exercise the actual Android wrapper with an instrumented sd.cpp boundary.
+#include "DitEngine.cpp"
+#include <cassert>
+#include <stdexcept>
+
+namespace {
+uint8_t first_image[] = {17, 18, 19};
+uint8_t second_image[] = {23, 24, 25};
+uint8_t guide_pixels[15] = {31, 32, 33, 41, 42, 43};
+sd_image_t output{1, 1, 3, first_image};
+int calls = 0;
+int deliveries = 0;
+bool expect_tara = true;
+bool fail_once = false;
+}
+
+void sd_vid_gen_params_init(sd_vid_gen_params_t *params) { *params = {}; }
+void sd_set_progress_callback(sd_progress_cb_t, void *) {}
+void sd_set_preview_callback(sd_preview_cb_t, preview_t, int, bool, bool, void *) {}
+void sd_cancel_generation(sd_ctx_t *, enum sd_cancel_mode_t) {}
+void free_sd_audio(sd_audio_t *) {}
+void free_sd_images(sd_image_t *, int) {}
+sample_method_t str_to_sample_method(const char *) { return EULER_SAMPLE_METHOD; }
+
+bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
+                    sd_image_t **frames, int *count, sd_audio_t **) {
+    ++calls;
+    assert(request->ref_images_count == (expect_tara ? 2 : 1));
+    assert(request->ref_images[0].data == first_image);
+    assert(request->ref_videos_count == (expect_tara ? 1 : 0));
+    if (expect_tara) {
+        assert(request->ref_images[1].data == second_image);
+        const auto &guide = request->ref_videos[0];
+        assert(guide.frame_count == 5 && guide.fps == 24);
+        assert(guide.frames[0].data == guide_pixels);
+        assert(guide.frames[1].data == guide_pixels + 3);
+    }
+    if (fail_once) {
+        fail_once = false;
+        throw std::runtime_error("test preparation failure");
+    }
+    *frames = &output;
+    *count = 1;
+    return true;
+}
+
+int main() {
+    dit_ctx ctx{};
+    ctx.sd = reinterpret_cast<sd_ctx_t *>(&ctx);
+    dit_video_params request{};
+    request.fps = 24;
+    request.frames = 5;
+    request.ref_image_rgb = first_image;
+    request.ref_width = request.ref_height = 1;
+    dit_tara_params tara{second_image, 1, 1, guide_pixels, 1, 1, 5, 24};
+    auto deliver = [](int, int, const uint8_t *rgb, int, int, void *) {
+        assert(rgb == first_image);
+        ++deliveries;
+        return true;
+    };
+
+    tara.guide_frames = 4;
+    assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(calls == 0);
+    tara.guide_frames = 5;
+    fail_once = true;
+    assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(ctx.last_error == "test preparation failure");
+    assert(!active_tara && !g_active.ctx);
+    assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+
+    expect_tara = false;
+    assert(engine_generate_video(&ctx, &request, nullptr, nullptr, deliver, nullptr));
+    assert(calls == 3 && deliveries == 2);
+}

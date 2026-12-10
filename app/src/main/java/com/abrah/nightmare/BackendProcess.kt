@@ -1218,6 +1218,9 @@ object BackendProcess {
                     directory(File(nativeDir))
                     redirectErrorStream(true)
                     environment().putAll(env)
+                    File(nativeDir, "libdit_tara.so").takeIf { it.isFile }?.let {
+                        environment()["NM_TARA_ENGINE_PATH"] = it.absolutePath
+                    }
                     environment()[TOKEN_ENV] = launchToken
                 }.start()
                 process = p
