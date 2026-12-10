@@ -1,0 +1,129 @@
+name: SAM3D V81 and threaded native runtime
+on:
+  push:
+    branches: [sam3d-acceleration-lab]
+    paths: ['.github/workflows/sam3d-v81-threaded.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch pinned Android ORT QNN and runtime
+        run: |
+          set -euxo pipefail
+          curl -fL --retry 3 https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android-qnn/1.23.2/onnxruntime-android-qnn-1.23.2.aar -o ort.aar
+          curl -fL --retry 3 https://repo.maven.apache.org/maven2/com/qualcomm/qti/qnn-runtime/2.48.0/qnn-runtime-2.48.0.aar -o qnn.aar
+          unzip -q ort.aar -d ort
+          unzip -q qnn.aar -d qnn
+          ls -R ort qnn
+          test -f qnn/jni/arm64-v8a/libQnnHtpV81Stub.so
+          test -f qnn/jni/arm64-v8a/libQnnHtpV81Skel.so
+      - name: Compile standalone ARM64 provider verification runner
+        run: |
+          set -euxo pipefail
+          mkdir -p out/lib
+          cp ort/jni/arm64-v8a/*.so out/lib/
+          cp qnn/jni/arm64-v8a/*.so out/lib/
+          cat > probe.cpp <<'CPP'
+          #include <onnxruntime_cxx_api.h>
+          #include <chrono>
+          #include <cmath>
+          #include <iostream>
+          #include <vector>
+          #include <unordered_map>
+          #include <string>
+          int main(int argc,char** argv) {
+            if(argc!=4){std::cerr<<"usage: probe MODEL cpu|htp|gpu BACKEND_PATH\n";return 2;}
+            try {
+              Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"sam3d-probe");
+              Ort::SessionOptions opt; opt.SetIntraOpNumThreads(4);
+              opt.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+              std::string mode=argv[2];
+              if(mode=="htp"||mode=="gpu") {
+                opt.AddConfigEntry("session.disable_cpu_ep_fallback","1");
+                opt.AppendExecutionProvider("QNN",{{"backend_path",argv[3]}});
+              } else if(mode!="cpu") return 2;
+              Ort::Session s(env,argv[1],opt);
+              Ort::AllocatorWithDefaultOptions alloc;
+              auto name=s.GetInputNameAllocated(0,alloc);
+              auto shape=s.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+              if(s.GetInputCount()!=1) throw std::runtime_error("Expected one backbone input");
+              size_t count=1;
+              for(auto d:shape){if(d<=0)throw std::runtime_error("Fix dynamic input dimensions first");count*=size_t(d);}
+              std::vector<float> input(count,0.1f);
+              auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+              auto tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),shape.data(),shape.size());
+              auto output=s.GetOutputNameAllocated(0,alloc);
+              const char* in[]={name.get()}; const char* out[]={output.get()};
+              for(int i=0;i<3;i++){
+                auto start=std::chrono::steady_clock::now();
+                auto result=s.Run(Ort::RunOptions{nullptr},in,&tensor,1,out,1);
+                auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+                auto n=result[0].GetTensorTypeAndShapeInfo().GetElementCount();
+                auto p=result[0].GetTensorData<float>();
+                for(size_t k=0;k<n;k++)if(!std::isfinite(p[k]))throw std::runtime_error("Nonfinite output");
+                std::cout<<mode<<" run="<<i<<" ms="<<ms<<" elements="<<n<<"\n";
+              }
+              return 0;
+            } catch(const std::exception& e){std::cerr<<"PROBE FAILED: "<<e.what()<<"\n";return 1;}
+          }
+          CPP
+          NDK=$(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          HEADERS=$(dirname "$(find ort -name onnxruntime_cxx_api.h | head -1)")
+          test -f "$HEADERS/onnxruntime_cxx_api.h"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++" -std=c++17 -O2 -static-libstdc++ -I"$HEADERS" probe.cpp -Lout/lib -lonnxruntime -o out/sam3d-probe
+          cp probe.cpp out/
+          file out/sam3d-probe
+          (cd out && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-v81-android-provider-probe
+          path: out/
+          retention-days: 30
+
+  native-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch public source and dependencies
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
+          test "$(git -C source rev-parse HEAD)" = 873367622bc37da3ad57371758401c9ce1010287 || (git -C source fetch --depth 1 origin 873367622bc37da3ad57371758401c9ce1010287 && git -C source checkout --detach FETCH_HEAD)
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('source/src/core/fast_sam_3dbody.cpp')
+          s=p.read_text()
+          assert s.count('opts.SetIntraOpNumThreads(1);')==1
+          s=s.replace('opts.SetIntraOpNumThreads(1);','const char* nth = std::getenv("SAM3D_ORT_THREADS");\n            opts.SetIntraOpNumThreads(nth ? std::max(1, std::min(8, std::atoi(nth))) : 4);')
+          p.write_text('#include <cstdlib>\n#include <algorithm>\n'+s)
+          PY
+          sudo apt-get update
+          sudo apt-get install -y libopencv-dev libglew-dev libgl1-mesa-dev libx11-dev
+          cmake -S source -B source/build -DCMAKE_BUILD_TYPE=Release -DSAM3D_FETCH_MODELS=OFF -DSAM3D_TENSORRT=OFF
+          cmake --build source/build --target fast_sam_3dbody_run fast_sam_3dbody_render -j 2
+      - name: Archive public CPU runtime and source
+        run: |
+          git -C source rev-parse HEAD > source/UPSTREAM_COMMIT
+          mkdir -p bundle
+          cp -a source/build/fast_sam_3dbody_run source/build/fast_sam_3dbody_render source/build/libfast_sam_3dbody.so* bundle/
+          ldd source/build/fast_sam_3dbody_run | tee bundle/ldd.txt
+          ldd source/build/libfast_sam_3dbody.so | tee -a bundle/ldd.txt
+          ldd source/build/fast_sam_3dbody_render | tee -a bundle/ldd.txt
+          mkdir -p bundle/lib
+          awk '/=> \// {print $3}' bundle/ldd.txt | sort -u | while read -r lib; do cp -L "$lib" "bundle/lib/$(basename "$lib")"; done
+          cp source/UPSTREAM_COMMIT bundle/
+          cp -a source/src/core bundle/
+          test ! -d source/python || cp -a source/python bundle/
+          cp source/README.md bundle/
+          LD_LIBRARY_PATH="$PWD/bundle/lib:$PWD/bundle" bundle/fast_sam_3dbody_run --help > bundle/cli-help.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-multithread-cpu-runtime
+          path: bundle/
+          retention-days: 30
+
