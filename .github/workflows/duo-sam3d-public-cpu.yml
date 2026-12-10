@@ -7,21 +7,168 @@ on:
 permissions:
   contents: read
 jobs:
-  public-source-and-manifest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  quantize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
-      - name: Retrieve native source and small public model graph
+      - name: Fetch public CPU model and pinned source
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
-          git -C source rev-parse HEAD > source/UPSTREAM_COMMIT
-          rm -rf source/.git
+          test "$(git -C source rev-parse HEAD)" = 873367622bc37da3ad57371758401c9ce1010287 || (git -C source fetch --depth 1 origin 873367622bc37da3ad57371758401c9ce1010287 && git -C source checkout --detach FETCH_HEAD)
+          git -C source rev-parse HEAD > upstream-commit.txt
+          bash source/tools/fetch_model.sh cpu --onnx-dir "$PWD/onnx" --yes
+          ls -lh onnx
+      - name: Quantize only public encoder weights
+        run: |
+          set -euxo pipefail
+          python -m pip install onnx onnxruntime numpy psutil
+          free -h
+          df -h .
+          python source/tools/quantize_backbone.py --input onnx/backbone_fp32.onnx --output onnx/backbone_int8.onnx
+          ls -lh onnx/backbone_int8*
           mkdir -p bundle
-          tar -czf bundle/sam3d-source.tar.gz -C source .
-          curl -fL --retry 2 'https://huggingface.co/AmmarkoV/SAM3DBody-cpp-onnx-models/resolve/main/backbone_fp32.onnx' -o bundle/backbone_fp32.onnx
-          sha256sum bundle/backbone_fp32.onnx
+          cp upstream-commit.txt bundle/
+          cp onnx/backbone_int8* onnx/decoder_fp16* onnx/pipeline.gguf onnx/body_model.lbs onnx/correctives.bin onnx/keypoint_mapping.bin onnx/body_mesh_uv.bin onnx/yolo.onnx bundle/
+          cd bundle
+          sha256sum * > SHA256SUMS
+      - name: Verify quantized encoder loads and runs on synthetic input
+        run: |
+          python - <<'PY'
+          import onnxruntime as ort, numpy as np
+          so = ort.SessionOptions()
+          so.intra_op_num_threads = 2
+          so.enable_cpu_mem_arena = False
+          so.enable_mem_pattern = False
+          s = ort.InferenceSession("onnx/backbone_int8.onnx", sess_options=so, providers=["CPUExecutionProvider"])
+          inp = s.get_inputs()[0]
+          shape = [1 if not isinstance(v,int) else v for v in inp.shape]
+          print(inp.name, shape, inp.type)
+          assert inp.type == "tensor(float)"
+          out = s.run(None,{inp.name:np.zeros(shape,np.float32)})
+          assert all(np.isfinite(x).all() for x in out)
+          print("Synthetic encoder output shapes:", [x.shape for x in out])
+          PY
+      - name: Package public weights into transferable chunks
+        run: |
+          mkdir -p parts
+          tar -C bundle -cf - . | split -b 300M -d -a 2 - parts/sam3d-cpu-
+          ls -lh parts
+          test ! -e parts/sam3d-cpu-12
       - uses: actions/upload-artifact@v4
         with:
-          name: sam3d-local-source-and-graph
+          name: sam3d-cpu-part-00
+          path: parts/sam3d-cpu-00
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-01
+          path: parts/sam3d-cpu-01
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-02
+          path: parts/sam3d-cpu-02
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-03
+          path: parts/sam3d-cpu-03
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-04
+          path: parts/sam3d-cpu-04
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-05
+          path: parts/sam3d-cpu-05
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-06
+          path: parts/sam3d-cpu-06
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-07
+          path: parts/sam3d-cpu-07
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-08
+          path: parts/sam3d-cpu-08
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-09
+          path: parts/sam3d-cpu-09
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-10
+          path: parts/sam3d-cpu-10
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-part-11
+          path: parts/sam3d-cpu-11
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 3
+  native-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch public source and dependencies
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
+          test "$(git -C source rev-parse HEAD)" = 873367622bc37da3ad57371758401c9ce1010287 || (git -C source fetch --depth 1 origin 873367622bc37da3ad57371758401c9ce1010287 && git -C source checkout --detach FETCH_HEAD)
+          sudo apt-get update
+          sudo apt-get install -y libopencv-dev libglew-dev libgl1-mesa-dev libx11-dev
+          cmake -S source -B source/build -DCMAKE_BUILD_TYPE=Release -DSAM3D_FETCH_MODELS=OFF -DSAM3D_TENSORRT=OFF
+          cmake --build source/build --target fast_sam_3dbody_run fast_sam_3dbody_render -j 2
+      - name: Archive public CPU runtime and source
+        run: |
+          git -C source rev-parse HEAD > source/UPSTREAM_COMMIT
+          mkdir -p bundle
+          cp -a source/build/fast_sam_3dbody_run source/build/fast_sam_3dbody_render source/build/libfast_sam_3dbody.so* bundle/
+          ldd source/build/fast_sam_3dbody_run | tee bundle/ldd.txt
+          ldd source/build/libfast_sam_3dbody.so | tee -a bundle/ldd.txt
+          ldd source/build/fast_sam_3dbody_render | tee -a bundle/ldd.txt
+          mkdir -p bundle/lib
+          awk '/=> \// {print $3}' bundle/ldd.txt | sort -u | while read -r lib; do cp -L "$lib" "bundle/lib/$(basename "$lib")"; done
+          cp source/UPSTREAM_COMMIT bundle/
+          cp -a source/src/core bundle/
+          test ! -d source/python || cp -a source/python bundle/
+          cp source/README.md bundle/
+          LD_LIBRARY_PATH="$PWD/bundle/lib:$PWD/bundle" bundle/fast_sam_3dbody_run --help > bundle/cli-help.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-public-cpu-runtime
           path: bundle/
+          retention-days: 3
