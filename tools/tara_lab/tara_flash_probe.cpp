@@ -2,7 +2,7 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
-#include "ggml-backend-reg.h"
+#include "ggml-alloc.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
