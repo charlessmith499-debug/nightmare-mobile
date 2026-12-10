@@ -21,6 +21,8 @@ def run():
     for name in ('engine','model','vae','audio-vae','llm','adapter','identity1','identity2','guide','prompt-file'):
         p.add_argument('--'+name,required=True,type=existing)
     p.add_argument('--backend',required=True)
+    p.add_argument('--params-backend',help='Optional native parameter placement, e.g. disk or diffusion=disk')
+    p.add_argument('--mmap',action='store_true',help='Enable memory-mapped model weights')
     p.add_argument('--width',type=int,default=640)
     p.add_argument('--height',type=int,default=384)
     p.add_argument('--guide-width',type=int,default=320)
@@ -45,13 +47,16 @@ def run():
     if a.adapter.suffix.lower()!='.safetensors' or any(x in a.adapter.stem for x in ':<>'):
         p.error('Use a safetensors adapter with a CLI-safe basename')
     out=a.output.expanduser().resolve()
+    if out.suffix.lower() not in ('.avi','.webm'):
+        p.error('Native H3 video output must be AVI or WebM; transcode to MP4 separately')
     if out.exists():p.error('Refusing to overwrite output')
     if not out.parent.is_dir():p.error('Output directory must already exist')
     prompt=a.prompt_file.read_text(encoding='utf-8').strip()
     if not prompt or '<lora:' in prompt:p.error('Supply a nonempty motion prompt without extra LoRA tags')
     print(json.dumps({'mode':'compact','backend':a.backend,'frames':a.frames,'fps':24,
                       'canvas':[a.width,a.height],'guide':[a.guide_width,a.guide_height],
-                      'references':2,'steps':a.steps,'execute':a.execute},indent=2))
+                      'references':2,'steps':a.steps,'execute':a.execute,
+                      'params_backend':a.params_backend,'mmap':a.mmap},indent=2))
     if not a.execute:return
     with tempfile.TemporaryDirectory(prefix='tara-local-') as tmp:
         frames=Path(tmp)/'guide';frames.mkdir()
@@ -69,10 +74,23 @@ def run():
                  '--steps',str(a.steps),'--cfg-scale',str(a.cfg),'--sampling-method',a.sampler,
                  '--scheduler',a.scheduler,'--seed',str(a.seed),
                  '-p',prompt+f' <lora:{a.adapter.stem}:{a.strength}>','--output',str(out)]
+        if a.params_backend:command+=['--params-backend',a.params_backend]
+        if a.mmap:command+=['--mmap']
         env=os.environ.copy();env['NM_H3_TARA_LAB']='compact'
         subprocess.run(command,env=env,check=True)
         if not out.is_file() or out.stat().st_size==0:
             raise RuntimeError('Native CLI exited but requested output is absent; inspect output format and logs')
-        print('Native CLI produced a file. Visual motion transfer and device execution still require validation.')
+        probe=subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-count_frames',
+                              '-show_entries','stream=nb_read_frames,width,height,r_frame_rate',
+                              '-of','json',str(out)],check=True,capture_output=True,text=True)
+        streams=json.loads(probe.stdout).get('streams',[])
+        if len(streams)!=1 or int(streams[0].get('nb_read_frames',0))!=a.frames:
+            raise RuntimeError('Native output does not contain the requested frame count')
+        if [streams[0].get('width'),streams[0].get('height')]!=[a.width,a.height]:
+            raise RuntimeError('Native output canvas does not match requested dimensions')
+        from fractions import Fraction
+        if Fraction(streams[0]['r_frame_rate'])!=24:
+            raise RuntimeError('Native output FPS does not match the reference clock')
+        print('Native CLI produced the expected decoded frame count, canvas and FPS. Visual motion transfer and device execution still require validation.')
 
 if __name__=='__main__':run()
