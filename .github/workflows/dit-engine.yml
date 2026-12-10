@@ -20,6 +20,8 @@
 name: dit-engine
 
 on:
+  push:
+    branches: [nightmare-duo-tara-lab]
   workflow_dispatch:
     inputs:
       hexagon_tag:
@@ -56,6 +58,10 @@ on:
 permissions:
   contents: read
 
+env:
+  TARA_BUILD: ${{ github.event_name == 'push' || inputs.tara }}
+  NDK_VERSION: ${{ inputs.ndk_version || '29.0.14206865' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -82,7 +88,7 @@ jobs:
       # Shallow: this is a build input, not something we develop here.
       - name: Clone local-dream (engine wrapper + build script)
         run: |
-          git clone --depth 1 ${{ inputs.local_dream_ref && format('--branch {0}', inputs.local_dream_ref) || '' }} \
+          git clone --depth 1 --branch "${{ inputs.local_dream_ref || 'v3.0.0-alpha.4' }}" \
             https://github.com/xororz/local-dream.git local-dream
           cd local-dream
           echo "local-dream $(git rev-parse HEAD)"
@@ -108,16 +114,16 @@ jobs:
           echo "SDCPP_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "GGML_SHA=$(git -C ggml rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Install NDK ${{ inputs.ndk_version }}
+      - name: Install NDK
         run: |
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDK" --licenses >/dev/null 2>&1 || true
           # r29 has lived on the canary channel; try stable first so a released
           # build is preferred, then widen rather than fail on channel alone.
-          "$SDK" "ndk;${{ inputs.ndk_version }}" || "$SDK" --channel=3 "ndk;${{ inputs.ndk_version }}"
-          NDK="$ANDROID_HOME/ndk/${{ inputs.ndk_version }}"
+          "$SDK" "ndk;$NDK_VERSION" || "$SDK" --channel=3 "ndk;$NDK_VERSION"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           if [ ! -d "$NDK" ]; then
-            echo "::error::NDK ${{ inputs.ndk_version }} did not install"; ls "$ANDROID_HOME/ndk" || true; exit 1
+            echo "::error::NDK $NDK_VERSION did not install"; ls "$ANDROID_HOME/ndk" || true; exit 1
           fi
           echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
 
@@ -128,7 +134,7 @@ jobs:
       - name: Extract the Hexagon SDK
         run: |
           set -euo pipefail
-          docker create --name hexsdk ghcr.io/snapdragon-toolchain/arm64-android:${{ inputs.hexagon_tag }}
+          docker create --name hexsdk ghcr.io/snapdragon-toolchain/arm64-android:${{ inputs.hexagon_tag || 'v0.7' }}
           DEST="$RUNNER_TEMP/hexsdk"
           mkdir -p "$DEST"
           # NOT plain `docker cp DIR DEST`. That replays the image's own modes as
@@ -177,7 +183,7 @@ jobs:
       # not. `git diff --quiet` returns non-zero when the tree changed, so an
       # unchanged tree is the error.
       - name: Apply patch
-        if: inputs.patch != ''
+        if: env.TARA_BUILD == 'true' || inputs.patch != ''
         run: |
           set -euo pipefail
           SDCPP=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
@@ -228,7 +234,6 @@ jobs:
           echo "PATCH_APPLIED=$patch_list" >> "$GITHUB_ENV"
         env:
           PATCH_INPUT: ${{ inputs.patch }}
-          TARA_BUILD: ${{ inputs.tara }}
 
       - name: Record the ABI version
         run: |
@@ -238,7 +243,7 @@ jobs:
           echo "DIT_ENGINE_ABI_VERSION=$V"
 
       - name: Add H3 TARA to the Android engine
-        if: inputs.tara
+        if: env.TARA_BUILD == 'true'
         run: |
           set -euo pipefail
           cpp=local-dream/app/src/main/cpp
@@ -335,6 +340,6 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.tara && 'dit-tara-engine-abi111' || format('dit-engine-abi{0}', env.ABI_VERSION) }}
+          name: ${{ env.TARA_BUILD == 'true' && 'dit-tara-engine-abi111' || format('dit-engine-abi{0}', env.ABI_VERSION) }}
           path: out/
           if-no-files-found: error

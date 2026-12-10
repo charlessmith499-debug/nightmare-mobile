@@ -20,7 +20,7 @@ permissions:
   actions: read
 jobs:
   build:
-    if: ${{ inputs.validated_tracking == true }}
+    if: ${{ inputs.validated_tracking == true || (github.ref_name == 'nightmare-duo-tara-lab' && inputs.tara_engine_run != '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
