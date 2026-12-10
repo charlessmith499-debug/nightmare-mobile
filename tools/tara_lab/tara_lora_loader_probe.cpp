@@ -12,7 +12,7 @@
 int main(int argc,char**argv){
     if(argc!=3)return 2;
     ModelLoader loader;
-    if(!loader.init_from_file_and_convert_name(argv[1],"",VERSION_MINIMAX_H3))
+    if(!loader.init_from_file_and_convert_name(argv[1],"lora.",VERSION_MINIMAX_H3))
         throw std::runtime_error("cannot parse/normalize adapter");
     const auto& all=loader.get_tensor_storage_map();
     for(auto& x:all)std::cout<<"NORMALIZED "<<x.first<<std::endl;
