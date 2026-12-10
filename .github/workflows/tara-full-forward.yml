@@ -1,0 +1,42 @@
+name: TARA full native transformer forward regression
+on:
+  push:
+    branches: [nightmare-duo-tara-lab]
+    paths: ['.github/workflows/tara-full-forward.yml','tools/tara_lab/tara_h3_full_forward_probe.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-full-forward:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned native model source
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git ld
+          git -C ld submodule update --init --recursive --depth 1 -- app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          test "$(git -C "$SD" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          mkdir -p out
+          python tools/tara_lab/apply_tara_h3.py "$SD/src/model/diffusion/minimax_h3.hpp"
+          python tools/tara_lab/apply_tara_compact.py "$SD/src/model/diffusion/minimax_h3.hpp"
+          cp tools/tara_lab/tara_h3_full_forward_probe.cpp "$SD/"
+          cat >> "$SD/CMakeLists.txt" <<'CMAKE'
+          add_executable(tara_h3_full_forward_probe tara_h3_full_forward_probe.cpp)
+          target_link_libraries(tara_h3_full_forward_probe PRIVATE stable-diffusion)
+          CMAKE
+      - name: Compile and execute full synthetic AV transformer
+        run: |
+          set -euxo pipefail
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S "$SD" -B "$SD/build-full" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
+          cmake --build "$SD/build-full" --target tara_h3_full_forward_probe --parallel 2
+          "$SD/build-full/bin/tara_h3_full_forward_probe" 2>&1 | tee out/full-forward.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tara-full-forward-regression
+          path: out/
+          retention-days: 30
