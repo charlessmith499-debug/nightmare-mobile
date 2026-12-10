@@ -1,0 +1,73 @@
+name: TARA real GGML and BF16 loader probes
+on:
+  push:
+    branches: [nightmare-duo-tara-lab]
+    paths: ['.github/workflows/tara-ggml-probes.yml','tools/tara_lab/tara_flash_probe.cpp','tools/tara_lab/tara_lora_loader_probe.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact engine and public adapter
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git ld
+          git -C ld submodule update --init --recursive --depth 1 -- app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          test "$(git -C "$SD" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          mkdir -p out
+          git -C "$SD/ggml" rev-parse HEAD > out/ggml-pin.txt
+          curl -fL --retry 3 https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/main/loras/minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors -o adapter.safetensors
+          echo 'aca0a0c10387ba9715fc01378b9051d9c0733838a388cb4215d829f6c41d0f35  adapter.safetensors' | sha256sum -c -
+          python -m pip install numpy
+          python - <<'PY'
+          import json,struct,numpy as np
+          with open('adapter.safetensors','rb') as f:
+              n=struct.unpack('<Q',f.read(8))[0]
+              h=json.loads(f.read(n))
+              start=8+n
+              with open('expected.tsv','w') as out:
+                  for k,v in h.items():
+                      if k=='__metadata__':continue
+                      assert v['dtype']=='BF16'
+                      begin,end=v['data_offsets']
+                      f.seek(start+begin)
+                      a=(np.frombuffer(f.read(end-begin),dtype='<u2').astype('<u4')<<16).view('<f4')
+                      for suffix,role in [('.lora_A.weight','lora_down'),('.lora_B.weight','lora_up'),('.lora_down.weight','lora_down'),('.lora_up.weight','lora_up')]:
+                          if k.endswith(suffix):
+                              key='lora.model.'+k[:-len(suffix)]+'.weight.'+role
+                              break
+                      else:raise ValueError(k)
+                      print(key,len(a),float(a[0]),float(a[-1]),float(a.sum(dtype=np.float64)),float(np.abs(a).sum(dtype=np.float64)),file=out)
+          PY
+          cp tools/tara_lab/tara_flash_probe.cpp tools/tara_lab/tara_lora_loader_probe.cpp "$SD/"
+          cat >> "$SD/CMakeLists.txt" <<'CMAKE'
+          add_executable(tara_flash_probe tara_flash_probe.cpp)
+          target_link_libraries(tara_flash_probe PRIVATE stable-diffusion)
+          add_executable(tara_lora_loader_probe tara_lora_loader_probe.cpp)
+          target_link_libraries(tara_lora_loader_probe PRIVATE stable-diffusion)
+          CMAKE
+          grep -RInE 'ggml_hexagon_(supported_flash_attn_ext|flash_attn_is_hmx_eligible)|DK % 8|DV % 8' "$SD/ggml/src/ggml-hexagon" > out/hexagon-capability.txt || true
+      - name: Compile and run actual CPU flash-attention and native loader
+        run: |
+          set -euxo pipefail
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S "$SD" -B "$SD/build-probe" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
+          cmake --build "$SD/build-probe" --target tara_flash_probe tara_lora_loader_probe --parallel 2
+          set +e
+          "$SD/build-probe/tara_flash_probe" CPU 2>&1 | tee out/flash-test.txt
+          flash=${PIPESTATUS[0]}
+          "$SD/build-probe/tara_lora_loader_probe" adapter.safetensors expected.tsv 2>&1 | tee out/loader-test.txt
+          loader=${PIPESTATUS[0]}
+          printf 'flash=%s\nloader=%s\n' "$flash" "$loader" | tee out/results.txt
+          test "$flash" = 0 && test "$loader" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tara-ggml-probe-results
+          path: out/
+          retention-days: 30
