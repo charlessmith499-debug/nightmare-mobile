@@ -16,22 +16,38 @@ jobs:
           set -euxo pipefail
           git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
           git -C source rev-parse HEAD > upstream-commit.txt
-          mkdir -p onnx
-          for f in backbone_fp32.onnx backbone_fp32.onnx.data decoder_fp16.onnx decoder_fp16.onnx.data pipeline.gguf body_model.lbs correctives.bin keypoint_mapping.bin yolo.onnx; do
-            curl -fL --retry 3 "https://huggingface.co/AmmarkoV/SAM3DBody-cpp-onnx-models/resolve/main/$f" -o "onnx/$f"
-          done
+          bash source/tools/fetch_model.sh cpu --onnx-dir "$PWD/onnx" --yes
           ls -lh onnx
       - name: Quantize only public encoder weights
         run: |
           set -euxo pipefail
           python -m pip install onnx onnxruntime numpy psutil
+          free -h
+          df -h .
           python source/tools/quantize_backbone.py --input onnx/backbone_fp32.onnx --output onnx/backbone_int8.onnx
           ls -lh onnx/backbone_int8*
           mkdir -p bundle
           cp upstream-commit.txt bundle/
-          cp onnx/backbone_int8* onnx/decoder_fp16* onnx/pipeline.gguf onnx/body_model.lbs onnx/correctives.bin onnx/keypoint_mapping.bin onnx/yolo.onnx bundle/
+          cp onnx/backbone_int8* onnx/decoder_fp16* onnx/pipeline.gguf onnx/body_model.lbs onnx/correctives.bin onnx/keypoint_mapping.bin onnx/body_mesh_uv.bin onnx/yolo.onnx bundle/
           cd bundle
           sha256sum * > SHA256SUMS
+      - name: Verify quantized encoder loads and runs on synthetic input
+        run: |
+          python - <<'PY'
+          import onnxruntime as ort, numpy as np
+          so = ort.SessionOptions()
+          so.intra_op_num_threads = 2
+          so.enable_cpu_mem_arena = False
+          so.enable_mem_pattern = False
+          s = ort.InferenceSession("onnx/backbone_int8.onnx", sess_options=so, providers=["CPUExecutionProvider"])
+          inp = s.get_inputs()[0]
+          shape = [1 if not isinstance(v,int) else v for v in inp.shape]
+          print(inp.name, shape, inp.type)
+          assert inp.type == "tensor(float)"
+          out = s.run(None,{inp.name:np.zeros(shape,np.float32)})
+          assert all(np.isfinite(x).all() for x in out)
+          print("Synthetic encoder output shapes:", [x.shape for x in out])
+          PY
       - name: Package public weights into transferable chunks
         run: |
           mkdir -p parts
@@ -65,8 +81,10 @@ jobs:
           mkdir -p bundle/lib
           awk '/=> \// {print $3}' bundle/ldd.txt | sort -u | while read -r lib; do cp -L "$lib" "bundle/lib/$(basename "$lib")"; done
           cp source/UPSTREAM_COMMIT bundle/
-          cp -a source/python source/src/core bundle/
+          cp -a source/src/core bundle/
+          test ! -d source/python || cp -a source/python bundle/
           cp source/README.md bundle/
+          LD_LIBRARY_PATH="$PWD/bundle/lib:$PWD/bundle" bundle/fast_sam_3dbody_run --help > bundle/cli-help.txt 2>&1 || true
       - uses: actions/upload-artifact@v4
         with:
           name: sam3d-public-cpu-runtime
