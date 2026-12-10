@@ -1,4 +1,5 @@
 // Test the actual patched H3 layout and compact graph helper, without model weights.
+#include "model/common/ggml_block.hpp"
 #include "model/diffusion/minimax_h3.hpp"
 #include "ggml-alloc.h"
 #include "ggml-cpu.h"
