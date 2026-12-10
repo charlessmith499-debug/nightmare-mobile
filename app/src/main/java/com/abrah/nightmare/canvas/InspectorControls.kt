@@ -522,9 +522,16 @@ internal val PAINTS = com.abrah.nightmare.PAINTS_PICTURE_TYPES
  */
 @Composable
 internal fun H3ReferenceNote(node: com.abrah.nightmare.Node) {
-    if (node.type != com.abrah.nightmare.npu.H3Node.name || node.inputs[com.abrah.nightmare.npu.H3Node.REFERENCE] == null) return
+    val h3 = com.abrah.nightmare.npu.H3Node
+    if (node.type != h3.name) return
+    val message = when {
+        h3.hasTaraInput(node) ->
+            "Choose the two identity images and the clip wired to Motion guide. Set the clip length to fit the guide."
+        node.inputs[h3.REFERENCE] != null -> stringResource(R.string.h3_ref_slower)
+        else -> return
+    }
     Text(
-        stringResource(R.string.h3_ref_slower),
+        message,
         style = NoteTextStyle,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

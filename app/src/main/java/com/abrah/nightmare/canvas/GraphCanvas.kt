@@ -711,9 +711,13 @@ private fun DrawScope.drawNode(
     val portRoom = Sizes.PORT_SPACING * viewport.scale
     box.inputs.forEachIndexed { i, port ->
         drawPort(viewport.toScreen(box.inputPort(i)), port.type, viewport.scale)
+        val label = if (box.node.type == com.abrah.nightmare.npu.H3Node.name) {
+            com.abrah.nightmare.npu.H3Node.inputLabel(port.name)
+        } else {
+            com.abrah.nightmare.SdSampler.portLabel(box.node.type, port.name)
+        }
         drawPortLabel(measurer, viewport.toScreen(box.inputPort(i)),
-            com.abrah.nightmare.SdSampler.portLabel(box.node.type, port.name),
-            viewport.scale, textZoom, true, w, portRoom)
+            label, viewport.scale, textZoom, true, w, portRoom)
     }
     box.outputs.forEachIndexed { i, port ->
         drawPort(viewport.toScreen(box.outputPort(i)), port.type, viewport.scale)

@@ -33,6 +33,17 @@ object H3Node : NodeType {
     const val SECOND_REFERENCE = "image_2"
     const val GUIDE_VIDEO = "video"
 
+    fun inputLabel(port: String): String = when (port) {
+        "image" -> "First frame"
+        REFERENCE -> "Identity 1"
+        SECOND_REFERENCE -> "Identity 2"
+        GUIDE_VIDEO -> "Motion guide"
+        else -> port
+    }
+
+    fun hasTaraInput(node: Node): Boolean =
+        SECOND_REFERENCE in node.inputs || GUIDE_VIDEO in node.inputs
+
     override val inputs = listOf(
         Port("prompt", "PROMPT"), Port("image", "IMAGE"), Port(REFERENCE, "IMAGE"),
         Port(SECOND_REFERENCE, "IMAGE"), Port(GUIDE_VIDEO, "VIDEO"),
@@ -40,8 +51,8 @@ object H3Node : NodeType {
 
     /** ⭐ The weights a node runs: the Ref2VA set with a reference wired, FastH3 otherwise. */
     fun specFor(node: Node): com.abrah.nightmare.ModelSpec =
-        if (node.inputs[REFERENCE] != null || node.inputs[SECOND_REFERENCE] != null ||
-            node.inputs[GUIDE_VIDEO] != null || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
+        if (node.inputs[REFERENCE] != null || hasTaraInput(node) || probeRefWeights)
+            ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
 
     /** ⚠ Harness only (`h3_video_refw`, `h3_i2v_refw`): the Ref2VA weights with no reference, for the one-model A/B. */
     @Volatile internal var probeRefWeights = false
@@ -53,6 +64,7 @@ object H3Node : NodeType {
     override val paletteName = "MiniMax H3"
     override fun titleFor(node: Node): String =
         when {
+            hasTaraInput(node) -> "TARA motion transfer"
             node.inputs[REFERENCE] != null -> "Reference to video with sound"
             node.inputs["image"] != null -> "Image to video with sound"
             else -> "Text to video with sound"

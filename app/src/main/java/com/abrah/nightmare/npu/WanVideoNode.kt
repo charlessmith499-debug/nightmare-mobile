@@ -920,9 +920,6 @@ object WanVideoNode : NodeType {
                     val uri = Uri.fromFile(File(guideVideo.path))
                     val guideW = (w / 64 * 32).coerceAtLeast(32)
                     val guideH = (h / 64 * 32).coerceAtLeast(32)
-                    require((FilmJoin.fpsOf(File(guideVideo.path)) ?: fps).let { sourceFps ->
-                        sourceFps > 0 && (guideVideo.frames - 1L) * fps >= (clipFrames - 1L) * sourceFps
-                    }) { "The TARA guide is shorter than the requested clip." }
                     MotionTrack.writeAsIs(android, uri, 0, fps,
                         { _, sw, sh ->
                             val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
@@ -930,7 +927,7 @@ object WanVideoNode : NodeType {
                             val spanH = guideH * scale
                             MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
                         },
-                        0, clipFrames, guideW, guideH, guideFile, cancelled)
+                        0, clipFrames, guideW, guideH, guideFile, cancelled, requireFullInterval = true)
                     checkMemoryPressure()
                     CrashReport.videoStage(android, "TARA backend preparation")
                 }
@@ -1355,7 +1352,7 @@ object WanVideoNode : NodeType {
         if (m.mode == WanFun.Mode.POSE && track != null) {
             MotionTrack.writePose(track, { i -> plan.windowAt(i, track.srcW, track.srcH) }, first, count, w, h, m.fps, out)
         } else {
-            MotionTrack.writeAsIs(app, m.uri, m.startMs, m.fps, plan.windowAt, first, count, w, h, out, cancelled, onFrame)
+            MotionTrack.writeAsIs(app, m.uri, m.startMs, m.fps, plan.windowAt, first, count, w, h, out, cancelled, onFrame = onFrame)
         }
     }
 

@@ -218,6 +218,7 @@ object MotionTrack {
     fun writeAsIs(
         context: Context, uri: Uri, startMs: Long, fps: Int, windowAt: (Int, Int, Int) -> Window,
         first: Int, count: Int, w: Int, h: Int, out: File, isCancelled: () -> Boolean = { false },
+        requireFullInterval: Boolean = false,
         onFrame: (Int, Int) -> Unit = { _, _ -> },
     ) {
         val r = MediaMetadataRetriever()
@@ -225,6 +226,10 @@ object MotionTrack {
         try {
             r.setDataSource(context, uri)
             val duration = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (requireFullInterval && duration > 0) {
+                val lastFrameMs = startMs + (first + count - 1L) * 1000L / fps
+                require(lastFrameMs < duration) { "The TARA guide is shorter than the requested clip." }
+            }
             val driver = DriverFrames(r, duration, batch = 2, manageSeekFrames = true).also { frameReader = it }
             val px = IntArray(w * h)
             val rgb = ByteArray(w * h * 3)

@@ -625,6 +625,14 @@ val RECIPES: List<Recipe> = listOf(
         labelRes = R.string.flow_h3ref_name,
         aboutRes = R.string.flow_h3ref_about,
     ),
+    Recipe(
+        H3TARA, "TARA motion transfer",
+        "Choose two identity pictures and a motion guide video. The MiniMax H3 node is wired for both identities and the guide.",
+        ::h3TaraWorkflow,
+        usesCheckpoint = false,
+        minArch = ModelCatalog.MINIMAX_H3_REF.builds.minOf { it.minArch },
+        section = VIDEO,
+    ),
     // ⭐⭐ Text to video on Wan 2.2 14B: the picture model in the top bar makes the first frame, the 14B animates it
     // (the user's call, 2026-10-25: one 14B download, its image to video experts, not two 17 GB pairs). After the
     // 5B's two flows: an 8 Elite and the 12 GB class.
@@ -660,6 +668,7 @@ const val ANIMATE = "animate_portrait"
 const val I2V = "i2v"
 const val T2V14 = "t2v14"
 const val H3REF = "h3_ref"
+const val H3TARA = "h3_tara"
 const val MOTION = "motion"
 const val REMOVE_BG = "remove_bg"
 
@@ -1041,6 +1050,29 @@ fun h3ReferenceWorkflow(): Workflow = Workflow(
         )
     ),
     flowLayout("prompt", "image", "video", "output"),
+)
+
+fun h3TaraWorkflow(): Workflow = Workflow(
+    Graph(
+        listOf(
+            Node("prompt", "core.prompt", params = mapOf("prompt" to "Follow the motion guide.")),
+            Node("image", "core.image", params = mapOf("uri" to "")),
+            Node("image_2", "core.image", params = mapOf("uri" to "")),
+            Node("clip", com.abrah.nightmare.npu.LoadVideoNode.name, params = mapOf("uri" to "")),
+            Node(
+                "video", com.abrah.nightmare.npu.H3Node.name,
+                params = mapOf("seed" to "0", "seconds" to "1.6", "width" to "384", "height" to "672"),
+                inputs = sources(
+                    "prompt" to "prompt",
+                    com.abrah.nightmare.npu.H3Node.REFERENCE to "image",
+                    com.abrah.nightmare.npu.H3Node.SECOND_REFERENCE to "image_2",
+                    com.abrah.nightmare.npu.H3Node.GUIDE_VIDEO to "clip:video",
+                ),
+            ),
+            Node("output", "core.output", inputs = sources("media" to "video:video")),
+        ),
+    ),
+    flowLayout("prompt", "image", "image_2", "clip", "video", "output"),
 )
 
 /**
