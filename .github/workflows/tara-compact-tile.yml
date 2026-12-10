@@ -1,0 +1,33 @@
+name: TARA compact attention tile validation
+on:
+  push:
+    branches: [nightmare-duo-tara-lab]
+    paths: ['.github/workflows/tara-compact-tile.yml','tools/tara_lab/tara_compact_tile.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify compact temporal bias against dense scores
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/tara_lab/tara_compact_tile.cpp -o out/tara-tile-linux
+          out/tara-tile-linux | tee out/test.txt
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined tools/tara_lab/tara_compact_tile.cpp -o /tmp/tara-tile-sanitizer
+          /tmp/tara-tile-sanitizer
+      - name: Cross-compile Android ARM64 tile prototype (not DSP firmware)
+        run: |
+          set -euxo pipefail
+          NDK=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++" -std=c++17 -O2 -Wall -Wextra -Werror -static-libstdc++ tools/tara_lab/tara_compact_tile.cpp -o out/tara-tile-arm64
+          file out/tara-tile-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tara-compact-tile-validation
+          path: out/
+          retention-days: 30
