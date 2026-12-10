@@ -1,0 +1,135 @@
+name: SAM3D standalone acceleration lab
+on:
+  push:
+    branches: [sam3d-acceleration-lab]
+    paths: ['.github/workflows/sam3d-acceleration-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  model-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Reuse prepared model parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          gh run download 48441051933 --repo "${GITHUB_REPOSITORY}" --pattern 'sam3d-cpu-part-*' --dir chunks
+          mkdir -p weights out
+          find chunks -type f -name 'sam3d-cpu-*' | sort | xargs cat | tar -xf - -C weights
+          cd weights && sha256sum -c SHA256SUMS
+      - name: Audit graph and create batch-one candidate, benchmark CPU threads
+        run: |
+          set -euxo pipefail
+          python -m pip install onnx onnxruntime numpy
+          python - <<'PY'
+          import onnx, json, collections, pathlib, numpy as np, onnxruntime as ort, time
+          p=pathlib.Path('weights/backbone_int8.onnx')
+          m=onnx.load(str(p),load_external_data=False)
+          print('OPS',collections.Counter(n.op_type for n in m.graph.node))
+          from onnxruntime.tools.make_dynamic_shape_fixed import make_dim_param_fixed
+          symbols={d.dim_param for v in m.graph.input for d in v.type.tensor_type.shape.dim if d.dim_param}
+          print('SYMBOLS',symbols)
+          if symbols-{'B'}: raise RuntimeError('Unexpected dynamic dimensions')
+          if 'B' in symbols: make_dim_param_fixed(m.graph,'B',1)
+          onnx.save(m,str(p.with_name('backbone_int8_b1.onnx')))
+          timings=[]
+          for threads in (1,2,4):
+              opts=ort.SessionOptions(); opts.intra_op_num_threads=threads; opts.inter_op_num_threads=1
+              s=ort.InferenceSession(str(p.with_name('backbone_int8_b1.onnx')),sess_options=opts,providers=['CPUExecutionProvider'])
+              x=s.get_inputs()[0]; shape=[int(d) for d in x.shape]
+              data=np.random.default_rng(17).standard_normal(shape,dtype=np.float32)
+              s.run(None,{x.name:data})
+              times=[]
+              for _ in range(2):
+                  start=time.perf_counter(); y=s.run(None,{x.name:data}); times.append(time.perf_counter()-start)
+                  assert all(np.isfinite(v).all() for v in y)
+              timings.append({'threads':threads,'seconds':times,'input_shape':shape})
+              del s,y
+          pathlib.Path('out/cpu-benchmark.json').write_text(json.dumps(timings,indent=2))
+          import shutil
+          shutil.copy2(p.with_name('backbone_int8_b1.onnx'),'out/')
+          print(timings)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-batch-one-graph-and-cpu-benchmark
+          path: out/
+          retention-days: 30
+  android-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch pinned Android ORT QNN and runtime
+        run: |
+          set -euxo pipefail
+          curl -fL --retry 3 https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android-qnn/1.23.2/onnxruntime-android-qnn-1.23.2.aar -o ort.aar
+          curl -fL --retry 3 https://repo.maven.apache.org/maven2/com/qualcomm/qti/qnn-runtime/2.37.1/qnn-runtime-2.37.1.aar -o qnn.aar
+          unzip -q ort.aar -d ort
+          unzip -q qnn.aar -d qnn
+          ls -R ort qnn
+      - name: Compile standalone ARM64 provider verification runner
+        run: |
+          set -euxo pipefail
+          mkdir -p out/lib
+          cp ort/jni/arm64-v8a/*.so out/lib/
+          cp qnn/jni/arm64-v8a/*.so out/lib/
+          cat > probe.cpp <<'CPP'
+          #include <onnxruntime_cxx_api.h>
+          #include <chrono>
+          #include <cmath>
+          #include <iostream>
+          #include <vector>
+          #include <unordered_map>
+          #include <string>
+          int main(int argc,char** argv) {
+            if(argc!=4){std::cerr<<"usage: probe MODEL cpu|htp|gpu BACKEND_PATH\n";return 2;}
+            try {
+              Ort::Env env(ORT_LOGGING_LEVEL_WARNING,"sam3d-probe");
+              Ort::SessionOptions opt; opt.SetIntraOpNumThreads(4);
+              opt.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+              std::string mode=argv[2];
+              if(mode=="htp"||mode=="gpu") {
+                opt.AddConfigEntry("session.disable_cpu_ep_fallback","1");
+                opt.AppendExecutionProvider("QNN",{{"backend_path",argv[3]}});
+              } else if(mode!="cpu") return 2;
+              Ort::Session s(env,argv[1],opt);
+              Ort::AllocatorWithDefaultOptions alloc;
+              auto name=s.GetInputNameAllocated(0,alloc);
+              auto shape=s.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+              if(s.GetInputCount()!=1) throw std::runtime_error("Expected one backbone input");
+              size_t count=1;
+              for(auto d:shape){if(d<=0)throw std::runtime_error("Fix dynamic input dimensions first");count*=size_t(d);}
+              std::vector<float> input(count,0.1f);
+              auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+              auto tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),shape.data(),shape.size());
+              auto output=s.GetOutputNameAllocated(0,alloc);
+              const char* in[]={name.get()}; const char* out[]={output.get()};
+              for(int i=0;i<3;i++){
+                auto start=std::chrono::steady_clock::now();
+                auto result=s.Run(Ort::RunOptions{nullptr},in,&tensor,1,out,1);
+                auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+                auto n=result[0].GetTensorTypeAndShapeInfo().GetElementCount();
+                auto p=result[0].GetTensorData<float>();
+                for(size_t k=0;k<n;k++)if(!std::isfinite(p[k]))throw std::runtime_error("Nonfinite output");
+                std::cout<<mode<<" run="<<i<<" ms="<<ms<<" elements="<<n<<"\n";
+              }
+              return 0;
+            } catch(const std::exception& e){std::cerr<<"PROBE FAILED: "<<e.what()<<"\n";return 1;}
+          }
+          CPP
+          NDK=$(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          HEADERS=$(dirname "$(find ort -name onnxruntime_cxx_api.h | head -1)")
+          test -f "$HEADERS/onnxruntime_cxx_api.h"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++" -std=c++17 -O2 -static-libstdc++ -I"$HEADERS" probe.cpp -Lout/lib -lonnxruntime -o out/sam3d-probe
+          cp probe.cpp out/
+          file out/sam3d-probe
+          (cd out && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-android-arm64-provider-probe
+          path: out/
+          retention-days: 30
