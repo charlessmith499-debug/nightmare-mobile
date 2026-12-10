@@ -1,0 +1,57 @@
+name: TARA native compatibility lab
+on:
+  push:
+    branches: [nightmare-duo-tara-lab]
+    paths: ['.github/workflows/tara-native-lab.yml', 'tools/tara_lab/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host CPU score oracle and sanitizers
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror tools/tara_lab/tara_reference.cpp -o out/tara-reference-linux
+          out/tara-reference-linux | tee out/host-test.txt
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined tools/tara_lab/tara_reference.cpp -o /tmp/tara-sanitize
+          /tmp/tara-sanitize
+      - name: Compile native Android ARM64 reference executable (no APK)
+        run: |
+          set -euxo pipefail
+          NDK=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++" -std=c++17 -O2 -Wall -Wextra -Werror -static-libstdc++ tools/tara_lab/tara_reference.cpp -o out/tara-reference-arm64
+          file out/tara-reference-arm64 | tee out/arm64-build.txt
+          (cd out && sha256sum tara-reference-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tara-native-reference-tests
+          path: out/
+          retention-days: 30
+  engine-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve exact documented native engine pin and inspect H3 packing
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git ld
+          git -C ld submodule update --init --depth 1 -- app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          mkdir -p out
+          git -C "$SD" rev-parse HEAD > out/engine-sha.txt
+          test -f "$SD/src/model/diffusion/minimax_h3.hpp"
+          cp "$SD/src/model/diffusion/minimax_h3.hpp" out/h3-upstream.hpp
+          grep -nE 'condition_video|ref_video|position_ids|build_rope|ggml_ext_attention_ext|append_video_positions|token_refiner' out/h3-upstream.hpp > out/h3-packing-hooks.txt
+          grep -RInE 'ref_video|condition_video|reference_video' ld/app/src/main/cpp/dit ld/app/src/main/cpp/include > out/abi-hooks.txt || true
+          cat out/h3-packing-hooks.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tara-pinned-engine-audit
+          path: out/
+          retention-days: 30
