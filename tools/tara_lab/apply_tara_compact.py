@@ -112,5 +112,13 @@ replace("            }\n            position_input_cache = sd::Tensor<float>(",'
             }
             position_input_cache = sd::Tensor<float>(''')
 replace("layout.audio_segment, tara_mask);","layout.audio_segment, tara);")
+# Fix the upstream empty-tag default: tag 1 throughout the text span.
+# A -1 sentinel is valid only after the last token, never as a modulation row.
+replace("int current_tag   = text_tags.empty() ? 1 : text_tags[0];",
+        """if (!text_tags.empty() && text_tags.numel()!=text_len)
+            throw std::runtime_error("H3 text tag length mismatch");
+        int current_tag   = text_tags.empty() ? 1 : text_tags[0];""")
+replace("int tag = i < text_len && !text_tags.empty() ? text_tags[i] : -1;",
+        "int tag = i < text_len ? (text_tags.empty() ? 1 : text_tags[i]) : -1;")
 p.write_text(s)
 print("H3 main transformer compact flash-attention graph integrated; strict support check enabled")
