@@ -1,0 +1,85 @@
+name: TARA native H3 integration validation
+on:
+  push:
+    branches: [nightmare-duo-tara-lab]
+    paths: ['.github/workflows/tara-h3-integration.yml', 'tools/tara_lab/apply_tara_h3.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve exact engine revision and apply opt-in laboratory patch
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git ld
+          git -C ld submodule update --init --recursive --depth 1 -- app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          test "$(git -C "$SD" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          python tools/tara_lab/apply_tara_h3.py "$SD/src/model/diffusion/minimax_h3.hpp"
+          mkdir -p out
+          git -C "$SD" diff > out/tara-h3-lab.patch
+          cp "$SD/src/model/diffusion/minimax_h3.hpp" out/
+      - name: Compile standalone Linux H3 engine with native integration (no APK)
+        run: |
+          set -euxo pipefail
+          SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S "$SD" -B "$SD/build-tara" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
+          cmake --build "$SD/build-tara" --parallel 2
+          find "$SD/build-tara" -name 'libstable-diffusion*' -type f -print | tee out/compiled.txt
+          test -s out/compiled.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tara-h3-native-patch-and-build-report
+          path: out/
+          retention-days: 30
+  adapter-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve published adapter and verify tensor metadata
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          curl -fL --retry 3 https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/main/loras/minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors -o adapter.safetensors
+          echo 'aca0a0c10387ba9715fc01378b9051d9c0733838a388cb4215d829f6c41d0f35  adapter.safetensors' | sha256sum -c -
+          python - <<'PY'
+          import json,struct,collections,pathlib
+          p=pathlib.Path('adapter.safetensors')
+          with p.open('rb') as f:
+              n=struct.unpack('<Q',f.read(8))[0]
+              assert 0<n<16*1024*1024
+              h=json.loads(f.read(n))
+          meta=h.pop('__metadata__',{})
+          shapes=collections.Counter(tuple(v['shape']) for v in h.values())
+          dtypes=collections.Counter(v['dtype'] for v in h.values())
+          pairs={}
+          unpaired=[]
+          for k,v in h.items():
+              for suffix,role in [('.lora_A.weight','A'),('.lora_B.weight','B'),('.lora_down.weight','A'),('.lora_up.weight','B'),('.alpha','alpha')]:
+                  if k.endswith(suffix):
+                      pairs.setdefault(k[:-len(suffix)],{})[role]=v
+                      break
+              else:unpaired.append(k)
+          mismatch=[]
+          for k,pair in pairs.items():
+              if 'A' not in pair or 'B' not in pair:
+                  mismatch.append(k);continue
+              a,b=pair['A']['shape'],pair['B']['shape']
+              if len(a)!=2 or len(b)!=2 or a[0]!=b[1]:mismatch.append(k)
+          report={'tensors':len(h),'pair_count':len(pairs),'dtypes':dict(dtypes),'shapes':{str(k):v for k,v in shapes.items()},'unpaired':unpaired,'pair_shape_mismatch':mismatch,'metadata':meta,'modules':{k:{r:v['shape'] for r,v in x.items()} for k,x in pairs.items()},'status':'Adapter structure only; actual engine weight-loader and quantized base compatibility not yet verified'}
+          pathlib.Path('out/adapter-report.json').write_text(json.dumps(report,indent=2))
+          print('tensors',len(h),'modules',len(pairs),'dtypes',dtypes,'shape mismatches',len(mismatch),'unpaired',len(unpaired))
+          print('First modules',list(pairs)[:12])
+          assert pairs and not mismatch
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tara-adapter-structural-audit
+          path: out/
+          retention-days: 30
