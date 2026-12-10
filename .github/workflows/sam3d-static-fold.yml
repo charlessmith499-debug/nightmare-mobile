@@ -1,0 +1,95 @@
+name: SAM3D fixed graph folding and offline detector tools
+on:
+  push:
+    branches: [sam3d-acceleration-lab]
+    paths: ['.github/workflows/sam3d-static-fold.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline-tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Package offline Linux Python dependencies
+        run: |
+          mkdir -p wheels
+          python -m pip download --only-binary=:all: --dest wheels 'onnx==1.19.1' 'onnxruntime==1.23.2'
+          (cd wheels && sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-offline-python-wheels
+          path: wheels/
+          retention-days: 30
+  fixed-graph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Reassemble pinned public model and fix shape
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          gh run download 48441051933 --repo "$GITHUB_REPOSITORY" --pattern 'sam3d-cpu-part-*' --dir chunks
+          mkdir -p weights out
+          find chunks -type f -name 'sam3d-cpu-*' | sort | xargs cat | tar -xf - -C weights
+          (cd weights && sha256sum -c SHA256SUMS)
+          gh run download 48449106945 --repo "$GITHUB_REPOSITORY" --name sam3d-batch-one-graph-and-cpu-benchmark --dir graph
+          cp graph/backbone_int8_b1.onnx weights/
+          python -m pip install 'onnx==1.19.1' 'onnxruntime==1.23.2'
+      - name: Fold static shape-only calculations with ORT basic optimizer
+        run: |
+          set -euxo pipefail
+          python - <<'PY'
+          import onnx, onnxruntime as ort, numpy as np, pathlib,json,gc
+          src=pathlib.Path('weights/backbone_int8_b1.onnx')
+          dst=pathlib.Path('out/backbone_static.onnx')
+          def count(g):
+              total=sum(n.op_type in ('If','Loop','Scan') for n in g.node)
+              for n in g.node:
+                  for a in n.attribute:
+                      if a.type==onnx.AttributeProto.GRAPH:total+=count(a.g)
+                      elif a.type==onnx.AttributeProto.GRAPHS:total+=sum(count(x) for x in a.graphs)
+              return total
+          before=count(onnx.load(str(src),load_external_data=False).graph)
+          so=ort.SessionOptions();so.intra_op_num_threads=2;so.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+          so.optimized_model_filepath=str(dst)
+          so.add_session_config_entry('session.optimized_model_external_initializers_file_name','backbone_static.data')
+          so.add_session_config_entry('session.optimized_model_external_initializers_min_size_in_bytes','1024')
+          s=ort.InferenceSession(str(src),sess_options=so,providers=['CPUExecutionProvider'])
+          x=[np.zeros((1,3,512,512),np.float32),np.random.default_rng(42).normal(size=(1,3,512,512)).astype(np.float32)]
+          ref=[s.run(None,{s.get_inputs()[0].name:a}) for a in x]
+          del s;gc.collect()
+          after=count(onnx.load(str(dst),load_external_data=False).graph)
+          so2=ort.SessionOptions();so2.intra_op_num_threads=2;so2.graph_optimization_level=ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+          s=ort.InferenceSession(str(dst),sess_options=so2,providers=['CPUExecutionProvider'])
+          errors=[]
+          for a,expected in zip(x,ref):
+              got=s.run(None,{s.get_inputs()[0].name:a})
+              for u,v in zip(expected,got):
+                  assert np.isfinite(v).all() and u.shape==v.shape
+                  errors.append(float(np.linalg.norm(u-v)/max(np.linalg.norm(u),1e-9)))
+          report={'control_flow_before':before,'control_flow_after':after,'relative_l2':errors,'status':'CPU equivalence only, not QNN execution'}
+          pathlib.Path('out/report.json').write_text(json.dumps(report,indent=2))
+          print(report,flush=True)
+          assert max(errors)<1e-4,'Numerical mismatch'
+          assert after==0,'Remaining control-flow operators'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sam3d-static-fold-report
+          path: out/report.json
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-static-folded-model
+          path: out/
+          compression-level: 0
+          retention-days: 30
