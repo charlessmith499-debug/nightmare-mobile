@@ -1,0 +1,74 @@
+name: SAM 3D public CPU benchmark preparation
+on:
+  push:
+    branches: [nightmare-duo-v12]
+    paths: ['.github/workflows/duo-sam3d-public-cpu.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  quantize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Fetch public CPU model and pinned source
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
+          git -C source rev-parse HEAD > upstream-commit.txt
+          mkdir -p onnx
+          for f in backbone_fp32.onnx backbone_fp32.onnx.data decoder_fp16.onnx decoder_fp16.onnx.data pipeline.gguf body_model.lbs correctives.bin keypoint_mapping.bin yolo.onnx; do
+            curl -fL --retry 3 "https://huggingface.co/AmmarkoV/SAM3DBody-cpp-onnx-models/resolve/main/$f" -o "onnx/$f"
+          done
+          ls -lh onnx
+      - name: Quantize only public encoder weights
+        run: |
+          set -euxo pipefail
+          python -m pip install onnx onnxruntime numpy psutil
+          python source/tools/quantize_backbone.py --input onnx/backbone_fp32.onnx --output onnx/backbone_int8.onnx
+          ls -lh onnx/backbone_int8*
+          mkdir -p bundle
+          cp upstream-commit.txt bundle/
+          cp onnx/backbone_int8* onnx/decoder_fp16* onnx/pipeline.gguf onnx/body_model.lbs onnx/correctives.bin onnx/keypoint_mapping.bin onnx/yolo.onnx bundle/
+          cd bundle
+          sha256sum * > SHA256SUMS
+      - name: Package public weights into transferable chunks
+        run: |
+          mkdir -p parts
+          tar -C bundle -cf - . | split -b 300M -d -a 2 - parts/sam3d-cpu-
+          ls -lh parts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-cpu-public-weights
+          path: parts/
+          compression-level: 0
+          retention-days: 3
+  native-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch public source and dependencies
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 https://github.com/AmmarkoV/SAM3DBody-cpp.git source
+          sudo apt-get update
+          sudo apt-get install -y libopencv-dev libglew-dev libgl1-mesa-dev
+          cmake -S source -B source/build -DCMAKE_BUILD_TYPE=Release -DSAM3D_FETCH_MODELS=OFF -DSAM3D_TENSORRT=OFF
+          cmake --build source/build --target fast_sam_3dbody_run -j 2
+      - name: Archive public CPU runtime and source
+        run: |
+          git -C source rev-parse HEAD > source/UPSTREAM_COMMIT
+          mkdir -p bundle
+          cp -a source/build/fast_sam_3dbody_run source/build/libfast_sam_3dbody.so* bundle/
+          ldd source/build/fast_sam_3dbody_run | tee bundle/ldd.txt
+          ldd source/build/libfast_sam_3dbody.so | tee -a bundle/ldd.txt
+          mkdir -p bundle/lib
+          awk '/=> \// {print $3}' bundle/ldd.txt | sort -u | while read -r lib; do cp -L "$lib" "bundle/lib/$(basename "$lib")"; done
+          cp source/UPSTREAM_COMMIT bundle/
+          cp -a source/python source/src/core bundle/
+          cp source/README.md bundle/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam3d-public-cpu-runtime
+          path: bundle/
+          retention-days: 3
