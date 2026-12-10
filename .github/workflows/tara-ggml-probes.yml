@@ -59,9 +59,9 @@ jobs:
           cmake -S "$SD" -B "$SD/build-probe" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
           cmake --build "$SD/build-probe" --target tara_flash_probe tara_lora_loader_probe --parallel 2
           set +e
-          "$SD/build-probe/tara_flash_probe" CPU 2>&1 | tee out/flash-test.txt
+          "$SD/build-probe/bin/tara_flash_probe" CPU 2>&1 | tee out/flash-test.txt
           flash=${PIPESTATUS[0]}
-          "$SD/build-probe/tara_lora_loader_probe" adapter.safetensors expected.tsv 2>&1 | tee out/loader-test.txt
+          "$SD/build-probe/bin/tara_lora_loader_probe" adapter.safetensors expected.tsv 2>&1 | tee out/loader-test.txt
           loader=${PIPESTATUS[0]}
           printf 'flash=%s\nloader=%s\n' "$flash" "$loader" | tee out/results.txt
           test "$flash" = 0 && test "$loader" = 0
