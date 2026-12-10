@@ -9,7 +9,7 @@ permissions:
 jobs:
   convert:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,10 +30,22 @@ jobs:
           python tools/sam3d_lab/recover_mirror.py
           df -h .
           free -h
+      - name: Enable bounded swap and collect resource diagnostics
+        run: |
+          set -euxo pipefail
+          sudo fallocate -l 16G /mnt/sam3d-swap
+          sudo chmod 600 /mnt/sam3d-swap
+          sudo mkswap /mnt/sam3d-swap
+          sudo swapon /mnt/sam3d-swap
+          free -h
+          mkdir -p diagnostics
       - name: Fixed batch and QNN static QDQ conversion (public smoke calibration)
         run: |
           set -euxo pipefail
-          python - <<'PY'
+          (while true; do date -Is; free -m; cat /proc/pressure/memory; ps -eo pid,rss,comm --sort=-rss | head -6; sleep 5; done) > diagnostics/memory.log &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 PYTHONUNBUFFERED=1 /usr/bin/time -v python - <<'PY'
           import gc, inspect, json, pathlib, collections
           import numpy as np, onnx, onnxruntime as ort
           from PIL import Image
@@ -46,6 +58,7 @@ jobs:
           symbols={d.dim_param for v in m.graph.input for d in v.type.tensor_type.shape.dim if d.dim_param}
           assert symbols <= {'B'}, symbols
           if 'B' in symbols: make_dim_param_fixed(m.graph,'B',1)
+          print('Control-flow nodes requiring static folding or CPU partition:', [(n.name,n.op_type) for n in m.graph.node if n.op_type in ('If','Loop','Scan')],flush=True)
           fixed=root/'backbone_fp32_b1.onnx'
           onnx.save(m,str(fixed))
           name=m.graph.input[0].name
@@ -78,6 +91,18 @@ jobs:
                   return None if x is None else {name:x}
           config=get_qnn_qdq_config(str(fixed),Reader(),activation_type=QuantType.QUInt16,weight_type=QuantType.QUInt8)
           config.use_external_data_format=True
+          # Bound retained calibration outputs. Verify the installed API accepts this option.
+          from onnxruntime.quantization import calibrate
+          from onnxruntime.quantization import quantize as quantize_api
+          import importlib
+          quant_module=importlib.import_module('onnxruntime.quantization.quantize')
+          if 'CalibMaxIntermediateOutputs' in inspect.getsource(quant_module):
+              config.extra_options['CalibMaxIntermediateOutputs']=1
+          else:
+              print('Installed ORT lacks bounded calibration option; using one-image smoke calibration')
+              data=data[:1]
+          config.extra_options['CalibMaxIntermediateOutputs']=1
+          print('Quantization beginning',flush=True)
           quantize(str(fixed),'out/backbone_qnn_qdq.onnx',config)
           g=onnx.load('out/backbone_qnn_qdq.onnx',load_external_data=False)
           ops=collections.Counter(n.op_type for n in g.graph.node)
@@ -103,6 +128,12 @@ jobs:
           print(metrics,flush=True)
           PY
           (cd out && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sam3d-quantization-resource-diagnostics
+          path: diagnostics/
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: sam3d-qnn-qdq-experimental
