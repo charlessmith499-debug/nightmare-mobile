@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -123,8 +124,10 @@ object AudioMux {
         val tmp = File(clip.parentFile, clip.name + ".audio")
         val video = MediaExtractor()
         var codec: MediaCodec? = null
+        var pcmInput: RandomAccessFile? = null
         return try {
-            val sound = readNma1(pcm.readBytes()) ?: run { log("  sound: the soundtrack file is not one"); return false }
+            val input = RandomAccessFile(pcm, "r").also { pcmInput = it }
+            val sound = readHeader(input) ?: run { log("  sound: the soundtrack file is not one"); return false }
             video.setDataSource(clip.absolutePath)
             val vt = (0 until video.trackCount).first {
                 video.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
@@ -144,7 +147,8 @@ object AudioMux {
             val packets = ArrayList<Pair<ByteArray, Long>>()
             var outFormat: MediaFormat? = null
             val info = MediaCodec.BufferInfo()
-            var fed = 0
+            val pcmBytes = ByteArray(512 shl 10)
+            var fed = 0L
             var inputDone = false
             while (true) {
                 if (!inputDone) {
@@ -152,13 +156,18 @@ object AudioMux {
                     if (ii >= 0) {
                         val buf = c.getInputBuffer(ii)!!
                         buf.clear()
-                        val n = minOf(buf.capacity() / 2 / sound.channels * sound.channels, sound.samples.size - fed)
-                        val pts = (fed / sound.channels).toLong() * 1_000_000L / sound.rate
+                        val capacity = minOf(buf.capacity() / 2, pcmBytes.size / 4)
+                        val n = minOf((capacity / sound.channels * sound.channels).toLong(),
+                            sound.frames * sound.channels - fed).toInt()
+                        val pts = (fed / sound.channels) * 1_000_000L / sound.rate
                         if (n <= 0) {
                             c.queueInputBuffer(ii, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(sound.samples, fed, n)
+                            input.readFully(pcmBytes, 0, n * 4)
+                            val source = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+                            val target = buf.order(ByteOrder.nativeOrder()).asShortBuffer()
+                            repeat(n) { target.put((source.float.coerceIn(-1f, 1f) * 32767f).toInt().toShort()) }
                             c.queueInputBuffer(ii, 0, n * 2, pts, 0)
                             fed += n
                         }
@@ -212,13 +221,14 @@ object AudioMux {
                 runCatching { muxer.release() }
             }
             check(tmp.renameTo(clip) || (tmp.copyTo(clip, overwrite = true).exists() && tmp.delete())) { "could not write ${clip.name}" }
-            log("  sound: ${"%.1f".format(sound.seconds)} s at ${sound.rate / 1000} kHz, ${if (sound.channels == 2) "stereo" else "${sound.channels} channels"}")
+            log("  sound: ${"%.1f".format(sound.frames.toDouble() / sound.rate)} s at ${sound.rate / 1000} kHz, ${if (sound.channels == 2) "stereo" else "${sound.channels} channels"}")
             true
         } catch (e: Exception) {
             tmp.delete()
             log("  sound failed (${e.message ?: e.javaClass.simpleName}); the clip has no sound")
             false
         } finally {
+            runCatching { pcmInput?.close() }
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             video.release()
@@ -226,6 +236,62 @@ object AudioMux {
     }
 
     private const val AAC_BITRATE = 192_000
+
+    private data class PcmHeader(val rate: Int, val channels: Int, val frames: Long)
+
+    private fun readHeader(input: RandomAccessFile): PcmHeader? {
+        val size = input.length()
+        if (size < 20) return null
+        val bytes = ByteArray(20).also { input.readFully(it) }
+        if (String(bytes, 0, 4, Charsets.US_ASCII) != "NMA1") return null
+        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).apply { position(4) }
+        val rate = header.int
+        val channels = header.int
+        val frames = header.long
+        if (rate <= 0 || channels !in 1..8 || frames < 0) return null
+        return PcmHeader(rate, channels, minOf(frames, (size - 20) / (channels * 4)))
+    }
+
+    internal fun appendAlignedPart(
+        pcm: File?, into: File, fmt: File, dropFrames: Int, firstFrame: Int, endFrame: Int, fps: Int,
+    ) {
+        val previous = fmt.takeIf { it.isFile }?.readText()?.trim()?.split(' ')
+        val input = pcm?.let { RandomAccessFile(it, "r") }
+        try {
+            val header = input?.let { requireNotNull(readHeader(it)) { "Invalid H3 part soundtrack" } }
+            val rate = previous?.get(0)?.toInt() ?: header?.rate ?: return
+            val channels = previous?.get(1)?.toInt() ?: header?.channels ?: return
+            require(header == null || (header.rate == rate && header.channels == channels)) {
+                "H3 part soundtrack format changed"
+            }
+            val sampleBytes = channels * 4
+            fun samples(frame: Int): Long = rate.toLong() * frame / fps
+            val firstSample = samples(firstFrame)
+            val endSample = samples(endFrame)
+            RandomAccessFile(into, "rw").use { output ->
+                // Rewrite from the committed video boundary on retry.
+                output.setLength(firstSample * sampleBytes)
+                output.seek(output.length())
+                if (input != null && header != null) {
+                    val drop = minOf(samples(dropFrames), header.frames)
+                    var remaining = minOf(endSample - firstSample, header.frames - drop) * sampleBytes
+                    input.seek(20 + drop * sampleBytes)
+                    val buf = ByteArray(64 shl 10)
+                    while (remaining > 0) {
+                        val size = minOf(buf.size.toLong(), remaining).toInt()
+                        input.readFully(buf, 0, size)
+                        output.write(buf, 0, size)
+                        remaining -= size
+                    }
+                }
+                output.setLength(endSample * sampleBytes)
+                output.fd.sync()
+            }
+            fmt.writeText("$rate $channels $endSample")
+        } finally {
+            input?.close()
+        }
+    }
     /**
      * ⭐ A PART's soundtrack ([pcm], backend 050's NMA1) appended to the film's ([into], float32 interleaved), its first
      * [dropFrames] video frames' worth of samples left out: a later part's frame 0 repeats the clip's last frame and is

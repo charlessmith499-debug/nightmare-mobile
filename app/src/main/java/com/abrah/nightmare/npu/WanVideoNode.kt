@@ -2,6 +2,7 @@ package com.abrah.nightmare.npu
 
 import android.app.ActivityManager
 import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import com.abrah.nightmare.ContextKey
@@ -678,7 +679,7 @@ object WanVideoNode : NodeType {
         }
         val frames = framesOf(node, p)
         if (tara) require(H3Node.latentFrames(frames) <= 64) {
-            "H3 TARA supports up to 64 latent frames. Choose a shorter clip."
+            "Choose 5.2 seconds or less for each TARA section."
         }
         // ⭐ MiniMax H3 reads a STRUCTURED prompt: its stated length set to the clip's, a plain one wrapped ([H3Prompt]).
         val promptText = if (!sound) pos.text else H3Prompt.build(
@@ -702,6 +703,19 @@ object WanVideoNode : NodeType {
         }
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
+        val taraParts = if (tara) {
+            val duration = MediaMetadataRetriever().let { reader ->
+                try {
+                    reader.setDataSource(requireNotNull(guideVideo).path)
+                    reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } finally {
+                    reader.release()
+                }
+            }
+            require(duration in 1..(Int.MAX_VALUE.toLong() * 1000 / fps)) { "Could not read the TARA guide duration." }
+            TaraParts.plan(((duration * fps + 999) / 1000).toInt(), frames,
+                WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) })
+        } else null
         // ⚠ One PASS is what the NPU holds at once: Motion transfer runs a long clip as parts ([passFrames]).
         val pass = if (driving != null) minOf(frames, WanFun.partFramesFor(w, h)) else frames
         val budget = clipBudget(spec, pinnedBytes(w, h, pass, prof), prof)
@@ -808,18 +822,22 @@ object WanVideoNode : NodeType {
         }
 
         // ⭐⭐ Parts ([WanParts]): not Motion transfer (its own parts), not a one-frame still.
-        val partCount = if (driving == null && frames > 1) WanParts.countOf(p) else 1
+        val partCount = taraParts?.size ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
         // ⚠ A later part starts on the last frame of the one before: a first frame, which sd.cpp refuses beside a reference.
-        if (partCount > 1 && h3Ref != null) throw IllegalArgumentException(
+        if (!tara && partCount > 1 && h3Ref != null) throw IllegalArgumentException(
             "node \"${node.id}\": a reference clip is one part. Set Parts to 1, or continue it from its last frame without the reference"
         )
         val partPrompts = WanParts.promptsFor(
             pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
         ).let { ps ->
             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
-            if (!sound) ps else ps.mapIndexed { k, pr -> if (k == 0) promptText else H3Prompt.forPart(pos.text, pr, frames, H3.fps) }
+            if (!sound) ps else ps.mapIndexed { k, pr ->
+                if (taraParts != null) H3Prompt.build(pr, taraParts[k].rendered, fps, reference = true, motionGuide = true)
+                else if (k == 0) promptText
+                else H3Prompt.forPart(pos.text, pr, frames, H3.fps)
+            }
         }
-        val keepColours = p[WanParts.KEEP_COLOURS] != "false"
+        val keepColours = !tara && p[WanParts.KEEP_COLOURS] != "false"
         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
@@ -834,6 +852,7 @@ object WanVideoNode : NodeType {
                 h3Reference?.let { "h3_reference=${it.address()}" },
                 secondReference?.takeIf { tara }?.let { "tara_reference=${it.address()}" },
                 guideVideo?.takeIf { tara }?.let { "tara_guide=${it.address()}" },
+                taraParts?.let { "tara_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
@@ -851,8 +870,9 @@ object WanVideoNode : NodeType {
         val dir = File(android.cacheDir, "video").apply { mkdirs() }
         val raw = File(dir, "wan_$key.nmv")
         val out = File(dir, "clip_wan_$key.mp4")
-        val clipFrames = plan?.frames ?: frames
-        if (partCount > 1) ctx.say("$partCount parts of $clipFrames frames, each starting on the last frame of the one before" +
+        val clipFrames = taraParts?.last()?.let { it.first + it.visible } ?: plan?.frames ?: frames
+        if (taraParts != null) ctx.say("${taraParts.size} TARA parts, $clipFrames frames total")
+        else if (partCount > 1) ctx.say("$partCount parts of $clipFrames frames, each starting on the last frame of the one before" +
             if (keepColours) ", colours held to the first frame" else "")
         ctx.say("seed $used, ${w}x$h, $clipFrames frames" + when {
             motion != null -> ", your picture moving like the driving video"
@@ -909,29 +929,13 @@ object WanVideoNode : NodeType {
         // ⭐ The battery's heat around the whole clip, every part ([com.abrah.nightmare.BatteryHeat]): a warning when it is
         // warm, and with Settings' pause on, the render waits between steps while it is hot.
         val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
-        if ((motion == null || plan == null) && partCount > 1) runParts(
+        if (taraParts != null || ((motion == null || plan == null) && partCount > 1)) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
             startPng, clipLoras, vaeTile, dir, key, raw, ::checkMemoryPressure, ::unwrap,
-        ) else if (motion == null || plan == null) {
-            val guideFile = guideVideo?.takeIf { tara }?.let { File.createTempFile("tara-guide-", ".nmv", dir) }
-            try {
-                if (guideFile != null && guideVideo != null) {
-                    CrashReport.videoStage(android, "TARA guide preparation")
-                    val uri = Uri.fromFile(File(guideVideo.path))
-                    val guideW = (w / 64 * 32).coerceAtLeast(32)
-                    val guideH = (h / 64 * 32).coerceAtLeast(32)
-                    MotionTrack.writeAsIs(android, uri, 0, fps,
-                        { _, sw, sh ->
-                            val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
-                            val spanW = guideW * scale
-                            val spanH = guideH * scale
-                            MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
-                        },
-                        0, clipFrames, guideW, guideH, guideFile, cancelled, requireFullInterval = true)
-                    checkMemoryPressure()
-                    CrashReport.videoStage(android, "TARA backend preparation")
-                }
-                unwrap(
+            tara = taraParts?.let {
+                TaraRun(Uri.fromFile(File(requireNotNull(guideVideo).path)), it, requireNotNull(h3Ref), requireNotNull(taraRef))
+            },
+        ) else if (motion == null || plan == null) unwrap(
                     ctx.host.video(
                         prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
                         // H3's VAE decodes in its own chunks.
@@ -939,14 +943,10 @@ object WanVideoNode : NodeType {
                         tilingArgs = if (sound) "" else TILING, out = raw.absolutePath,
                         startPng = startPng, loras = clipLoras, onProgress = renderProgress(),
                         vaeTileSize = vaeTile, refPng = h3Ref,
-                        taraGuide = guideFile?.absolutePath, taraRefPng = taraRef,
                     ),
                     raw,
                 )
-            } finally {
-                guideFile?.delete()
-            }
-        } else {
+        else {
             // ⭐⭐ Motion transfer in PARTS ([WanFun.partsOf], the user's ask 2026-10-27: 30 s dance videos): each part
             // starts on a frame near the end of the one before, its poses continuing from there, the picture still the
             // reference, joined at the shared frame where the two match best ([WanFun.OVERLAP], `docs/VIDEO-GGML.md` §7).
@@ -1153,16 +1153,28 @@ object WanVideoNode : NodeType {
      * held to the first frame's colours ([WanParts.Lock]) BEFORE the next part starts from it, so the drift cannot
      * compound. Resumable as Motion transfer's parts are: a marker after each part, the same node run again carries on.
      */
+    private data class TaraRun(
+        val guide: Uri,
+        val sections: List<TaraParts.Section>,
+        val firstReference: ByteArray,
+        val secondReference: ByteArray,
+    )
+
     private suspend fun runParts(
         ctx: NodeCtx, node: Node, spec: com.abrah.nightmare.ModelSpec, arch: Int, n: Int, prompts: List<String>,
         keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
         startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
         checkMemoryPressure: () -> Unit,
         unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
+        tara: TaraRun? = null,
     ): Ops.Clip {
         val bytes = w * h * 3
         val marker = File(dir, "wan_$key.parts")
         val resume = WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)
+            ?.takeIf { (done, made) ->
+                tara == null || (tara.sections[done - 1].let { it.first + it.visible } == made &&
+                    raw.length() >= HEADER_BYTES + made.toLong() * bytes)
+            }
         // ⭐ MiniMax H3's parts each have a soundtrack: joined beside the frames ([AudioMux.appendPart]).
         val audioRaw = File(dir, "wan_$key.audio")
         val audioFmt = File(dir, "wan_$key.audio.fmt")
@@ -1178,6 +1190,7 @@ object WanVideoNode : NodeType {
                 all.write(ByteArray(HEADER_BYTES))
             } else {
                 total = resume.second
+                if (tara != null) all.setLength(HEADER_BYTES + total.toLong() * bytes)
                 ctx.say("  resuming: parts 1 to ${resume.first} were made by an earlier run")
                 // ⚠ The anchor is frame 0, and the smoothing restarts from the last frame the clip has.
                 if (keepColours) {
@@ -1195,8 +1208,8 @@ object WanVideoNode : NodeType {
                     all.readFully(buf)
                     start = pngOfRgb(buf, w, h)
                     // ⭐ 8 Gen 3: every clip from a fresh backend, and a part is a clip (the rule in [runClip]).
-                    if (arch in 1..78) {
-                        ctx.say("  a fresh backend for part ${pi + 1} (8 Gen 3)")
+                    if (tara != null || arch in 1..78) {
+                        ctx.say("  a fresh backend for part ${pi + 1}")
                         com.abrah.nightmare.BackendProcess.stop()
                         if (ctx.switchKey?.invoke(keyFor(node, spec)) != true) {
                             throw IllegalStateException("node \"${node.id}\": the backend did not restart for part ${pi + 1}")
@@ -1204,27 +1217,60 @@ object WanVideoNode : NodeType {
                         servedBy = com.abrah.nightmare.BackendProcess.processId
                     }
                 }
-                ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
+                val partLabel = "Part ${pi + 1} of $n"
+                ctx.say("  $partLabel" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
                 val partRaw = File(dir, "wan_${key}_p$pi.nmv")
+                val section = tara?.sections?.get(pi)
+                val guideFile = section?.let { File.createTempFile("tara-guide-", ".nmv", dir) }
+                var partAudio: File? = null
                 try {
                     checkMemoryPressure()
+                    if (section != null && guideFile != null && tara != null) {
+                        val android = requireNotNull(ctx.android)
+                        CrashReport.videoStage(android, "TARA guide preparation ($partLabel)")
+                        val guideW = (w / 64 * 32).coerceAtLeast(32)
+                        val guideH = (h / 64 * 32).coerceAtLeast(32)
+                        val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
+                        MotionTrack.writeAsIs(
+                            android, tara.guide, 0, fps,
+                            { _, sw, sh ->
+                                val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
+                                val spanW = guideW * scale
+                                val spanH = guideH * scale
+                                MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
+                            },
+                            section.first, section.rendered, guideW, guideH, guideFile, cancelled,
+                            requireFullInterval = true, lastGuideFrame = section.first + section.visible - 1,
+                            onFrame = { i, count -> ctx.onProgress(Ops.Progress(i, count, 0L, phase = "$partLabel guide")) },
+                        )
+                        checkMemoryPressure()
+                        CrashReport.videoStage(android, "TARA backend preparation ($partLabel)")
+                    }
                     val c = unwrap(
                         ctx.host.video(
-                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
+                            prompt = prompts[pi], negative = negative, width = w, height = h,
+                            frames = section?.rendered ?: frames, fps = fps,
                             seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
                             tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
-                            onProgress = { pr -> ctx.onProgress(pr) },
+                            onProgress = { pr -> ctx.onProgress(if (section == null) pr else pr.copy(phase = partLabel)) },
                             vaeTileSize = vaeTile,
+                            refPng = tara?.firstReference, taraRefPng = tara?.secondReference,
+                            taraGuide = guideFile?.absolutePath,
                         ),
                         partRaw,
                     )
+                    partAudio = c.audioPath?.let(::File)
                     ms += c.serverMs
                     check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
+                    if (section != null) check(c.frames == section.rendered) { "$partLabel returned an unexpected frame count" }
+                    val drop = if (pi == 0) 0 else 1
+                    val startFrame = total
                     // ⭐ No smoothing across the join ([WanParts.Lock.restart]).
                     if (pi > 0) lock?.restart()
                     RandomAccessFile(partRaw, "r").use { f ->
                         // ⚠ A later part's frame 0 IS its start picture, the clip's last frame: dropped, not shown twice.
-                        for (k in (if (pi == 0) 0 else 1) until c.frames) {
+                        for (k in drop until (section?.visible ?: c.frames)) {
+                            kotlin.coroutines.coroutineContext.ensureActive()
                             f.seek(HEADER_BYTES + k.toLong() * bytes)
                             f.readFully(buf)
                             if (keepColours) {
@@ -1237,13 +1283,16 @@ object WanVideoNode : NodeType {
                         }
                     }
                     all.fd.sync()
-                    c.audioPath?.let { File(it) }?.let { pcm ->
-                        AudioMux.appendPart(pcm, audioRaw, audioFmt, dropFrames = if (pi == 0) 0 else 1, fps = fps)
-                        pcm.delete()
+                    if (section != null) {
+                        AudioMux.appendAlignedPart(partAudio, audioRaw, audioFmt, drop, startFrame, total, fps)
+                    } else {
+                        partAudio?.let { pcm -> AudioMux.appendPart(pcm, audioRaw, audioFmt, dropFrames = drop, fps = fps) }
                     }
                     marker.writeText("${pi + 1} $total")
-                    showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)
+                    if (tara == null) showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)
                 } finally {
+                    guideFile?.delete()
+                    partAudio?.delete()
                     partRaw.delete()
                     File(partRaw.path + ".pcm").delete()
                 }

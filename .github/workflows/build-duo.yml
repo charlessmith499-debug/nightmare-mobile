@@ -4055,7 +4055,7 @@ jobs:
               base_file, branch_file = (Path(temp) / name for name in ("base", "branch"))
               for name in ("Backend.kt", "BackendProcess.kt", "CrashReport.kt", "Executor.kt",
                            "canvas/GraphCanvas.kt", "canvas/InspectorControls.kt", "canvas/Workflows.kt", "npu/DriverFrames.kt",
-                           "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/WanVideoNode.kt"):
+                           "npu/AudioMux.kt", "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/WanVideoNode.kt"):
                   file = root / name
                   base_file.write_bytes(subprocess.check_output(["git", "-C", "duo-repo", "show", f"{lab_base}:{file}"]))
                   incoming = (Path("duo-repo") / file).read_text()
@@ -4073,17 +4073,20 @@ jobs:
                       end = text.index(plain_png, start) + len(plain_png)
                       body = "".join("    " + line for line in text[start:end].splitlines(keepends=True))
                       dest.write_text(text[:start] + "            try {\n" + body + cleanup + text[end:])
-          test = Path("app/src/test/java/com/abrah/nightmare/canvas/TaraMotionTrackTest.kt")
-          target = Path("source") / test
-          target.parent.mkdir(parents=True, exist_ok=True)
-          target.write_bytes((Path("duo-repo") / test).read_bytes())
+          for name in ("app/src/test/java/com/abrah/nightmare/canvas/TaraMotionTrackTest.kt",
+                       "app/src/test/java/com/abrah/nightmare/npu/TaraPartsMotionTrackTest.kt",
+                       "app/src/main/java/com/abrah/nightmare/npu/TaraParts.kt"):
+              path = Path(name)
+              target = Path("source") / path
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes((Path("duo-repo") / path).read_bytes())
           gradle = Path("source/app/build.gradle.kts")
           build = gradle.read_text()
           assert build.count('versionName = "1.6.364-two-person.12.14"') == 1
           assert build.count("versionCode = 713") == 1
           gradle.write_text(build.replace('versionName = "1.6.364-two-person.12.14"',
-                                         'versionName = "1.6.364-two-person.12.14-tara.3"')
-                                .replace("versionCode = 713", "versionCode = 716"))
+                                         'versionName = "1.6.364-two-person.12.14-tara.4"')
+                                .replace("versionCode = 713", "versionCode = 717"))
           PY
           if [ -n "$TARA_BACKEND_RUN" ]; then
             [[ "$TARA_BACKEND_RUN" =~ ^[0-9]+$ ]]
@@ -4281,9 +4284,9 @@ jobs:
           done
           mkdir -p ../output
           if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
-            filename=Nightmare-Duo-TARA-12.14-tara.3.apk
-            version=1.6.364-two-person.12.14-tara.3
-            version_code=716
+            filename=Nightmare-Duo-TARA-12.14-tara.4.apk
+            version=1.6.364-two-person.12.14-tara.4
+            version_code=717
           else
             filename=Nightmare-Duo-V12-Stable-1.6.364-713.apk
             version=1.6.364-two-person.12.14

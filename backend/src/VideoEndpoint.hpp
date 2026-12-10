@@ -133,7 +133,7 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
         if (!pipeline->supportsTara())
           throw std::invalid_argument("This engine does not support H3 TARA");
         if (!json.contains("tara_guide") || !json.contains("tara_ref_image") ||
-            req->ref_rgb.empty() || !req->start_rgb.empty() || req->control)
+            req->ref_rgb.empty() || req->control)
           throw std::invalid_argument("H3 TARA needs two reference images and one guide video");
         const auto decoded = base64_decode(json["tara_ref_image"].get<std::string>());
         decode_reference_image(std::vector<uint8_t>(decoded.begin(), decoded.end()),

@@ -419,6 +419,11 @@ internal fun hiddenKnob(node: com.abrah.nightmare.Node, name: String): Boolean {
     if (node.type == com.abrah.nightmare.npu.WanFunNode.name && name in com.abrah.nightmare.npu.WanFun.VIDEO_PARAMS) return true
     // ⭐ Set by the Text to video (14B) flow, never a switch on the page ([com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE]).
     if (name == com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE) return true
+    val h3 = com.abrah.nightmare.npu.H3Node
+    val tara = node.type == h3.name && h3.hasTaraInput(node)
+    if (name == h3.FULL_GUIDE) return !tara
+    if (tara && name == com.abrah.nightmare.npu.WanParts.KEEP_COLOURS) return true
+    if (tara && h3.usesFullGuide(node) && name in com.abrah.nightmare.npu.WanParts.KNOBS) return true
     // ⭐ Part prompts and Keep colours mean nothing for a one-part clip ([com.abrah.nightmare.npu.WanParts]).
     if (name in com.abrah.nightmare.npu.WanParts.FOLLOWERS &&
         com.abrah.nightmare.npu.WanParts.countOf(node.params) <= 1) return true
@@ -526,7 +531,7 @@ internal fun H3ReferenceNote(node: com.abrah.nightmare.Node) {
     if (node.type != h3.name) return
     val message = when {
         h3.hasTaraInput(node) ->
-            "Choose the two identity images and the clip wired to Motion guide. Set the clip length to fit the guide."
+            "Choose one photo or character sheet for each identity. Seconds sets the length of each section. Full guide joins sections through the end of the guide."
         node.inputs[h3.REFERENCE] != null -> stringResource(R.string.h3_ref_slower)
         else -> return
     }

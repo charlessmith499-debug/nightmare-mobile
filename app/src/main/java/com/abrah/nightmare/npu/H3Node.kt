@@ -32,6 +32,7 @@ object H3Node : NodeType {
     const val REFERENCE = "reference"
     const val SECOND_REFERENCE = "image_2"
     const val GUIDE_VIDEO = "video"
+    const val FULL_GUIDE = "full_guide"
 
     fun inputLabel(port: String): String = when (port) {
         "image" -> "First frame"
@@ -43,6 +44,8 @@ object H3Node : NodeType {
 
     fun hasTaraInput(node: Node): Boolean =
         SECOND_REFERENCE in node.inputs || GUIDE_VIDEO in node.inputs
+
+    fun usesFullGuide(node: Node): Boolean = node.params[FULL_GUIDE] != "false"
 
     override val inputs = listOf(
         Port("prompt", "PROMPT"), Port("image", "IMAGE"), Port(REFERENCE, "IMAGE"),
@@ -109,6 +112,7 @@ object H3Node : NodeType {
             step = WanVideoNode.H3.grid),
         Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
         Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
+        Widget(FULL_GUIDE, "bool", "true"),
         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
         Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a

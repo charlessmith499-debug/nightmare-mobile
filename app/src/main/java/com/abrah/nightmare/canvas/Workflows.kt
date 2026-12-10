@@ -627,7 +627,7 @@ val RECIPES: List<Recipe> = listOf(
     ),
     Recipe(
         H3TARA, "TARA motion transfer",
-        "Choose two identity pictures and a motion guide video. The MiniMax H3 node is wired for both identities and the guide.",
+        "Choose a photo or character sheet for each identity and a motion guide. MiniMax H3 can join the entire guide into one video.",
         ::h3TaraWorkflow,
         usesCheckpoint = false,
         minArch = ModelCatalog.MINIMAX_H3_REF.builds.minOf { it.minArch },

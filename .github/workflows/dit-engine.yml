@@ -253,7 +253,7 @@ jobs:
           model="$sd/src/model/diffusion/minimax_h3.hpp"
           python3 nightmare/tools/tara_lab/apply_tara_h3.py "$model"
           python3 nightmare/tools/tara_lab/apply_tara_compact.py "$model"
-          python3 nightmare/tools/tara_lab/apply_tara_android.py "$cpp/dit" "$model" nightmare/backend/src/TaraEngine.h
+          python3 nightmare/tools/tara_lab/apply_tara_android.py "$cpp/dit" "$model" "$sd/src/pipeline/video.cpp" nightmare/backend/src/TaraEngine.h
           c++ -std=c++17 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
             -I"$cpp/dit" -I"$cpp/include" -I"$sd/include" -I"$sd/ggml/include" \
             nightmare/tools/tara_lab/tara_android_wire_probe.cpp -o "$RUNNER_TEMP/tara-android-wire-probe"

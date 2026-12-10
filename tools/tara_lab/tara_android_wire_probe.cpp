@@ -12,6 +12,7 @@ int calls = 0;
 int deliveries = 0;
 bool expect_tara = true;
 bool fail_once = false;
+bool expect_continuation = false;
 }
 
 void sd_vid_gen_params_init(sd_vid_gen_params_t *params) { *params = {}; }
@@ -28,6 +29,7 @@ bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
     assert(request->ref_images_count == (expect_tara ? 2 : 1));
     assert(request->ref_images[0].data == first_image);
     assert(request->ref_videos_count == (expect_tara ? 1 : 0));
+    assert(request->init_image.data == (expect_continuation ? first_image : nullptr));
     if (expect_tara) {
         assert(request->ref_images[1].data == second_image);
         const auto &guide = request->ref_videos[0];
@@ -69,7 +71,17 @@ int main() {
     assert(!active_tara && !g_active.ctx);
     assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
 
+    request.start_image_rgb = first_image;
+    request.width = request.height = 1;
+    request.start_width = request.start_height = 1;
+    expect_continuation = true;
+    assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    request.start_width = 2;
+    assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+
     expect_tara = false;
+    expect_continuation = false;
+    request.start_image_rgb = nullptr;
     assert(engine_generate_video(&ctx, &request, nullptr, nullptr, deliver, nullptr));
-    assert(calls == 3 && deliveries == 2);
+    assert(calls == 4 && deliveries == 3);
 }

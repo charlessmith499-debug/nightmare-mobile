@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-wrapper, model, abi = map(Path, sys.argv[1:])
+wrapper, model, pipeline, abi = map(Path, sys.argv[1:])
 engine = wrapper / "DitEngine.cpp"
 export_map = wrapper / "dit_engine.map"
 
@@ -55,7 +55,9 @@ extern "C" __attribute__((visibility("default"))) bool dit_generate_tara(
     dit_progress_cb progress, dit_preview_cb preview, dit_frame_cb frame, void *user_data) {
   if (!ctx || !params || !tara) return false;
   if (active_tara || !params->ref_image_rgb || params->ref_width <= 0 ||
-      params->ref_height <= 0 || params->start_image_rgb || params->control_rgb ||
+      params->ref_height <= 0 || params->control_rgb ||
+      (params->start_image_rgb && (params->start_width != params->width ||
+                                  params->start_height != params->height)) ||
       !tara->second_image_rgb || tara->second_width <= 0 || tara->second_height <= 0 ||
       !tara->guide_rgb || tara->guide_width <= 0 || tara->guide_width > 4096 ||
       tara->guide_height <= 0 || tara->guide_height > 4096 ||
@@ -91,7 +93,54 @@ updated_model = replace(model.read_text(), mode, mode + """
                     })) {
                 tara_mode = "compact";
             }""")
+updated_model = replace(
+    updated_model,
+    "        if (audio_t > 0) {\n            int64_t audio_start = row;",
+    """        if (!reference_blocks.empty() && !keyframe_indices.empty()) {
+            // The video pipeline appends the prior section's last frame after
+            // the two identities and guide. Align it to target frame zero.
+            if (keyframe_indices.numel() != 1 || keyframe_indices[0] != 0 ||
+                condition_videos.empty())
+                throw std::runtime_error("Invalid H3 continuation keyframe");
+            const auto index = condition_videos.size() - 1;
+            const auto& condition = condition_videos[index];
+            auto axes = condition_spatial_axes(condition);
+            const int64_t count = condition.shape()[2] *
+                                  static_cast<int64_t>(axes.first.size() * axes.second.size());
+            for (int64_t t = 0; t < condition.shape()[2]; ++t) {
+                for (float h : axes.first) {
+                    for (float w : axes.second) append_position(cursor, h, w);
+                }
+            }
+            layout.sequence_segments.push_back({row, row + count, SequenceKind::CONDITION_VIDEO,
+                                                static_cast<int32_t>(index)});
+            layout.segments.push_back({row, row + count, condition_time_row * 3});
+            row += count;
+        }
+
+        if (audio_t > 0) {
+            int64_t audio_start = row;""",
+)
+updated_pipeline = replace(
+    pipeline.read_text(),
+    "            if (has_references && (!start_image.empty() || !end_image.empty())) {",
+    """            const bool tara_continuation =
+                sd_vid_gen_params->ref_images_count == 2 &&
+                sd_vid_gen_params->ref_videos_count == 1 &&
+                sd_vid_gen_params->ref_audios_count == 0 &&
+                !start_image.empty() && end_image.empty();
+            if (has_references && !tara_continuation && (!start_image.empty() || !end_image.empty())) {""",
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "            if (!has_references && (!start_image.empty() || !end_image.empty())) {",
+    """            if (tara_continuation && !add_keyframe(start_image, 0, "continuation")) {
+                return std::nullopt;
+            }
+            if (!has_references && (!start_image.empty() || !end_image.empty())) {""",
+)
 updated_exports = replace(export_map.read_text(), "    dit_engine_get_api;", "    dit_engine_get_api;\n    dit_generate_tara;")
 engine.write_text(source)
 model.write_text(updated_model)
+pipeline.write_text(updated_pipeline)
 export_map.write_text(updated_exports)
