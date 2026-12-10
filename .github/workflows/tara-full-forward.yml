@@ -2,7 +2,7 @@ name: TARA full native transformer forward regression
 on:
   push:
     branches: [nightmare-duo-tara-lab]
-    paths: ['.github/workflows/tara-full-forward.yml','tools/tara_lab/tara_h3_full_forward_probe.cpp']
+    paths: ['.github/workflows/tara-full-forward.yml','tools/tara_lab/tara_h3_full_forward_probe.cpp','tools/tara_lab/apply_tara_h3.py','tools/tara_lab/apply_tara_compact.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,9 +31,17 @@ jobs:
         run: |
           set -euxo pipefail
           SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
-          cmake -S "$SD" -B "$SD/build-full" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
+          cmake -S "$SD" -B "$SD/build-full" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
           cmake --build "$SD/build-full" --target tara_h3_full_forward_probe --parallel 2
+          set +e
           "$SD/build-full/bin/tara_h3_full_forward_probe" 2>&1 | tee out/full-forward.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" != 0 ]; then
+            gdb --batch -ex run -ex bt --args "$SD/build-full/bin/tara_h3_full_forward_probe" > out/backtrace.txt 2>&1 || true
+            cat out/backtrace.txt
+            exit "$rc"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
