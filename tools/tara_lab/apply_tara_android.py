@@ -189,6 +189,46 @@ for before, log in (
 ):
     updated_pipeline = replace(updated_pipeline, before, log + "\n" + before)
 
+engine_header = src / "pipeline/diffusion_engine.h"
+updated_engine_header = replace(
+    engine_header.read_text(),
+    "    std::vector<RuntimeLora> runtime_lora_models;",
+    """    std::vector<RuntimeLora> runtime_lora_models;
+    struct TaraIdentity {
+        sd::Tensor<float> image;
+        sd::Tensor<float> latent;
+    };
+    std::weak_ptr<VAE> tara_identity_vae;
+    std::array<TaraIdentity, 2> tara_identities;""",
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "                    auto latent        = sd->encode_first_stage(image);",
+    """                    const bool share_identity = sd::tara_memory::active && !sd->apply_lora_immediately &&
+                        image.numel() <= 1024 * 1024 &&
+                        std::none_of(sd->runtime_lora_models.begin(), sd->runtime_lora_models.end(),
+                                     [](const auto& lora) { return lora.module == SDBackendModule::VAE; });
+                    if (!share_identity || sd->tara_identity_vae.lock() != sd->first_stage_model) {
+                        sd->tara_identities = {};
+                        sd->tara_identity_vae = sd->first_stage_model;
+                    }
+                    sd::Tensor<float> latent;
+                    if (share_identity) {
+                        auto& cached = sd->tara_identities[i];
+                        if (cached.image.shape() == image.shape() &&
+                            std::equal(image.data(), image.data() + image.numel(), cached.image.data())) {
+                            latent = cached.latent;
+                            LOG_INFO("[video-memory] TARA identity %d reused", i + 1);
+                        } else {
+                            cached = {};
+                            latent = sd->encode_first_stage(image);
+                            if (!latent.empty()) cached = {image, latent};
+                        }
+                    } else {
+                        latent = sd->encode_first_stage(image);
+                    }""",
+)
+
 vae = src / "model/vae/minimax_h3_vae.hpp"
 updated_vae = replace(
     vae.read_text(),
@@ -279,6 +319,85 @@ updated_runner = replace(
     "                                  segmented && !sd::tara_memory::active &&\n"
     "                                      manager != nullptr && manager->prefetch_enabled());",
 )
+cache_header = src / "core/runner_cache.h"
+updated_cache_header = replace(
+    cache_header.read_text(),
+    "        void prune(const std::unordered_set<std::string>& keep_names);",
+    """        void prune(const std::unordered_set<std::string>& keep_names);
+        void release_spares() { spare_.clear(); }""",
+)
+cache = src / "core/runner_cache.cpp"
+updated_cache = replace(
+    cache.read_text(),
+    '#include "core/util.h"',
+    '#include "core/util.h"\n#include "core/tara_memory.h"',
+)
+updated_cache = replace(
+    updated_cache,
+    """            std::vector<uint8_t> data(ggml_nbytes(source));
+            ggml_backend_tensor_get(source, data.data(), 0, data.size());
+            ggml_backend_tensor_set(tensor, data.data(), 0, data.size());""",
+    """            const size_t total = ggml_nbytes(source);
+            std::vector<uint8_t> data(sd::tara_memory::active ? std::min(total, size_t{4 << 20}) : total);
+            for (size_t offset = 0; offset < total; offset += data.size()) {
+                const size_t count = std::min(data.size(), total - offset);
+                ggml_backend_tensor_get(source, data.data(), offset, count);
+                ggml_backend_tensor_set(tensor, data.data(), offset, count);
+            }""",
+)
+updated_cache = replace(
+    updated_cache,
+    "        size_t total_size      = 0;",
+    """        size_t total_size = 0;
+        size_t transfer_scratch = 0;
+        std::unordered_set<const CachedTensor*> reused;""",
+)
+updated_cache = replace(
+    updated_cache,
+    """            const size_t tensor_size = GGML_PAD(
+                ggml_backend_buft_get_alloc_size(buffer_type, source), alignment);""",
+    """            if (sd::tara_memory::active) {
+                // CPU scratch is shared by each consecutive view transfer.
+                if (source->view_src != nullptr || !ggml_is_contiguous(source)) {
+                    transfer_scratch = std::max(transfer_scratch, std::min(ggml_nbytes(source), size_t{4 << 20}));
+                }
+                bool found = false;
+                for (const auto& spare : spare_) {
+                    if (ggml_backend_buffer_get_type(spare->buffer) == buffer_type &&
+                        spare->fits(source) && reused.insert(spare.get()).second) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) continue;
+            }
+            const size_t tensor_size = GGML_PAD(
+                ggml_backend_buft_get_alloc_size(buffer_type, source), alignment);""",
+)
+updated_cache = replace(
+    updated_cache,
+    "        return total_size;",
+    "        return transfer_scratch > SIZE_MAX - total_size ? SIZE_MAX : total_size + transfer_scratch;",
+)
+updated_cache = replace(
+    updated_cache,
+    "            if (spare_.size() < 4) {",
+    """            const bool can_keep = sd::tara_memory::active
+                ? spare_.empty() && ggml_backend_buffer_get_size(it->second->buffer) <= (96ULL << 20)
+                : spare_.size() < 4;
+            if (can_keep) {""",
+)
+updated_runner = replace(
+    updated_runner,
+    """        const size_t cut_bytes       = last ? 0 : cut_cache_.estimate_output_bytes(graph, segment);
+        const size_t new_cache_bytes = add_bytes(cut_bytes, cache_.pending_bytes(segment_graph));""",
+    """        const auto cache_bytes = [&]() {
+            const size_t cut_bytes = last ? 0 : cut_cache_.estimate_output_bytes(graph, segment);
+            return add_bytes(cut_bytes, cache_.pending_bytes(segment_graph));
+        };""",
+)
+updated_runner = updated_runner.replace("memory_requests(measurement.buffers, new_cache_bytes)",
+                                        "memory_requests(measurement.buffers, cache_bytes())")
 updated_runner = replace(
     updated_runner,
     "            return weights.ensure_segment_capacity(index, requests);",
@@ -298,10 +417,28 @@ updated_runner = replace(
                     }
                     manager->evict_compute_backend_params(inactive);
                     pending = pending_bytes(requests, current);
+                    if (!sd::tara_memory::can_allocate(sd::tara_memory::available_kib(), pending)) {
+                        cut_cache_.release_spares();
+                        sync_runtime_residency();
+                        requests = memory_requests(measurement.buffers, cache_bytes());
+                        if (!weights.ensure_segment_capacity(index, requests)) return false;
+                        pending = pending_bytes(requests, current);
+                    }
                 }
                 sd::tara_memory::require_headroom(pending);
             }
             return true;""",
+)
+updated_runner = replace(
+    updated_runner,
+    """        LOG_DEBUG("%s executing segment %zu/%zu: %s", get_desc().c_str(),""",
+    """        if (sd::tara_memory::active && get_desc() == "minimax_h3") {
+            LOG_INFO("[tara-segment] %zu/%zu %s, available %llu MiB, cut cache %.1f MiB",
+                     index + 1, plan.segments.size(), ggml_backend_name(runtime_backend),
+                     sd::tara_memory::available_kib() / 1024,
+                     cut_cache_.resident_bytes(ggml_backend_get_device(runtime_backend)) / 1048576.0);
+        }
+        LOG_DEBUG("%s executing segment %zu/%zu: %s", get_desc().c_str(),""",
 )
 
 engine.write_text(source)
@@ -311,6 +448,9 @@ export_map.write_text(updated_exports)
 vae.write_text(updated_vae)
 conditioner.write_text(updated_conditioner)
 runner.write_text(updated_runner)
+cache_header.write_text(updated_cache_header)
+cache.write_text(updated_cache)
+engine_header.write_text(updated_engine_header)
 (src / "core/tara_memory.h").write_text("""#pragma once
 
 #include <cstddef>
