@@ -120,7 +120,7 @@ object AudioMux {
      * muxed beside the clip's video samples, which are copied as they are, written over [clip]. False (and [clip]
      * untouched) when anything fails: a clip without sound beats no clip, and the log says so.
      */
-    fun muxPcm(clip: File, pcm: File, log: (String) -> Unit): Boolean {
+    fun muxPcm(clip: File, pcm: File, beforeBuffer: () -> Unit = {}, log: (String) -> Unit): Boolean {
         val tmp = File(clip.parentFile, clip.name + ".audio")
         val video = MediaExtractor()
         var codec: MediaCodec? = null
@@ -151,6 +151,7 @@ object AudioMux {
             var fed = 0L
             var inputDone = false
             while (true) {
+                beforeBuffer()
                 if (!inputDone) {
                     val ii = c.dequeueInputBuffer(10_000)
                     if (ii >= 0) {
@@ -202,6 +203,7 @@ object AudioMux {
                 val buf = ByteBuffer.allocate(4 shl 20)
                 val vi = MediaCodec.BufferInfo()
                 while (true) {
+                    beforeBuffer()
                     val len = video.readSampleData(buf, 0)
                     if (len < 0) break
                     val key = video.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
@@ -210,6 +212,7 @@ object AudioMux {
                     video.advance()
                 }
                 for ((bytes, us) in packets) {
+                    beforeBuffer()
                     buf.clear()
                     buf.put(bytes)
                     buf.flip()

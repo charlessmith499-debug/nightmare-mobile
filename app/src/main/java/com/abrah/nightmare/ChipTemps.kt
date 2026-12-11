@@ -11,17 +11,26 @@ import java.io.File
  */
 object ChipTemps {
 
-    data class Temps(val cpu: Float?, val gpu: Float?, val npu: Float?) {
-        val any: Boolean get() = cpu != null || gpu != null || npu != null
+    data class Sensor(val name: String, val zone: String, val rawMilliC: Long) {
+        val celsius get() = rawMilliC / 1000f
+    }
+
+    data class Temps(val cpu: Float?, val gpu: Float?, val npu: Float?, val sensors: Map<String, Sensor> = emptyMap()) {
+        val any: Boolean get() = cpu != null || gpu != null || npu != null || sensors.isNotEmpty()
+
+        fun description(): String = sensors.entries.joinToString(" · ") { (group, sensor) ->
+            "${group.uppercase()} zone ${sensor.name} (${sensor.zone}) ${sensor.celsius} °C [${sensor.rawMilliC} m°C]"
+        }
     }
 
     /** ⚠ Pure: which group a zone's `type` belongs to, or null. */
     internal fun groupOf(type: String): String? {
-        val t = type.lowercase()
+        val t = type.trim().lowercase()
         return when {
             t.startsWith("cpu") -> "cpu"
             t.startsWith("gpu") -> "gpu"
             t.startsWith("nsp") -> "npu"
+            t == "skin" || t.startsWith("skin-") || t.startsWith("surface") -> "surface"
             else -> null
         }
     }
@@ -31,16 +40,25 @@ object ChipTemps {
         raw.trim().toLongOrNull()?.let { it / 1000f }?.takeIf { it in -40f..150f }
 
     /** ⭐ The zones by group, found once: the types do not change while the app runs. */
-    private val zones: Map<String, List<File>> by lazy {
+    private data class Zone(val type: String, val temp: File)
+    private val zones: Map<String, List<Zone>> by lazy {
         File("/sys/class/thermal").listFiles { f -> f.name.startsWith("thermal_zone") }.orEmpty()
-            .mapNotNull { z -> runCatching { groupOf(File(z, "type").readText())?.let { it to File(z, "temp") } }.getOrNull() }
+            .mapNotNull { z -> runCatching {
+                val type = File(z, "type").readText().trim()
+                groupOf(type)?.let { it to Zone(type, File(z, "temp")) }
+            }.getOrNull() }
             .groupBy({ it.first }, { it.second })
     }
 
     /** ⭐ Now, or null when the phone lets the app read none of them. Cheap: ~40 tiny reads, every 2 s at most. */
     fun read(): Temps? {
-        fun max(g: String) = zones[g]?.mapNotNull { f -> runCatching { celsius(f.readText()) }.getOrNull() }?.maxOrNull()
-        return Temps(max("cpu"), max("gpu"), max("npu")).takeIf { it.any }
+        val hottest = zones.mapNotNull { (group, entries) ->
+            entries.mapNotNull { zone -> runCatching {
+                val raw = zone.temp.readText().trim()
+                if (celsius(raw) == null) null else Sensor(zone.type, zone.temp.parentFile!!.name, raw.toLong())
+            }.getOrNull() }.maxByOrNull(Sensor::rawMilliC)?.let { group to it }
+        }.toMap()
+        return Temps(hottest["cpu"]?.celsius, hottest["gpu"]?.celsius, hottest["npu"]?.celsius, hottest).takeIf { it.any }
     }
 
     /** ⭐ Whether Settings offers the switch: a phone that gives none keeps the battery's. */

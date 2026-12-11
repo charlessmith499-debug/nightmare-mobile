@@ -4081,6 +4081,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          import re
           import subprocess
           from tempfile import TemporaryDirectory
 
@@ -4094,10 +4095,10 @@ jobs:
           wrapped_png = f"            try {{\n                {png}\n{cleanup}"
           with TemporaryDirectory() as temp:
               base_file, branch_file = (Path(temp) / name for name in ("base", "branch"))
-              for name in ("Backend.kt", "BackendProcess.kt", "CrashReport.kt", "Executor.kt", "HarnessOps.kt",
+              for name in ("Backend.kt", "BackendProcess.kt", "BatteryHeat.kt", "ChipTemps.kt", "CrashReport.kt", "Executor.kt", "HarnessOps.kt",
                            "canvas/CanvasModel.kt", "canvas/CanvasScreen.kt", "canvas/CanvasState.kt",
                            "canvas/GraphCanvas.kt", "canvas/InspectorControls.kt", "canvas/NodeInspector.kt",
-                           "canvas/RunLog.kt", "canvas/Workflows.kt", "npu/DriverFrames.kt",
+                           "canvas/RunFrame.kt", "canvas/RunLog.kt", "canvas/Workflows.kt", "npu/DriverFrames.kt",
                            "npu/AudioMux.kt", "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/RunResume.kt",
                            "npu/WanVideoNode.kt", "ui/SettingsScreen.kt"):
                   file = root / name
@@ -4117,7 +4118,11 @@ jobs:
                       end = text.index(plain_png, start) + len(plain_png)
                       body = "".join("    " + line for line in text[start:end].splitlines(keepends=True))
                       dest.write_text(text[:start] + "            try {\n" + body + cleanup + text[end:])
-          for name in ("app/src/test/java/com/abrah/nightmare/canvas/TaraMotionTrackTest.kt",
+          for name in ("app/src/test/java/com/abrah/nightmare/BatteryHeatTest.kt",
+                       "app/src/test/java/com/abrah/nightmare/ChipTempsTest.kt",
+                       "app/src/main/java/com/abrah/nightmare/ThermalPolicy.kt",
+                       "app/src/main/java/com/abrah/nightmare/npu/TaraTelemetry.kt",
+                       "app/src/test/java/com/abrah/nightmare/canvas/TaraMotionTrackTest.kt",
                        "app/src/test/java/com/abrah/nightmare/npu/TaraPartsMotionTrackTest.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraParts.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraStorage.kt",
@@ -4128,13 +4133,20 @@ jobs:
               target = Path("source") / path
               target.parent.mkdir(parents=True, exist_ok=True)
               target.write_bytes((Path("duo-repo") / path).read_bytes())
+          strings_path = Path("app/src/main/res/values/strings.xml")
+          heat_hint = re.compile(r'<string name="heat_pause_hint">.*?</string>')
+          hint = heat_hint.search((Path("duo-repo") / strings_path).read_text()).group()
+          strings = Path("source") / strings_path
+          updated, count = heat_hint.subn(lambda _: hint, strings.read_text())
+          assert count == 1
+          strings.write_text(updated)
           gradle = Path("source/app/build.gradle.kts")
           build = gradle.read_text()
           assert build.count('versionName = "1.6.364-two-person.12.14"') == 1
           assert build.count("versionCode = 713") == 1
           gradle.write_text(build.replace('versionName = "1.6.364-two-person.12.14"',
-                                         'versionName = "1.6.364-two-person.12.14-tara.9"')
-                                .replace("versionCode = 713", "versionCode = 722"))
+                                         'versionName = "1.6.364-two-person.12.14-tara.10"')
+                                .replace("versionCode = 713", "versionCode = 723"))
           PY
           if [ -n "$TARA_BACKEND_RUN" ]; then
             [[ "$TARA_BACKEND_RUN" =~ ^[0-9]+$ ]]
@@ -4332,9 +4344,9 @@ jobs:
           done
           mkdir -p ../output
           if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
-            filename=Nightmare-Duo-TARA-12.14-tara.9.apk
-            version=1.6.364-two-person.12.14-tara.9
-            version_code=722
+            filename=Nightmare-Duo-TARA-12.14-tara.10.apk
+            version=1.6.364-two-person.12.14-tara.10
+            version_code=723
           else
             filename=Nightmare-Duo-V12-Stable-1.6.364-713.apk
             version=1.6.364-two-person.12.14
@@ -4393,7 +4405,7 @@ jobs:
           set -euo pipefail
           for attempt in 1 2 3; do
             echo "Tracking test attempt $attempt"
-            if bash gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests '*MotionTrackTest' --tests '*WanFunTest' -x :app:testResultsFullscreen 2>&1 | tee /tmp/duo-tests.log; then
+            if bash gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests '*MotionTrackTest' --tests '*WanFunTest' --tests '*BatteryHeatTest' --tests '*ChipTempsTest' -x :app:testResultsFullscreen 2>&1 | tee /tmp/duo-tests.log; then
               exit 0
             fi
             if ! grep -Eqi '429|Too Many Requests|Read timed out|Connection reset|status code 50[234]' /tmp/duo-tests.log; then

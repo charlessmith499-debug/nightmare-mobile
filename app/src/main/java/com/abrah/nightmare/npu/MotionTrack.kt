@@ -220,6 +220,7 @@ object MotionTrack {
         first: Int, count: Int, w: Int, h: Int, out: File, isCancelled: () -> Boolean = { false },
         requireFullInterval: Boolean = false,
         lastGuideFrame: Int? = null,
+        beforeFrame: () -> Unit = {},
         onFrame: (Int, Int) -> Unit = { _, _ -> },
     ) {
         val r = MediaMetadataRetriever()
@@ -239,6 +240,7 @@ object MotionTrack {
                 os.write(header(w, h, count, fps))
                 for (i in first until first + count) {
                     if (isCancelled()) throw IOException("cancelled")
+                    beforeFrame()
                     val frame = minOf(i, lastGuideFrame ?: Int.MAX_VALUE)
                     val src = driver.at(startMs + frame * 1000L / fps)
                         ?: throw IOException("could not read frame ${i + 1} of the driving video")

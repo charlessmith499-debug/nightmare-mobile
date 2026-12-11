@@ -4,109 +4,159 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 
-/**
- * ⭐⭐ **Heat on a video render** (the user, 2026-10-30: "a proper warning for all video models about heating, it can
- * damage phones"; a tester, Saved #7354: lithium cells wear fast above ~45 °C while the chip itself is fine at 100).
- * A video render keeps the NPU busy for minutes, so the run log says the battery's temperature when it is already
- * warm, and says so again when the clip pushed it high. With [Prefs.heatPause] on, the render WAITS between steps
- * from [Prefs.heatPauseAt] until it cools 5 °C lower ([resumeAt]; backend 051's `/pause`). An app cannot set clocks; waiting is what
- * it can do. The battery's own sensor (`ACTION_BATTERY_CHANGED`, no permission), the one the tester asked for.
- */
 object BatteryHeat {
-
     const val WARN_AT = 40.0
-    /** ⭐ The default pause; Settings moves it to 40 or 50 ([Prefs.heatPauseAt]). */
     const val PAUSE_AT = 45.0
-
-    /** It carries on this much cooler, a gap so it never flaps. */
-    const val RESUME_GAP = 5.0
-
-    fun resumeAt(pauseAt: Double) = pauseAt - RESUME_GAP
     private const val POLL_MS = 10_000L
 
-    /** The battery's temperature in °C, or null where the phone does not say. */
-    fun celsius(context: Context): Double? = runCatching {
-        val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
-        val t = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-        if (t == Int.MIN_VALUE || t <= -400) null else t / 10.0
-    }.getOrNull()
+    private fun batteryIntent(context: Context): Intent? =
+        runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
 
-    /** ⚠ Pure: whether to be paused at [c] °C, given [paused] now (a gap between the two edges, so it never flaps). */
-    fun nextPaused(paused: Boolean, c: Double, pauseAt: Double = PAUSE_AT): Boolean =
-        if (paused) c > resumeAt(pauseAt) else c >= pauseAt
+    private fun batteryCelsius(intent: Intent?): Double? = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+        ?.div(10.0)?.takeIf { it in -40.0..100.0 }
 
-    fun format(c: Double): String = String.format(java.util.Locale.ROOT, "%.0f", c)
+    fun celsius(context: Context): Double? = batteryCelsius(batteryIntent(context))
+    fun format(c: Double): String = String.format(Locale.ROOT, "%.0f", c)
+    fun resumeAt(pauseAt: Double) = pauseAt - ThermalPolicy.RESUME_GAP
 
-    /** ⭐ The run log's warning before a video render when the battery is already warm; the reading, or null. */
-    fun warnIfWarm(context: Context, ctx: NodeCtx): Double? {
-        val start = celsius(context)
-        if (start != null && start >= WARN_AT) {
-            ctx.warn(ctx.text(R.string.run_heat_start,
-                "The battery is at %1\$s °C before this clip. Long video renders heat the phone, and heat wears the battery: keep it off the charger and out of the sun, and stop if it gets hot to hold. Settings, Performance can pause a render while the battery is hot",
-                format(start)))
-        }
-        return start
+    fun warnIfWarm(context: Context, ctx: NodeCtx): Double? = celsius(context).also {
+        if (it != null) warnIfWarm(it, ctx)
     }
 
-    /** ⭐ The run log's warning after a render that took the battery to [PAUSE_AT] ([peak] the hottest reading). */
-    fun warnIfHot(peak: Double?, ctx: NodeCtx, pauseAt: Double = PAUSE_AT) {
-        if (peak != null && peak >= pauseAt) {
-            ctx.warn(ctx.text(R.string.run_heat_end,
-                "The battery reached %1\$s °C during this clip. Let the phone cool before the next one",
-                format(peak)))
+    private fun warnIfWarm(celsius: Double, ctx: NodeCtx) {
+        if (celsius >= WARN_AT) ctx.warn(ctx.text(R.string.run_heat_start,
+            "Battery temperature at render start is %1\$s °C", format(celsius)))
+    }
+
+    internal fun read(context: Context, forecast: Boolean): ThermalPolicy.Reading {
+        val power = context.getSystemService(PowerManager::class.java)
+        val battery = batteryIntent(context)
+        val status = if (Build.VERSION.SDK_INT >= 29) runCatching { power?.currentThermalStatus }.getOrNull() else null
+        val headroom = if (forecast && Build.VERSION.SDK_INT >= 30) {
+            runCatching { power?.getThermalHeadroom(10)?.takeIf { it.isFinite() && it >= 0 } }.getOrNull()
+        } else null
+        return ThermalPolicy.Reading(batteryCelsius(battery), status, headroom,
+            (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0)
+    }
+
+    internal class Session(start: ThermalPolicy.Decision, private val send: suspend (ThermalPolicy.Decision) -> Boolean) {
+        internal val state = MutableStateFlow(start)
+        private val appWait = java.util.concurrent.atomic.AtomicLong()
+        val appCoolingMs get() = appWait.get()
+        suspend fun syncBackend(): Boolean = try {
+            send(state.value)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        suspend fun awaitReady() {
+            if (!state.value.paused) return
+            val startedAt = SystemClock.elapsedRealtime()
+            try { state.first { !it.paused } }
+            finally { appWait.addAndGet(SystemClock.elapsedRealtime() - startedAt) }
         }
     }
 
-    /**
-     * ⭐ Runs [render] (one video clip, all its parts) while watching the battery: a warning before it when the battery
-     * is already at [WARN_AT], the pause when [pause] is on, and a warning after it when the clip took the battery
-     * to [PAUSE_AT]. [setPaused] is backend 051's `/pause`; it is sent again on every poll while paused, so a part
-     * that starts a new request (which clears the pause) is held too. Always left unpaused.
-     */
-    suspend fun <T> watch(
+    internal suspend fun <T> watch(
         context: Context,
         pause: Boolean,
         ctx: NodeCtx,
-        setPaused: suspend (Boolean) -> Unit,
+        setLoad: suspend (ThermalPolicy.Decision) -> Boolean,
         pauseAt: Double = Prefs.heatPauseAt.toDouble(),
-        render: suspend () -> T,
+        render: suspend (Session) -> T,
     ): T {
-        val start = warnIfWarm(context, ctx)
-        var peak = start ?: 0.0
-        var paused = false
+        val policy = ThermalPolicy(pauseAt.takeIf { pause })
+        val first = read(context, forecast = true)
+        first.battery?.let { warnIfWarm(it, ctx) }
+        var peak = first.battery
+        val session = Session(policy.update(first), setLoad)
+
+        fun publish(reading: ThermalPolicy.Reading, decision: ThermalPolicy.Decision, changed: Boolean) {
+            val chip = ChipTemps.read()
+            val battery = reading.battery?.let { "${"%.1f".format(Locale.ROOT, it)} °C" } ?: "unavailable"
+            val forecast = reading.headroom?.let { "%.2f".format(Locale.ROOT, it) } ?: "unavailable"
+            val source = decision.reasons.joinToString(" + ") {
+                when (it) {
+                    ThermalPolicy.Cause.BATTERY -> "battery, resume at ${format(resumeAt(pauseAt))} °C"
+                    ThermalPolicy.Cause.ANDROID -> "Android thermal status, resume at Moderate or lower"
+                }
+            }
+            val condition = if (source.isNotEmpty()) "Hold ($source), two safe readings required"
+                else if (decision.cpuThreads != 0) "${decision.cpuThreads} CPU threads, ${decision.restMs} ms recovery intervals"
+                else "Normal workload"
+            val line = "$condition · battery $battery${if (reading.charging) " charging" else ""}" +
+                " · Android ${ThermalPolicy.statusLabel(reading.androidStatus)} · headroom $forecast" +
+                chip?.description()?.takeUnless(String::isBlank)?.let { " · $it" }.orEmpty()
+            com.abrah.nightmare.npu.TaraTelemetry.thermal(line)
+            if (decision.paused && changed) ctx.say(line)
+        }
+        publish(first, session.state.value, changed = true)
+        val critical = Channel<Unit>(Channel.CONFLATED)
+        val power = context.getSystemService(PowerManager::class.java)
+        val statusListener = if (Build.VERSION.SDK_INT >= 29 && power != null) {
+            PowerManager.OnThermalStatusChangedListener { status ->
+                if (status >= PowerManager.THERMAL_STATUS_CRITICAL) critical.trySend(Unit)
+            }.takeIf { listener -> runCatching { power.addThermalStatusListener(listener) }.isSuccess }
+        } else null
         return try {
             coroutineScope {
-                val watcher = launch {
+                val watcher = launch(Dispatchers.IO) {
+                    var lastForecastAt = SystemClock.elapsedRealtime()
+                    var lastForecast = first.headroom
                     while (true) {
-                        delay(POLL_MS)
-                        val c = celsius(context) ?: continue
-                        peak = maxOf(peak, c)
-                        if (!pause) continue
-                        val next = nextPaused(paused, c, pauseAt)
-                        if (next && !paused) {
-                            ctx.warn(ctx.text(R.string.run_heat_paused,
-                                "Paused: the battery is at %1\$s °C. The clip carries on when it cools to %2\$s °C",
-                                format(c), format(resumeAt(pauseAt))))
-                        } else if (!next && paused) {
-                            ctx.say("  battery at ${format(c)} °C: carrying on")
+                        val emergency = withTimeoutOrNull(POLL_MS) { critical.receive(); true } == true
+                        val now = SystemClock.elapsedRealtime()
+                        val refreshForecast = now - lastForecastAt >= POLL_MS
+                        val sampled = read(context, forecast = refreshForecast)
+                        if (refreshForecast) {
+                            lastForecast = sampled.headroom
+                            lastForecastAt = now
                         }
-                        if (next || paused) runCatching { setPaused(next) }
-                        paused = next
+                        val reading = sampled.copy(
+                            androidStatus = if (emergency) maxOf(sampled.androidStatus ?: 0, ThermalPolicy.CRITICAL)
+                                else sampled.androidStatus,
+                            headroom = if (refreshForecast) sampled.headroom else lastForecast,
+                        )
+                        reading.battery?.let { peak = maxOf(peak ?: it, it) }
+                        val previous = session.state.value
+                        val next = policy.update(reading)
+                        session.state.value = next
+                        publish(reading, next, changed = previous.reasons != next.reasons)
+                        if (next != previous || next.paused) session.syncBackend()
+                        if (previous.paused && !next.paused) ctx.say("Thermal recovery confirmed. Resuming with a reduced workload.")
                     }
                 }
                 try {
-                    render()
+                    session.syncBackend()
+                    session.awaitReady()
+                    render(session)
                 } finally {
                     watcher.cancel()
                 }
             }
         } finally {
-            if (paused) runCatching { setPaused(false) }
-            warnIfHot(peak, ctx, pauseAt)
+            if (Build.VERSION.SDK_INT >= 29 && statusListener != null) {
+                runCatching { power?.removeThermalStatusListener(statusListener) }
+            }
+            critical.close()
+            withContext(NonCancellable) { runCatching { setLoad(ThermalPolicy.Decision(emptySet(), 0, 0)) } }
+            if ((peak ?: 0.0) >= pauseAt) ctx.say("Peak battery temperature ${format(requireNotNull(peak))} °C")
         }
     }
 }

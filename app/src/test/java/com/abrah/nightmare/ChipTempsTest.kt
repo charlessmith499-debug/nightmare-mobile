@@ -14,6 +14,7 @@ class ChipTempsTest {
         assertEquals("gpu", ChipTemps.groupOf("gpuss-5"))
         assertEquals("npu", ChipTemps.groupOf("nsphvx-0"))
         assertEquals("npu", ChipTemps.groupOf("nsphmx-3"))
+        assertEquals("surface", ChipTemps.groupOf("skin-quiet"))
         assertNull(ChipTemps.groupOf("battery"))
         assertNull(ChipTemps.groupOf("pm8550-bcl-lvl0"))
     }
@@ -23,5 +24,7 @@ class ChipTempsTest {
         assertEquals(52.9f, ChipTemps.celsius("52900\n")!!, 0.01f)
         assertNull("mmw0 reads -273 when the modem is off", ChipTemps.celsius("-273000"))
         assertNull(ChipTemps.celsius("n/a"))
+        assertEquals(105f, ChipTemps.celsius("105000")!!, 0.01f)
+        assertNull(ChipTemps.celsius("999999"))
     }
 }

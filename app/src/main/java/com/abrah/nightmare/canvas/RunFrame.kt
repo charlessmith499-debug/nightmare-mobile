@@ -49,9 +49,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.abrah.nightmare.R
+import com.abrah.nightmare.npu.TaraTelemetry
 import com.abrah.nightmare.ui.MeasureTextStyle
 
 /**
@@ -79,7 +81,7 @@ fun RunFrame(
 ) {
     var full by remember { mutableStateOf(false) }
     val a = aspect.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.3f, 3f) ?: 1f
-    // ⭐ Alive: the gradient drifts and the dot breathes; the clock ticks ten times a second.
+    // ⭐ Alive: the gradient drifts and the dot breathes; the clock updates once per second.
     // ⚠⚠ Still under Robolectric: a golden waits for the screen to go idle, and an endless
     // animation never does — every golden with a run in progress sat until its timeout and
     // `verifyRoborazziDebug` ran 25 min instead of ~2 (2026-10-10).
@@ -96,7 +98,7 @@ fun RunFrame(
     if (ANIMATED) LaunchedEffect(log.startedAtMs) {
         while (log.running) {
             now = android.os.SystemClock.elapsedRealtime()
-            kotlinx.coroutines.delay(100)
+            kotlinx.coroutines.delay(1000)
         }
     }
     val c1 = MaterialTheme.colorScheme.primaryContainer
@@ -137,14 +139,20 @@ fun RunFrame(
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp, color = Color.White)
                     }
                 }
-                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)) {
+                val stage = log.stepLabel ?: if (log.preparing) stringResource(R.string.run_preparing) else "…"
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)) {
                     Text(
-                        log.stepLabel ?: if (log.preparing) stringResource(R.string.run_preparing) else "…",
-                        fontSize = 34.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                        stage, fontSize = if (stage.length > 18) 16.sp else 24.sp,
+                        fontWeight = FontWeight.SemiBold, color = Color.White,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.weight(1f))
                     if (log.running && log.startedAtMs > 0L) {
-                        Text(formatMs(now - log.startedAtMs), style = MeasureTextStyle, fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
+                        val elapsed = formatMs(now - log.startedAtMs)
+                        Text(elapsed, style = MeasureTextStyle, fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
+                        listOfNotNull(TaraTelemetry.live(now), TaraTelemetry.workSummary()).forEach { detail ->
+                            Text(detail, style = MeasureTextStyle, fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f),
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 // ⭐ The log fills the rest, newest at the bottom, following the tail.

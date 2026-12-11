@@ -33,6 +33,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 /**
  * ⭐⭐ **Wan 2.2 video** — a prompt, or a prompt and a photo, into a clip, on the DiT engine
@@ -970,12 +971,23 @@ object WanVideoNode : NodeType {
                 throw IllegalStateException("node \"${node.id}\": ${com.abrah.nightmare.explainOpFailure(r.code, r.body)}")
             }
         }
-        // ⭐ The battery's heat around the whole clip, every part ([com.abrah.nightmare.BatteryHeat]): a warning when it is
-        // warm, and with Settings' pause on, the render waits between steps while it is hot.
-        val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
-        if (taraParts != null || ((motion == null || plan == null) && partCount > 1)) runParts(
+        if (tara) TaraTelemetry.start(clipFrames)
+        try {
+        com.abrah.nightmare.BatteryHeat.watch(
+            android, com.abrah.nightmare.Prefs.heatPause, ctx,
+            setLoad = { Ops.pauseVideo(it.paused, it.cpuThreads, it.restMs) },
+        ) { thermal ->
+        val parentJob = coroutineContext[kotlinx.coroutines.Job]
+        val beforeFrame: () -> Unit = {
+            if (thermal.state.value.paused) {
+                runBlocking(parentJob ?: kotlin.coroutines.EmptyCoroutineContext) { thermal.awaitReady() }
+                if (tara) TaraTelemetry.waiting(0L, thermal.appCoolingMs)
+            }
+        }
+        val clip = if (taraParts != null || ((motion == null || plan == null) && partCount > 1)) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
             startPng, clipLoras, vaeTile, dir, key, raw, ::checkMemoryPressure, ::unwrap,
+            thermal, beforeFrame,
             tara = taraParts?.let {
                 val path = File(requireNotNull(guideVideo).path)
                 TaraRun(Uri.fromFile(path), sha1("${path.path}/${path.length()}/${path.lastModified()}"),
@@ -1055,6 +1067,8 @@ object WanVideoNode : NodeType {
                         ctx.onProgress(Ops.Progress(0, 0, 0L))
                         CrashReport.videoStage(android, "video backend preparation (part ${pi + 1}, ${w}x$h, $count frames, ${funLoras.size} adapters)")
                         checkMemoryPressure()
+                        thermal.awaitReady()
+                        thermal.syncBackend()
                         val c = unwrap(
                             ctx.host.video(
                                 prompt = pos.text, negative = neg.text, width = w, height = h, frames = count, fps = fps,
@@ -1120,8 +1134,11 @@ object WanVideoNode : NodeType {
             marker.delete()
             Ops.Clip(raw.absolutePath, total, w, h, fps, ms)
         }
-        }
+        thermal.awaitReady()
+        if (tara) TaraTelemetry.waiting(0L, thermal.appCoolingMs)
+        val codecStart = SystemClock.elapsedRealtime()
         CrashReport.videoStage(android, "video MP4 encoding")
+        ctx.onProgress(Ops.Progress(0, 0, 0L, phase = "Encoding MP4"))
         ctx.say("${clip.frames} frames in ${"%.1f".format(clip.serverMs / 1000.0)} s. Encoding")
         // ⚠ Opened only now: ~25 MB on the NPU, beside a backend that has finished its clip.
         val session = try {
@@ -1137,7 +1154,8 @@ object WanVideoNode : NodeType {
         try {
             // ⭐ The encoder's lines go to the run log too: GitHub #26 sat at "Encoding" with nothing
             // saying how far it got.
-            val (poster, last) = encodeClip(raw, out, VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]), smooth = session) {
+            val (poster, last) = encodeClip(raw, out, VideoWriter.cancelledWith(parentJob), smooth = session,
+                beforeFrame = beforeFrame) {
                 Log.i(TAG, it)
                 ctx.say(it.trim())
             }
@@ -1149,7 +1167,7 @@ object WanVideoNode : NodeType {
             // ⭐ MiniMax H3's own soundtrack (backend 050's `<out>.pcm`), encoded to AAC beside the frames ([AudioMux.muxPcm]).
             // ⚠ Smooth motion doubles the frames at double the rate: the same length, so the sound stays in sync.
             clip.audioPath?.let { File(it) }?.let { pcm ->
-                val muxed = AudioMux.muxPcm(out, pcm) {
+                val muxed = AudioMux.muxPcm(out, pcm, beforeFrame) {
                     Log.i(TAG, it)
                     ctx.say(it.trim())
                 }
@@ -1194,9 +1212,14 @@ object WanVideoNode : NodeType {
                 LAST_FRAME to Value.Image(ctx.images.put(last), last.width, last.height, film = filmFile.absolutePath),
             )
         } finally {
+            if (tara) TaraTelemetry.codec(SystemClock.elapsedRealtime() - codecStart)
             session?.close()
             if (!tara) raw.delete()
             clip.audioPath?.let { File(it).delete() }
+        }
+        }
+        } finally {
+            if (tara) TaraTelemetry.end()
         }
     }
 
@@ -1221,6 +1244,8 @@ object WanVideoNode : NodeType {
         startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
         checkMemoryPressure: () -> Unit,
         unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
+        thermal: com.abrah.nightmare.BatteryHeat.Session,
+        beforeFrame: () -> Unit,
         tara: TaraRun? = null,
     ): Ops.Clip {
         val bytes = w * h * 3
@@ -1264,9 +1289,12 @@ object WanVideoNode : NodeType {
             val size = HEADER_BYTES + guideW.toLong() * guideH * 3 * frames
             TaraStorage.guide(android, cacheKey, size) { file ->
                 ctx.say("Preparing the guide once for the whole video")
+                val guideStart = SystemClock.elapsedRealtime()
                 MotionTrack.writeAsIs(android, it.guide, 0, fps, guideWindow, 0, frames, guideW, guideH,
                     file, cancelled, requireFullInterval = true,
+                    beforeFrame = beforeFrame,
                     onFrame = { i, count -> ctx.onProgress(Ops.Progress(i, count, 0L, phase = "Preparing disk guide")) })
+                TaraTelemetry.guide(SystemClock.elapsedRealtime() - guideStart)
             }.also { guide ->
                 ctx.say(if (guide == null) "Guide exceeds the disk-cache budget. Preparing it by section."
                     else "Using the verified disk guide (${size shr 20} MiB)")
@@ -1279,7 +1307,10 @@ object WanVideoNode : NodeType {
                 all.write(ByteArray(HEADER_BYTES))
             } else {
                 total = resume.second
-                if (tara != null) all.setLength(HEADER_BYTES + total.toLong() * bytes)
+                if (tara != null) {
+                    all.setLength(HEADER_BYTES + total.toLong() * bytes)
+                    TaraTelemetry.resumeAt(total)
+                }
                 ctx.say("  resuming: parts 1 to ${resume.first} were made by an earlier run")
                 // ⚠ The anchor is frame 0, and the smoothing restarts from the last frame the clip has.
                 if (keepColours) {
@@ -1292,6 +1323,7 @@ object WanVideoNode : NodeType {
             for (pi in 0 until n) {
                 if (resume != null && pi < resume.first) continue
                 kotlin.coroutines.coroutineContext.ensureActive()
+                thermal.awaitReady()
                 if (pi > 0) {
                     all.seek(HEADER_BYTES + (total - 1).toLong() * bytes)
                     all.readFully(buf)
@@ -1317,12 +1349,14 @@ object WanVideoNode : NodeType {
                     if (section != null && guideFile != null && tara != null) {
                         val android = requireNotNull(ctx.android)
                         CrashReport.videoStage(android, "TARA guide preparation ($partLabel)")
+                        val guideStart = SystemClock.elapsedRealtime()
                         if (cache != null) {
                             val pixels = ByteArray(guideW * guideH * 3)
                             RandomAccessFile(cache.file, "r").use { input ->
                                 guideFile.outputStream().buffered().use { output ->
                                     output.write(nmvHeader(guideW, guideH, section.rendered, fps))
                                     repeat(section.rendered) { offset ->
+                                        beforeFrame()
                                         val frame = section.first + minOf(offset, section.visible - 1)
                                         input.seek(HEADER_BYTES + frame.toLong() * pixels.size)
                                         input.readFully(pixels)
@@ -1334,8 +1368,10 @@ object WanVideoNode : NodeType {
                             android, tara.guide, 0, fps, guideWindow,
                             section.first, section.rendered, guideW, guideH, guideFile, cancelled,
                             requireFullInterval = true, lastGuideFrame = section.first + section.visible - 1,
+                            beforeFrame = beforeFrame,
                             onFrame = { i, count -> ctx.onProgress(Ops.Progress(i, count, 0L, phase = "$partLabel guide")) },
                         )
+                        TaraTelemetry.guide(SystemClock.elapsedRealtime() - guideStart)
                         checkMemoryPressure()
                         CrashReport.videoStage(android, "TARA backend preparation ($partLabel, ${section.rendered} frames)")
                     }
@@ -1361,18 +1397,26 @@ object WanVideoNode : NodeType {
                         }
                         try {
                             val request: suspend () -> Ops.Result<Ops.Clip> = {
+                                thermal.awaitReady()
+                                thermal.syncBackend()
+                                if (section != null) {
+                                    TaraTelemetry.requestStart()
+                                    TaraTelemetry.waiting(0L, thermal.appCoolingMs)
+                                }
                                 ctx.host.video(
                                     prompt = prompts[pi], negative = negative, width = w, height = h,
                                     frames = section?.rendered ?: frames, fps = fps,
                                     seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
                                     tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
                                     onProgress = { pr ->
+                                        if (section != null) TaraTelemetry.waiting(pr.thermalWaitMs, thermal.appCoolingMs)
                                         if (section == null) {
                                             ctx.onProgress(pr)
                                         } else if (pr.paused) {
                                             coolingSince.compareAndSet(-1L, pr.atMs)
                                             val elapsed = ((pr.atMs - coolingSince.get()) / 1000).coerceAtLeast(0)
-                                            ctx.onProgress(pr.copy(phase = "$partLabel · Cooling battery (${elapsed}s)"))
+                                            val cause = thermal.state.value.holdLabel()
+                                            ctx.onProgress(pr.copy(phase = "$partLabel · $cause (${elapsed}s)"))
                                         } else {
                                             val wasCooling = coolingSince.getAndSet(-1L) >= 0
                                             if (pr.step > 0 && pr.total > 0) {
@@ -1417,6 +1461,7 @@ object WanVideoNode : NodeType {
                         // ⚠ A later part's frame 0 IS its start picture, the clip's last frame: dropped, not shown twice.
                         for (k in drop until (section?.visible ?: c.frames)) {
                             kotlin.coroutines.coroutineContext.ensureActive()
+                            thermal.awaitReady()
                             f.seek(HEADER_BYTES + k.toLong() * bytes)
                             f.readFully(buf)
                             if (keepColours) {
@@ -1446,6 +1491,8 @@ object WanVideoNode : NodeType {
                         boundaries += TaraCheckpoint.Boundary(total, videoHash, audioEnd, soundHash,
                             audioFmt.takeIf(File::isFile)?.readText().orEmpty())
                         checkpoint.commit(boundaries)
+                        TaraTelemetry.waiting(0L, thermal.appCoolingMs)
+                        TaraTelemetry.completed(total)
                         ctx.say("$total/$frames frames saved · checkpoint ${pi + 1}/$n")
                     }
                     if (tara == null) showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)
@@ -1628,6 +1675,7 @@ object WanVideoNode : NodeType {
         out: File,
         isCancelled: () -> Boolean = { false },
         smooth: FrameInterp.Session? = null,
+        beforeFrame: () -> Unit = {},
         log: (String) -> Unit = { Log.i(TAG, it) },
     ): Pair<Bitmap, Bitmap> {
         RandomAccessFile(raw, "r").use { f ->
@@ -1653,6 +1701,7 @@ object WanVideoNode : NodeType {
             val mid = if (doubling) ByteArray(rgb.size) else rgb
             var midMs = 0L
             VideoWriter.encode(outCount, w, h, if (doubling) fps * 2 else fps, out, log, isCancelled) { i ->
+                beforeFrame()
                 // ⚠ Frame 0 again = [VideoWriter.encode] retrying on the software encoder: start over.
                 if (i == 0) thumbs.clear()
                 val (k, between) = if (doubling) FrameInterp.sourceOf(i) else i to false

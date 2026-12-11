@@ -107,4 +107,18 @@ class TaraPartsMotionTrackTest {
         assertEquals(listOf(1f, 2f, 3f, 4f, 3f, 4f), List(samples.remaining()) { samples.get() })
         assertEquals("48 1 6", meta.readText())
     }
+
+    @Test fun plansProgressivelyLongerGuidesWithBoundedSections() {
+        for (seconds in listOf(7, 15, 30, 60, 119)) {
+            val frames = seconds * 24
+            val sections = TaraParts.plan(frames, 22, maxParts = null)
+            assertEquals(frames, sections.sumOf { it.visible } - (sections.size - 1))
+            assertEquals(0, sections.first().first)
+            assertEquals(frames, sections.last().let { it.first + it.visible })
+            sections.zipWithNext().forEach { (left, right) ->
+                assertEquals(left.first + left.visible - 1, right.first)
+            }
+            sections.forEach { assertTrue(it.rendered <= 22 && it.rendered >= it.visible) }
+        }
+    }
 }

@@ -585,6 +585,7 @@ object Ops {
          */
         val phase: String? = null,
         val paused: Boolean = false,
+        val thermalWaitMs: Long = 0L,
     )
 
     /**
@@ -1093,7 +1094,8 @@ object Ops {
             val j = try { JSONObject(ev.data) } catch (e: Exception) { null }
             when (j?.optString("type")) {
                 "progress" -> onProgress(
-                    Progress(j.optInt("step"), j.optInt("total_steps"), ev.atMs, paused = j.optBoolean("paused"))
+                    Progress(j.optInt("step"), j.optInt("total_steps"), ev.atMs, paused = j.optBoolean("paused"),
+                        thermalWaitMs = j.optLong("thermal_wait_ms"))
                 )
                 "complete" -> complete = j
                 "error" -> streamError = j.optString("message")
@@ -1114,8 +1116,9 @@ object Ops {
     }
 
     /** ⭐ Backend 051: hold a running `/video` between its steps (the battery-heat pause, [BatteryHeat]). */
-    suspend fun pauseVideo(paused: Boolean): Boolean =
-        Backend.post("/pause", JSONObject().put("paused", paused).toString()).code == 200
+    suspend fun pauseVideo(paused: Boolean, cpuThreads: Int = 0, restMs: Int = 0): Boolean =
+        Backend.post("/pause", JSONObject().put("paused", paused)
+            .put("cpu_threads", cpuThreads).put("rest_ms", restMs).toString()).code == 200
 
     /**
      * What the backend still holds -- conditionings AND latents, as ids.

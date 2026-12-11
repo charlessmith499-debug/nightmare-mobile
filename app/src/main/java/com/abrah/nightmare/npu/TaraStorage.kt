@@ -60,6 +60,12 @@ internal object TaraStorage {
             appendLine("Guide disk cache ${cacheBytes(context) shr 20} MiB, cap ${capMiB(context)} MiB")
             appendLine("Checkpoint storage ${checkpointBytes(context) shr 20} MiB")
             appendLine("Free working storage ${context.filesDir.usableSpace shr 20} MiB")
+            appendLine("Chip temperatures are kernel zones selected by name and scaled from millidegrees. Firmware calibration is unavailable.")
+            val chip = com.abrah.nightmare.ChipTemps.read()?.description().orEmpty()
+            appendLine("Current kernel zones ${chip.ifBlank { "unavailable" }}")
+            appendLine("Current battery ${com.abrah.nightmare.BatteryHeat.celsius(context)?.let { "$it °C" } ?: "unavailable"}")
+            appendLine("CPU, GPU and NPU utilization counters unavailable in this report")
+            append(TaraTelemetry.report())
             segment.findAll(tail.joinToString("\n")).lastOrNull()?.groupValues?.get(1)?.let {
                 appendLine("Last diffusion segment $it")
             }
