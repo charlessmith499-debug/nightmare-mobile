@@ -1043,6 +1043,7 @@ object Ops {
         refPng: ByteArray? = null,
         taraGuide: String? = null,
         taraRefPng: ByteArray? = null,
+        taraOptions: com.abrah.nightmare.npu.TaraRenderOptions? = null,
     ): Result<Clip> {
         val body = JSONObject()
             .put("prompt", prompt)
@@ -1071,7 +1072,14 @@ object Ops {
                 if (refPng != null) {
                     put("ref_image", android.util.Base64.encodeToString(refPng, android.util.Base64.NO_WRAP))
                 }
-                if (taraGuide != null) put("tara_guide", taraGuide)
+                if (taraGuide != null) {
+                    put("tara_guide", taraGuide)
+                    taraOptions?.let {
+                        put("tara_lightweight_decoder", it.lightweightDecoder)
+                        put("tara_skip_audio_decode", it.skipAudioDecode)
+                        put("tara_native_attention_mask", it.nativeAttentionMask)
+                    }
+                }
                 if (taraRefPng != null) {
                     put("tara_ref_image", android.util.Base64.encodeToString(taraRefPng, android.util.Base64.NO_WRAP))
                 }

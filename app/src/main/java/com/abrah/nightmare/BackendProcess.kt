@@ -1225,6 +1225,11 @@ object BackendProcess {
                     File(nativeDir, "libdit_tara.so").takeIf { it.isFile }?.let {
                         environment()["NM_TARA_ENGINE_PATH"] = it.absolutePath
                     }
+                    if (modelId == ModelCatalog.MINIMAX_H3_REF.id) {
+                        com.abrah.nightmare.npu.TaraStorage.tinyDecoder(context)?.let {
+                            environment()["NM_TARA_TAE_PATH"] = it.absolutePath
+                        }
+                    }
                     environment()[TOKEN_ENV] = launchToken
                 }.start()
                 process = p

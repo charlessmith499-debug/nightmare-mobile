@@ -421,7 +421,7 @@ internal fun hiddenKnob(node: com.abrah.nightmare.Node, name: String): Boolean {
     if (name == com.abrah.nightmare.npu.WanVideoNode.FOLLOW_PICTURE) return true
     val h3 = com.abrah.nightmare.npu.H3Node
     val tara = node.type == h3.name && h3.hasTaraInput(node)
-    if (name == h3.FULL_GUIDE || name == h3.TARA_SMOKE) return !tara
+    if (name in h3.taraOnlyWidgets) return !tara
     if (tara && name == com.abrah.nightmare.npu.WanParts.KEEP_COLOURS) return true
     if (tara && h3.usesFullGuide(node) && name in com.abrah.nightmare.npu.WanParts.KNOBS) return true
     // ⭐ Part prompts and Keep colours mean nothing for a one-part clip ([com.abrah.nightmare.npu.WanParts]).

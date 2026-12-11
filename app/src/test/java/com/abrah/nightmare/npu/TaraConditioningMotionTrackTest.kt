@@ -31,4 +31,15 @@ class TaraConditioningMotionTrackTest {
     @Test fun smokeTestUsesExactlyOneLegalFiveFrameSection() {
         assertEquals(listOf(TaraParts.Section(0, 5, 5)), TaraParts.forSmoke(168))
     }
+
+    @Test fun everyMobileOptionCombinationHasItsOwnCheckpointKey() {
+        val enabled = listOf(false, true)
+        val keys = enabled.flatMap { decoder ->
+            enabled.flatMap { audio ->
+                enabled.map { attention -> TaraRenderOptions(decoder, audio, attention).checkpointSuffix() }
+            }
+        }
+        assertEquals(8, keys.toSet().size)
+        assertEquals("", TaraRenderOptions().checkpointSuffix())
+    }
 }

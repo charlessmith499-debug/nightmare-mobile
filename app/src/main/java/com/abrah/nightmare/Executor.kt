@@ -196,6 +196,7 @@ interface OpHost {
         /** ⭐ Wan Fun Control: an NMV1 control video's path, and the reference picture (backend 033). */
         controlVideo: String? = null, refPng: ByteArray? = null,
         taraGuide: String? = null, taraRefPng: ByteArray? = null,
+        taraOptions: com.abrah.nightmare.npu.TaraRenderOptions? = null,
     ): Ops.Result<Ops.Clip> = Ops.Result.Err(501, "this host cannot run a video model")
 
     /**
@@ -237,12 +238,13 @@ object BackendHost : OpHost {
         onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int,
         controlVideo: String?, refPng: ByteArray?,
         taraGuide: String?, taraRefPng: ByteArray?,
+        taraOptions: com.abrah.nightmare.npu.TaraRenderOptions?,
     ) = Ops.video(
         prompt = prompt, negative = negative, width = width, height = height, frames = frames,
         fps = fps, seed = seed, steps = steps, sampleMethod = sampleMethod, sigmas = sigmas,
         tilingArgs = tilingArgs, out = out, startPng = startPng, loras = loras,
         onProgress = onProgress, vaeTileSize = vaeTileSize, controlVideo = controlVideo, refPng = refPng,
-        taraGuide = taraGuide, taraRefPng = taraRefPng,
+        taraGuide = taraGuide, taraRefPng = taraRefPng, taraOptions = taraOptions,
     )
 
     override suspend fun upscale(rgb: ByteArray, width: Int, height: Int, upscalerPath: String) =

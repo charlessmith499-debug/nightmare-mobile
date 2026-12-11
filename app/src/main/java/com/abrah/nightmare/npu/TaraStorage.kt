@@ -32,6 +32,32 @@ internal object TaraStorage {
     fun cacheBytes(context: Context) = bytesIn(cacheDir(context))
     fun checkpointBytes(context: Context) = bytesIn(checkpointDir(context))
 
+    private const val TAEH3_BYTES = 22_709_752L
+    private const val TAEH3_SHA256 = "4fd022bfcab08772fe0536b17ea1a3bbb5625be11e397868d1c5d891863d4c13"
+
+    @Synchronized
+    fun tinyDecoder(context: Context): File? = runCatching {
+        val dir = File(context.filesDir, "tara-assets").apply { mkdirs() }
+        val target = File(dir, "taeh3-${TAEH3_SHA256.take(12)}.safetensors")
+        if (target.length() == TAEH3_BYTES && TaraCheckpoint.digest(target) == TAEH3_SHA256) {
+            return target
+        }
+        val temp = File.createTempFile("taeh3-", ".part", dir)
+        try {
+            context.assets.open("tara/taeh3.safetensors").use { source ->
+                temp.outputStream().use { destination ->
+                    source.copyTo(destination)
+                    destination.fd.sync()
+                }
+            }
+            check(temp.length() == TAEH3_BYTES && TaraCheckpoint.digest(temp) == TAEH3_SHA256)
+            check(temp.renameTo(target))
+            target
+        } finally {
+            temp.delete()
+        }
+    }.getOrNull()
+
     private fun diagnosticDir(context: Context) = File(context.filesDir, "tara-diagnostics")
     private fun archiveName(output: File) = output.name.takeIf {
         it.matches(Regex("""[A-Za-z0-9_-]{1,100}\.mp4"""))

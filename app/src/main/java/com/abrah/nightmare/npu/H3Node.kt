@@ -34,6 +34,11 @@ object H3Node : NodeType {
     const val GUIDE_VIDEO = "video"
     const val FULL_GUIDE = "full_guide"
     const val TARA_SMOKE = "tara_smoke_test"
+    const val TARA_LIGHTWEIGHT_DECODER = "tara_lightweight_decoder"
+    const val TARA_SKIP_AUDIO = "tara_skip_generated_audio"
+    const val TARA_NATIVE_ATTENTION = "tara_native_attention_mask"
+
+    val taraOnlyWidgets = setOf(FULL_GUIDE, TARA_SMOKE, TARA_LIGHTWEIGHT_DECODER, TARA_SKIP_AUDIO, TARA_NATIVE_ATTENTION)
 
     fun inputLabel(port: String): String = when (port) {
         "image" -> "First frame"
@@ -115,6 +120,12 @@ object H3Node : NodeType {
         Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
         Widget(FULL_GUIDE, "bool", "true"),
         Widget(TARA_SMOKE, "bool", "false"),
+        Widget(TARA_LIGHTWEIGHT_DECODER, "bool", "false",
+            hint = "Test the TAEH3 output decoder. Reference encoding, resolution and sampling settings stay the same."),
+        Widget(TARA_SKIP_AUDIO, "bool", "false",
+            hint = "Export a silent clip and skip the audio decoder."),
+        Widget(TARA_NATIVE_ATTENTION, "bool", "false",
+            hint = "Try 128-wide temporal attention. The engine uses compact attention if the native mask does not fit."),
         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
         Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a

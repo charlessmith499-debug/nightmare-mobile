@@ -20,7 +20,7 @@ static size_t planned_attention_bytes() {
     for (auto* input : {q, k, v, qf, kf}) {
         ggml_set_input(input);
     }
-    auto* result = tara_flash(ctx, backend, q, k, v, qf, kf);
+    auto* result = tara_flash(ctx, backend, q, k, v, qf, kf, nullptr);
     ggml_set_output(result);
     auto* graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, result);
@@ -66,7 +66,7 @@ int main(){
     auto v=ggml_new_tensor_4d(c,GGML_TYPE_F32,D,H,n,1);
     auto qf=ggml_new_tensor_2d(c,GGML_TYPE_F32,f.rank,n);
     auto kf=ggml_new_tensor_2d(c,GGML_TYPE_F32,f.rank,n);
-    auto out=tara_flash(c,backend,q,k,v,qf,kf);
+    auto out=tara_flash(c,backend,q,k,v,qf,kf,nullptr);
     auto buffer=ggml_backend_alloc_ctx_tensors(c,backend);
     if(!buffer)throw std::runtime_error("failed allocation");
     std::mt19937 rng(43);std::normal_distribution<float> normal(0.f,.2f);

@@ -10,7 +10,7 @@
 using namespace MiniMaxH3;
 struct Result { std::vector<float> video,audio; };
 enum class Change { None, PictureOne, PictureTwo, SwapPictures, Guide, DisableTemporal };
-static Result forward(bool compact, Change change = Change::None) {
+static Result forward(bool compact, Change change = Change::None, bool native_mask = false) {
     Config cfg;
     cfg.hidden_size=128;cfg.num_layers=2;cfg.token_refiner_num_layers=1;
     cfg.num_attention_heads=1;cfg.attention_head_dim=128;cfg.ffn_hidden_size=256;
@@ -78,6 +78,11 @@ static Result forward(bool compact, Change change = Change::None) {
         }
     }
     TaraAttentionInputs tara;
+    if (native_mask) {
+        tara.native_mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, factors.tokens, factors.tokens);
+        ggml_set_input(tara.native_mask);
+        // Written after allocation below, alongside the F32 input tensors.
+    }
     if(compact){
         tara.query=add(ggml_new_tensor_2d(c,GGML_TYPE_F32,factors.rank,factors.tokens),factors.query);
         tara.key=add(ggml_new_tensor_2d(c,GGML_TYPE_F32,factors.rank,factors.tokens),factors.key);
@@ -90,6 +95,18 @@ static Result forward(bool compact, Change change = Change::None) {
     ggml_build_forward_expand(graph,out.first);ggml_build_forward_expand(graph,out.second);
     auto buf=ggml_backend_alloc_ctx_tensors(c,backend);
     if(!buf)throw std::runtime_error("synthetic graph allocation failed");
+    if (native_mask) {
+        int masked_blocks = 0;
+        for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+            auto node = ggml_graph_node(graph, i);
+            if (node->op == GGML_OP_FLASH_ATTN_EXT && node->src[3] == tara.native_mask && node->src[0]->ne[0] == 128)
+                ++masked_blocks;
+        }
+        if (masked_blocks != cfg.num_layers)
+            throw std::runtime_error("native mask path was not selected");
+        const auto values = tara_attention_mask(factors, cfg.attention_head_dim);
+        ggml_backend_tensor_set(tara.native_mask, values.data(), 0, values.size() * sizeof(ggml_fp16_t));
+    }
     for(auto& [t,v]:inputs)ggml_backend_tensor_set(t,v.data(),0,v.size()*sizeof(float));
     if(ggml_backend_graph_compute(backend,graph)!=GGML_STATUS_SUCCESS)throw std::runtime_error("synthetic forward failed");
     if(out.first->type!=GGML_TYPE_F32||out.second->type!=GGML_TYPE_F32||
@@ -112,6 +129,11 @@ int main(){
     float ve=parity(a.video,b.video),ae=parity(a.audio,b.audio);
     std::cout<<"Synthetic full H3 forward: 2 transformer blocks, 1 text refiner, 2 identity images, 1 motion guide. Video error "<<ve<<", audio error "<<ae<<std::endl;
     if (ve >= .003f || ae >= .003f) return 1;
+    const auto native = forward(true, Change::None, true);
+    const float native_ve = parity(a.video, native.video), native_ae = parity(a.audio, native.audio);
+    std::cout << "Native 128-wide mask vs dense oracle: video error " << native_ve
+              << ", audio error " << native_ae << std::endl;
+    if (native_ve >= .003f || native_ae >= .003f) return 1;
     for (auto [label, change] : {
              std::pair{"Picture 1 only", Change::PictureOne},
              std::pair{"Picture 2 only", Change::PictureTwo},

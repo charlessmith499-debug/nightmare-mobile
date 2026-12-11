@@ -719,6 +719,11 @@ object WanVideoNode : NodeType {
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
         val taraMode = if (tara) TaraStorage.mode(android) else TaraStorage.Mode.AUTOMATIC
+        val taraOptions = if (tara) TaraRenderOptions(
+            lightweightDecoder = p[H3Node.TARA_LIGHTWEIGHT_DECODER] == "true",
+            skipAudioDecode = p[H3Node.TARA_SKIP_AUDIO] == "true",
+            nativeAttentionMask = p[H3Node.TARA_NATIVE_ATTENTION] == "true",
+        ) else TaraRenderOptions()
         val taraLimit = when (taraMode) {
             TaraStorage.Mode.CONSERVE -> 5
             TaraStorage.Mode.PERFORMANCE -> {
@@ -890,7 +895,7 @@ object WanVideoNode : NodeType {
                 MessageDigest.getInstance("SHA-256").digest(pixels).joinToString("") { "%02x".format(it.toInt() and 255) }
             }
             val guide = File(requireNotNull(guideVideo).path)
-            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}"
+            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}${taraOptions.checkpointSuffix()}"
         } else null
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
         val key = sha1(
@@ -990,7 +995,7 @@ object WanVideoNode : NodeType {
             val adapters = clipLoras.joinToString(", ") { (path, weight) -> "${File(path).name} @ $weight" }
             TaraTelemetry.start(clipFrames, "${spec.id} · ${w}x$h @ $fps fps · seed $used · ${prof.steps} sampler steps · " +
                 "${prof.sampler} · ${taraParts?.size} sections · ${taraMode.label}\nAdapters $adapters\n" +
-                "Ordered inputs Picture 1, Picture 2 and native Video 1")
+                "Ordered inputs Picture 1, Picture 2 and native Video 1\n" + taraOptions.diagnosticLabel())
             TaraStorage.persistDiagnostics(android)
         }
         try {
@@ -1013,7 +1018,7 @@ object WanVideoNode : NodeType {
             tara = taraParts?.let {
                 val path = File(requireNotNull(guideVideo).path)
                 TaraRun(Uri.fromFile(path), sha1("${path.path}/${path.length()}/${path.lastModified()}"),
-                    it, requireNotNull(h3Ref), requireNotNull(taraRef), taraMode == TaraStorage.Mode.STORAGE)
+                    it, requireNotNull(h3Ref), requireNotNull(taraRef), taraMode == TaraStorage.Mode.STORAGE, taraOptions)
             },
         ) else if (motion == null || plan == null) unwrap(
                     ctx.host.video(
@@ -1272,6 +1277,7 @@ object WanVideoNode : NodeType {
         val firstReference: ByteArray,
         val secondReference: ByteArray,
         val diskGuide: Boolean,
+        val options: TaraRenderOptions,
     )
 
     private suspend fun runParts(
@@ -1465,7 +1471,7 @@ object WanVideoNode : NodeType {
                                     },
                                     vaeTileSize = vaeTile,
                                     refPng = tara?.firstReference, taraRefPng = tara?.secondReference,
-                                    taraGuide = guideFile?.absolutePath,
+                                    taraGuide = guideFile?.absolutePath, taraOptions = tara?.options,
                                 )
                             }
                             var result = request()

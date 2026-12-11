@@ -104,6 +104,7 @@ internal object TaraTelemetry {
                 phase.startsWith("continuation frame VAE encode") -> "Continuation VAE"
                 phase.startsWith("vision and text conditioning") -> "Vision and text"
                 phase.startsWith("diffusion sampling setup") -> "Diffusion"
+                phase.startsWith("audio decode") -> "Audio decode"
                 phase.startsWith("video decode") -> "Video decode"
                 else -> null
             }

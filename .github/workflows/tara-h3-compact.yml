@@ -2,7 +2,7 @@ name: TARA integrated H3 compact graph
 on:
   push:
     branches: [nightmare-duo-tara-lab]
-    paths: ['.github/workflows/tara-h3-compact.yml','tools/tara_lab/apply_tara_compact.py','tools/tara_lab/tara_h3_graph_probe.cpp']
+    paths: ['.github/workflows/tara-h3-compact.yml','tools/tara_lab/apply_tara_compact.py','tools/tara_lab/tara_h3_graph_probe.cpp','tools/tara_lab/taeh3_decoder_probe.cpp']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,18 +23,24 @@ jobs:
           python tools/tara_lab/apply_tara_h3.py "$SD/src/model/diffusion/minimax_h3.hpp"
           python tools/tara_lab/apply_tara_compact.py "$SD/src/model/diffusion/minimax_h3.hpp"
           git -C "$SD" diff > out/h3-compact.patch
-          cp tools/tara_lab/tara_h3_graph_probe.cpp "$SD/"
+          cp tools/tara_lab/tara_h3_graph_probe.cpp tools/tara_lab/taeh3_decoder_probe.cpp "$SD/"
           cat >> "$SD/CMakeLists.txt" <<'CMAKE'
           add_executable(tara_h3_graph_probe tara_h3_graph_probe.cpp)
           target_link_libraries(tara_h3_graph_probe PRIVATE stable-diffusion)
+          add_executable(taeh3_decoder_probe taeh3_decoder_probe.cpp)
+          target_link_libraries(taeh3_decoder_probe PRIVATE stable-diffusion)
           CMAKE
       - name: Compile integrated standalone engine and execute real H3 graph helper
         run: |
           set -euxo pipefail
           SD="$PWD/ld/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
           cmake -S "$SD" -B "$SD/build-tara" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF
-          cmake --build "$SD/build-tara" --target tara_h3_graph_probe --parallel 2
+          cmake --build "$SD/build-tara" --target tara_h3_graph_probe taeh3_decoder_probe --parallel 2
           "$SD/build-tara/bin/tara_h3_graph_probe" 2>&1 | tee out/graph-test.txt
+          weights="$RUNNER_TEMP/taeh3.safetensors"
+          curl --fail --location --retry 3 --max-filesize 23000000 https://huggingface.co/OzzyGT/taeh3/resolve/1b25d92b4791bcadf87a690543800a52b75ee1fb/taeh3.safetensors -o "$weights"
+          printf '%s  %s\n' 4fd022bfcab08772fe0536b17ea1a3bbb5625be11e397868d1c5d891863d4c13 "$weights" | sha256sum --check
+          "$SD/build-tara/bin/taeh3_decoder_probe" "$weights" 2>&1 | tee out/taeh3-test.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

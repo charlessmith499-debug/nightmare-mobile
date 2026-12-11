@@ -4135,6 +4135,7 @@ jobs:
                        "app/src/main/java/com/abrah/nightmare/ThermalPolicy.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraTelemetry.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraPrompt.kt",
+                       "app/src/main/java/com/abrah/nightmare/npu/TaraRenderOptions.kt",
                        "app/src/main/java/com/abrah/nightmare/ui/TaraDiagnosticButton.kt",
                        "app/src/test/java/com/abrah/nightmare/npu/TaraConditioningMotionTrackTest.kt",
                        "app/src/test/java/com/abrah/nightmare/canvas/TaraMotionTrackTest.kt",
@@ -4160,8 +4161,8 @@ jobs:
           assert build.count('versionName = "1.6.364-two-person.12.14"') == 1
           assert build.count("versionCode = 713") == 1
           gradle.write_text(build.replace('versionName = "1.6.364-two-person.12.14"',
-                                         'versionName = "1.6.364-two-person.12.14-tara.11"')
-                                .replace("versionCode = 713", "versionCode = 724"))
+                                         'versionName = "1.6.364-two-person.12.14-tara.12"')
+                                .replace("versionCode = 713", "versionCode = 725"))
           PY
           if [ -n "$TARA_BACKEND_RUN" ]; then
             [[ "$TARA_BACKEND_RUN" =~ ^[0-9]+$ ]]
@@ -4203,9 +4204,22 @@ jobs:
             tools/tara_lab/apply_tara_android.py tools/tara_lab/tara_android_wire_probe.cpp
           gh run download "$TARA_ENGINE_RUN" --repo "$GITHUB_REPOSITORY" \
             --name dit-tara-engine-abi111 --dir "$RUNNER_TEMP/tara-engine"
-          readelf --dyn-syms --wide "$RUNNER_TEMP/tara-engine/libdit_engine.so" | grep -F dit_generate_tara
+          readelf --dyn-syms --wide "$RUNNER_TEMP/tara-engine/libdit_engine.so" | grep -F dit_generate_tara_v2
           cp "$RUNNER_TEMP/tara-engine/libdit_engine.so" source/app/src/main/jniLibs/arm64-v8a/libdit_tara.so
           echo "TARA_ENGINE_COMMIT=$head" >> "$GITHUB_ENV"
+      - name: Stage the verified lightweight H3 decoder and its license
+        if: github.ref_name == 'nightmare-duo-tara-lab'
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=source/app/src/main/assets/tara
+          mkdir -p "$assets"
+          source=https://huggingface.co/OzzyGT/taeh3
+          pin=1b25d92b4791bcadf87a690543800a52b75ee1fb
+          curl --fail --location --retry 3 --max-filesize 23000000 "$source/resolve/$pin/taeh3.safetensors" -o "$assets/taeh3.safetensors"
+          curl --fail --location --retry 3 --max-filesize 4096 "$source/raw/$pin/LICENSE" -o "$assets/TAEH3-LICENSE.txt"
+          printf '%s  %s\n' 4fd022bfcab08772fe0536b17ea1a3bbb5625be11e397868d1c5d891863d4c13 "$assets/taeh3.safetensors" | sha256sum --check
+          grep -F 'Copyright (c) 2025 Ollin Boer Bohan' "$assets/TAEH3-LICENSE.txt"
       - name: Restore precompiled Foxlet library
         id: foxlet-cache
         uses: actions/cache/restore@v4
@@ -4359,9 +4373,9 @@ jobs:
           done
           mkdir -p ../output
           if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
-            filename=Nightmare-Duo-TARA-12.14-tara.11.apk
-            version=1.6.364-two-person.12.14-tara.11
-            version_code=724
+            filename=Nightmare-Duo-TARA-12.14-tara.12.apk
+            version=1.6.364-two-person.12.14-tara.12
+            version_code=725
           else
             filename=Nightmare-Duo-V12-Stable-1.6.364-713.apk
             version=1.6.364-two-person.12.14
