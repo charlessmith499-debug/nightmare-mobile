@@ -9,7 +9,8 @@
 #include <iostream>
 using namespace MiniMaxH3;
 struct Result { std::vector<float> video,audio; };
-static Result forward(bool compact) {
+enum class Change { None, PictureOne, PictureTwo, SwapPictures, Guide, DisableTemporal };
+static Result forward(bool compact, Change change = Change::None) {
     Config cfg;
     cfg.hidden_size=128;cfg.num_layers=2;cfg.token_refiner_num_layers=1;
     cfg.num_attention_heads=1;cfg.attention_head_dim=128;cfg.ffn_hidden_size=256;
@@ -34,7 +35,9 @@ static Result forward(bool compact) {
         {MiniMaxH3ReferenceKind::VIDEO,1,-1},
         {MiniMaxH3ReferenceKind::IMAGE,2,-1}};
     auto layout=build_layout(8,F,4,4,T,refs,{},{},blocks,{},.5f,.5f);
-    auto dense=tara_prepare(layout,blocks,refs,F,true);
+    auto aligned = layout;
+    auto dense = tara_prepare(aligned, blocks, refs, F, true);
+    if (change != Change::DisableTemporal) layout = aligned;
     auto factors=tara_factor(layout,1,F,cfg.attention_head_dim);
     std::vector<std::pair<ggml_tensor*,std::vector<float>>> inputs;
     std::mt19937 rng(77);
@@ -62,6 +65,18 @@ static Result forward(bool compact) {
     auto timestep=add(ggml_new_tensor_2d(c,GGML_TYPE_F32,cfg.timestep_input_dim,layout.timesteps.size()));
     std::vector<ggml_tensor*> condition;
     for(const auto& ref:refs)condition.push_back(add(ggml_new_tensor_4d(c,GGML_TYPE_F32,ref.shape()[0],ref.shape()[1],ref.shape()[2],4)));
+    // All fixture inputs use the same RNG stream. Only the selected
+    // independent reference or the temporal attention policy changes.
+    if (change == Change::SwapPictures) {
+        std::swap(condition[0], condition[2]);
+    } else if (change != Change::None && change != Change::DisableTemporal) {
+        const auto index = change == Change::PictureOne ? 0 : change == Change::PictureTwo ? 2 : 1;
+        for (auto& [tensor, values] : inputs) {
+            if (tensor == condition[index]) {
+                for (auto& value : values) value = -2.0f * value;
+            }
+        }
+    }
     TaraAttentionInputs tara;
     if(compact){
         tara.query=add(ggml_new_tensor_2d(c,GGML_TYPE_F32,factors.rank,factors.tokens),factors.query);
@@ -69,7 +84,8 @@ static Result forward(bool compact) {
     } else tara.dense=add(ggml_new_tensor_2d(c,GGML_TYPE_F32,factors.tokens,factors.tokens),dense);
     GGMLRunnerContext ctx;ctx.backend=backend;ctx.ggml_ctx=c;ctx.flash_attn_enabled=true;
     auto out=model.forward(&ctx,video,audio,text,condition,{},positions,timestep,nullptr,nullptr,nullptr,
-        layout.segments,layout.sequence_segments,layout.video_segment,layout.audio_segment,&tara);
+        layout.segments,layout.sequence_segments,layout.video_segment,layout.audio_segment,
+        change == Change::DisableTemporal ? nullptr : &tara);
     auto graph=ggml_new_graph_custom(c,32768,false);
     ggml_build_forward_expand(graph,out.first);ggml_build_forward_expand(graph,out.second);
     auto buf=ggml_backend_alloc_ctx_tensors(c,backend);
@@ -95,5 +111,18 @@ int main(){
     auto a=forward(false),b=forward(true);
     float ve=parity(a.video,b.video),ae=parity(a.audio,b.audio);
     std::cout<<"Synthetic full H3 forward: 2 transformer blocks, 1 text refiner, 2 identity images, 1 motion guide. Video error "<<ve<<", audio error "<<ae<<std::endl;
-    return ve<.003f&&ae<.003f?0:1;
+    if (ve >= .003f || ae >= .003f) return 1;
+    for (auto [label, change] : {
+             std::pair{"Picture 1 only", Change::PictureOne},
+             std::pair{"Picture 2 only", Change::PictureTwo},
+             std::pair{"picture order", Change::SwapPictures},
+             std::pair{"guide only", Change::Guide},
+             std::pair{"temporal motion attention disabled", Change::DisableTemporal},
+         }) {
+        const auto changed = forward(true, change);
+        const auto delta = parity(b.video, changed.video);
+        std::cout << "Synthetic video output delta for " << label << ": " << delta << std::endl;
+        if (delta <= 1e-5f) return 1;
+    }
+    return 0;
 }
