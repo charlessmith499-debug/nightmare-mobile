@@ -4054,7 +4054,7 @@ jobs:
           with TemporaryDirectory() as temp:
               base_file, branch_file = (Path(temp) / name for name in ("base", "branch"))
               for name in ("Backend.kt", "BackendProcess.kt", "CrashReport.kt", "Executor.kt",
-                           "canvas/GraphCanvas.kt", "canvas/InspectorControls.kt", "canvas/Workflows.kt", "npu/DriverFrames.kt",
+                           "canvas/GraphCanvas.kt", "canvas/InspectorControls.kt", "canvas/RunLog.kt", "canvas/Workflows.kt", "npu/DriverFrames.kt",
                            "npu/AudioMux.kt", "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/WanVideoNode.kt"):
                   file = root / name
                   base_file.write_bytes(subprocess.check_output(["git", "-C", "duo-repo", "show", f"{lab_base}:{file}"]))

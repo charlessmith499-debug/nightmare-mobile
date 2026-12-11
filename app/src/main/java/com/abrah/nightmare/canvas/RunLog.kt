@@ -190,11 +190,15 @@ data class RunLogState(
      * the user, 2026-10-10).
      */
     val stepLabel: String?
-        get() = step?.takeIf { it.second > 0 && !preparing }?.let { (s, t) ->
-            // ⭐ A phase counts real things (frames), so it says how many: "pose 12/49".
-            phase?.let { "$it $s/$t" }
-                ?: askedSteps?.takeIf { it + 1 == t && s <= it }?.let { "$s/$it · ${s * 100 / t}%" }
-                ?: "${s * 100 / t}%"
+        get() = step?.let { (s, t) ->
+            if (t <= 0 || preparing) {
+                phase
+            } else {
+                // ⭐ A phase counts real things (frames), so it says how many: "pose 12/49".
+                phase?.let { "$it $s/$t" }
+                    ?: askedSteps?.takeIf { it + 1 == t && s <= it }?.let { "$s/$it · ${s * 100 / t}%" }
+                    ?: "${s * 100 / t}%"
+            }
         }
 }
 
