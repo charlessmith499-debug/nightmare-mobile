@@ -704,6 +704,8 @@ object WanVideoNode : NodeType {
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
         val taraLimit = TaraParts.renderLimit(frames, ram)
+        val requestedPartPrompts = p[WanParts.PART_PROMPTS]?.lines()
+            ?.joinToString("\n") { PromptLoras.extract(it).text }
         val taraParts = if (tara) {
             val duration = MediaMetadataRetriever().let { reader ->
                 try {
@@ -714,8 +716,11 @@ object WanVideoNode : NodeType {
                 }
             }
             require(duration in 1..(Int.MAX_VALUE.toLong() * 1000 / fps)) { "Could not read the TARA guide duration." }
-            TaraParts.plan(((duration * fps + 999) / 1000).toInt(), frames,
-                WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) }, taraLimit)
+            TaraParts.plan(
+                ((duration * fps + 999) / 1000).toInt(), frames,
+                WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) }, taraLimit,
+                keepPromptBoundaries = !requestedPartPrompts.isNullOrBlank(),
+            )
         } else null
         // ⚠ One PASS is what the NPU holds at once: Motion transfer runs a long clip as parts ([passFrames]).
         val pass = taraParts?.maxOf { it.rendered }
@@ -831,7 +836,7 @@ object WanVideoNode : NodeType {
         )
         val requestedPartStarts = taraParts?.map { it.first / (frames - 1) }
         val partPrompts = WanParts.promptsFor(
-            pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text },
+            pos.text, requestedPartPrompts,
             requestedPartStarts?.let { it.last() + 1 } ?: partCount,
         ).let { ps ->
             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
@@ -857,7 +862,7 @@ object WanVideoNode : NodeType {
                 h3Reference?.let { "h3_reference=${it.address()}" },
                 secondReference?.takeIf { tara }?.let { "tara_reference=${it.address()}" },
                 guideVideo?.takeIf { tara }?.let { "tara_guide=${it.address()}" },
-                taraParts?.let { "tara.5_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
+                taraParts?.let { "tara.6_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
@@ -1214,7 +1219,7 @@ object WanVideoNode : NodeType {
                     all.readFully(buf)
                     start = pngOfRgb(buf, w, h)
                     // ⭐ 8 Gen 3: every clip from a fresh backend, and a part is a clip (the rule in [runClip]).
-                    if (tara != null || arch in 1..78) {
+                    if (arch in 1..78 || (tara != null && arch == 0)) {
                         ctx.say("  a fresh backend for part ${pi + 1}")
                         com.abrah.nightmare.BackendProcess.stop()
                         if (ctx.switchKey?.invoke(keyFor(node, spec)) != true) {

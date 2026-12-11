@@ -9,7 +9,13 @@ internal object TaraParts {
     fun renderLimit(perPart: Int, ramBytes: Long): Int =
         if (ramBytes in 1..(12L shl 30)) minOf(perPart, 22) else perPart
 
-    fun plan(guideFrames: Int, perPart: Int, maxParts: Int?, renderLimit: Int = perPart): List<Section> {
+    fun plan(
+        guideFrames: Int,
+        perPart: Int,
+        maxParts: Int?,
+        renderLimit: Int = perPart,
+        keepPromptBoundaries: Boolean = true,
+    ): List<Section> {
         require(guideFrames >= 5) { "The TARA motion guide needs at least five frames." }
         require(perPart in 22..209 && (perPart - 5) % 17 == 0)
         require(maxParts == null || maxParts > 0)
@@ -19,7 +25,7 @@ internal object TaraParts {
         return buildList {
             var partStart = 0
             while (partStart < total) {
-                val partEnd = partStart + minOf(perPart, total - partStart)
+                val partEnd = if (keepPromptBoundaries) partStart + minOf(perPart, total - partStart) else total
                 var first = partStart
                 while (first < partEnd) {
                     val visible = minOf(renderLimit, partEnd - first)

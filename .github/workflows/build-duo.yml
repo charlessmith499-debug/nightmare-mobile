@@ -4085,8 +4085,8 @@ jobs:
           assert build.count('versionName = "1.6.364-two-person.12.14"') == 1
           assert build.count("versionCode = 713") == 1
           gradle.write_text(build.replace('versionName = "1.6.364-two-person.12.14"',
-                                         'versionName = "1.6.364-two-person.12.14-tara.5"')
-                                .replace("versionCode = 713", "versionCode = 718"))
+                                         'versionName = "1.6.364-two-person.12.14-tara.6"')
+                                .replace("versionCode = 713", "versionCode = 719"))
           PY
           if [ -n "$TARA_BACKEND_RUN" ]; then
             [[ "$TARA_BACKEND_RUN" =~ ^[0-9]+$ ]]
@@ -4284,9 +4284,9 @@ jobs:
           done
           mkdir -p ../output
           if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
-            filename=Nightmare-Duo-TARA-12.14-tara.5.apk
-            version=1.6.364-two-person.12.14-tara.5
-            version_code=718
+            filename=Nightmare-Duo-TARA-12.14-tara.6.apk
+            version=1.6.364-two-person.12.14-tara.6
+            version_code=719
           else
             filename=Nightmare-Duo-V12-Stable-1.6.364-713.apk
             version=1.6.364-two-person.12.14

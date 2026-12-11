@@ -198,6 +198,26 @@ updated_vae = replace(
 for axis in ("x", "y"):
     anchor = f"            params.tile_size_{axis}     = 16;"
     updated_vae = replace(updated_vae, anchor, anchor.replace("16", "sd::tara_memory::active ? 8 : 16"))
+updated_vae = replace(
+    updated_vae,
+    "                auto encoded = VAE::encode(n_threads, input, tiling, circular_x, circular_y);",
+    """                auto encoded = [&]() {
+                    if (sd::tara_memory::active) {
+                        // Still frames use far less workspace than a temporal tile.
+                        // Try the normal H3 tile first, with the same allocation guard.
+                        auto still_tiling        = tiling;
+                        still_tiling.tile_size_x = 16;
+                        still_tiling.tile_size_y = 16;
+                        try {
+                            return VAE::encode(n_threads, input, still_tiling, circular_x, circular_y);
+                        } catch (const sd::tara_memory::LowMemory&) {
+                            runner_end();
+                            LOG_INFO("[video-memory] TARA still-image encode retry with smaller tiles");
+                        }
+                    }
+                    return VAE::encode(n_threads, input, tiling, circular_x, circular_y);
+                }();""",
+)
 
 conditioner = src / "conditioning/conditioner.hpp"
 updated_conditioner = replace(
@@ -215,9 +235,28 @@ updated_runner = replace(
 )
 updated_runner = replace(
     updated_runner,
+    "    auto manager         = residency_manager.lock();\n    const bool segmented",
+    """    auto manager = residency_manager.lock();
+    auto pending_bytes = [&](const std::vector<DeviceMemoryRequest>& requests,
+                             const std::vector<ggml_tensor*>& tensors) {
+        size_t bytes = manager ? manager->inspect_compute_backend_params(tensors).missing_bytes : 0;
+        for (const auto& request : requests) {
+            bytes = add_bytes(bytes, request.pending_allocation_bytes);
+        }
+        return bytes;
+    };
+    const bool segmented""",
+)
+updated_runner = replace(
+    updated_runner,
     "                           !fits(memory_requests(full_measurement.buffers, cache_.pending_bytes(graph)), params);",
-    "                           (sd::tara_memory::active ||\n"
-    "                            !fits(memory_requests(full_measurement.buffers, cache_.pending_bytes(graph)), params));",
+    """                           [&]() {
+                               const auto requests = memory_requests(full_measurement.buffers, cache_.pending_bytes(graph));
+                               if (!fits(requests, params)) return true;
+                               return sd::tara_memory::active &&
+                                      !sd::tara_memory::can_allocate(sd::tara_memory::available_kib(),
+                                                                     pending_bytes(requests, params));
+                           }();""",
 )
 updated_runner = replace(
     updated_runner,
@@ -230,11 +269,7 @@ updated_runner = replace(
     "            return weights.ensure_segment_capacity(index, requests);",
     """            if (!weights.ensure_segment_capacity(index, requests)) return false;
             if (sd::tara_memory::active) {
-                size_t pending = manager ? manager->inspect_compute_backend_params(weights.params(index)).missing_bytes : 0;
-                for (const auto& request : requests) {
-                    pending = add_bytes(pending, request.pending_allocation_bytes);
-                }
-                sd::tara_memory::require_headroom(pending);
+                sd::tara_memory::require_headroom(pending_bytes(requests, weights.params(index)));
             }
             return true;""",
 )
@@ -257,6 +292,11 @@ namespace sd::tara_memory {
     inline thread_local bool active = false;
     constexpr size_t reserve_kib = 1024 * 1024;
 
+    class LowMemory : public std::runtime_error {
+    public:
+        using std::runtime_error::runtime_error;
+    };
+
     inline unsigned long long available_kib() {
         auto* file = std::fopen("/proc/meminfo", "r");
         if (!file) return 0;
@@ -278,7 +318,7 @@ namespace sd::tara_memory {
     inline void require_headroom(size_t bytes) {
         const auto available = available_kib();
         if (!can_allocate(available, bytes)) {
-            throw std::runtime_error("TARA stopped to protect Android from running out of memory. " +
+            throw LowMemory("TARA stopped to protect Android from running out of memory. " +
                                      std::to_string(available / 1024) +
                                      " MB available, next operation needs about " +
                                      std::to_string(bytes / (1024 * 1024)) +

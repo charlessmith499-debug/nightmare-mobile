@@ -43,6 +43,18 @@ class TaraPartsMotionTrackTest {
         assertEquals(56, TaraParts.renderLimit(56, 16L shl 30))
     }
 
+    @Test fun onePromptAvoidsExtraJoinsAtTheOriginalPartBoundaries() {
+        val sections = TaraParts.plan(168, 56, null, 22, keepPromptBoundaries = false)
+        assertEquals(8, sections.size)
+        assertEquals(168, sections.last().let { it.first + it.visible })
+        assertTrue(sections.all { it.rendered <= 22 })
+        sections.zipWithNext().forEach { (previous, next) ->
+            assertEquals(previous.first + previous.visible - 1, next.first)
+        }
+        assertEquals(111, TaraParts.plan(168, 56, 2, 22, keepPromptBoundaries = false)
+            .last().let { it.first + it.visible })
+    }
+
     @Test fun alignedSoundDropsTheSharedFrameAndPaddingAndOverwritesOnRetry() {
         val part = tmp.newFile("part.pcm")
         val raw = tmp.newFile("joined.raw")
