@@ -16,8 +16,13 @@ def replace(text, old, new):
 source = engine.read_text()
 source = replace(source, '#include "DitEngine.h"',
     '#include "DitEngine.h"\n#include "../3rdparty/stable-diffusion.cpp/src/core/tara_memory.h"')
+source = replace(source, "  sd_params.taesd_path = params->taesd_path;",
+    """  sd_params.taesd_path = params->taesd_path;
+  // H3 keeps the original reference encoder resident only for encoding.
+  if (params->audio_vae_path && params->vae_path && params->taesd_path)
+    sd_params.tae_preview_only = true;""")
 declarations = abi.read_text()
-tara_type = declarations.split("// Optional TARA extension.", 1)[1].split("} dit_tara_params;", 1)[0]
+tara_type = declarations.split("} dit_tara_params;", 1)[0]
 tara_type = "typedef struct {" + tara_type.split("typedef struct {", 1)[1] + "} dit_tara_params;"
 source = replace(source, "bool engine_generate_video(", tara_type + """
 
@@ -52,11 +57,11 @@ source = replace(source, anchor, """  sd_image_t references[2]{};
 
 """ + anchor)
 source += """
-extern "C" __attribute__((visibility("default"))) bool dit_generate_tara(
+extern "C" __attribute__((visibility("default"))) bool dit_generate_tara_v2(
     dit_ctx *ctx, const dit_video_params *params, const dit_tara_params *tara,
     dit_progress_cb progress, dit_preview_cb preview, dit_frame_cb frame, void *user_data) {
   if (!ctx || !params || !tara) return false;
-  if (active_tara || !params->ref_image_rgb || params->ref_width <= 0 ||
+  if (active_tara || (tara->options & ~7u) != 0 || !params->ref_image_rgb || params->ref_width <= 0 ||
       params->ref_height <= 0 || params->control_rgb ||
       (params->start_image_rgb && (params->start_width != params->width ||
                                   params->start_height != params->height)) ||
@@ -73,9 +78,11 @@ extern "C" __attribute__((visibility("default"))) bool dit_generate_tara(
     ~ResetTara() {
       active_tara = nullptr;
       sd::tara_memory::thermal_checkpoint = nullptr;
+      sd::tara_memory::request_options = 0;
     }
   } reset;
   active_tara = tara;
+  sd::tara_memory::request_options = tara->options;
   sd::tara_memory::thermal_checkpoint = [] {
     if (g_active.progress && !g_active.progress(0, -1, 0.0f, g_active.user_data)) {
       throw std::runtime_error("TARA thermal checkpoint cancelled");
@@ -153,7 +160,7 @@ updated_pipeline = replace(
             if (!has_references && (!start_image.empty() || !end_image.empty())) {""",
 )
 updated_exports = replace(export_map.read_text(), "    dit_engine_get_api;",
-    "    dit_engine_get_api;\n    dit_generate_tara;\n    dit_set_tara_cpu_threads;")
+    "    dit_engine_get_api;\n    dit_generate_tara_v2;\n    dit_set_tara_cpu_threads;")
 # Android keeps the VAE and vision encoder's working buffers small and checks
 # shared system RAM before materializing each native graph segment.
 src = pipeline.parent.parent
@@ -180,6 +187,9 @@ updated_pipeline = replace(
         } tara_memory(tara);
         if (tara) {
             sd::tara_memory::reported_attention = false;
+            sd::tara_memory::reported_mask = false;
+            if (sd::tara_memory::enabled(1u) && !sd->preview_vae)
+                throw std::runtime_error("TAEH3 decoder is unavailable");
             sd::tara_memory::checkpoint();
             LOG_INFO("[video-memory] TARA adapter setup (%ux%u, %d frames)",
                      sd_vid_gen_params->width, sd_vid_gen_params->height,
@@ -659,6 +669,64 @@ updated_runner = replace(
         LOG_DEBUG("%s executing segment %zu/%zu: %s", get_desc().c_str(),""",
 )
 
+updated_model = replace(
+    updated_model,
+    "        sd::Tensor<float> tara_query_input_cache, tara_key_input_cache;",
+    """        sd::Tensor<float> tara_query_input_cache, tara_key_input_cache;
+        sd::Tensor<ggml_fp16_t> tara_native_mask;""",
+)
+updated_model = replace(
+    updated_model,
+    "                    auto f=tara_factor(layout,guide,video_input_cache.shape()[2],config.attention_head_dim);",
+    """                    auto f=tara_factor(layout,guide,video_input_cache.shape()[2],config.attention_head_dim);
+                    tara_native_mask = {};
+                    if (sd::tara_memory::enabled(4u) && f.tokens <= 4096 &&
+                        sd::tara_memory::can_allocate(sd::tara_memory::available_kib(),
+                                                       4ULL * f.tokens * f.tokens)) {
+                        tara_native_mask = sd::Tensor<ggml_fp16_t>(
+                            {f.tokens, f.tokens}, tara_attention_mask(f, config.attention_head_dim));
+                        tara_inputs.native_mask = make_input(tara_native_mask);
+                    }""",
+)
+updated_model = replace(
+    updated_model,
+    '        ggml_flash_attn_ext_set_prec(out,GGML_PREC_F32);',
+    """        if (sd::tara_memory::enabled(4u) && !sd::tara_memory::reported_mask) {
+            sd::tara_memory::reported_mask = true;
+            LOG_INFO("[tara-audit] Temporal attention %s on %s, head width %lld",
+                     out->src[3] ? "native F16 mask" : "compact fallback",
+                     ggml_backend_name(backend), static_cast<long long>(out->src[0]->ne[0]));
+        }
+        ggml_flash_attn_ext_set_prec(out,GGML_PREC_F32);""",
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "        sd::Tensor<float> vid = sd->decode_first_stage(video_latent, true);",
+    """        sd::Tensor<float> vid;
+        if (sd::tara_memory::enabled(1u)) {
+            if (!sd->preview_vae)
+                throw std::runtime_error("TAEH3 decoder is unavailable");
+            LOG_INFO("[tara-audit] Final video decoder TAEH3");
+            auto tiling = sd->vae_tiling_params;
+            tiling.enabled = true;
+            tiling.tile_size_x = 12;
+            tiling.tile_size_y = 12;
+            vid = sd->preview_vae->decode(sd->n_threads, video_latent, tiling, true,
+                                          sd->circular_x, sd->circular_y);
+            if (vid.empty() || vid.shape()[0] != request.width || vid.shape()[1] != request.height ||
+                vid.shape()[2] != request.frames || vid.shape()[3] != 3)
+                throw std::runtime_error("TAEH3 decoder did not produce the requested frame grid");
+        } else {
+            vid = sd->decode_first_stage(video_latent, true);
+        }""",
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "            latents.audio_length > 0 &&\n            sd->audio_vae_model != nullptr) {",
+    """            latents.audio_length > 0 &&
+            sd->audio_vae_model != nullptr && !sd::tara_memory::enabled(2u)) {
+            if (tara) LOG_INFO("[video-memory] TARA audio decode");""",
+)
 updated_model = updated_model.replace("#include ", '#include "core/tara_memory.h"\n\n#include ', 1)
 updated_runner = replace(
     updated_runner,
@@ -724,6 +792,11 @@ engine_header.write_text(updated_engine_header)
 namespace sd::tara_memory {
     inline thread_local bool active = false;
     inline thread_local bool reported_attention = false;
+    inline thread_local bool reported_mask = false;
+    inline thread_local uint32_t request_options = 0;
+    inline bool enabled(uint32_t option) {
+        return active && (request_options & option) != 0;
+    }
     inline thread_local int64_t sync_ms = 0;
     inline thread_local void (*thermal_checkpoint)() = nullptr;
     inline std::atomic<int> cpu_thread_limit{0};

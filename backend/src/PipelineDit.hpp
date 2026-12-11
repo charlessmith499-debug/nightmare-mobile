@@ -54,6 +54,7 @@ struct VideoRequest {
   int second_ref_width = 0;
   int second_ref_height = 0;
   std::unique_ptr<ControlVideo> tara_guide;
+  uint32_t tara_options = 0;
 };
 
 struct VideoResult {
@@ -235,7 +236,7 @@ class PipelineDit : public Pipeline {
   // (its VAE downsamples 16x, its DiT patches 2x2), and a soundtrack.
   bool isH3() const { return !audio_vae_path_.empty(); }
   bool supportsTara() const {
-    return isH3() && handle_ && dlsym(handle_, "dit_generate_tara");
+    return isH3() && handle_ && dlsym(handle_, "dit_generate_tara_v2");
   }
 
   void setTaraCpuThreads(int threads) const {
@@ -323,13 +324,13 @@ class PipelineDit : public Pipeline {
     bool ok;
     if (req.tara_guide) {
       auto generate_tara = reinterpret_cast<dit_generate_tara_fn>(
-          dlsym(handle_, "dit_generate_tara"));
+          dlsym(handle_, "dit_generate_tara_v2"));
       if (!isH3() || !generate_tara)
         throw std::runtime_error("This engine does not support H3 TARA");
       const auto &guide = *req.tara_guide;
       const dit_tara_params tara{
           req.second_ref_rgb.data(), req.second_ref_width, req.second_ref_height,
-          guide.rgb(), guide.width, guide.height, guide.frames, guide.fps};
+          guide.rgb(), guide.width, guide.height, guide.frames, guide.fps, req.tara_options};
       ok = generate_tara(ctx_, &params, &tara, &PipelineDit::forwardVideoProgress,
                          &PipelineDit::forwardVideoPreview,
                          &PipelineDit::forwardVideoFrame, &callbacks);

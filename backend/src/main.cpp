@@ -515,11 +515,16 @@ static std::unique_ptr<Pipeline> createPipeline(const ServerOptions &opts,
       backend = env_backend;
       std::cout << "NM_DIT_BACKEND override: " << backend << std::endl;
     }
+    std::string tae_path;
+    if (const char *path = std::getenv("NM_TARA_TAE_PATH"); path && *path &&
+        std::filesystem::is_regular_file(path)) {
+      tae_path = path;
+    }
     return std::make_unique<PipelineDit>(
         text_encoder, opts.model_dir, engine_path, dit_path, llm_path, llm_vision_path, vae_path,
         DIT_MODEL_WAN, backend, opts.dit_params_backend, opts.dit_threads,
         /*vae_tile_size=*/0, /*img2img_enabled=*/false, /*lora_apply_mode=*/0,
-        /*t5xxl_path=*/"", /*taesd_path=*/"", audio_vae_path);
+        /*t5xxl_path=*/"", tae_path, audio_vae_path);
   }
 
   if (opts.isWan()) {

@@ -155,6 +155,9 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
         if (req->second_ref_rgb.empty())
           throw std::invalid_argument("tara_ref_image is not a picture");
         req->tara_guide = std::make_unique<ControlVideo>(json["tara_guide"].get<std::string>());
+        if (json.value("tara_lightweight_decoder", false)) req->tara_options |= 1u;
+        if (json.value("tara_skip_audio_decode", false)) req->tara_options |= 2u;
+        if (json.value("tara_native_attention_mask", false)) req->tara_options |= 4u;
         if (req->fps != 24 || req->frames < 5 || req->frames > 209 ||
             (req->frames - 5) % 17 != 0 || req->tara_guide->fps != req->fps ||
             req->tara_guide->frames != req->frames)

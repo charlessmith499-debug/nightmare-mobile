@@ -41,6 +41,7 @@ bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
         assert(guide.frames[0].data == guide_pixels);
         assert(guide.frames[1].data == guide_pixels + 3);
         sd::tara_memory::active = true;
+        assert(sd::tara_memory::enabled(1u) && sd::tara_memory::enabled(2u) && sd::tara_memory::enabled(4u));
         sd::tara_memory::checkpoint();
         sd::tara_memory::active = false;
     }
@@ -73,7 +74,7 @@ int main() {
     request.frames = 5;
     request.ref_image_rgb = first_image;
     request.ref_width = request.ref_height = 1;
-    dit_tara_params tara{second_image, 1, 1, guide_pixels, 1, 1, 5, 24};
+    dit_tara_params tara{second_image, 1, 1, guide_pixels, 1, 1, 5, 24, 7};
     auto deliver = [](int, int, const uint8_t *rgb, int, int, void *) {
         assert(rgb == first_image);
         ++deliveries;
@@ -81,35 +82,35 @@ int main() {
     };
 
     tara.guide_frames = 4;
-    assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(!dit_generate_tara_v2(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
     assert(calls == 0);
     tara.guide_frames = 5;
     fail_once = true;
-    assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(!dit_generate_tara_v2(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
     assert(ctx.last_error == "test preparation failure");
-    assert(!active_tara && !g_active.ctx);
+    assert(!active_tara && !g_active.ctx && sd::tara_memory::request_options == 0);
     auto thermal_progress = [](int step, int total, float, void *) {
         assert(step == 0 && total == -1);
         ++thermal_checkpoints;
         return true;
     };
-    assert(dit_generate_tara(&ctx, &request, &tara, thermal_progress, nullptr, deliver, nullptr));
+    assert(dit_generate_tara_v2(&ctx, &request, &tara, thermal_progress, nullptr, deliver, nullptr));
     assert(thermal_checkpoints == 1 && sd::tara_memory::thermal_checkpoint == nullptr);
 
     request.start_image_rgb = first_image;
     request.width = request.height = 1;
     request.start_width = request.start_height = 1;
     expect_continuation = true;
-    assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(dit_generate_tara_v2(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
     request.start_width = 2;
-    assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(!dit_generate_tara_v2(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
 
     request.start_image_rgb = nullptr;
     request.ref_image_rgb = second_image;
     tara.second_image_rgb = first_image;
     expect_continuation = false;
     reversed_pictures = true;
-    assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    assert(dit_generate_tara_v2(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
     reversed_pictures = false;
     request.ref_image_rgb = first_image;
     expect_tara = false;

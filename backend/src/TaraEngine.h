@@ -3,8 +3,7 @@
 
 #include "DitEngine.h"
 
-// Optional TARA extension. Existing engines and callers keep the ABI 111
-// parameter layout and use generate_video for ordinary requests.
+// Optional TARA v2 extension. Ordinary generation keeps ABI 111.
 typedef struct {
   const uint8_t *second_image_rgb;
   int second_width;
@@ -14,6 +13,7 @@ typedef struct {
   int guide_height;
   int guide_frames;
   int guide_fps;
+  uint32_t options;
 } dit_tara_params;
 
 typedef bool (*dit_generate_tara_fn)(dit_ctx *, const dit_video_params *,

@@ -12,6 +12,7 @@ def replace(old,new,count=1):
     s=s.replace(old,new)
 replace("    struct Attention : public GGMLBlock {",'''    struct TaraAttentionInputs {
         ggml_tensor* dense = nullptr;
+        ggml_tensor* native_mask = nullptr;
         ggml_tensor* query = nullptr;
         ggml_tensor* key = nullptr;
     };
@@ -22,7 +23,8 @@ replace("    struct Attention : public GGMLBlock {",'''    struct TaraAttentionI
     // quadratic score matrix when flash attention is unsupported.
     static ggml_tensor* tara_flash(ggml_context* c, ggml_backend_t backend,
                                   ggml_tensor* q, ggml_tensor* k, ggml_tensor* v,
-                                  ggml_tensor* qf, ggml_tensor* kf) {
+                                  ggml_tensor* qf, ggml_tensor* kf,
+                                  ggml_tensor* native_mask) {
         const int64_t d=v->ne[0], heads=v->ne[1], n=v->ne[2], b=v->ne[3];
         if (!qf || !kf || q->ne[0]!=d || k->ne[0]!=d ||
             q->ne[1]!=n || k->ne[1]!=n || q->ne[2]!=heads*b ||
@@ -33,19 +35,27 @@ replace("    struct Attention : public GGMLBlock {",'''    struct TaraAttentionI
             auto f=ggml_cast(c,feature,like->type);
             return ggml_repeat(c,f,ggml_new_tensor_3d(c,like->type,f->ne[0],n,heads*b));
         };
-        q=ggml_concat(c,q,expand(qf,q),0);
         constexpr float kv_scale=1.f/128.f;
-        // Scale at the original precision, then widen the key in FP16.
-        // Widening first creates a full temporary FP32 key and repeats the
-        // feature for every head before the FP16 conversion.
-        auto key_feature=ggml_cast(c,kf,k->type);
-        key_feature=ggml_cast(c,ggml_ext_scale(c,key_feature,kv_scale),GGML_TYPE_F16);
-        k=ggml_cast(c,ggml_ext_scale(c,k,kv_scale),GGML_TYPE_F16);
-        k=ggml_concat(c,k,expand(key_feature,k),0);
+        const auto scale = 1.f/(std::sqrt(float(d))*kv_scale);
+        auto base_key = ggml_cast(c,ggml_ext_scale(c,k,kv_scale),GGML_TYPE_F16);
         v=ggml_cont(c,ggml_permute(c,v,0,2,1,3));
         v=ggml_reshape_3d(c,v,d,n,heads*b);
         v=ggml_cast(c,ggml_ext_scale(c,v,kv_scale),GGML_TYPE_F16);
-        auto out=ggml_flash_attn_ext(c,q,k,v,nullptr,1.f/(std::sqrt(float(d))*kv_scale),0.f,0.f);
+        ggml_tensor* out = nullptr;
+        if (native_mask) {
+            auto candidate = ggml_flash_attn_ext(c,q,base_key,v,native_mask,scale,0.f,0.f);
+            if (backend && ggml_backend_supports_op(backend,candidate)) out = candidate;
+        }
+        if (!out) {
+            q=ggml_concat(c,q,expand(qf,q),0);
+        // Scale at the original precision, then widen the key in FP16.
+        // Widening first creates a full temporary FP32 key and repeats the
+        // feature for every head before the FP16 conversion.
+            auto key_feature=ggml_cast(c,kf,k->type);
+            key_feature=ggml_cast(c,ggml_ext_scale(c,key_feature,kv_scale),GGML_TYPE_F16);
+            k=ggml_concat(c,base_key,expand(key_feature,base_key),0);
+            out=ggml_flash_attn_ext(c,q,k,v,nullptr,scale,0.f,0.f);
+        }
         if (!backend || !ggml_backend_supports_op(backend,out))
             throw std::runtime_error("TARA compact flash attention unsupported on selected backend");
         ggml_flash_attn_ext_set_prec(out,GGML_PREC_F32);
@@ -58,7 +68,7 @@ replace("    struct Attention : public GGMLBlock {",'''    struct TaraAttentionI
 replace("ggml_tensor* tara_mask = nullptr", "const TaraAttentionInputs* tara = nullptr",3)
 replace("            auto out = ggml_ext_attention_ext(ctx->ggml_ctx,\n",'''            if (tara && tara->query) {
                 if (!ctx->flash_attn_enabled) throw std::runtime_error("TARA compact requires flash attention");
-                return out_proj->forward(ctx,tara_flash(ctx->ggml_ctx,ctx->backend,q,k,v,tara->query,tara->key));
+                return out_proj->forward(ctx,tara_flash(ctx->ggml_ctx,ctx->backend,q,k,v,tara->query,tara->key,tara->native_mask));
             }
             auto out = ggml_ext_attention_ext(ctx->ggml_ctx,
 ''')
@@ -99,6 +109,25 @@ replace("    struct MiniMaxH3Runner : public DiffusionModelRunner {",'''    stru
             f.key[size_t(j*r+i)]=-std::min(6.f,2.f*z*z);
         }
         return f;
+    }
+
+    static std::vector<ggml_fp16_t> tara_attention_mask(const TaraFactors& factors, int64_t head_dim) {
+        if (factors.tokens <= 0 || factors.tokens > 4096)
+            throw std::runtime_error("TARA native attention mask exceeds 32 MiB");
+        const auto n = factors.tokens;
+        const auto rank = factors.rank;
+        std::vector<ggml_fp16_t> mask(static_cast<size_t>(n*n), ggml_fp32_to_fp16(0.f));
+        for (int64_t row = 0; row < n; ++row) {
+            const auto begin = factors.query.data() + row * rank;
+            const auto nonzero = std::find_if(begin, begin + rank, [](float value) { return value != 0.f; });
+            if (nonzero == begin + rank) continue;
+            const auto component = nonzero - begin;
+            const float query_scale = *nonzero / std::sqrt(static_cast<float>(head_dim));
+            for (int64_t key = 0; key < n; ++key) {
+                mask[row*n+key] = ggml_fp32_to_fp16(query_scale * factors.key[key*rank+component]);
+            }
+        }
+        return mask;
     }
 
     struct MiniMaxH3Runner : public DiffusionModelRunner {''')
