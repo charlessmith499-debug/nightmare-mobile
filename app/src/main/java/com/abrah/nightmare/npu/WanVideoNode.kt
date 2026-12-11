@@ -711,7 +711,15 @@ object WanVideoNode : NodeType {
         }
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
-        val taraLimit = TaraParts.renderLimit(frames, ram)
+        val taraMode = if (tara) TaraStorage.mode(android) else TaraStorage.Mode.AUTOMATIC
+        val taraLimit = when (taraMode) {
+            TaraStorage.Mode.CONSERVE -> 5
+            TaraStorage.Mode.PERFORMANCE -> {
+                if (ram >= (14L shl 30) && arch >= 79 && w.toLong() * h <= 736 * 480) minOf(frames, 39)
+                else TaraParts.renderLimit(frames, ram)
+            }
+            else -> TaraParts.renderLimit(frames, ram)
+        }
         val requestedPartPrompts = p[WanParts.PART_PROMPTS]?.lines()
             ?.joinToString("\n") { PromptLoras.extract(it).text }
         val taraParts = if (tara) {
@@ -858,6 +866,18 @@ object WanVideoNode : NodeType {
         val keepColours = !tara && p[WanParts.KEEP_COLOURS] != "false"
         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
+        val taraAssets = if (tara) {
+            val modelFiles = listOf(spec, ModelCatalog.MINIMAX_H3).flatMap { model ->
+                model.dir(android).listFiles().orEmpty().filter(File::isFile)
+            } + clipLoras.map { File(it.first) }
+            val files = modelFiles.distinct().sortedBy(File::getAbsolutePath)
+                .joinToString("|") { "${it.path}:${it.length()}:${it.lastModified()}" }
+            val images = listOfNotNull(h3Ref, taraRef).joinToString("|") { pixels ->
+                MessageDigest.getInstance("SHA-256").digest(pixels).joinToString("") { "%02x".format(it.toInt() and 255) }
+            }
+            val guide = File(requireNotNull(guideVideo).path)
+            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}"
+        } else null
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
         val key = sha1(
             (listOf(
@@ -870,7 +890,8 @@ object WanVideoNode : NodeType {
                 h3Reference?.let { "h3_reference=${it.address()}" },
                 secondReference?.takeIf { tara }?.let { "tara_reference=${it.address()}" },
                 guideVideo?.takeIf { tara }?.let { "tara_guide=${it.address()}" },
-                taraParts?.let { "tara.7_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
+                taraAssets,
+                taraParts?.let { "tara.8_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
@@ -886,9 +907,13 @@ object WanVideoNode : NodeType {
                 .joinToString("\u0000")
         )
         val dir = File(android.cacheDir, "video").apply { mkdirs() }
-        val raw = File(dir, "wan_$key.nmv")
+        val raw = File(if (tara) TaraStorage.checkpointDir(android) else dir, "wan_$key.nmv")
         val out = File(dir, "clip_wan_$key.mp4")
         val clipFrames = taraParts?.last()?.let { it.first + it.visible } ?: plan?.frames ?: frames
+        if (tara) {
+            val outputBytes = w.toLong() * h * 3 * clipFrames
+            TaraStorage.checkStorage(raw.parentFile!!, outputBytes + (outputBytes - raw.length()).coerceAtLeast(0))
+        }
         if (taraParts != null) ctx.say("${taraParts.size} TARA sections, $clipFrames frames total" +
             if (taraLimit < frames) " (up to $taraLimit frames per section to reduce memory)" else "")
         else if (partCount > 1) ctx.say("$partCount parts of $clipFrames frames, each starting on the last frame of the one before" +
@@ -952,7 +977,9 @@ object WanVideoNode : NodeType {
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
             startPng, clipLoras, vaeTile, dir, key, raw, ::checkMemoryPressure, ::unwrap,
             tara = taraParts?.let {
-                TaraRun(Uri.fromFile(File(requireNotNull(guideVideo).path)), it, requireNotNull(h3Ref), requireNotNull(taraRef))
+                val path = File(requireNotNull(guideVideo).path)
+                TaraRun(Uri.fromFile(path), sha1("${path.path}/${path.length()}/${path.lastModified()}"),
+                    it, requireNotNull(h3Ref), requireNotNull(taraRef), taraMode == TaraStorage.Mode.STORAGE)
             },
         ) else if (motion == null || plan == null) unwrap(
                     ctx.host.video(
@@ -1102,7 +1129,7 @@ object WanVideoNode : NodeType {
                 ctx.say("  smooth motion: ${clip.frames - 1} new frames (IFRNet ${it.size})")
             } else null
         } catch (e: Exception) {
-            raw.delete()
+            if (!tara) raw.delete()
             clip.audioPath?.let { File(it).delete() }
             throw IllegalStateException("node \"${node.id}\": ${e.message ?: e.javaClass.simpleName}")
         }
@@ -1122,10 +1149,11 @@ object WanVideoNode : NodeType {
             // ⭐ MiniMax H3's own soundtrack (backend 050's `<out>.pcm`), encoded to AAC beside the frames ([AudioMux.muxPcm]).
             // ⚠ Smooth motion doubles the frames at double the rate: the same length, so the sound stays in sync.
             clip.audioPath?.let { File(it) }?.let { pcm ->
-                AudioMux.muxPcm(out, pcm) {
+                val muxed = AudioMux.muxPcm(out, pcm) {
                     Log.i(TAG, it)
                     ctx.say(it.trim())
                 }
+                if (tara) check(muxed) { "Could not mux the TARA soundtrack. Completed sections are saved." }
                 pcm.delete()
             }
             val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))
@@ -1152,6 +1180,12 @@ object WanVideoNode : NodeType {
                 com.abrah.nightmare.ClipStore.join(film.absolutePath, prevFilm.absolutePath, out.absolutePath)
                 filmPoster = FilmJoin.firstFrame(film)?.let { ctx.images.put(it, id = VideoWriter.posterIdFor(film)) } ?: posterId
             }
+            if (tara) {
+                for (suffix in listOf("parts", "audio", "audio.fmt")) {
+                    File(raw.parentFile, "wan_$key.$suffix").delete()
+                }
+                raw.delete()
+            }
             mapOf(
                 "video" to Value.Video(
                     filmFile.absolutePath, filmFrames, clip.width, clip.height, filmPoster,
@@ -1161,7 +1195,7 @@ object WanVideoNode : NodeType {
             )
         } finally {
             session?.close()
-            raw.delete()
+            if (!tara) raw.delete()
             clip.audioPath?.let { File(it).delete() }
         }
     }
@@ -1174,9 +1208,11 @@ object WanVideoNode : NodeType {
      */
     private data class TaraRun(
         val guide: Uri,
+        val guideKey: String,
         val sections: List<TaraParts.Section>,
         val firstReference: ByteArray,
         val secondReference: ByteArray,
+        val diskGuide: Boolean,
     )
 
     private suspend fun runParts(
@@ -1188,21 +1224,55 @@ object WanVideoNode : NodeType {
         tara: TaraRun? = null,
     ): Ops.Clip {
         val bytes = w * h * 3
-        val marker = File(dir, "wan_$key.parts")
-        val resume = WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)
-            ?.takeIf { (done, made) ->
-                tara == null || (tara.sections[done - 1].let { it.first + it.visible } == made &&
-                    raw.length() >= HEADER_BYTES + made.toLong() * bytes)
-            }
+        val marker = File(raw.parentFile, "wan_$key.parts")
         // ⭐ MiniMax H3's parts each have a soundtrack: joined beside the frames ([AudioMux.appendPart]).
-        val audioRaw = File(dir, "wan_$key.audio")
-        val audioFmt = File(dir, "wan_$key.audio.fmt")
+        val audioRaw = File(raw.parentFile, "wan_$key.audio")
+        val audioFmt = File(raw.parentFile, "wan_$key.audio.fmt")
+        val checkpoint = tara?.let { TaraCheckpoint(marker, bytes) }
+        val boundaries = if (tara == null) mutableListOf() else
+            requireNotNull(checkpoint).read(raw, audioRaw, tara.sections).toMutableList()
+        val resume = if (tara == null) {
+            WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)
+        } else boundaries.lastOrNull()?.let { boundaries.size to it.frames }
+        boundaries.lastOrNull()?.let { saved ->
+            if (saved.audioBytes > 0) {
+                RandomAccessFile(audioRaw, "rw").use { it.setLength(saved.audioBytes) }
+                TaraCheckpoint.writeAtomically(audioFmt, saved.audioFormat)
+            } else {
+                audioRaw.delete()
+                audioFmt.delete()
+            }
+            checkpoint?.commit(boundaries)
+        }
         if (resume == null) { audioRaw.delete(); audioFmt.delete() }
         var total = 0
         var ms = 0L
         var start = startPng
         var lock: WanParts.Lock? = null
         val buf = ByteArray(bytes)
+        val (guideW, guideH) = TaraParts.guideSize(w, h)
+        val guideWindow = { _: Int, sw: Int, sh: Int ->
+            val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
+            val spanW = guideW * scale
+            val spanH = guideH * scale
+            MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
+        }
+        val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
+        val cache = tara?.takeIf { it.diskGuide && (resume?.first ?: 0) < n }?.let {
+            val android = requireNotNull(ctx.android)
+            val cacheKey = sha1("guide/1/${it.guideKey}/$guideW/$guideH/$frames/$fps")
+            val size = HEADER_BYTES + guideW.toLong() * guideH * 3 * frames
+            TaraStorage.guide(android, cacheKey, size) { file ->
+                ctx.say("Preparing the guide once for the whole video")
+                MotionTrack.writeAsIs(android, it.guide, 0, fps, guideWindow, 0, frames, guideW, guideH,
+                    file, cancelled, requireFullInterval = true,
+                    onFrame = { i, count -> ctx.onProgress(Ops.Progress(i, count, 0L, phase = "Preparing disk guide")) })
+            }.also { guide ->
+                ctx.say(if (guide == null) "Guide exceeds the disk-cache budget. Preparing it by section."
+                    else "Using the verified disk guide (${size shr 20} MiB)")
+            }
+        }
+        try {
         RandomAccessFile(raw, "rw").use { all ->
             if (resume == null) {
                 all.setLength(0)
@@ -1247,16 +1317,21 @@ object WanVideoNode : NodeType {
                     if (section != null && guideFile != null && tara != null) {
                         val android = requireNotNull(ctx.android)
                         CrashReport.videoStage(android, "TARA guide preparation ($partLabel)")
-                        val (guideW, guideH) = TaraParts.guideSize(w, h)
-                        val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
-                        MotionTrack.writeAsIs(
-                            android, tara.guide, 0, fps,
-                            { _, sw, sh ->
-                                val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
-                                val spanW = guideW * scale
-                                val spanH = guideH * scale
-                                MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
-                            },
+                        if (cache != null) {
+                            val pixels = ByteArray(guideW * guideH * 3)
+                            RandomAccessFile(cache.file, "r").use { input ->
+                                guideFile.outputStream().buffered().use { output ->
+                                    output.write(nmvHeader(guideW, guideH, section.rendered, fps))
+                                    repeat(section.rendered) { offset ->
+                                        val frame = section.first + minOf(offset, section.visible - 1)
+                                        input.seek(HEADER_BYTES + frame.toLong() * pixels.size)
+                                        input.readFully(pixels)
+                                        output.write(pixels)
+                                    }
+                                }
+                            }
+                        } else MotionTrack.writeAsIs(
+                            android, tara.guide, 0, fps, guideWindow,
                             section.first, section.rendered, guideW, guideH, guideFile, cancelled,
                             requireFullInterval = true, lastGuideFrame = section.first + section.visible - 1,
                             onFrame = { i, count -> ctx.onProgress(Ops.Progress(i, count, 0L, phase = "$partLabel guide")) },
@@ -1267,15 +1342,17 @@ object WanVideoNode : NodeType {
                     val c = coroutineScope {
                         val preparation = AtomicReference("$partLabel · Starting backend preparation")
                         val coolingSince = AtomicLong(-1L)
+                        val diffusionStep = AtomicReference("")
                         val phaseObserver = section?.let {
                             val startedAt = SystemClock.elapsedRealtime()
                             ctx.onProgress(Ops.Progress(0, 0, 0L, phase = preparation.get()))
                             launch(start = CoroutineStart.UNDISPATCHED) {
                                 BackendProcess.taraPhases.collect { phase ->
                                     val elapsed = (SystemClock.elapsedRealtime() - startedAt) / 1000
-                                    val label = "$partLabel · $phase"
+                                    val segment = phase.startsWith("Model segment ")
+                                    val label = if (segment) "$partLabel · ${diffusionStep.get()}$phase" else "$partLabel · $phase"
                                     preparation.set(label)
-                                    ctx.say("$label (${elapsed}s since backend preparation started)")
+                                    if (!segment) ctx.say("$label (${elapsed}s since backend preparation started)")
                                     if (coolingSince.get() < 0) {
                                         ctx.onProgress(Ops.Progress(0, 0, 0L, phase = label))
                                     }
@@ -1283,7 +1360,7 @@ object WanVideoNode : NodeType {
                             }
                         }
                         try {
-                            unwrap(
+                            val request: suspend () -> Ops.Result<Ops.Clip> = {
                                 ctx.host.video(
                                     prompt = prompts[pi], negative = negative, width = w, height = h,
                                     frames = section?.rendered ?: frames, fps = fps,
@@ -1299,6 +1376,7 @@ object WanVideoNode : NodeType {
                                         } else {
                                             val wasCooling = coolingSince.getAndSet(-1L) >= 0
                                             if (pr.step > 0 && pr.total > 0) {
+                                                diffusionStep.set("Step ${pr.step}/${pr.total} · ")
                                                 ctx.onProgress(pr.copy(phase = "$partLabel · Sampling"))
                                             } else if (wasCooling) {
                                                 ctx.onProgress(pr.copy(phase = preparation.get()))
@@ -1308,9 +1386,21 @@ object WanVideoNode : NodeType {
                                     vaeTileSize = vaeTile,
                                     refPng = tara?.firstReference, taraRefPng = tara?.secondReference,
                                     taraGuide = guideFile?.absolutePath,
-                                ),
-                                partRaw,
-                            )
+                                )
+                            }
+                            var result = request()
+                            val relaunch = ctx.switchKey
+                            if (section != null && result is Ops.Result.Err &&
+                                "TARA stopped to protect Android" in result.body && relaunch != null) {
+                                ctx.say("Retrying $partLabel with a fresh backend after reclaiming memory")
+                                BackendProcess.stop()
+                                if (relaunch(keyFor(node, spec))) {
+                                    servedBy = BackendProcess.processId
+                                    checkMemoryPressure()
+                                    result = request()
+                                }
+                            }
+                            unwrap(result, partRaw)
                         } finally {
                             phaseObserver?.cancel()
                         }
@@ -1344,7 +1434,20 @@ object WanVideoNode : NodeType {
                     } else {
                         partAudio?.let { pcm -> AudioMux.appendPart(pcm, audioRaw, audioFmt, dropFrames = drop, fps = fps) }
                     }
-                    marker.writeText("${pi + 1} $total")
+                    if (checkpoint == null) {
+                        marker.writeText("${pi + 1} $total")
+                    } else {
+                        val audioEnd = audioRaw.length()
+                        val audioAt = boundaries.lastOrNull()?.audioBytes ?: 0L
+                        val soundHash = if (audioEnd == audioAt) "-" else
+                            RandomAccessFile(audioRaw, "r").use { TaraCheckpoint.digest(it, audioAt, audioEnd - audioAt) }
+                        val videoHash = TaraCheckpoint.digest(all, HEADER_BYTES + startFrame.toLong() * bytes,
+                            (total - startFrame).toLong() * bytes)
+                        boundaries += TaraCheckpoint.Boundary(total, videoHash, audioEnd, soundHash,
+                            audioFmt.takeIf(File::isFile)?.readText().orEmpty())
+                        checkpoint.commit(boundaries)
+                        ctx.say("$total/$frames frames saved · checkpoint ${pi + 1}/$n")
+                    }
                     if (tara == null) showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)
                 } finally {
                     guideFile?.delete()
@@ -1355,8 +1458,12 @@ object WanVideoNode : NodeType {
             }
             all.seek(0)
             all.write(nmvHeader(w, h, total, fps))
+            if (checkpoint != null) all.fd.sync()
         }
-        marker.delete()
+        } finally {
+            cache?.close()
+        }
+        if (checkpoint == null) marker.delete()
         val sound = AudioMux.finishParts(audioRaw, audioFmt, File(raw.path + ".pcm"))
         return Ops.Clip(raw.absolutePath, total, w, h, fps, ms, audioPath = sound?.absolutePath)
     }

@@ -21,8 +21,9 @@ object RunResume {
     /** ⚠ A day: a record older than that is from a run nobody is coming back to, and must not word a later crash. */
     private const val KEEP_MS = 24 * 60 * 60 * 1000L
 
-    /** ⭐ Only Motion transfer resumes across a kill today ([WanFunNode]'s parts). */
-    fun resumable(nodes: List<Node>): Boolean = nodes.any { it.type == WanFunNode.name }
+    fun hasTara(nodes: List<Node>): Boolean = nodes.any { it.type == H3Node.name && H3Node.hasTaraInput(it) }
+
+    fun resumable(nodes: List<Node>): Boolean = hasTara(nodes) || nodes.any { it.type == WanFunNode.name }
 
     /** ⚠ What the flow IS, unrolled: ids, types, knobs and wires. A changed knob is a different run. */
     fun keyOf(nodes: List<Node>): String =

@@ -1058,12 +1058,16 @@ data class CanvasState(
      * [uri], wired into the first FREE reference port. ⚠ An image node, never a hidden param — the rule
      * [com.abrah.nightmare.canvas.swapWired] keeps for Swap's pictures — so Advanced shows the same picture on a wire.
      */
-    fun addReference(samplerId: String, uri: String, types: Map<String, NodeType>): CanvasState {
+    fun addReference(samplerId: String, uri: String, types: Map<String, NodeType>, requestedPort: String? = null): CanvasState {
         val sampler = workflow.graph.byId[samplerId] ?: return this
-        val port = referencePorts(samplerId, types).firstOrNull { sampler.inputs[it] == null } ?: return this
+        val ports = if (requestedPort != null && sampler.type == com.abrah.nightmare.npu.H3Node.name) {
+            listOf(com.abrah.nightmare.npu.H3Node.REFERENCE, com.abrah.nightmare.npu.H3Node.SECOND_REFERENCE)
+        } else referencePorts(samplerId, types)
+        val port = ports.firstOrNull { (requestedPort == null || it == requestedPort) && sampler.inputs[it] == null }
+            ?: return this
         val id = workflow.graph.freeId("reference")
         val node = com.abrah.nightmare.Node(id, "core.image", params = mapOf("uri" to uri))
-        val at = workflow.positions[samplerId]?.let { Pt(it.x - 320f, it.y + 260f + 120f * referencePorts(samplerId, types).indexOf(port)) }
+        val at = workflow.positions[samplerId]?.let { Pt(it.x - 320f, it.y + 260f + 120f * ports.indexOf(port)) }
             ?: Pt(0f, 0f)
         val wired = sampler.copy(inputs = sampler.inputs + (port to com.abrah.nightmare.Source(id)))
         return copy(

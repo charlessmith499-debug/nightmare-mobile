@@ -1432,6 +1432,8 @@ object BackendProcess {
         }
         val taraPhase = line.substringAfter("[video-memory] TARA ", "").trim()
         if (taraPhase.isNotEmpty()) taraPhaseEvents.tryEmit(taraPhase)
+        val segment = line.substringAfter("[tara-segment] ", "").trim()
+        if (segment.isNotEmpty()) taraPhaseEvents.tryEmit("Model segment $segment")
         // ⭐ A model loaded or released goes into the restart report ([CrashReport.backendEvent]).
         appContext?.let { CrashReport.backendEvent(it, line) }
     }

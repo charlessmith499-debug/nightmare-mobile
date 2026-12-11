@@ -452,6 +452,9 @@ private fun DrawScope.drawNode(
     box.refPreview?.let { p ->
         drawPreviewImage(box, p, box.refPreviewTop, tl, w, viewport, imageFor, controlClipFor)
     }
+    box.secondRefPreview?.let { p ->
+        drawPreviewImage(box, p, box.secondRefPreviewTop, tl, w, viewport, imageFor, controlClipFor)
+    }
     box.beforePreview?.let { p ->
         drawPreviewImage(box, p, box.beforePreviewTop, tl, w, viewport, imageFor, clipFrameFor)
     }

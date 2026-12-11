@@ -695,6 +695,7 @@ fun CanvasScreen(
         onReset = { id -> onEdit { st -> st.resetNodeForItsModel(id, types) } },
         onResetDefaults = { id -> onEdit { st -> st.resetSamplerDefaults(id, types) } },
         onAddReference = { id, uri -> onEdit { st -> st.addReference(id, uri, types) } },
+        onAddTaraIdentity = { id, port, uri -> onEdit { st -> st.addReference(id, uri, types, requestedPort = port) } },
         onPickPictures = { id, uris -> onEdit { st -> st.placePictures(id, uris, types) } },
         onRemoveReference = { id, port -> onEdit { st -> st.removeReference(id, port, types) } },
         onInstallSegmenter = onInstallSegmenter,

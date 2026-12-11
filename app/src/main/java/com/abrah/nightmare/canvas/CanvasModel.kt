@@ -314,6 +314,7 @@ data class NodeBox(
      * already knows. A second state map would be a second thing to clear.
      */
     val refPreview: Preview? = null,
+    val secondRefPreview: Preview? = null,
     /** ⭐ Text drawn in the body — a prompt node's prompts. Null for every other node. */
     val prose: Prose? = null,
 ) {
@@ -371,6 +372,8 @@ data class NodeBox(
     /** ⭐ [refPreview] sits above both, same padding rule again. */
     val refPreviewTop get() = beforePreviewTop - (refPreview?.height ?: 0f) -
         (if (refPreview != null) Sizes.BODY_PADDING else 0f)
+    val secondRefPreviewTop get() = refPreviewTop - (secondRefPreview?.height ?: 0f) -
+        (if (secondRefPreview != null) Sizes.BODY_PADDING else 0f)
 
     /**
      * ⭐⭐⭐ **Which picture a tap at `y` landed on** — the ONE place the
@@ -388,6 +391,7 @@ data class NodeBox(
      * picture has always done.
      */
     fun previewAt(y: Float): Preview? {
+        secondRefPreview?.let { if (y >= secondRefPreviewTop && y < secondRefPreviewTop + it.height) return it }
         refPreview?.let { if (y >= refPreviewTop && y < refPreviewTop + it.height) return it }
         beforePreview?.let {
             if (y >= beforePreviewTop && y < beforePreviewTop + it.height) return it
@@ -398,7 +402,8 @@ data class NodeBox(
 
     /** ⚠ Above whichever picture is topmost — [refPreview] first, then [beforePreview]. */
     val proseTop get() = (
-        if (refPreview != null) refPreviewTop
+        if (secondRefPreview != null) secondRefPreviewTop
+        else if (refPreview != null) refPreviewTop
         else if (beforePreview != null) beforePreviewTop else previewTop
         ) -
         (prose?.height ?: 0f) - (if (prose != null) Sizes.BODY_PADDING else 0f)
@@ -696,10 +701,15 @@ fun layout(
         // ⭐ Motion transfer too: its hint is the driving window ([DrivingLoops]), the user's call 2026-10-17.
         val hinted = com.abrah.nightmare.SdSampler.isSwapType(n.type) || n.type == com.abrah.nightmare.npu.WanFunNode.name ||
             n.type == com.abrah.nightmare.portrait.AnimatePortraitNode.name
-        val refPreview = (if (hinted) controlHints[n.id] else n.inputs["reference"]?.node?.let { previews[it] })
+        val tara = n.type == com.abrah.nightmare.npu.H3Node.name && com.abrah.nightmare.npu.H3Node.hasTaraInput(n)
+        val firstReference = n.inputs["reference"] ?: n.inputs["image"].takeIf { tara }
+        val refPreview = (if (hinted) controlHints[n.id] else firstReference?.node?.let { previews[it] })
             ?.let { (id, aspect) ->
                 NodeBox.Preview(id, (previewWidth / aspect.coerceAtLeast(0.05f)))
             }
+        val secondRefPreview = n.inputs[com.abrah.nightmare.npu.H3Node.SECOND_REFERENCE].takeIf { tara }
+            ?.node?.let { previews[it] }
+            ?.let { (id, aspect) -> NodeBox.Preview(id, previewWidth / aspect.coerceAtLeast(0.05f)) }
         // ⭐⭐ **Prose in the body**, for a node whose whole content is text.
         //
         // ⚠⚠ A prompt node had nothing to show: its ports carry a
@@ -779,10 +789,12 @@ fun layout(
                 (preview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
                 (beforePreview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
                 (refPreview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
+                (secondRefPreview?.let { it.height + Sizes.BODY_PADDING } ?: 0f) +
                 (prose?.let { it.height + Sizes.BODY_PADDING } ?: 0f),
             preview = preview,
             beforePreview = beforePreview,
             refPreview = refPreview,
+            secondRefPreview = secondRefPreview,
             prose = prose,
         )
     }

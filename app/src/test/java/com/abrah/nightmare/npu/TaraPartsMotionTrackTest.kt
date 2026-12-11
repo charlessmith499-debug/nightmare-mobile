@@ -7,6 +7,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.io.RandomAccessFile
 
 class TaraPartsMotionTrackTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -59,6 +60,35 @@ class TaraPartsMotionTrackTest {
         assertEquals(224 to 128, TaraParts.guideSize(736, 480))
         assertEquals(128 to 224, TaraParts.guideSize(480, 736))
         assertEquals(192 to 192, TaraParts.guideSize(384, 384))
+    }
+
+    @Test fun fullTangoAndTwoAndAHalfMinutesKeepEveryFrame() {
+        for (seconds in listOf(119, 150)) {
+            val expected = seconds * 24
+            for (limit in listOf(5, 22, 39)) {
+                val sections = TaraParts.plan(expected, 56, null, limit, keepPromptBoundaries = false)
+                assertEquals(expected, sections.sumOf { it.visible } - (sections.size - 1))
+                assertTrue(sections.all { it.rendered <= limit })
+                sections.zipWithNext().forEach { (a, b) -> assertEquals(a.first + a.visible - 1, b.first) }
+            }
+        }
+    }
+
+    @Test fun resumesOnlyVerifiedFrameAndAudioRangesAfterAPartialWrite() {
+        val raw = tmp.newFile("video.nmv")
+        val audio = tmp.newFile("sound.raw")
+        val mark = tmp.newFile("checkpoint")
+        val store = TaraCheckpoint(mark, 3)
+        val sections = TaraParts.plan(30, 22, null)
+        raw.writeBytes(ByteArray(110) { it.toByte() })
+        audio.writeBytes(ByteArray(32) { it.toByte() })
+        val videoHash = RandomAccessFile(raw, "r").use { TaraCheckpoint.digest(it, 20, 66) }
+        val audioHash = RandomAccessFile(audio, "r").use { TaraCheckpoint.digest(it, 0, 16) }
+        val saved = TaraCheckpoint.Boundary(22, videoHash, 16, audioHash, "48000 2 2")
+        store.commit(listOf(saved))
+        assertEquals(listOf(saved), store.read(raw, audio, sections))
+        RandomAccessFile(raw, "rw").use { it.seek(20); it.writeByte(0) }
+        assertTrue(store.read(raw, audio, sections).isEmpty())
     }
 
     @Test fun alignedSoundDropsTheSharedFrameAndPaddingAndOverwritesOnRetry() {

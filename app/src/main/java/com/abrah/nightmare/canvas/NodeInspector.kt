@@ -336,6 +336,7 @@ fun NodeInspector(
     onResetDefaults: ((String) -> Unit)? = null,
     /** ⭐ A DiT edit's References row ([ReferencesRow]): add (sampler, uri) and remove (sampler, port). */
     onAddReference: ((String, String) -> Unit)? = null,
+    onAddTaraIdentity: ((String, String, String) -> Unit)? = null,
     onRemoveReference: ((String, String) -> Unit)? = null,
     /** ⭐⭐ Download the segmenter from an inpaint node's Tap-select row. */
     onInstallSegmenter: (() -> Unit)? = null,
@@ -778,6 +779,27 @@ fun NodeInspector(
                 }
             },
             onAddReference = onAddReference?.let { f -> { uri: String -> f(nodeId, uri) } },
+            taraIdentities = if (node.type == com.abrah.nightmare.npu.H3Node.name &&
+                com.abrah.nightmare.npu.H3Node.hasTaraInput(node)) {
+                listOf(com.abrah.nightmare.npu.H3Node.REFERENCE, com.abrah.nightmare.npu.H3Node.SECOND_REFERENCE)
+                    .mapIndexed { index, port ->
+                        val wiredPort = if (index == 0 && node.inputs[port] == null && node.inputs["image"] != null) "image" else port
+                        val source = node.inputs[wiredPort]?.node?.let { state.workflow.graph.byId[it] }
+                        val isPhoto = source?.type == "core.image"
+                        val selected = source != null && (!isPhoto || !source.params["uri"].isNullOrBlank())
+                        val id = state.pictureInto(nodeId, types, wiredPort).takeIf { selected }
+                        TaraIdentitySlot(
+                            "Identity ${index + 1}", id, id?.let(imageFor), selected,
+                            pick = when {
+                                source != null && isPhoto -> { uri -> onSetParam(source.id, "uri", uri) }
+                                source == null && onAddTaraIdentity != null -> { uri -> onAddTaraIdentity(nodeId, port, uri) }
+                                else -> null
+                            },
+                            remove = if (source != null && isPhoto) ({ onSetParam(source.id, "uri", "") }) else null,
+                        )
+                    }
+            } else emptyList(),
+            onTaraIdentityPreview = onViewFullscreen,
             onRemoveReference = onRemoveReference?.let { f -> { port: String -> f(nodeId, port) } },
             // ⚠⚠ **Not offered when the node ALREADY auto-upscales** — the
             // user's call, 2026-09-22. The button's whole job is to put an
@@ -1123,6 +1145,8 @@ internal fun NodeInspectorBody(
     references: List<ReferenceSlot>? = null,
     referenceRoomless: String? = null,
     onAddReference: ((String) -> Unit)? = null,
+    taraIdentities: List<TaraIdentitySlot> = emptyList(),
+    onTaraIdentityPreview: (String) -> Unit = {},
     onRemoveReference: ((String) -> Unit)? = null,
     /** ⭐⭐ Download the segmenter from the Tap-select row; null hides the button. */
     onInstallSegmenter: (() -> Unit)? = null,
@@ -2119,6 +2143,7 @@ internal fun NodeInspectorBody(
                 onRemove = onRemoveReference,
             )
         }
+        if (taraIdentities.isNotEmpty()) TaraIdentityRow(taraIdentities, onTaraIdentityPreview)
         if (popup && (cropSource != null || refSource != null || controlTile != null || videoTile != null || layoutTile != null)) {
             InpaintEditors(
                 node = node,

@@ -662,6 +662,7 @@ fun SettingsScreen(
             }
         }
         Page.PERFORMANCE -> Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TaraSettingsCard()
                 // ⭐ Upstream's low-RAM switches (`docs/UI.md` §8.9a's one bool control).
                 if (lowRam != null) {
                     StudioCard {

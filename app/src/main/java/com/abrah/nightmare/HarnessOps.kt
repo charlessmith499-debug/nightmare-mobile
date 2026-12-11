@@ -2736,6 +2736,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         // ⭐ A Motion transfer run Android killed: the same flow, Run again, takes its seeds back so its kept parts
         // are found ([com.abrah.nightmare.npu.RunResume]). ⚠ Only when nothing else pinned this run's seeds.
         val resumable = com.abrah.nightmare.npu.RunResume.resumable(runnable.nodes)
+        val keepFailedTara = com.abrah.nightmare.npu.RunResume.hasTara(runnable.nodes)
         val resumeKey = if (resumable) com.abrah.nightmare.npu.RunResume.keyOf(runnable.nodes) else ""
         @Suppress("NAME_SHADOWING")
         val pinned = if (!resumable || pinned.isNotEmpty()) pinned
@@ -2771,6 +2772,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             say("rolled seed: " + rolled.entries.joinToString { "${it.key}=${it.value}" })
         }
         if (resumable) com.abrah.nightmare.npu.RunResume.save(ctx, resumeKey, rolled)
+        var completed = false
         try {
         return executor.run(
             Graph(nodes),
@@ -2833,6 +2835,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 )
             },
         ).also { r ->
+            completed = r.error == null && r.failed == 0 && r.waiting == null
             sink.progress(null)
             // ⚠⚠ Publish the picture the graph produced.
             //
@@ -2850,7 +2853,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         }
         } finally {
             // ⚠ However it ended (done, failed, cancelled): only a killed process keeps the seeds.
-            if (resumable) com.abrah.nightmare.npu.RunResume.clear(ctx)
+            if (resumable && (!keepFailedTara || completed)) com.abrah.nightmare.npu.RunResume.clear(ctx)
         }
     }
 

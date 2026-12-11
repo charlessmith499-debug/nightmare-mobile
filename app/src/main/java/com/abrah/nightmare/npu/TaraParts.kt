@@ -27,7 +27,7 @@ internal object TaraParts {
         require(guideFrames >= 5) { "The TARA motion guide needs at least five frames." }
         require(perPart in 22..209 && (perPart - 5) % 17 == 0)
         require(maxParts == null || maxParts > 0)
-        require(renderLimit in 22..perPart && (renderLimit - 5) % 17 == 0)
+        require(renderLimit in 5..perPart && (renderLimit - 5) % 17 == 0)
         val total = maxParts?.let { minOf(guideFrames.toLong(), 1L + it.toLong() * (perPart - 1)).toInt() }
             ?: guideFrames
         return buildList {
