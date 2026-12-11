@@ -273,6 +273,28 @@ updated_vae = replace(
     "            if (result.shape()[2] > 3) {",
     "            if (!unpadded_tara_tail && result.shape()[2] > 3) {",
 )
+updated_vae = replace(
+    updated_vae,
+    """                SD_UNUSED(tile);
+                return VAE::encode(n_threads, chunk, tiling, circular_x, circular_y);""",
+    """                SD_UNUSED(tile);
+                if (!sd::tara_memory::active) {
+                    return VAE::encode(n_threads, chunk, tiling, circular_x, circular_y);
+                }
+                auto guarded = tiling;
+                for (int size : {8, 6, 4}) {
+                    guarded.tile_size_x = size;
+                    guarded.tile_size_y = size;
+                    try {
+                        return VAE::encode(n_threads, chunk, guarded, circular_x, circular_y);
+                    } catch (const sd::tara_memory::LowMemory&) {
+                        runner_end();
+                        if (size == 4) throw;
+                        LOG_INFO("[video-memory] TARA guide encode retry with smaller tiles");
+                    }
+                }
+                return sd::Tensor<float>{};""",
+)
 
 conditioner = src / "conditioning/conditioner.hpp"
 updated_conditioner = replace(
@@ -301,6 +323,51 @@ updated_runner = replace(
         return bytes;
     };
     const bool segmented""",
+)
+weights_header = src / "core/segment_weight_pipeline.h"
+updated_weights_header = replace(
+    weights_header.read_text(),
+    "        void segment_end();",
+    "        void segment_end(bool evict_finished = false);",
+)
+weights_source = src / "core/segment_weight_pipeline.cpp"
+updated_weights_source = replace(
+    weights_source.read_text(),
+    """    void SegmentWeightPipeline::segment_end() {
+        if (auto manager = residency_manager_.lock()) {
+            manager->release_compute_backend_params(pinned_params_);
+        }""",
+    """    void SegmentWeightPipeline::segment_end(bool evict_finished) {
+        if (auto manager = residency_manager_.lock()) {
+            manager->release_compute_backend_params(pinned_params_);
+            if (evict_finished) manager->evict_compute_backend_params(pinned_params_);
+        }""",
+)
+updated_runner = replace(
+    updated_runner,
+    "    const bool segments_changed = plan.segments.size() != logged_segment_count_;",
+    """    // Android's physical-memory limit is independent of the HTP mapper's
+    // budget. Retire each TARA block when it finishes using its weights.
+    const bool stream_tara = sd::tara_memory::active && segmented && get_desc() == "minimax_h3";
+    const bool segments_changed = plan.segments.size() != logged_segment_count_;""",
+)
+updated_runner = replace(
+    updated_runner,
+    """            ggml_context* context;
+            ~SegmentCleanup() {""",
+    """            ggml_context* context;
+            bool evict_finished;
+            ~SegmentCleanup() {""",
+)
+updated_runner = replace(
+    updated_runner,
+    "                weights.segment_end();",
+    "                weights.segment_end(evict_finished);",
+)
+updated_runner = replace(
+    updated_runner,
+    "        } segment_cleanup{*this, weights, bindings, segment_context};",
+    "        } segment_cleanup{*this, weights, bindings, segment_context, stream_tara};",
 )
 updated_runner = replace(
     updated_runner,
@@ -425,7 +492,14 @@ updated_runner = replace(
                         pending = pending_bytes(requests, current);
                     }
                 }
-                sd::tara_memory::require_headroom(pending);
+                const auto available = sd::tara_memory::available_kib();
+                if (!sd::tara_memory::can_allocate(available, pending)) {
+                    const auto weight_bytes = manager ? manager->inspect_compute_backend_params(current).missing_bytes : 0;
+                    LOG_WARN("[video-memory] TARA memory guard · %s segment %zu/%zu, weights %.1f MiB, workspace and cache %.1f MiB",
+                             get_desc().c_str(), index + 1, plan.segments.size(),
+                             weight_bytes / 1048576.0, (pending - weight_bytes) / 1048576.0);
+                    sd::tara_memory::require_headroom(pending);
+                }
             }
             return true;""",
 )
@@ -448,6 +522,8 @@ export_map.write_text(updated_exports)
 vae.write_text(updated_vae)
 conditioner.write_text(updated_conditioner)
 runner.write_text(updated_runner)
+weights_header.write_text(updated_weights_header)
+weights_source.write_text(updated_weights_source)
 cache_header.write_text(updated_cache_header)
 cache.write_text(updated_cache)
 engine_header.write_text(updated_engine_header)
