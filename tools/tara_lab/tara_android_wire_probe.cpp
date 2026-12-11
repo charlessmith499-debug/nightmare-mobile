@@ -15,6 +15,7 @@ int thermal_checkpoints = 0;
 bool expect_tara = true;
 bool fail_once = false;
 bool expect_continuation = false;
+bool reversed_pictures = false;
 }
 
 void sd_vid_gen_params_init(sd_vid_gen_params_t *params) { *params = {}; }
@@ -29,11 +30,12 @@ bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
                     sd_image_t **frames, int *count, sd_audio_t **) {
     ++calls;
     assert(request->ref_images_count == (expect_tara ? 2 : 1));
-    assert(request->ref_images[0].data == first_image);
+    assert(request->ref_images[0].data == (reversed_pictures ? second_image : first_image));
     assert(request->ref_videos_count == (expect_tara ? 1 : 0));
     assert(request->init_image.data == (expect_continuation ? first_image : nullptr));
     if (expect_tara) {
-        assert(request->ref_images[1].data == second_image);
+        assert(request->ref_images[1].data == (reversed_pictures ? first_image : second_image));
+        assert(request->ref_images[0].data != request->ref_images[1].data);
         const auto &guide = request->ref_videos[0];
         assert(guide.frame_count == 5 && guide.fps == 24);
         assert(guide.frames[0].data == guide_pixels);
@@ -102,9 +104,17 @@ int main() {
     request.start_width = 2;
     assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
 
+    request.start_image_rgb = nullptr;
+    request.ref_image_rgb = second_image;
+    tara.second_image_rgb = first_image;
+    expect_continuation = false;
+    reversed_pictures = true;
+    assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    reversed_pictures = false;
+    request.ref_image_rgb = first_image;
     expect_tara = false;
     expect_continuation = false;
     request.start_image_rgb = nullptr;
     assert(engine_generate_video(&ctx, &request, nullptr, nullptr, deliver, nullptr));
-    assert(calls == 4 && deliveries == 3);
+    assert(calls == 5 && deliveries == 4);
 }

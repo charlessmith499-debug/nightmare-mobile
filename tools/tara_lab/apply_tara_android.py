@@ -179,6 +179,7 @@ updated_pipeline = replace(
             }
         } tara_memory(tara);
         if (tara) {
+            sd::tara_memory::reported_attention = false;
             sd::tara_memory::checkpoint();
             LOG_INFO("[video-memory] TARA adapter setup (%ux%u, %d frames)",
                      sd_vid_gen_params->width, sd_vid_gen_params->height,
@@ -318,6 +319,98 @@ updated_conditioner = replace(
     "                                      sd::tara_memory::active ? 384 * 384 : 12845056,",
 )
 updated_conditioner = updated_conditioner.replace("#include ", '#include "core/tara_memory.h"\n\n#include ', 1)
+
+# Reuse per-picture vision outputs only within the same loaded conditioner.
+# Full Qwen text conditioning still depends on the changing guide and prompt.
+updated_conditioner = replace(
+    updated_conditioner,
+    "    const std::vector<MiniMaxH3PresentationItem>* minimax_h3_references = nullptr;",
+    """    const std::vector<MiniMaxH3PresentationItem>* minimax_h3_references = nullptr;
+    bool tara_reuse_vision = false;""",
+)
+updated_conditioner = replace(
+    updated_conditioner,
+    "struct LLMEmbedder : public Conditioner {",
+    """struct LLMEmbedder : public Conditioner {
+    struct TaraPictureVision {
+        sd::Tensor<float> pixels;
+        std::vector<sd::Tensor<float>> outputs;
+    };
+    std::array<TaraPictureVision, 2> tara_vision;""",
+)
+updated_conditioner = replace(
+    updated_conditioner,
+    '''                            prompt += "<Picture " + std::to_string(++picture_index) + ">: ";
+                            add_vision_outputs(llm->encode_image_outputs(n_threads,
+                                                                         resized,
+                                                                         false),''',
+    '''                            prompt += "<Picture " + std::to_string(++picture_index) + ">: ";
+                            auto vision = [&]() {
+                                if (!conditioner_params.tara_reuse_vision || picture_index > 2) {
+                                    tara_vision = {};
+                                    return llm->encode_image_outputs(n_threads, resized, false);
+                                }
+                                auto& cached = tara_vision[picture_index - 1];
+                                if (!cached.outputs.empty() && cached.pixels.shape() == resized.shape() &&
+                                    std::equal(resized.data(), resized.data() + resized.numel(), cached.pixels.data())) {
+                                    LOG_INFO("[tara-audit] Picture %d vision embedding cache hit", picture_index);
+                                    return cached.outputs;
+                                }
+                                cached = {};
+                                auto outputs = llm->encode_image_outputs(n_threads, resized, false);
+                                size_t bytes = resized.numel() * sizeof(float);
+                                for (const auto& tensor : outputs) bytes += tensor.numel() * sizeof(float);
+                                if (outputs.size() == 4 && bytes <= (8U << 20) &&
+                                    sd::tara_memory::can_allocate(sd::tara_memory::available_kib(), bytes)) {
+                                    cached = {resized, outputs};
+                                }
+                                LOG_INFO("[tara-audit] Picture %d vision encoded", picture_index);
+                                return outputs;
+                            }();
+                            add_vision_outputs(std::move(vision),''',
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "        condition_params.minimax_h3_references = &latents.minimax_presentation_refs;",
+    """        condition_params.minimax_h3_references = &latents.minimax_presentation_refs;
+        condition_params.tara_reuse_vision = sd::tara_memory::active && !sd->apply_lora_immediately &&
+            std::none_of(sd->runtime_lora_models.begin(), sd->runtime_lora_models.end(),
+                         [](const auto& lora) { return lora.module == SDBackendModule::TE; });""",
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "        sd->lora_stat();",
+    """        if (tara) {
+            for (const auto& adapter : sd->runtime_lora_models) {
+                const auto& path = adapter.spec.path;
+                if (adapter.module == SDBackendModule::DIFFUSION &&
+                    path.find("minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors") != std::string::npos) {
+                    LOG_INFO("[tara-audit] Motion LoRA on diffusion at %.3f, tensors %zu, applied %zu, incompatible %zu",
+                             adapter.spec.multiplier, adapter.model->lora_tensors.size(),
+                             adapter.model->applied_lora_tensors.size(), adapter.model->skipped_incompatible_lora_tensors.size());
+                }
+            }
+        }
+        sd->lora_stat();""",
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "                    latents.minimax_presentation_refs.push_back(std::move(video_item));",
+    """                    if (sd::tara_memory::active) {
+                        LOG_INFO("[tara-audit] Video 1 guide encoded, %d source frames, %lld latent frames",
+                                 normalized_frames, static_cast<long long>(video_latent.shape()[2]));
+                    }
+                    latents.minimax_presentation_refs.push_back(std::move(video_item));""",
+)
+updated_model = replace(
+    updated_model,
+    "                if (mode==\"compact\") {",
+    """                if (mode=="compact") {
+                    if (sd::tara_memory::active && !sd::tara_memory::reported_attention) {
+                        sd::tara_memory::reported_attention = true;
+                        LOG_INFO("[tara-audit] Compact motion attention active for native Video 1; image positions preserved");
+                    }""",
+)
 
 runner = src / "core/ggml_runner.cpp"
 updated_runner = replace(
@@ -566,6 +659,46 @@ updated_runner = replace(
         LOG_DEBUG("%s executing segment %zu/%zu: %s", get_desc().c_str(),""",
 )
 
+updated_model = updated_model.replace("#include ", '#include "core/tara_memory.h"\n\n#include ', 1)
+updated_runner = replace(
+    updated_runner,
+    "        if (!weights.segment_start(index, ensure_capacity)) {",
+    """        const int64_t weights_started = ggml_time_ms();
+        if (!weights.segment_start(index, ensure_capacity)) {""",
+)
+updated_runner = replace(
+    updated_runner,
+    "        // Preparing weights can execute LoRA graphs and reclaim an idle workspace.",
+    """        const int64_t weights_ms = ggml_time_ms() - weights_started;
+        // Preparing weights can execute LoRA graphs and reclaim an idle workspace.""",
+)
+updated_runner = replace(
+    updated_runner,
+    "        copy_data_to_backend_tensor(segment_graph, false);",
+    """        const int64_t upload_started = ggml_time_ms();
+        copy_data_to_backend_tensor(segment_graph, false);
+        const int64_t upload_ms = ggml_time_ms() - upload_started;""",
+)
+updated_runner = replace(
+    updated_runner,
+    "    workspace_.synchronize();\n    if (status != GGML_STATUS_SUCCESS) {",
+    """    const auto sync_started = ggml_time_ms();
+    workspace_.synchronize();
+    if (sd::tara_memory::active)
+        sd::tara_memory::sync_ms = ggml_time_ms() - sync_started;
+    if (status != GGML_STATUS_SUCCESS) {""",
+)
+updated_runner = replace(
+    updated_runner,
+    "        if (sd::tara_memory::active) {\n            LOG_INFO(\"[tara-timing]",
+    """        if (sd::tara_memory::active) {
+            LOG_INFO("[tara-profile] %s %s %zu/%zu weights %lld ms inputs %lld ms sync %lld ms",
+                     get_desc().c_str(), ggml_backend_name(runtime_backend), index + 1, plan.segments.size(),
+                     static_cast<long long>(weights_ms), static_cast<long long>(upload_ms),
+                     static_cast<long long>(sd::tara_memory::sync_ms));
+            LOG_INFO("[tara-timing]""",
+)
+
 engine.write_text(source)
 model.write_text(updated_model)
 pipeline.write_text(updated_pipeline)
@@ -584,11 +717,14 @@ engine_header.write_text(updated_engine_header)
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
 namespace sd::tara_memory {
     inline thread_local bool active = false;
+    inline thread_local bool reported_attention = false;
+    inline thread_local int64_t sync_ms = 0;
     inline thread_local void (*thermal_checkpoint)() = nullptr;
     inline std::atomic<int> cpu_thread_limit{0};
     constexpr size_t reserve_kib = 1024 * 1024;
