@@ -218,6 +218,21 @@ updated_vae = replace(
                     return VAE::encode(n_threads, input, tiling, circular_x, circular_y);
                 }();""",
 )
+updated_vae = replace(
+    updated_vae,
+    "            int64_t pad = (-input.shape()[2]) % 17;",
+    """            // H3's encoder is causal: each 17-frame window starts a new
+            // history and its final five-frame tail already produces the two
+            // latents the pipeline keeps. The right padding only produces
+            // three later latents, which the old path discards.
+            const bool unpadded_tara_tail = sd::tara_memory::active && input.shape()[2] % 17 == 5;
+            int64_t pad = unpadded_tara_tail ? 0 : (-input.shape()[2]) % 17;""",
+)
+updated_vae = replace(
+    updated_vae,
+    "            if (result.shape()[2] > 3) {",
+    "            if (!unpadded_tara_tail && result.shape()[2] > 3) {",
+)
 
 conditioner = src / "conditioning/conditioner.hpp"
 updated_conditioner = replace(
@@ -269,7 +284,22 @@ updated_runner = replace(
     "            return weights.ensure_segment_capacity(index, requests);",
     """            if (!weights.ensure_segment_capacity(index, requests)) return false;
             if (sd::tara_memory::active) {
-                sd::tara_memory::require_headroom(pending_bytes(requests, weights.params(index)));
+                const auto& current = weights.params(index);
+                size_t pending = pending_bytes(requests, current);
+                if (segmented && manager &&
+                    !sd::tara_memory::can_allocate(sd::tara_memory::available_kib(), pending)) {
+                    // The device budget can still have room while Android has
+                    // little shared RAM. Reclaim disk-backed weights outside
+                    // this segment, leaving its weights and activations intact.
+                    const std::unordered_set<ggml_tensor*> keep(current.begin(), current.end());
+                    std::vector<ggml_tensor*> inactive;
+                    for (auto* param : params) {
+                        if (!keep.count(param)) inactive.push_back(param);
+                    }
+                    manager->evict_compute_backend_params(inactive);
+                    pending = pending_bytes(requests, current);
+                }
+                sd::tara_memory::require_headroom(pending);
             }
             return true;""",
 )

@@ -9,6 +9,14 @@ internal object TaraParts {
     fun renderLimit(perPart: Int, ramBytes: Long): Int =
         if (ramBytes in 1..(12L shl 30)) minOf(perPart, 22) else perPart
 
+    fun guideSize(width: Int, height: Int): Pair<Int, Int> {
+        val guideWidth = (width / 64 * 32).coerceAtLeast(32)
+        val guideHeight = (height / 64 * 32).coerceAtLeast(32)
+        val scale = minOf(1.0, 224.0 / maxOf(guideWidth, guideHeight))
+        fun aligned(size: Int) = (kotlin.math.round(size * scale / 32).toInt() * 32).coerceAtLeast(32)
+        return aligned(guideWidth) to aligned(guideHeight)
+    }
+
     fun plan(
         guideFrames: Int,
         perPart: Int,

@@ -55,6 +55,12 @@ class TaraPartsMotionTrackTest {
             .last().let { it.first + it.visible })
     }
 
+    @Test fun internalGuideFitsTheEncoderBudgetInEitherOrientation() {
+        assertEquals(224 to 128, TaraParts.guideSize(736, 480))
+        assertEquals(128 to 224, TaraParts.guideSize(480, 736))
+        assertEquals(192 to 192, TaraParts.guideSize(384, 384))
+    }
+
     @Test fun alignedSoundDropsTheSharedFrameAndPaddingAndOverwritesOnRetry() {
         val part = tmp.newFile("part.pcm")
         val raw = tmp.newFile("joined.raw")

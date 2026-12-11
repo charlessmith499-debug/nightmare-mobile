@@ -870,7 +870,7 @@ object WanVideoNode : NodeType {
                 h3Reference?.let { "h3_reference=${it.address()}" },
                 secondReference?.takeIf { tara }?.let { "tara_reference=${it.address()}" },
                 guideVideo?.takeIf { tara }?.let { "tara_guide=${it.address()}" },
-                taraParts?.let { "tara.6_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
+                taraParts?.let { "tara.7_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
@@ -1247,8 +1247,7 @@ object WanVideoNode : NodeType {
                     if (section != null && guideFile != null && tara != null) {
                         val android = requireNotNull(ctx.android)
                         CrashReport.videoStage(android, "TARA guide preparation ($partLabel)")
-                        val guideW = (w / 64 * 32).coerceAtLeast(32)
-                        val guideH = (h / 64 * 32).coerceAtLeast(32)
+                        val (guideW, guideH) = TaraParts.guideSize(w, h)
                         val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
                         MotionTrack.writeAsIs(
                             android, tara.guide, 0, fps,
