@@ -26,6 +26,8 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -1264,15 +1266,20 @@ object WanVideoNode : NodeType {
                         CrashReport.videoStage(android, "TARA backend preparation ($partLabel, ${section.rendered} frames)")
                     }
                     val c = coroutineScope {
+                        val preparation = AtomicReference("$partLabel · Starting backend preparation")
+                        val coolingSince = AtomicLong(-1L)
                         val phaseObserver = section?.let {
                             val startedAt = SystemClock.elapsedRealtime()
-                            ctx.onProgress(Ops.Progress(0, 0, 0L, phase = "$partLabel · Starting backend preparation"))
+                            ctx.onProgress(Ops.Progress(0, 0, 0L, phase = preparation.get()))
                             launch(start = CoroutineStart.UNDISPATCHED) {
                                 BackendProcess.taraPhases.collect { phase ->
                                     val elapsed = (SystemClock.elapsedRealtime() - startedAt) / 1000
                                     val label = "$partLabel · $phase"
+                                    preparation.set(label)
                                     ctx.say("$label (${elapsed}s since backend preparation started)")
-                                    ctx.onProgress(Ops.Progress(0, 0, 0L, phase = label))
+                                    if (coolingSince.get() < 0) {
+                                        ctx.onProgress(Ops.Progress(0, 0, 0L, phase = label))
+                                    }
                                 }
                             }
                         }
@@ -1284,9 +1291,19 @@ object WanVideoNode : NodeType {
                                     seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
                                     tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
                                     onProgress = { pr ->
-                                        if (section == null) ctx.onProgress(pr)
-                                        else if (pr.step > 0 && pr.total > 0) {
-                                            ctx.onProgress(pr.copy(phase = "$partLabel · Sampling"))
+                                        if (section == null) {
+                                            ctx.onProgress(pr)
+                                        } else if (pr.paused) {
+                                            coolingSince.compareAndSet(-1L, pr.atMs)
+                                            val elapsed = ((pr.atMs - coolingSince.get()) / 1000).coerceAtLeast(0)
+                                            ctx.onProgress(pr.copy(phase = "$partLabel · Cooling battery (${elapsed}s)"))
+                                        } else {
+                                            val wasCooling = coolingSince.getAndSet(-1L) >= 0
+                                            if (pr.step > 0 && pr.total > 0) {
+                                                ctx.onProgress(pr.copy(phase = "$partLabel · Sampling"))
+                                            } else if (wasCooling) {
+                                                ctx.onProgress(pr.copy(phase = preparation.get()))
+                                            }
                                         }
                                     },
                                     vaeTileSize = vaeTile,

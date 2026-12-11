@@ -584,6 +584,7 @@ object Ops {
          * control video), or null for the node's main work. The run log names it beside the node.
          */
         val phase: String? = null,
+        val paused: Boolean = false,
     )
 
     /**
@@ -1092,7 +1093,7 @@ object Ops {
             val j = try { JSONObject(ev.data) } catch (e: Exception) { null }
             when (j?.optString("type")) {
                 "progress" -> onProgress(
-                    Progress(j.optInt("step"), j.optInt("total_steps"), ev.atMs, null, null)
+                    Progress(j.optInt("step"), j.optInt("total_steps"), ev.atMs, paused = j.optBoolean("paused"))
                 )
                 "complete" -> complete = j
                 "error" -> streamError = j.optString("message")
