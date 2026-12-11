@@ -703,6 +703,7 @@ object WanVideoNode : NodeType {
         }
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
+        val taraLimit = TaraParts.renderLimit(frames, ram)
         val taraParts = if (tara) {
             val duration = MediaMetadataRetriever().let { reader ->
                 try {
@@ -714,10 +715,11 @@ object WanVideoNode : NodeType {
             }
             require(duration in 1..(Int.MAX_VALUE.toLong() * 1000 / fps)) { "Could not read the TARA guide duration." }
             TaraParts.plan(((duration * fps + 999) / 1000).toInt(), frames,
-                WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) })
+                WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) }, taraLimit)
         } else null
         // ⚠ One PASS is what the NPU holds at once: Motion transfer runs a long clip as parts ([passFrames]).
-        val pass = if (driving != null) minOf(frames, WanFun.partFramesFor(w, h)) else frames
+        val pass = taraParts?.maxOf { it.rendered }
+            ?: if (driving != null) minOf(frames, WanFun.partFramesFor(w, h)) else frames
         val budget = clipBudget(spec, pinnedBytes(w, h, pass, prof), prof)
         val need = peakBytes(w, h, pass, budget, clipLoras.size, prof)
         if (ram > 0 && !fits(need, ram)) {
@@ -827,13 +829,16 @@ object WanVideoNode : NodeType {
         if (!tara && partCount > 1 && h3Ref != null) throw IllegalArgumentException(
             "node \"${node.id}\": a reference clip is one part. Set Parts to 1, or continue it from its last frame without the reference"
         )
+        val requestedPartStarts = taraParts?.map { it.first / (frames - 1) }
         val partPrompts = WanParts.promptsFor(
-            pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
+            pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text },
+            requestedPartStarts?.let { it.last() + 1 } ?: partCount,
         ).let { ps ->
             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
-            if (!sound) ps else ps.mapIndexed { k, pr ->
-                if (taraParts != null) H3Prompt.build(pr, taraParts[k].rendered, fps, reference = true, motionGuide = true)
-                else if (k == 0) promptText
+            if (taraParts != null && requestedPartStarts != null) taraParts.mapIndexed { k, section ->
+                H3Prompt.build(ps[requestedPartStarts[k]], section.rendered, fps, reference = true, motionGuide = true)
+            } else if (!sound) ps else ps.mapIndexed { k, pr ->
+                if (k == 0) promptText
                 else H3Prompt.forPart(pos.text, pr, frames, H3.fps)
             }
         }
@@ -852,7 +857,7 @@ object WanVideoNode : NodeType {
                 h3Reference?.let { "h3_reference=${it.address()}" },
                 secondReference?.takeIf { tara }?.let { "tara_reference=${it.address()}" },
                 guideVideo?.takeIf { tara }?.let { "tara_guide=${it.address()}" },
-                taraParts?.let { "tara_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
+                taraParts?.let { "tara.5_parts=${it.joinToString { part -> "${part.first}/${part.visible}/${part.rendered}" }}" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
@@ -871,7 +876,8 @@ object WanVideoNode : NodeType {
         val raw = File(dir, "wan_$key.nmv")
         val out = File(dir, "clip_wan_$key.mp4")
         val clipFrames = taraParts?.last()?.let { it.first + it.visible } ?: plan?.frames ?: frames
-        if (taraParts != null) ctx.say("${taraParts.size} TARA parts, $clipFrames frames total")
+        if (taraParts != null) ctx.say("${taraParts.size} TARA sections, $clipFrames frames total" +
+            if (taraLimit < frames) " (up to $taraLimit frames per section to reduce memory)" else "")
         else if (partCount > 1) ctx.say("$partCount parts of $clipFrames frames, each starting on the last frame of the one before" +
             if (keepColours) ", colours held to the first frame" else "")
         ctx.say("seed $used, ${w}x$h, $clipFrames frames" + when {
@@ -1244,7 +1250,7 @@ object WanVideoNode : NodeType {
                             onFrame = { i, count -> ctx.onProgress(Ops.Progress(i, count, 0L, phase = "$partLabel guide")) },
                         )
                         checkMemoryPressure()
-                        CrashReport.videoStage(android, "TARA backend preparation ($partLabel)")
+                        CrashReport.videoStage(android, "TARA backend preparation ($partLabel, ${section.rendered} frames)")
                     }
                     val c = unwrap(
                         ctx.host.video(

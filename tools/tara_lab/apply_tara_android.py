@@ -140,7 +140,150 @@ updated_pipeline = replace(
             if (!has_references && (!start_image.empty() || !end_image.empty())) {""",
 )
 updated_exports = replace(export_map.read_text(), "    dit_engine_get_api;", "    dit_engine_get_api;\n    dit_generate_tara;")
+# Android keeps the VAE and vision encoder's working buffers small and checks
+# shared system RAM before materializing each native graph segment.
+src = pipeline.parent.parent
+updated_pipeline = replace(
+    updated_pipeline,
+    '#include "core/rng.hpp"',
+    '#include "core/rng.hpp"\n#include "core/tara_memory.h"',
+)
+updated_pipeline = replace(
+    updated_pipeline,
+    "        sd->reset_cancel_flag();",
+    """        const bool tara = sd_version_is_minimax_h3(sd->version) &&
+                          sd_vid_gen_params->ref_images_count == 2 &&
+                          sd_vid_gen_params->ref_videos_count == 1 &&
+                          sd_vid_gen_params->ref_audios_count == 0;
+        struct TaraMemoryScope {
+            bool previous = sd::tara_memory::active;
+            explicit TaraMemoryScope(bool enabled) {
+                sd::tara_memory::active = enabled;
+            }
+            ~TaraMemoryScope() {
+                sd::tara_memory::active = previous;
+            }
+        } tara_memory(tara);
+        if (tara) {
+            LOG_INFO("[video-memory] TARA adapter setup (%ux%u, %d frames)",
+                     sd_vid_gen_params->width, sd_vid_gen_params->height,
+                     sd_vid_gen_params->video_frames);
+        }
+        sd->reset_cancel_flag();""",
+)
+for before, log in (
+    ("                    auto image = ensure_image_tensor_channels(\n"
+     "                        sd_image_to_tensor(sd_vid_gen_params->ref_images[i]),",
+     '                    if (sd::tara_memory::active) LOG_INFO("[video-memory] TARA identity %d VAE encode", i + 1);'),
+    ("                    auto video_latent = sd->encode_first_stage(video);",
+     '                    if (sd::tara_memory::active) LOG_INFO("[video-memory] TARA guide VAE encode (%dx%d, %d frames)",\n'
+     '                                                         width, height, normalized_frames);'),
+    ('            if (tara_continuation && !add_keyframe(start_image, 0, "continuation")) {',
+     '            if (tara_continuation) LOG_INFO("[video-memory] TARA continuation frame VAE encode");'),
+    ("        ImageGenerationEmbeds embeds = prepare_video_generation_embeds(sd,",
+     '        if (tara) LOG_INFO("[video-memory] TARA vision and text conditioning");'),
+    ('        LOG_VERBOSE("sample %dx%dx%d", W, H, T);',
+     '        if (tara) LOG_INFO("[video-memory] TARA diffusion sampling setup");'),
+    ("        auto result = decode_video_outputs(sd,",
+     '        if (tara) LOG_INFO("[video-memory] TARA video decode");'),
+):
+    updated_pipeline = replace(updated_pipeline, before, log + "\n" + before)
+
+vae = src / "model/vae/minimax_h3_vae.hpp"
+updated_vae = replace(
+    vae.read_text(),
+    "namespace MiniMaxH3VAE {",
+    '#include "core/tara_memory.h"\n\nnamespace MiniMaxH3VAE {',
+)
+for axis in ("x", "y"):
+    anchor = f"            params.tile_size_{axis}     = 16;"
+    updated_vae = replace(updated_vae, anchor, anchor.replace("16", "sd::tara_memory::active ? 8 : 16"))
+
+conditioner = src / "conditioning/conditioner.hpp"
+updated_conditioner = replace(
+    conditioner.read_text(),
+    "                                      12845056,",
+    "                                      sd::tara_memory::active ? 384 * 384 : 12845056,",
+)
+updated_conditioner = updated_conditioner.replace("#include ", '#include "core/tara_memory.h"\n\n#include ', 1)
+
+runner = src / "core/ggml_runner.cpp"
+updated_runner = replace(
+    runner.read_text(),
+    '#include "core/segment_weight_pipeline.h"',
+    '#include "core/segment_weight_pipeline.h"\n#include "core/tara_memory.h"',
+)
+updated_runner = replace(
+    updated_runner,
+    "                           !fits(memory_requests(full_measurement.buffers, cache_.pending_bytes(graph)), params);",
+    "                           (sd::tara_memory::active ||\n"
+    "                            !fits(memory_requests(full_measurement.buffers, cache_.pending_bytes(graph)), params));",
+)
+updated_runner = replace(
+    updated_runner,
+    "                                  segmented && manager != nullptr && manager->prefetch_enabled());",
+    "                                  segmented && !sd::tara_memory::active &&\n"
+    "                                      manager != nullptr && manager->prefetch_enabled());",
+)
+updated_runner = replace(
+    updated_runner,
+    "            return weights.ensure_segment_capacity(index, requests);",
+    """            if (!weights.ensure_segment_capacity(index, requests)) return false;
+            if (sd::tara_memory::active) {
+                size_t pending = manager ? manager->inspect_compute_backend_params(weights.params(index)).missing_bytes : 0;
+                for (const auto& request : requests) {
+                    pending = add_bytes(pending, request.pending_allocation_bytes);
+                }
+                sd::tara_memory::require_headroom(pending);
+            }
+            return true;""",
+)
+
 engine.write_text(source)
 model.write_text(updated_model)
 pipeline.write_text(updated_pipeline)
 export_map.write_text(updated_exports)
+vae.write_text(updated_vae)
+conditioner.write_text(updated_conditioner)
+runner.write_text(updated_runner)
+(src / "core/tara_memory.h").write_text("""#pragma once
+
+#include <cstddef>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+namespace sd::tara_memory {
+    inline thread_local bool active = false;
+    constexpr size_t reserve_kib = 1024 * 1024;
+
+    inline unsigned long long available_kib() {
+        auto* file = std::fopen("/proc/meminfo", "r");
+        if (!file) return 0;
+        unsigned long long available = 0;
+        char line[128];
+        while (std::fgets(line, sizeof(line), file)) {
+            if (std::sscanf(line, "MemAvailable: %llu kB", &available) == 1) break;
+        }
+        std::fclose(file);
+        return available;
+    }
+
+    inline bool can_allocate(unsigned long long available, size_t bytes) {
+        if (available == 0) return true;
+        const size_t needed_kib = bytes / 1024 + (bytes % 1024 != 0);
+        return available >= reserve_kib && needed_kib <= available - reserve_kib;
+    }
+
+    inline void require_headroom(size_t bytes) {
+        const auto available = available_kib();
+        if (!can_allocate(available, bytes)) {
+            throw std::runtime_error("TARA stopped to protect Android from running out of memory. " +
+                                     std::to_string(available / 1024) +
+                                     " MB available, next operation needs about " +
+                                     std::to_string(bytes / (1024 * 1024)) +
+                                     " MB. Finished sections can resume on retry.");
+        }
+    }
+}
+""")

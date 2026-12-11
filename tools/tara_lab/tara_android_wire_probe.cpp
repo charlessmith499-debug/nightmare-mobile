@@ -1,5 +1,6 @@
 // Exercise the actual Android wrapper with an instrumented sd.cpp boundary.
 #include "DitEngine.cpp"
+#include "core/tara_memory.h"
 #include <cassert>
 #include <stdexcept>
 
@@ -47,6 +48,13 @@ bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
 }
 
 int main() {
+    constexpr unsigned long long available = 3550 * 1024;
+    assert(sd::tara_memory::can_allocate(available, 2300ULL << 20));
+    assert(!sd::tara_memory::can_allocate(available, 2900ULL << 20));
+    assert(!sd::tara_memory::can_allocate(610 * 1024, 0));
+    assert(!sd::tara_memory::can_allocate(sd::tara_memory::reserve_kib, 1));
+    assert(sd::tara_memory::can_allocate(0, 0));
+
     dit_ctx ctx{};
     ctx.sd = reinterpret_cast<sd_ctx_t *>(&ctx);
     dit_video_params request{};

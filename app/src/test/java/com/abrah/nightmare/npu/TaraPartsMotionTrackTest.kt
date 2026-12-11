@@ -28,6 +28,21 @@ class TaraPartsMotionTrackTest {
             TaraParts.plan(300, 39, maxParts = 2))
     }
 
+    @Test fun smallerSectionsKeepTheReportedRunLengthAndTheOriginalPartBoundaries() {
+        val limit = TaraParts.renderLimit(56, 11084L shl 20)
+        assertEquals(22, limit)
+        val sections = TaraParts.plan(168, 56, maxParts = null, renderLimit = limit)
+        assertEquals(168, sections.last().let { it.first + it.visible })
+        assertTrue(sections.all { it.rendered <= 22 })
+        assertTrue(listOf(0, 55, 110, 165).all { boundary -> sections.any { it.first == boundary } })
+        sections.zipWithNext().forEach { (previous, next) ->
+            assertEquals(previous.first + previous.visible - 1, next.first)
+        }
+        assertEquals(111, TaraParts.plan(168, 56, maxParts = 2, renderLimit = limit)
+            .last().let { it.first + it.visible })
+        assertEquals(56, TaraParts.renderLimit(56, 16L shl 30))
+    }
+
     @Test fun alignedSoundDropsTheSharedFrameAndPaddingAndOverwritesOnRetry() {
         val part = tmp.newFile("part.pcm")
         val raw = tmp.newFile("joined.raw")

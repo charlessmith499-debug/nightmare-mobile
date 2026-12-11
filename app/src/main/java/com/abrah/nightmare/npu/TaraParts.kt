@@ -4,19 +4,32 @@ package com.abrah.nightmare.npu
 internal object TaraParts {
     data class Section(val first: Int, val visible: Int, val rendered: Int)
 
-    fun plan(guideFrames: Int, perPart: Int, maxParts: Int?): List<Section> {
+    // Keep this stable across runs so completed sections can be resumed even
+    // when Android's available memory changes.
+    fun renderLimit(perPart: Int, ramBytes: Long): Int =
+        if (ramBytes in 1..(12L shl 30)) minOf(perPart, 22) else perPart
+
+    fun plan(guideFrames: Int, perPart: Int, maxParts: Int?, renderLimit: Int = perPart): List<Section> {
         require(guideFrames >= 5) { "The TARA motion guide needs at least five frames." }
         require(perPart in 22..209 && (perPart - 5) % 17 == 0)
         require(maxParts == null || maxParts > 0)
-        val total = maxParts?.let { minOf(guideFrames, perPart + (it - 1) * (perPart - 1)) } ?: guideFrames
+        require(renderLimit in 22..perPart && (renderLimit - 5) % 17 == 0)
+        val total = maxParts?.let { minOf(guideFrames.toLong(), 1L + it.toLong() * (perPart - 1)).toInt() }
+            ?: guideFrames
         return buildList {
-            var first = 0
-            while (first < total) {
-                val visible = minOf(perPart, total - first)
-                val rendered = 5 + (visible - 5).coerceAtLeast(0).let { (it + 16) / 17 } * 17
-                add(Section(first, visible, rendered))
-                if (first + visible == total) break
-                first += visible - 1
+            var partStart = 0
+            while (partStart < total) {
+                val partEnd = partStart + minOf(perPart, total - partStart)
+                var first = partStart
+                while (first < partEnd) {
+                    val visible = minOf(renderLimit, partEnd - first)
+                    val rendered = 5 + (visible - 5).coerceAtLeast(0).let { (it + 16) / 17 } * 17
+                    add(Section(first, visible, rendered))
+                    if (first + visible == partEnd) break
+                    first += visible - 1
+                }
+                if (partEnd == total) break
+                partStart = partEnd - 1
             }
         }
     }
