@@ -238,6 +238,13 @@ class PipelineDit : public Pipeline {
     return isH3() && handle_ && dlsym(handle_, "dit_generate_tara");
   }
 
+  void setTaraCpuThreads(int threads) const {
+    if (!handle_) return;
+    using SetThreads = void (*)(int);
+    if (auto setter = reinterpret_cast<SetThreads>(dlsym(handle_, "dit_set_tara_cpu_threads")))
+      setter(threads);
+  }
+
   VideoResult generateVideo(const VideoRequest &req,
                             const ProgressCallback &progress_callback,
                             const FrameSink &sink) {
@@ -732,6 +739,15 @@ class PipelineDit : public Pipeline {
   static bool forwardVideoProgress(int step, int total_steps,
                                    float step_seconds, void *user_data) {
     auto *cb = static_cast<VideoCallbacks *>(user_data);
+    if (total_steps == -1) {
+      try {
+        (*cb->progress)(0, 0, "");
+        return true;
+      } catch (...) {
+        cb->pending = std::current_exception();
+        return false;
+      }
+    }
     if (total_steps > 0) {
       cb->sampled_steps =
           std::max(cb->sampled_steps, std::clamp(step, 0, total_steps));

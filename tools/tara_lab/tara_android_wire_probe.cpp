@@ -11,6 +11,7 @@ uint8_t guide_pixels[15] = {31, 32, 33, 41, 42, 43};
 sd_image_t output{1, 1, 3, first_image};
 int calls = 0;
 int deliveries = 0;
+int thermal_checkpoints = 0;
 bool expect_tara = true;
 bool fail_once = false;
 bool expect_continuation = false;
@@ -37,6 +38,9 @@ bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
         assert(guide.frame_count == 5 && guide.fps == 24);
         assert(guide.frames[0].data == guide_pixels);
         assert(guide.frames[1].data == guide_pixels + 3);
+        sd::tara_memory::active = true;
+        sd::tara_memory::checkpoint();
+        sd::tara_memory::active = false;
     }
     if (fail_once) {
         fail_once = false;
@@ -54,6 +58,11 @@ int main() {
     assert(!sd::tara_memory::can_allocate(610 * 1024, 0));
     assert(!sd::tara_memory::can_allocate(sd::tara_memory::reserve_kib, 1));
     assert(sd::tara_memory::can_allocate(0, 0));
+    dit_set_tara_cpu_threads(2);
+    assert(sd::tara_memory::threads_for(8) == 8);
+    sd::tara_memory::active = true;
+    assert(sd::tara_memory::threads_for(8) == 2);
+    sd::tara_memory::active = false;
 
     dit_ctx ctx{};
     ctx.sd = reinterpret_cast<sd_ctx_t *>(&ctx);
@@ -77,7 +86,13 @@ int main() {
     assert(!dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
     assert(ctx.last_error == "test preparation failure");
     assert(!active_tara && !g_active.ctx);
-    assert(dit_generate_tara(&ctx, &request, &tara, nullptr, nullptr, deliver, nullptr));
+    auto thermal_progress = [](int step, int total, float, void *) {
+        assert(step == 0 && total == -1);
+        ++thermal_checkpoints;
+        return true;
+    };
+    assert(dit_generate_tara(&ctx, &request, &tara, thermal_progress, nullptr, deliver, nullptr));
+    assert(thermal_checkpoints == 1 && sd::tara_memory::thermal_checkpoint == nullptr);
 
     request.start_image_rgb = first_image;
     request.width = request.height = 1;

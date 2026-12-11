@@ -14,6 +14,8 @@ def replace(text, old, new):
 
 
 source = engine.read_text()
+source = replace(source, '#include "DitEngine.h"',
+    '#include "DitEngine.h"\n#include "../3rdparty/stable-diffusion.cpp/src/core/tara_memory.h"')
 declarations = abi.read_text()
 tara_type = declarations.split("// Optional TARA extension.", 1)[1].split("} dit_tara_params;", 1)[0]
 tara_type = "typedef struct {" + tara_type.split("typedef struct {", 1)[1] + "} dit_tara_params;"
@@ -68,9 +70,17 @@ extern "C" __attribute__((visibility("default"))) bool dit_generate_tara(
     return false;
   }
   struct ResetTara {
-    ~ResetTara() { active_tara = nullptr; }
+    ~ResetTara() {
+      active_tara = nullptr;
+      sd::tara_memory::thermal_checkpoint = nullptr;
+    }
   } reset;
   active_tara = tara;
+  sd::tara_memory::thermal_checkpoint = [] {
+    if (g_active.progress && !g_active.progress(0, -1, 0.0f, g_active.user_data)) {
+      throw std::runtime_error("TARA thermal checkpoint cancelled");
+    }
+  };
   try {
     return engine_generate_video(ctx, params, progress, preview, frame, user_data);
   } catch (const std::exception &e) {
@@ -81,6 +91,9 @@ extern "C" __attribute__((visibility("default"))) bool dit_generate_tara(
     ctx->last_error = e.what();
     return false;
   }
+}
+extern "C" __attribute__((visibility("default"))) void dit_set_tara_cpu_threads(int threads) {
+  sd::tara_memory::cpu_thread_limit.store(std::clamp(threads, 0, 32));
 }
 """
 mode = '            const char* tara_mode=std::getenv("NM_H3_TARA_LAB");'
@@ -139,7 +152,8 @@ updated_pipeline = replace(
             }
             if (!has_references && (!start_image.empty() || !end_image.empty())) {""",
 )
-updated_exports = replace(export_map.read_text(), "    dit_engine_get_api;", "    dit_engine_get_api;\n    dit_generate_tara;")
+updated_exports = replace(export_map.read_text(), "    dit_engine_get_api;",
+    "    dit_engine_get_api;\n    dit_generate_tara;\n    dit_set_tara_cpu_threads;")
 # Android keeps the VAE and vision encoder's working buffers small and checks
 # shared system RAM before materializing each native graph segment.
 src = pipeline.parent.parent
@@ -165,6 +179,7 @@ updated_pipeline = replace(
             }
         } tara_memory(tara);
         if (tara) {
+            sd::tara_memory::checkpoint();
             LOG_INFO("[video-memory] TARA adapter setup (%ux%u, %d frames)",
                      sd_vid_gen_params->width, sd_vid_gen_params->height,
                      sd_vid_gen_params->video_frames);
@@ -353,6 +368,42 @@ updated_runner = replace(
 )
 updated_runner = replace(
     updated_runner,
+    """        const auto& segment = plan.segments[index];
+        const bool last     = index + 1 == plan.segments.size();""",
+    """        sd::tara_memory::checkpoint();
+        const int64_t setup_started = ggml_time_ms();
+        const auto& segment = plan.segments[index];
+        const bool last     = index + 1 == plan.segments.size();""",
+)
+updated_runner = replace(
+    updated_runner,
+    "        bool executed = false;",
+    """        const int64_t compute_started = ggml_time_ms();
+        const int compute_threads = sd::tara_memory::threads_for(n_threads);
+        bool executed = false;""",
+)
+updated_runner = updated_runner.replace("execute_segment(segment_graph, n_threads)",
+                                        "execute_segment(segment_graph, compute_threads)")
+updated_runner = replace(
+    updated_runner,
+    """        if (!executed ||
+            !cache_.capture(segment_graph) ||""",
+    """        if (sd::tara_memory::active) {
+            LOG_INFO("[tara-timing] %s %s setup %lld ms compute %lld ms cpu threads %d",
+                     get_desc().c_str(), ggml_backend_name(runtime_backend),
+                     static_cast<long long>(compute_started - setup_started),
+                     static_cast<long long>(ggml_time_ms() - compute_started), compute_threads);
+        }
+        if (!executed ||
+            !cache_.capture(segment_graph) ||""",
+)
+updated_runner = replace(
+    updated_runner,
+    "    if (!runner_start()) {",
+    "    sd::tara_memory::checkpoint();\n    if (!runner_start()) {",
+)
+updated_runner = replace(
+    updated_runner,
     """            ggml_context* context;
             ~SegmentCleanup() {""",
     """            ggml_context* context;
@@ -529,6 +580,8 @@ cache.write_text(updated_cache)
 engine_header.write_text(updated_engine_header)
 (src / "core/tara_memory.h").write_text("""#pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <stdexcept>
@@ -536,7 +589,18 @@ engine_header.write_text(updated_engine_header)
 
 namespace sd::tara_memory {
     inline thread_local bool active = false;
+    inline thread_local void (*thermal_checkpoint)() = nullptr;
+    inline std::atomic<int> cpu_thread_limit{0};
     constexpr size_t reserve_kib = 1024 * 1024;
+
+    inline void checkpoint() {
+        if (active && thermal_checkpoint) thermal_checkpoint();
+    }
+
+    inline int threads_for(int requested) {
+        const int limit = active ? cpu_thread_limit.load() : 0;
+        return limit == 0 ? requested : std::min(limit, requested);
+    }
 
     class LowMemory : public std::runtime_error {
     public:

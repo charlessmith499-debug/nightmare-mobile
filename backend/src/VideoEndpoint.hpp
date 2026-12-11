@@ -1,8 +1,10 @@
 #ifndef VIDEOENDPOINT_HPP
 #define VIDEOENDPOINT_HPP
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <fstream>
 #include <thread>
@@ -25,7 +27,10 @@
 // nightmare (051): a render waits between steps while this is set, for the app's battery-heat pause. POST /pause
 // {"paused": true|false} sets it; the step callback below sleeps on it and sends a "paused" progress event every
 // few seconds, so the client's read timeout never fires on a long wait. A client gone ends the wait (and the render).
-static std::atomic<bool> g_video_paused{false};
+static std::mutex g_video_thermal_mutex;
+static std::condition_variable g_video_thermal_changed;
+static bool g_video_paused = false;
+static int g_video_rest_ms = 0;
 
 static void logVideoMemory(const char *stage) {
   std::ifstream status("/proc/self/status");
@@ -43,11 +48,20 @@ static void logVideoMemory(const char *stage) {
 
 static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                   std::mutex &generation_mutex) {
-  svr.Post("/pause", [](const httplib::Request &request, httplib::Response &res) {
+  svr.Post("/pause", [pipeline](const httplib::Request &request, httplib::Response &res) {
     try {
       const auto json = nlohmann::json::parse(request.body);
-      g_video_paused.store(json.value("paused", false));
-      res.set_content(nlohmann::json{{"paused", g_video_paused.load()}}.dump(), "application/json");
+      const bool paused = json.value("paused", false);
+      const auto threads = std::clamp(json.value("cpu_threads", 0), 0, 32);
+      const auto rest_ms = std::clamp(json.value("rest_ms", 0), 0, 2000);
+      {
+        std::lock_guard<std::mutex> lock(g_video_thermal_mutex);
+        pipeline->setTaraCpuThreads(threads);
+        g_video_paused = paused;
+        g_video_rest_ms = rest_ms;
+      }
+      g_video_thermal_changed.notify_all();
+      res.set_content(nlohmann::json{{"paused", paused}}.dump(), "application/json");
     } catch (const std::exception &e) {
       res.status = 400;
       res.set_content(nlohmann::json{{"error", e.what()}}.dump(), "application/json");
@@ -178,30 +192,56 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
             bool opened = false;
             try {
               std::lock_guard<std::mutex> generation_lock(generation_mutex);
-              // nightmare (051): a pause left set by a client that went away never holds the next clip.
-              g_video_paused.store(false);
+              struct ClearVideoThermal {
+                PipelineDit* pipeline;
+                ~ClearVideoThermal() {
+                  {
+                    std::lock_guard<std::mutex> lock(g_video_thermal_mutex);
+                    g_video_paused = false;
+                    g_video_rest_ms = 0;
+                    pipeline->setTaraCpuThreads(0);
+                  }
+                  g_video_thermal_changed.notify_all();
+                }
+              } clear_thermal{pipeline};
               std::ofstream file;
               bool sampled = false;
+              int64_t thermal_wait_ms = 0;
               logVideoMemory("backend preparing video");
               auto result = pipeline->generateVideo(
                   *req,
-                  [&sink, &req, &sampled](int s, int t, const std::string &img) {
+                  [&sink, &req, &sampled, &thermal_wait_ms](int s, int t, const std::string &img) {
                     if (!sampled && s > 0) {
                       sampled = true;
                       logVideoMemory("backend sampling video");
                     }
-                    // nightmare (051): the battery-heat pause, between steps.
-                    for (int waited = 0; g_video_paused.load(); ++waited) {
-                      if (waited % 10 == 0) {
+                    {
+                      std::unique_lock<std::mutex> lock(g_video_thermal_mutex);
+                      const auto started = std::chrono::steady_clock::now();
+                      const auto elapsed = [&] {
+                        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - started).count();
+                      };
+                      const int rest = req->tara_guide && s == 0 && t == 0 ? g_video_rest_ms : 0;
+                      if (rest > 0 && !g_video_paused) {
+                        g_video_thermal_changed.wait_for(lock, std::chrono::milliseconds(rest),
+                                                       [] { return g_video_paused; });
+                      }
+                      while (g_video_paused) {
+                        lock.unlock();
                         const std::string hb = "event: progress\ndata: " +
-                            nlohmann::json{{"type", "progress"}, {"step", s}, {"total_steps", t}, {"paused", true}}.dump() + "\n\n";
+                            nlohmann::json{{"type", "progress"}, {"step", s}, {"total_steps", t},
+                              {"paused", true}, {"thermal_wait_ms", thermal_wait_ms + elapsed()}}.dump() + "\n\n";
                         if (!sink.is_writable() || !sink.write(hb.c_str(), hb.size()))
                           throw std::runtime_error("Client disconnected, generation aborted");
+                        lock.lock();
+                        g_video_thermal_changed.wait_for(lock, std::chrono::seconds(5),
+                                                       [] { return !g_video_paused; });
                       }
-                      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                      thermal_wait_ms += elapsed();
                     }
                     nlohmann::json p = {
-                        {"type", "progress"}, {"step", s}, {"total_steps", t}};
+                        {"type", "progress"}, {"step", s}, {"total_steps", t}, {"thermal_wait_ms", thermal_wait_ms}};
                     if (!img.empty()) {
                       p["image"] = img;
                       p["format"] = req->preview_format;
@@ -228,6 +268,7 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                static_cast<std::streamsize>(w) * h * 3);
                     if (!file) throw std::runtime_error("short write to " + out);
                   });
+              if (req->tara_guide) std::cout << "[tara-thermal] backend wait " << thermal_wait_ms << " ms" << std::endl;
               logVideoMemory("backend finished video");
               file.close();
               if (!file) throw std::runtime_error("cannot finish " + out);
