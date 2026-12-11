@@ -136,19 +136,25 @@ fun ErrorDetails(
     onDismiss: () -> Unit,
     /** ⭐ A blank picture's report offers Diagnose first ([com.abrah.nightmare.BlankDiagnosis]). */
     onDiagnose: (() -> Unit)? = null,
+    diagnostic: Boolean = false,
+    onSave: (() -> Unit)? = null,
+    onViewOutputLog: (() -> Unit)? = null,
+    saveFailed: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.err_details)) },
+        title = { Text(if (diagnostic) "TARA diagnostics" else stringResource(R.string.err_details)) },
         text = {
             Column {
-                Text(
+                if (!diagnostic) Text(
                     stringResource(R.string.err_details_note),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
+                if (saveFailed) Text("Could not save the diagnostic log.")
+                if (onViewOutputLog != null) StudioOutlinedButton(onClick = onViewOutputLog) { Text("Log for this output") }
                 if (onDiagnose != null) {
                     Text(
                         stringResource(R.string.diagnose_note, com.abrah.nightmare.BlankDiagnosis.LEGS.size),
@@ -176,11 +182,12 @@ fun ErrorDetails(
                 val wide = Modifier.fillMaxWidth()
                 StudioButton(onClick = {
                     runCatching { com.abrah.nightmare.Share.report(ctx, text) }
-                    onDismiss()
+                    if (!diagnostic) onDismiss()
                 }, modifier = wide) { Text(stringResource(R.string.err_share)) }
                 StudioOutlinedButton(onClick = { clipboard.setText(AnnotatedString(text)) }, modifier = wide) {
                     Text(stringResource(R.string.err_copy))
                 }
+                if (onSave != null) StudioOutlinedButton(onClick = onSave, modifier = wide) { Text("Save log") }
                 StudioOutlinedButton(onClick = onDismiss, modifier = wide) { Text(stringResource(R.string.close)) }
             }
         },

@@ -79,9 +79,12 @@ object BatteryHeat {
         ctx: NodeCtx,
         setLoad: suspend (ThermalPolicy.Decision) -> Boolean,
         pauseAt: Double = Prefs.heatPauseAt.toDouble(),
+        tara: Boolean = false,
         render: suspend (Session) -> T,
     ): T {
-        val policy = ThermalPolicy(pauseAt.takeIf { pause })
+        val limit = if (tara) minOf(if (pause) pauseAt else PAUSE_AT, PAUSE_AT) else pauseAt.takeIf { pause }
+        val recovery = limit?.let { if (tara) minOf(40.0, resumeAt(it)) else resumeAt(it) }
+        val policy = ThermalPolicy(limit, recovery)
         val first = read(context, forecast = true)
         first.battery?.let { warnIfWarm(it, ctx) }
         var peak = first.battery
@@ -93,7 +96,7 @@ object BatteryHeat {
             val forecast = reading.headroom?.let { "%.2f".format(Locale.ROOT, it) } ?: "unavailable"
             val source = decision.reasons.joinToString(" + ") {
                 when (it) {
-                    ThermalPolicy.Cause.BATTERY -> "battery, resume at ${format(resumeAt(pauseAt))} °C"
+                    ThermalPolicy.Cause.BATTERY -> "battery, resume at ${format(requireNotNull(recovery))} °C"
                     ThermalPolicy.Cause.ANDROID -> "Android thermal status, resume at Moderate or lower"
                 }
             }
@@ -119,6 +122,7 @@ object BatteryHeat {
                 val watcher = launch(Dispatchers.IO) {
                     var lastForecastAt = SystemClock.elapsedRealtime()
                     var lastForecast = first.headroom
+                    var lastSnapshotAt = lastForecastAt
                     while (true) {
                         val emergency = withTimeoutOrNull(POLL_MS) { critical.receive(); true } == true
                         val now = SystemClock.elapsedRealtime()
@@ -140,6 +144,10 @@ object BatteryHeat {
                         publish(reading, next, changed = previous.reasons != next.reasons)
                         if (next != previous || next.paused) session.syncBackend()
                         if (previous.paused && !next.paused) ctx.say("Thermal recovery confirmed. Resuming with a reduced workload.")
+                        if (tara && (now - lastSnapshotAt >= 30_000L || previous.paused != next.paused)) {
+                            com.abrah.nightmare.npu.TaraStorage.persistDiagnostics(context)
+                            lastSnapshotAt = now
+                        }
                     }
                 }
                 try {

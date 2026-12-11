@@ -19,7 +19,8 @@ object ChipTemps {
         val any: Boolean get() = cpu != null || gpu != null || npu != null || sensors.isNotEmpty()
 
         fun description(): String = sensors.entries.joinToString(" · ") { (group, sensor) ->
-            "${group.uppercase()} zone ${sensor.name} (${sensor.zone}) ${sensor.celsius} °C [${sensor.rawMilliC} m°C]"
+            val label = if (group == "trip") "Trip-labeled zone, live sensor unverified" else "${group.uppercase()} zone"
+            "$label ${sensor.name} (${sensor.zone}) ${sensor.celsius} °C [${sensor.rawMilliC} m°C]"
         }
     }
 
@@ -27,6 +28,7 @@ object ChipTemps {
     internal fun groupOf(type: String): String? {
         val t = type.trim().lowercase()
         return when {
+            t.contains("-trip") || t.contains("_trip") -> "trip"
             t.startsWith("cpu") -> "cpu"
             t.startsWith("gpu") -> "gpu"
             t.startsWith("nsp") -> "npu"
@@ -62,5 +64,5 @@ object ChipTemps {
     }
 
     /** ⭐ Whether Settings offers the switch: a phone that gives none keeps the battery's. */
-    val available: Boolean by lazy { read() != null }
+    val available: Boolean by lazy { read()?.let { it.cpu != null || it.gpu != null || it.npu != null } == true }
 }

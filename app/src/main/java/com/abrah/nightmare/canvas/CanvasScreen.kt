@@ -556,6 +556,9 @@ fun CanvasScreen(
         // the library destinations.
         if (mainView.isCanvas) RunBar(
             graphControls = mainView == com.abrah.nightmare.MainView.GRAPH,
+            showTaraDiagnostics = graphShown && state.workflow.graph.nodes.any {
+                it.type == com.abrah.nightmare.npu.H3Node.name && com.abrah.nightmare.npu.H3Node.hasTaraInput(it)
+            },
             folded = runBarFolded,
             onToggleFold = { runBarFolded = !runBarFolded },
             ram = ram,
@@ -1340,6 +1343,7 @@ private fun RunBar(
     plannedLoads: Int = 0,
     /** ⚠ False in the Nodes view: no + Node, no zoom or pan locks — there is no graph on screen. */
     graphControls: Boolean = true,
+    showTaraDiagnostics: Boolean = false,
     /** ⭐ The RAM pill beside the seed — [RunLogPanel]. */
     ram: String? = null,
     /** ⭐ Folded to the one row: no log panel, the run's time in place of the zoom readout. */
@@ -1389,6 +1393,7 @@ private fun RunBar(
         // ⚠ Run failures first: they are the ones a user is waiting on.
         // ⚠ Both through [ErrorNotice]: a refused wire and a failed Run are the
         // same kind of news and were drawn two ways (`docs/UI.md` §8.5).
+        if (showTaraDiagnostics) com.abrah.nightmare.ui.TaraDiagnosticButton()
         runError?.let { com.abrah.nightmare.ui.ErrorNotice(it, reportable = true, onClose = onDismissRunError) }
         state.message?.let { com.abrah.nightmare.ui.ErrorNotice(it, onClose = onDismissMessage) }
         // ⭐⭐ What is happening RIGHT NOW, directly above the button that

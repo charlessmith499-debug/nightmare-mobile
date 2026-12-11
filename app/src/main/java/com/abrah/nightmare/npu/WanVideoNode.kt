@@ -660,14 +660,18 @@ object WanVideoNode : NodeType {
         val taraAdapter = if (tara) {
             val adapter = File(loraDir, "minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors")
             require(adapter.isFile) { "Install the MiniMax H3 TARA motion-transfer adapter in the LoRA library." }
-            (adapter.absolutePath to 1.0).takeUnless { pair -> loras.any { it.first == pair.first } }
+            val selected = loras.firstOrNull { it.first == adapter.absolutePath }
+            require(selected == null || selected.second > 0.0) { "TARA requires a positive motion adapter strength." }
+            (adapter.absolutePath to 1.0).takeUnless { selected != null }
         } else null
         val clipLoras = loras + listOfNotNull(
             taraAdapter,
             (File(spec.dir(android), ModelCatalog.CAUSVID_LORA).absolutePath to 1.0).takeIf { node.type == WanNsfw13Node.name },
             // ⭐ A model's own LoRA ([com.abrah.nightmare.ModelSpec.ownLora]) rides on every clip, as on every picture
             // ([com.abrah.nightmare.BackendProcess.launchedOwnLora]): H3 Reference's 4-step turbo.
-            spec.ownLoraFile(spec.dir(android))?.takeUnless { H3Node.probeNoOwnLora }?.let { it.absolutePath to 1.0 },
+            spec.ownLoraFile(spec.dir(android))
+                ?.takeUnless { file -> H3Node.probeNoOwnLora || (tara && loras.any { it.first == file.absolutePath }) }
+                ?.let { it.absolutePath to 1.0 },
         )
         val p = effectiveParams(node)
         val sizeProf = profileOf(node.type, deviceArch())
@@ -691,9 +695,11 @@ object WanVideoNode : NodeType {
             "Choose 5.2 seconds or less for each TARA section."
         }
         // ⭐ MiniMax H3 reads a STRUCTURED prompt: its stated length set to the clip's, a plain one wrapped ([H3Prompt]).
-        val promptText = if (!sound) pos.text else H3Prompt.build(
-            pos.text, frames, H3.fps, reference = h3Reference != null, motionGuide = tara,
-        )
+        val promptText = when {
+            tara -> TaraPrompt.build(pos.text, frames, H3.fps)
+            sound -> H3Prompt.build(pos.text, frames, H3.fps, reference = h3Reference != null)
+            else -> pos.text
+        }
         val seed = p["seed"]?.toLongOrNull() ?: 0L
         // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
         // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
@@ -733,8 +739,12 @@ object WanVideoNode : NodeType {
                 }
             }
             require(duration in 1..(Int.MAX_VALUE.toLong() * 1000 / fps)) { "Could not read the TARA guide duration." }
-            TaraParts.plan(
-                ((duration * fps + 999) / 1000).toInt(), frames,
+            val guideFrames = ((duration * fps + 999) / 1000).toInt()
+            if (p[H3Node.TARA_SMOKE] == "true") {
+                ctx.say("TARA smoke test · five frames at the selected resolution and sampler settings")
+                TaraParts.forSmoke(guideFrames)
+            } else TaraParts.plan(
+                guideFrames, frames,
                 WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) }, taraLimit,
                 keepPromptBoundaries = !requestedPartPrompts.isNullOrBlank(),
             )
@@ -816,6 +826,9 @@ object WanVideoNode : NodeType {
         }
         val h3Ref = h3Reference?.let(::referencePng)
         val taraRef = secondReference?.takeIf { tara }?.let(::referencePng)
+        if (tara) require(!requireNotNull(h3Ref).contentEquals(requireNotNull(taraRef))) {
+            "Picture 1 and Picture 2 contain the same image. Select a separate image for each TARA identity."
+        }
         if (h3Ref != null && source != null) throw IllegalArgumentException(
             "node \"${node.id}\": MiniMax H3 takes a first frame OR a reference picture, not both. Unwire one"
         )
@@ -858,7 +871,7 @@ object WanVideoNode : NodeType {
         ).let { ps ->
             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
             if (taraParts != null && requestedPartStarts != null) taraParts.mapIndexed { k, section ->
-                H3Prompt.build(ps[requestedPartStarts[k]], section.rendered, fps, reference = true, motionGuide = true)
+                TaraPrompt.build(ps[requestedPartStarts[k]], section.rendered, fps)
             } else if (!sound) ps else ps.mapIndexed { k, pr ->
                 if (k == 0) promptText
                 else H3Prompt.forPart(pos.text, pr, frames, H3.fps)
@@ -877,7 +890,7 @@ object WanVideoNode : NodeType {
                 MessageDigest.getInstance("SHA-256").digest(pixels).joinToString("") { "%02x".format(it.toInt() and 255) }
             }
             val guide = File(requireNotNull(guideVideo).path)
-            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}"
+            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}"
         } else null
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
         val key = sha1(
@@ -971,11 +984,20 @@ object WanVideoNode : NodeType {
                 throw IllegalStateException("node \"${node.id}\": ${com.abrah.nightmare.explainOpFailure(r.code, r.body)}")
             }
         }
-        if (tara) TaraTelemetry.start(clipFrames)
+        var diagnosticOutput: File? = null
+        var diagnosticResult = "Interrupted"
+        if (tara) {
+            val adapters = clipLoras.joinToString(", ") { (path, weight) -> "${File(path).name} @ $weight" }
+            TaraTelemetry.start(clipFrames, "${spec.id} · ${w}x$h @ $fps fps · seed $used · ${prof.steps} sampler steps · " +
+                "${prof.sampler} · ${taraParts?.size} sections · ${taraMode.label}\nAdapters $adapters\n" +
+                "Ordered inputs Picture 1, Picture 2 and native Video 1")
+            TaraStorage.persistDiagnostics(android)
+        }
         try {
         com.abrah.nightmare.BatteryHeat.watch(
             android, com.abrah.nightmare.Prefs.heatPause, ctx,
             setLoad = { Ops.pauseVideo(it.paused, it.cpuThreads, it.restMs) },
+            tara = tara,
         ) { thermal ->
         val parentJob = coroutineContext[kotlinx.coroutines.Job]
         val beforeFrame: () -> Unit = {
@@ -1204,6 +1226,8 @@ object WanVideoNode : NodeType {
                 }
                 raw.delete()
             }
+            diagnosticOutput = filmFile
+            diagnosticResult = "Completed"
             mapOf(
                 "video" to Value.Video(
                     filmFile.absolutePath, filmFrames, clip.width, clip.height, filmPoster,
@@ -1218,8 +1242,20 @@ object WanVideoNode : NodeType {
             clip.audioPath?.let { File(it).delete() }
         }
         }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            diagnosticResult = "Cancelled"
+            throw cancelled
+        } catch (failure: Exception) {
+            diagnosticResult = when {
+                failure.message?.contains("TARA stopped to protect Android") == true -> "Stopped by memory guard"
+                else -> "Failed · ${failure.javaClass.simpleName}"
+            }
+            throw failure
         } finally {
-            if (tara) TaraTelemetry.end()
+            if (tara) {
+                TaraTelemetry.end(diagnosticResult)
+                TaraStorage.persistDiagnostics(android, diagnosticOutput)
+            }
         }
     }
 
@@ -1447,6 +1483,7 @@ object WanVideoNode : NodeType {
                             unwrap(result, partRaw)
                         } finally {
                             phaseObserver?.cancel()
+                            if (section != null) TaraTelemetry.requestEnd()
                         }
                     }
                     partAudio = c.audioPath?.let(::File)
@@ -1493,6 +1530,7 @@ object WanVideoNode : NodeType {
                         checkpoint.commit(boundaries)
                         TaraTelemetry.waiting(0L, thermal.appCoolingMs)
                         TaraTelemetry.completed(total)
+                        TaraStorage.persistDiagnostics(requireNotNull(ctx.android))
                         ctx.say("$total/$frames frames saved · checkpoint ${pi + 1}/$n")
                     }
                     if (tara == null) showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)

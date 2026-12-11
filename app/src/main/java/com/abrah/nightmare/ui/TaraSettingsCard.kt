@@ -19,7 +19,6 @@ internal fun TaraSettingsCard() {
     val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf(TaraStorage.mode(context)) }
     var cap by remember { mutableStateOf(TaraStorage.capMiB(context)) }
-    var report by remember { mutableStateOf<String?>(null) }
     var cleared by remember { mutableStateOf(false) }
     StudioCard {
         SectionHeading("TARA memory", "Choose how TARA balances preparation, memory and disk use.")
@@ -46,9 +45,5 @@ internal fun TaraSettingsCard() {
             }
         }) { Text("Clear guide cache") }
         if (cleared) Text("Unused guides cleared. Checkpoints are preserved.", style = NoteTextStyle)
-        StudioOutlinedButton(onClick = {
-            scope.launch { report = withContext(Dispatchers.IO) { TaraStorage.diagnostics(context) } }
-        }) { Text("Export TARA diagnostics") }
     }
-    report?.let { ErrorDetails(it, onDismiss = { report = null }) }
 }

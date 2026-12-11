@@ -11,6 +11,7 @@ class ChipTempsTest {
     fun theS25sZonesFallIntoTheirGroups() {
         assertEquals("cpu", ChipTemps.groupOf("cpu-0-3-1"))
         assertEquals("cpu", ChipTemps.groupOf("cpuss-1-0"))
+        assertEquals("trip", ChipTemps.groupOf("cpu-hw-trip-1"))
         assertEquals("gpu", ChipTemps.groupOf("gpuss-5"))
         assertEquals("npu", ChipTemps.groupOf("nsphvx-0"))
         assertEquals("npu", ChipTemps.groupOf("nsphmx-3"))

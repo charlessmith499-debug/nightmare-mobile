@@ -1512,7 +1512,7 @@
     <string name="heat_title">Heat</string>
     <string name="heat_note">A video render keeps the phone\'s processors busy for minutes and the phone gets hot. The chip protects itself; the battery does not, and heat above about 45 °C wears it out faster. The run log warns when the battery is warm.</string>
     <string name="heat_pause">Pause video when the battery is hot</string>
-    <string name="heat_pause_hint">A video render pauses at the battery temperature below. It resumes after two readings at least 2 °C cooler. Android can also pause the render if it reports critical heat.</string>
+    <string name="heat_pause_hint">TARA pauses by 45 °C and resumes at 40 °C or cooler. A lower setting applies a stricter limit. Android can pause video renders if it reports critical heat.</string>
     <string name="heat_pause_at">Pause at</string>
     <string name="heat_pause_at_hint">40 °C is kindest to the battery and pauses most; 50 °C pauses least, and above 45 °C a battery wears faster.</string>
     <string name="gpu_title">GPU</string>

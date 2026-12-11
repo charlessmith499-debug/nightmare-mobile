@@ -56,4 +56,14 @@ class BatteryHeatTest {
         assertEquals(4, moderate.cpuThreads)
         assertEquals(60, moderate.restMs)
     }
+
+    @Test fun taraStopsAtFortyFiveAndRecoversAtFortyWhenPowered() {
+        val policy = ThermalPolicy(45.0, 40.0)
+        assertFalse(policy.update(reading(44.0, charging = true)).paused)
+        assertEquals(2, policy.update(reading(44.2, charging = true)).cpuThreads)
+        assertTrue(policy.update(reading(45.0, charging = true)).paused)
+        assertTrue(policy.update(reading(40.1, charging = true)).paused)
+        assertTrue(policy.update(reading(40.0, charging = true)).paused)
+        assertFalse(policy.update(reading(40.0, charging = true)).paused)
+    }
 }

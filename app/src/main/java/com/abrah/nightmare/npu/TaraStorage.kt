@@ -3,6 +3,7 @@ package com.abrah.nightmare.npu
 import android.content.Context
 import com.abrah.nightmare.BackendProcess
 import com.abrah.nightmare.BuildConfig
+import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -31,7 +32,43 @@ internal object TaraStorage {
     fun cacheBytes(context: Context) = bytesIn(cacheDir(context))
     fun checkpointBytes(context: Context) = bytesIn(checkpointDir(context))
 
-    fun diagnostics(context: Context): String {
+    private fun diagnosticDir(context: Context) = File(context.filesDir, "tara-diagnostics")
+    private fun archiveName(output: File) = output.name.takeIf {
+        it.matches(Regex("""[A-Za-z0-9_-]{1,100}\.mp4"""))
+    }?.plus(".txt")
+
+    private fun readReport(file: File): String? = runCatching {
+        file.takeIf { it.isFile && it.length() in 1..131_072 }?.readText()
+    }.getOrNull()
+
+    @Synchronized fun diagnostics(context: Context): String {
+        if (!TaraTelemetry.isRunning()) {
+            readReport(File(diagnosticDir(context), "latest.txt"))?.let {
+                return if ("In progress at last snapshot" in it) "Previous job interrupted · last saved snapshot\n\n$it" else it
+            }
+        }
+        return snapshot(context)
+    }
+
+    @Synchronized fun outputDiagnostics(context: Context, output: File): String? {
+        val name = archiveName(output) ?: return null
+        return readReport(File(diagnosticDir(context), name))
+    }
+
+    @Synchronized fun persistDiagnostics(context: Context, output: File? = null) {
+        runCatching {
+            val dir = diagnosticDir(context).apply { mkdirs() }
+            val text = snapshot(context) + (output?.let { "Output ${it.name}\n" } ?: "")
+            TaraCheckpoint.writeAtomically(File(dir, "latest.txt"), text)
+            output?.let(::archiveName)?.let { name ->
+                TaraCheckpoint.writeAtomically(File(dir, name), text)
+                dir.listFiles().orEmpty().filter { it.name.endsWith(".mp4.txt") }
+                    .sortedByDescending(File::lastModified).drop(8).forEach(File::delete)
+            }
+        }.onFailure { Log.w("TaraDiagnostics", "Unable to save diagnostics", it) }
+    }
+
+    private fun snapshot(context: Context): String {
         val keys = setOf("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
         val memory = readFields("/proc/meminfo", ':', keys)
         val paging = readFields("/proc/vmstat", ' ', setOf("pswpin", "pswpout"))

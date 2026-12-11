@@ -33,6 +33,7 @@ object H3Node : NodeType {
     const val SECOND_REFERENCE = "image_2"
     const val GUIDE_VIDEO = "video"
     const val FULL_GUIDE = "full_guide"
+    const val TARA_SMOKE = "tara_smoke_test"
 
     fun inputLabel(port: String): String = when (port) {
         "image" -> "First frame"
@@ -113,6 +114,7 @@ object H3Node : NodeType {
         Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
         Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
         Widget(FULL_GUIDE, "bool", "true"),
+        Widget(TARA_SMOKE, "bool", "false"),
         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
         Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a
@@ -168,6 +170,7 @@ object H3Prompt {
 
     /** ⚠ Pure: [prompt] for a clip of [frames]: a structured one with its length set, a plain one wrapped. */
     fun build(prompt: String, frames: Int, fps: Int = 24, reference: Boolean = false, motionGuide: Boolean = false): String {
+        if (motionGuide) return TaraPrompt.build(prompt, frames, fps)
         val text = prompt.trim()
         val lasts = "The target video lasts " + String.format(java.util.Locale.ROOT, "%.2f", frames.toDouble() / fps) + " seconds."
         if ("subject_definitions:" in text) return if (LASTS.containsMatchIn(text)) text.replace(LASTS, lasts) else text
@@ -176,12 +179,10 @@ object H3Prompt {
         if (OFFICIAL in text) return text
         val scene = sentence(text)
         val summary = when {
-            motionGuide -> "Motion transfer with audio: the subjects from Picture 1 and Picture 2 follow Video 1. One continuous shot, no cut."
             reference -> "Reference to video with audio: the subject of Picture 1 in a new scene. One continuous shot, no cut."
             else -> "Text to video with audio. One continuous shot, no cut."
         }
         val retention = when {
-            motionGuide -> "Picture 1 and Picture 2: keep each subject's identity, face, hair, clothing and colours exactly. Video 1: preserve the subjects' motion and timing."
             reference -> "Picture 1: keep the subject's identity, face, hair, clothing and colours exactly."
             else -> "N/A - no reference images, video or audio are supplied; everything is generated."
         }

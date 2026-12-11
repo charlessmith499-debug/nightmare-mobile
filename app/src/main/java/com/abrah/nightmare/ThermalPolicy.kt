@@ -1,6 +1,9 @@
 package com.abrah.nightmare
 
-internal class ThermalPolicy(private val batteryLimit: Double?) {
+internal class ThermalPolicy(
+    private val batteryLimit: Double?,
+    private val batteryRecovery: Double? = batteryLimit?.minus(RESUME_GAP),
+) {
     enum class Cause { BATTERY, ANDROID }
     data class Reading(val battery: Double?, val androidStatus: Int?, val headroom: Float?, val charging: Boolean)
     data class Decision(val reasons: Set<Cause>, val cpuThreads: Int, val restMs: Int) {
@@ -32,7 +35,7 @@ internal class ThermalPolicy(private val batteryLimit: Double?) {
         if (status != null && status >= CRITICAL) androidHeld = true
         if (batteryLimit != null && battery != null && battery >= batteryLimit) batteryHeld = true
         val wasHeld = batteryHeld || androidHeld
-        val coolBattery = !batteryHeld || (battery != null && batteryLimit != null && battery <= batteryLimit - RESUME_GAP)
+        val coolBattery = !batteryHeld || (battery != null && batteryRecovery != null && battery <= batteryRecovery)
         val coolSystem = !androidHeld || (status != null && status <= MODERATE)
         if (wasHeld && coolBattery && coolSystem && !rising) healthySamples++ else healthySamples = 0
         if (healthySamples >= 2) {
@@ -41,10 +44,12 @@ internal class ThermalPolicy(private val batteryLimit: Double?) {
         }
         val batteryNearLimit = batteryLimit != null && battery != null && battery >= batteryLimit - RESUME_GAP
         val severeForecast = reading.headroom?.let { it >= 1f } == true
+        val warmingWhilePowered = reading.charging && (rising || forecastRising)
+        val earlyRecovery = batteryNearLimit && warmingWhilePowered
         val needsTier = when {
-            batteryHeld || androidHeld || wasHeld || (status != null && status >= SEVERE) || severeForecast -> 2
+            batteryHeld || androidHeld || wasHeld || (status != null && status >= SEVERE) || severeForecast || earlyRecovery -> 2
             (status != null && status >= MODERATE) || (batteryNearLimit && rising) ||
-                (reading.charging && (rising || forecastRising)) -> 1
+                warmingWhilePowered -> 1
             else -> 0
         }
         tier = if (needsTier < tier) tier - 1 else needsTier

@@ -17,6 +17,11 @@ internal object TaraParts {
         return aligned(guideWidth) to aligned(guideHeight)
     }
 
+    fun forSmoke(guideFrames: Int): List<Section> {
+        require(guideFrames >= 5) { "The TARA motion guide needs at least five frames." }
+        return listOf(Section(first = 0, visible = 5, rendered = 5))
+    }
+
     fun plan(
         guideFrames: Int,
         perPart: Int,

@@ -489,6 +489,11 @@ fun NodeInspector(
             nodeId, node, type, onSetParam, onSetParams, onEditMask, onDelete,
             runFrame = runFrame,
             runFrameAspect = runFrameAspect,
+            showTaraDiagnostics = node.type == com.abrah.nightmare.MediaOutputNode.name && actsOnItsPicture &&
+                state.workflow.graph.nodes.any {
+                    it.type == com.abrah.nightmare.npu.H3Node.name && com.abrah.nightmare.npu.H3Node.hasTaraInput(it)
+                },
+            taraDiagnosticOutput = state.videos[nodeId],
             onRename = onRename,
             onTapMask = onTapMask,
             scrolls = scrolls,
@@ -789,7 +794,8 @@ fun NodeInspector(
                         val selected = source != null && (!isPhoto || !source.params["uri"].isNullOrBlank())
                         val id = state.pictureInto(nodeId, types, wiredPort).takeIf { selected }
                         TaraIdentitySlot(
-                            "Identity ${index + 1}", id, id?.let(imageFor), selected,
+                            "Picture ${index + 1}", id, id?.let(imageFor), selected,
+                            uri = source?.params?.get("uri").takeIf { isPhoto && selected },
                             pick = when {
                                 source != null && isPhoto -> { uri -> onSetParam(source.id, "uri", uri) }
                                 source == null && onAddTaraIdentity != null -> { uri -> onAddTaraIdentity(nodeId, port, uri) }
@@ -1218,6 +1224,8 @@ internal fun NodeInspectorBody(
     /** ⭐ [NodeInspector]'s run frame, for the output page. */
     runFrame: RunLogState? = null,
     runFrameAspect: Float = 1f,
+    showTaraDiagnostics: Boolean = false,
+    taraDiagnosticOutput: String? = null,
 ) {
     // ⚠ Local: an unanswered confirm is not something to persist, same as every
     // other one in the app.
@@ -2383,6 +2391,7 @@ internal fun NodeInspectorBody(
             onShowInfo = onInfo?.let { { showingInfo = true } },
             compareSource = compareSource, compareRect = compareRect,
         )
+        if (showTaraDiagnostics) com.abrah.nightmare.ui.TaraDiagnosticButton(taraDiagnosticOutput)
         // ⭐ Face edit's page: the picture (above, once it has run), what is changed, Edit face ([FaceEditControls]).
         if (faceNode) {
             FaceEditControls(

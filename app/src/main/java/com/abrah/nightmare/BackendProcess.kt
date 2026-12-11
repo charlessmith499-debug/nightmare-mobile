@@ -1421,7 +1421,8 @@ object BackendProcess {
 
     private fun say(line: String) {
         Log.i(TAG, line)
-        if ("[tara-" in line) com.abrah.nightmare.npu.TaraTelemetry.backendLine(line)
+        if ("[tara-" in line || "[video-memory] TARA " in line)
+            com.abrah.nightmare.npu.TaraTelemetry.backendLine(line)
         engineNpuLine(line)?.let { kv ->
             engineNpu = engineNpu + kv
             val ctx = appContext
