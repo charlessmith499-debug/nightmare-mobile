@@ -15,6 +15,18 @@ on:
         description: 'Optional run ID of a tested backend build with matching backend sources'
         type: string
         required: false
+      publish_verified_run:
+        description: 'Successful TARA APK run to publish as a prerelease'
+        type: string
+        required: false
+      publish_tag:
+        description: 'Existing release draft tag for this APK'
+        type: string
+        required: false
+      publish_apk_sha256:
+        description: 'Independently verified APK SHA-256'
+        type: string
+        required: false
 concurrency:
   group: nightmare-duo-stable-${{ github.ref }}
   # Let the existing build finish and populate the cache before the next run.
@@ -23,8 +35,37 @@ permissions:
   contents: write
   actions: read
 jobs:
+  publish-verified-apk:
+    if: ${{ github.ref_name == 'nightmare-duo-tara-lab' && inputs.publish_verified_run != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.publish_verified_run }}
+      RELEASE_TAG: ${{ inputs.publish_tag }}
+      APK_SHA256: ${{ inputs.publish_apk_sha256 }}
+    steps:
+      - name: Publish the verified signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^nightmare-duo-12\.14-tara\.[0-9]+$ ]]
+          [[ "$APK_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          source_run='select(.conclusion == "success" and .head_branch == "nightmare-duo-tara-lab" and .path == ".github/workflows/build-duo.yml") | .head_sha'
+          head="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq "$source_run")"
+          [[ "$head" =~ ^[a-f0-9]{40}$ ]]
+          draft_target='select(.isDraft) | .targetCommitish'
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish --jq "$draft_target")" = "$head"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name Nightmare-Duo-V12-INTERNAL-integration-candidate --dir "$RUNNER_TEMP/verified-duo"
+          cd "$RUNNER_TEMP/verified-duo"
+          apk="Nightmare-Duo-TARA-${RELEASE_TAG#nightmare-duo-}.apk"
+          printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum -c -
+          gh release upload "$RELEASE_TAG" "$apk" --repo "$GITHUB_REPOSITORY"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
   build:
-    if: ${{ inputs.validated_tracking == true || (github.ref_name == 'nightmare-duo-tara-lab' && inputs.tara_engine_run != '') }}
+    if: ${{ inputs.publish_verified_run == '' && (inputs.validated_tracking == true || (github.ref_name == 'nightmare-duo-tara-lab' && inputs.tara_engine_run != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
