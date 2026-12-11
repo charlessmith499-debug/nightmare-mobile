@@ -4,7 +4,9 @@ import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
+import com.abrah.nightmare.BackendProcess
 import com.abrah.nightmare.ContextKey
 import com.abrah.nightmare.CrashReport
 import com.abrah.nightmare.ModelCatalog
@@ -24,7 +26,11 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 /**
  * ⭐⭐ **Wan 2.2 video** — a prompt, or a prompt and a photo, into a clip, on the DiT engine
@@ -1257,19 +1263,42 @@ object WanVideoNode : NodeType {
                         checkMemoryPressure()
                         CrashReport.videoStage(android, "TARA backend preparation ($partLabel, ${section.rendered} frames)")
                     }
-                    val c = unwrap(
-                        ctx.host.video(
-                            prompt = prompts[pi], negative = negative, width = w, height = h,
-                            frames = section?.rendered ?: frames, fps = fps,
-                            seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
-                            tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
-                            onProgress = { pr -> ctx.onProgress(if (section == null) pr else pr.copy(phase = partLabel)) },
-                            vaeTileSize = vaeTile,
-                            refPng = tara?.firstReference, taraRefPng = tara?.secondReference,
-                            taraGuide = guideFile?.absolutePath,
-                        ),
-                        partRaw,
-                    )
+                    val c = coroutineScope {
+                        val phaseObserver = section?.let {
+                            val startedAt = SystemClock.elapsedRealtime()
+                            ctx.onProgress(Ops.Progress(0, 0, 0L, phase = "$partLabel · Starting backend preparation"))
+                            launch(start = CoroutineStart.UNDISPATCHED) {
+                                BackendProcess.taraPhases.collect { phase ->
+                                    val elapsed = (SystemClock.elapsedRealtime() - startedAt) / 1000
+                                    val label = "$partLabel · $phase"
+                                    ctx.say("$label (${elapsed}s since backend preparation started)")
+                                    ctx.onProgress(Ops.Progress(0, 0, 0L, phase = label))
+                                }
+                            }
+                        }
+                        try {
+                            unwrap(
+                                ctx.host.video(
+                                    prompt = prompts[pi], negative = negative, width = w, height = h,
+                                    frames = section?.rendered ?: frames, fps = fps,
+                                    seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+                                    tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
+                                    onProgress = { pr ->
+                                        if (section == null) ctx.onProgress(pr)
+                                        else if (pr.step > 0 && pr.total > 0) {
+                                            ctx.onProgress(pr.copy(phase = "$partLabel · Sampling"))
+                                        }
+                                    },
+                                    vaeTileSize = vaeTile,
+                                    refPng = tara?.firstReference, taraRefPng = tara?.secondReference,
+                                    taraGuide = guideFile?.absolutePath,
+                                ),
+                                partRaw,
+                            )
+                        } finally {
+                            phaseObserver?.cancel()
+                        }
+                    }
                     partAudio = c.audioPath?.let(::File)
                     ms += c.serverMs
                     check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }

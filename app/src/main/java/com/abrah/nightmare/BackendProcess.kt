@@ -3,6 +3,8 @@ package com.abrah.nightmare
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.concurrent.withLock
@@ -72,6 +74,8 @@ object BackendProcess {
 
     /** Newest-first, same convention as the harness log. */
     val output = ArrayDeque<String>()
+    private val taraPhaseEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    internal val taraPhases = taraPhaseEvents.asSharedFlow()
 
     /** ⭐ ggml-hexagon's HMX count, 0 where HMX makes a DiT picture grey or noise ([DeviceProbe.DIT_NO_HMX_SOCS]). */
     const val NO_HMX_KEY = "GGML_HEXAGON_NHMX"
@@ -1426,6 +1430,8 @@ object BackendProcess {
             output.addFirst(line)
             while (output.size > 400) output.removeLast()
         }
+        val taraPhase = line.substringAfter("[video-memory] TARA ", "").trim()
+        if (taraPhase.isNotEmpty()) taraPhaseEvents.tryEmit(taraPhase)
         // ⭐ A model loaded or released goes into the restart report ([CrashReport.backendEvent]).
         appContext?.let { CrashReport.backendEvent(it, line) }
     }
