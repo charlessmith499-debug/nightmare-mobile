@@ -22,6 +22,12 @@ class TaraConditioningMotionTrackTest {
         assertEquals(authored, TaraPrompt.build(authored, 5, 24))
     }
 
+    @Test fun multilineRequestKeepsTheUnindentedMotionAdapterHeader() {
+        val prompt = TaraPrompt.build("Use the ballroom.\nKeep the camera steady.", 5, 24)
+        assertTrue(prompt.startsWith("motion_transfer:\n"))
+        assertTrue("Use the ballroom.\nKeep the camera steady." in prompt)
+    }
+
     @Test fun smokeTestUsesExactlyOneLegalFiveFrameSection() {
         assertEquals(listOf(TaraParts.Section(0, 5, 5)), TaraParts.forSmoke(168))
     }

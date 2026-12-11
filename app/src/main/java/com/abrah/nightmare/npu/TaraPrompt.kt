@@ -13,7 +13,7 @@ internal object TaraPrompt {
         if (heading.containsMatchIn(request)) return request
         // Preserve an authored set of subject definitions and its instructions as written.
         if ("subject_definitions:" in request) return "motion_transfer:\n$request"
-        return """
+        val roles = """
             motion_transfer:
             subject_definitions:
             <Subject 1> is the person shown in <Picture 1>.
@@ -25,11 +25,13 @@ internal object TaraPrompt {
             detailed_description:
             $length
             [Shot 1] Keep each reference matched to the same guide performer through turns and occlusions. Follow each performer's timing and choreography. Show each subject when their performer is visible in the guide.
-            $request
+        """.trimIndent()
+        val audio = """
             overall_soundscape:
             Natural sounds of the scene.
             non_diegetic_music:
             No additional music.
         """.trimIndent()
+        return listOf(roles, request, audio).filter(String::isNotBlank).joinToString("\n")
     }
 }

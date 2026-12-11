@@ -4093,6 +4093,7 @@ jobs:
           cleanup = "            } finally {\n                if (framed !== src) framed.recycle()\n            }\n"
           plain_png = f"            {png}\n"
           wrapped_png = f"            try {{\n                {png}\n{cleanup}"
+          output_log = "        if (showTaraDiagnostics) com.abrah.nightmare.ui.TaraDiagnosticButton(taraDiagnosticOutput)\n"
           with TemporaryDirectory() as temp:
               base_file, branch_file = (Path(temp) / name for name in ("base", "branch"))
               for name in ("Backend.kt", "BackendProcess.kt", "BatteryHeat.kt", "ChipTemps.kt", "CrashReport.kt", "Executor.kt", "HarnessOps.kt",
@@ -4107,9 +4108,20 @@ jobs:
                   if file.name == "WanVideoNode.kt":
                       assert incoming.count(wrapped_png) == 1
                       incoming = incoming.replace(wrapped_png, plain_png, 1)
+                  if file.name == "NodeInspector.kt":
+                      # The legacy tracking tools are inserted at the same output boundary.
+                      assert incoming.count(output_log) == 1
+                      incoming = incoming.replace(output_log, "", 1)
                   branch_file.write_text(incoming)
                   dest = Path("source") / file
                   subprocess.run(["git", "merge-file", dest, base_file, branch_file], check=True)
+                  if file.name == "NodeInspector.kt":
+                      text = dest.read_text()
+                      tracking_controls = r'^ +if \(node\.type == com\.abrah\.nightmare\.MediaOutputNode\.name\) \{\n +DuoV6OutputControls\(\)'
+                      output = list(re.finditer(tracking_controls, text, re.MULTILINE))
+                      assert len(output) == 1
+                      index = output[0].start()
+                      dest.write_text(text[:index] + output_log + text[index:])
                   if file.name == "WanVideoNode.kt":
                       # Duo added tracking beside the same compression call.
                       # Recycle only after both tracking and compression finish.
