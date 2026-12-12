@@ -14,6 +14,6 @@ data class TaraRenderOptions(
 
     internal fun diagnosticLabel(): String =
         "Decoder ${if (lightweightDecoder) "TAEH3" else "H3 VAE"} · " +
-            "audio ${if (skipAudioDecode) "silent output" else "generated"} · " +
+            "audio VAE ${if (skipAudioDecode) "skipped" else "enabled"} · " +
             "attention ${if (nativeAttentionMask) "native mask requested" else "compact"}"
 }

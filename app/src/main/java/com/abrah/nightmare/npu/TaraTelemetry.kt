@@ -7,6 +7,21 @@ import java.util.Locale
 internal object TaraTelemetry {
     private data class Cost(var setup: Long = 0, var compute: Long = 0, var graphs: Int = 0)
     private data class SegmentCost(var count: Int = 0, var weights: Long = 0, var upload: Long = 0, var sync: Long = 0)
+    private class MotionTotals {
+        private var pairs = 0
+        private var identical = 0
+        private var change = 0.0
+
+        fun add(sample: TaraFrameMotion.Sample?) {
+            if (sample == null) return
+            pairs += sample.pairs
+            identical += sample.identicalPairs
+            change += sample.meanChange * sample.pairs
+        }
+
+        fun describe(): String? = if (pairs == 0) null else
+            "%d/%d identical sampled frame pairs · mean RGB change %.2f/255".format(Locale.ROOT, identical, pairs, change / pairs)
+    }
     private val profile = Regex("""\[tara-profile] ([\w.-]+) ([\w.-]+) (\d+)/(\d+) weights (\d+) ms inputs (\d+) ms sync (\d+) ms""")
     private val stages = linkedMapOf<String, Long>()
     private val segments = sortedMapOf<Int, SegmentCost>()
@@ -36,6 +51,9 @@ internal object TaraTelemetry {
     private var minimumAvailable = Long.MAX_VALUE
     private var guideWall = 0L
     private var codecWall = 0L
+    private var audioOutput = ""
+    private var guideMotion = MotionTotals()
+    private var outputMotion = MotionTotals()
 
     @Synchronized fun isRunning() = running
 
@@ -61,6 +79,9 @@ internal object TaraTelemetry {
         minimumAvailable = Long.MAX_VALUE
         guideWall = 0
         codecWall = 0
+        audioOutput = ""
+        guideMotion = MotionTotals()
+        outputMotion = MotionTotals()
         thermalStatus = ""
         activeBackend = ""
         activeCompute = 0L
@@ -156,6 +177,13 @@ internal object TaraTelemetry {
         measuredSections++
     }
 
+    @Synchronized fun audioOutput(outcome: String) { audioOutput = outcome }
+
+    @Synchronized fun motion(guide: TaraFrameMotion.Sample?, output: TaraFrameMotion.Sample?) {
+        guideMotion.add(guide)
+        outputMotion.add(output)
+    }
+
     @Synchronized fun guide(ms: Long) { guideWall += ms }
     @Synchronized fun codec(ms: Long) { codecWall += ms }
 
@@ -187,6 +215,9 @@ internal object TaraTelemetry {
         appendLine("Render wall time ${formatMs(elapsed)} · $completedFrames/$totalFrames frames committed")
         appendLine("Time at thermal checkpoints ${formatMs(finishedCooling + requestCooling + appCooling)}")
         appendLine("Guide preparation wall time ${formatMs(guideWall)} · final codec wall time ${formatMs(codecWall)}")
+        if (audioOutput.isNotBlank()) appendLine("Soundtrack output · $audioOutput")
+        guideMotion.describe()?.let { appendLine("Guide motion sample · $it") }
+        outputMotion.describe()?.let { appendLine("Output motion sample · $it") }
         if (minimumAvailable != Long.MAX_VALUE) appendLine("Lowest sampled RAM available during diffusion $minimumAvailable MiB")
         if (thermalStatus.isNotBlank()) appendLine("Latest thermal sample $thermalStatus")
         if (stages.isNotEmpty() || currentStage != null) {

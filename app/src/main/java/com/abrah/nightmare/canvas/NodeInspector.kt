@@ -1,5 +1,6 @@
 package com.abrah.nightmare.canvas
 
+import com.abrah.nightmare.npu.H3Node
 import com.abrah.nightmare.ui.studio
 import com.abrah.nightmare.ui.StudioTextButton
 import com.abrah.nightmare.ui.StudioButton
@@ -2730,7 +2731,8 @@ internal fun NodeInspectorBody(
                     label = w.name.localizedKnobLabel(),
                     hint = w.localizedHint(),
                     options = options.map(shown),
-                    current = shown(node.params[w.name] ?: w.default.orEmpty()),
+                    current = shown(if (w.name == H3Node.TARA_SOUNDTRACK) H3Node.soundtrack(node).label
+                        else node.params[w.name] ?: w.default.orEmpty()),
                     onPick = { label -> pick(options.firstOrNull { shown(it) == label } ?: label) },
                     onInfo = if (w.name == com.abrah.nightmare.npu.WanVideoNode.MOTION_MODE) {
                         { motionInfo = true }

@@ -19,16 +19,16 @@ internal object TaraPrompt {
             <Subject 1> is the person shown in <Picture 1>.
             <Subject 2> is the person shown in <Picture 2>.
             summary:
-            Transfer the partnered performance from <Video 1> to the two distinct reference subjects.
+            Transfer the partnered performance from <Video 1> to the two distinct reference subjects. Whenever both performers are visible in <Video 1>, show both together in the same frame.
             retention_analysis:
             Preserve each person's own face, hair, clothing and body proportions. Preserve the guide's setting and camera movement.
             detailed_description:
             $length
-            [Shot 1] Keep each reference matched to the same guide performer through turns and occlusions. Follow each performer's timing and choreography. Show each subject when their performer is visible in the guide.
+            [Shot 1] Begin in the stance and positions shown at the start of <Video 1>. <Subject 1> and <Subject 2> perform their respective guide dancers' steps, weight shifts, turns and hand contact as shown in <Video 1>. Maintain two distinct bodies and faces through overlap and occlusion.
         """.trimIndent()
         val audio = """
             overall_soundscape:
-            Natural sounds of the scene.
+            Preserve the guide's soundtrack. No dialogue is requested.
             non_diegetic_music:
             No additional music.
         """.trimIndent()

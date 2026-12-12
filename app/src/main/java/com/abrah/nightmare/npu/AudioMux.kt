@@ -29,7 +29,10 @@ object AudioMux {
      * ⭐ [clip] with [source]'s audio over [startUs] for the clip's length, written over [clip]. False (and
      * [clip] untouched) when the source has no audio track or anything fails: a clip without sound beats no clip.
      */
-    fun mux(context: Context, clip: File, source: Uri, startUs: Long, log: (String) -> Unit): Boolean {
+    fun mux(
+        context: Context, clip: File, source: Uri, startUs: Long,
+        beforeBuffer: () -> Unit = {}, log: (String) -> Unit,
+    ): Boolean {
         val tmp = File(clip.parentFile, clip.name + ".audio")
         val audio = MediaExtractor()
         val video = MediaExtractor()
@@ -56,6 +59,7 @@ object AudioMux {
                 val buf = ByteBuffer.allocate(4 shl 20)
                 val info = MediaCodec.BufferInfo()
                 while (true) {
+                    beforeBuffer()
                     val len = video.readSampleData(buf, 0)
                     if (len < 0) break
                     val key = video.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
@@ -65,6 +69,7 @@ object AudioMux {
                 }
                 audio.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 while (true) {
+                    beforeBuffer()
                     val len = audio.readSampleData(buf, 0)
                     if (len < 0) break
                     val t = audio.sampleTime
@@ -76,13 +81,22 @@ object AudioMux {
                     }
                     audio.advance()
                 }
-                muxer.stop()
+                if (copied == 0) {
+                    log("  keep audio: the guide has no soundtrack samples in this interval")
+                } else {
+                    muxer.stop()
+                }
             } finally {
                 runCatching { muxer.release() }
+                if (copied == 0) tmp.delete()
             }
-            check(tmp.renameTo(clip) || (tmp.copyTo(clip, overwrite = true).exists() && tmp.delete())) { "could not write ${clip.name}" }
+            if (copied == 0) return false
+            check(tmp.renameTo(clip)) { "could not replace ${clip.name}" }
             log("  keep audio: $copied sound frames over ${"%.1f".format(lengthUs / 1e6)} s")
             true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            tmp.delete()
+            throw e
         } catch (e: Exception) {
             tmp.delete()
             log("  keep audio failed (${e.message ?: e.javaClass.simpleName}); the clip has no sound")

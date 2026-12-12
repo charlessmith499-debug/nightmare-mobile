@@ -1,6 +1,9 @@
 package com.abrah.nightmare.npu
 
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,6 +15,8 @@ class TaraConditioningMotionTrackTest {
         val second = prompt.indexOf("<Subject 2> is the person shown in <Picture 2>.")
         assertTrue(first >= 0 && second > first)
         assertTrue("<Video 1>" in prompt)
+        assertTrue("show both together" in prompt)
+        assertTrue("<Subject 1> and <Subject 2> perform" in prompt)
         assertTrue("A tango in the ballroom." in prompt)
         assertTrue("The target video lasts 0.92 seconds." in prompt)
     }
@@ -30,6 +35,37 @@ class TaraConditioningMotionTrackTest {
 
     @Test fun smokeTestUsesExactlyOneLegalFiveFrameSection() {
         assertEquals(listOf(TaraParts.Section(0, 5, 5)), TaraParts.forSmoke(168))
+    }
+
+    @Test fun soundtrackDefaultsToGuideAndMigratesExplicitSilence() {
+        assertEquals(TaraAudio.GUIDE, TaraAudio.read(null, false))
+        assertEquals(TaraAudio.SILENT, TaraAudio.read(null, true))
+        assertEquals(TaraAudio.GUIDE, TaraAudio.read("Original guide", true))
+        assertTrue(TaraAudio.GUIDE.skipDecode)
+        assertTrue(TaraAudio.SILENT.skipDecode)
+        assertFalse(TaraAudio.read("Generated", true).skipDecode)
+    }
+
+    @Test fun detailedGuideRetainsMorePixelsWithinBoundedAlignedDimensions() {
+        assertEquals(224 to 128, TaraParts.guideSize(736, 480))
+        assertEquals(320 to 192, TaraParts.guideSize(736, 480, detailed = true))
+        assertEquals(192 to 320, TaraParts.guideSize(480, 736, detailed = true))
+        assertEquals(192 to 192, TaraParts.guideSize(384, 384, detailed = true))
+    }
+
+    @Test fun motionSampleDistinguishesHeldFramesFromChangedFrames() {
+        val file = File.createTempFile("tara-motion-test-", ".nmv")
+        try {
+            file.writeBytes(ByteArray(20) + ByteArray(24) + ByteArray(12) { 100 })
+            val sample = requireNotNull(TaraFrameMotion.measure(file, 2, 2, 3))
+            assertEquals(2, sample.pairs)
+            assertEquals(1, sample.identicalPairs)
+            assertEquals(50.0, sample.meanChange, 1e-9)
+            assertEquals(1, requireNotNull(TaraFrameMotion.measure(file, 2, 2, 2)).identicalPairs)
+            assertNull(TaraFrameMotion.measure(file, 2, 2, 4))
+        } finally {
+            file.delete()
+        }
     }
 
     @Test fun everyMobileOptionCombinationHasItsOwnCheckpointKey() {

@@ -36,9 +36,21 @@ object H3Node : NodeType {
     const val TARA_SMOKE = "tara_smoke_test"
     const val TARA_LIGHTWEIGHT_DECODER = "tara_lightweight_decoder"
     const val TARA_SKIP_AUDIO = "tara_skip_generated_audio"
+    const val TARA_SOUNDTRACK = "tara_soundtrack"
+    const val TARA_DETAIL_GUIDE = "tara_detailed_motion_guide"
+    const val TARA_FIRST_SECTION = "tara_first_section_test"
     const val TARA_NATIVE_ATTENTION = "tara_native_attention_mask"
 
-    val taraOnlyWidgets = setOf(FULL_GUIDE, TARA_SMOKE, TARA_LIGHTWEIGHT_DECODER, TARA_SKIP_AUDIO, TARA_NATIVE_ATTENTION)
+    val taraOnlyWidgets = setOf(
+        FULL_GUIDE, TARA_SMOKE, TARA_LIGHTWEIGHT_DECODER, TARA_SOUNDTRACK, TARA_DETAIL_GUIDE,
+        TARA_FIRST_SECTION, TARA_NATIVE_ATTENTION,
+    )
+
+    internal fun soundtrack(node: Node): TaraAudio =
+        TaraAudio.read(node.params[TARA_SOUNDTRACK], node.params[TARA_SKIP_AUDIO] == "true")
+
+    override fun effectiveParams(node: Node): Map<String, String> =
+        (super.effectiveParams(node) - TARA_SKIP_AUDIO) + (TARA_SOUNDTRACK to soundtrack(node).label)
 
     fun inputLabel(port: String): String = when (port) {
         "image" -> "First frame"
@@ -122,8 +134,12 @@ object H3Node : NodeType {
         Widget(TARA_SMOKE, "bool", "false"),
         Widget(TARA_LIGHTWEIGHT_DECODER, "bool", "false",
             hint = "Test the TAEH3 output decoder. Reference encoding, resolution and sampling settings stay the same."),
-        Widget(TARA_SKIP_AUDIO, "bool", "false",
-            hint = "Export a silent clip and skip the audio decoder."),
+        Widget(TARA_SOUNDTRACK, "string", TaraAudio.GUIDE.label, options = TaraAudio.entries.map { it.label },
+            hint = "Use the original guide soundtrack, export silence, or generate new sound."),
+        Widget(TARA_FIRST_SECTION, "bool", "false",
+            hint = "Render only the first section to check that both dancers appear and move."),
+        Widget(TARA_DETAIL_GUIDE, "bool", "false",
+            hint = "Preserve more motion guide detail. Guide encoding may use more time and memory."),
         Widget(TARA_NATIVE_ATTENTION, "bool", "false",
             hint = "Try 128-wide temporal attention. The engine uses compact attention if the native mask does not fit."),
         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.

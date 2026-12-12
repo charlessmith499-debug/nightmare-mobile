@@ -719,9 +719,11 @@ object WanVideoNode : NodeType {
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
         val taraMode = if (tara) TaraStorage.mode(android) else TaraStorage.Mode.AUTOMATIC
+        val taraAudio = H3Node.soundtrack(node)
+        val taraGuideSize = TaraParts.guideSize(w, h, tara && p[H3Node.TARA_DETAIL_GUIDE] == "true")
         val taraOptions = if (tara) TaraRenderOptions(
             lightweightDecoder = p[H3Node.TARA_LIGHTWEIGHT_DECODER] == "true",
-            skipAudioDecode = p[H3Node.TARA_SKIP_AUDIO] == "true",
+            skipAudioDecode = taraAudio.skipDecode,
             nativeAttentionMask = p[H3Node.TARA_NATIVE_ATTENTION] == "true",
         ) else TaraRenderOptions()
         val taraLimit = when (taraMode) {
@@ -752,7 +754,12 @@ object WanVideoNode : NodeType {
                 guideFrames, frames,
                 WanParts.countOf(p).takeUnless { H3Node.usesFullGuide(node) }, taraLimit,
                 keepPromptBoundaries = !requestedPartPrompts.isNullOrBlank(),
-            )
+            ).let { sections ->
+                if (p[H3Node.TARA_FIRST_SECTION] == "true") {
+                    ctx.say("TARA first section test · ${sections.first().visible} frames")
+                    sections.take(1)
+                } else sections
+            }
         } else null
         // ⚠ One PASS is what the NPU holds at once: Motion transfer runs a long clip as parts ([passFrames]).
         val pass = taraParts?.maxOf { it.rendered }
@@ -895,7 +902,8 @@ object WanVideoNode : NodeType {
                 MessageDigest.getInstance("SHA-256").digest(pixels).joinToString("") { "%02x".format(it.toInt() and 255) }
             }
             val guide = File(requireNotNull(guideVideo).path)
-            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}${taraOptions.checkpointSuffix()}"
+            "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}${taraOptions.checkpointSuffix()}" +
+                "/guide=${taraGuideSize.first}x${taraGuideSize.second}/soundtrack=${taraAudio.name}"
         } else null
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
         val key = sha1(
@@ -995,7 +1003,8 @@ object WanVideoNode : NodeType {
             val adapters = clipLoras.joinToString(", ") { (path, weight) -> "${File(path).name} @ $weight" }
             TaraTelemetry.start(clipFrames, "${spec.id} · ${w}x$h @ $fps fps · seed $used · ${prof.steps} sampler steps · " +
                 "${prof.sampler} · ${taraParts?.size} sections · ${taraMode.label}\nAdapters $adapters\n" +
-                "Ordered inputs Picture 1, Picture 2 and native Video 1\n" + taraOptions.diagnosticLabel())
+                "Ordered inputs Picture 1, Picture 2 and native Video 1 · guide ${taraGuideSize.first}x${taraGuideSize.second}\n" +
+                "Soundtrack preference ${taraAudio.label} · " + taraOptions.diagnosticLabel())
             TaraStorage.persistDiagnostics(android)
         }
         try {
@@ -1018,7 +1027,7 @@ object WanVideoNode : NodeType {
             tara = taraParts?.let {
                 val path = File(requireNotNull(guideVideo).path)
                 TaraRun(Uri.fromFile(path), sha1("${path.path}/${path.length()}/${path.lastModified()}"),
-                    it, requireNotNull(h3Ref), requireNotNull(taraRef), taraMode == TaraStorage.Mode.STORAGE, taraOptions)
+                    it, requireNotNull(h3Ref), requireNotNull(taraRef), taraMode == TaraStorage.Mode.STORAGE, taraGuideSize, taraOptions)
             },
         ) else if (motion == null || plan == null) unwrap(
                     ctx.host.video(
@@ -1193,13 +1202,29 @@ object WanVideoNode : NodeType {
             }
             // ⭐ MiniMax H3's own soundtrack (backend 050's `<out>.pcm`), encoded to AAC beside the frames ([AudioMux.muxPcm]).
             // ⚠ Smooth motion doubles the frames at double the rate: the same length, so the sound stays in sync.
-            clip.audioPath?.let { File(it) }?.let { pcm ->
+            clip.audioPath?.takeIf { !tara || taraAudio == TaraAudio.GENERATED }?.let(::File)?.let { pcm ->
                 val muxed = AudioMux.muxPcm(out, pcm, beforeFrame) {
                     Log.i(TAG, it)
                     ctx.say(it.trim())
                 }
                 if (tara) check(muxed) { "Could not mux the TARA soundtrack. Completed sections are saved." }
                 pcm.delete()
+            }
+            if (tara) {
+                val audioOutcome = when (taraAudio) {
+                    TaraAudio.GUIDE -> {
+                        val sourceUri = Uri.fromFile(File(requireNotNull(guideVideo).path))
+                        val muxed = AudioMux.mux(android, out, sourceUri, 0L, beforeFrame) {
+                            Log.i(TAG, it)
+                            ctx.say(it.trim())
+                        }
+                        if (muxed) "Original guide soundtrack copied" else "Silent · guide audio could not be copied"
+                    }
+                    TaraAudio.SILENT -> "Silent by selection"
+                    TaraAudio.GENERATED -> if (clip.audioPath != null) "Generated soundtrack muxed" else "Silent · generated audio unavailable"
+                }
+                TaraTelemetry.audioOutput(audioOutcome)
+                ctx.say(audioOutcome)
             }
             val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))
             // ⭐⭐ A CHAIN (GitHub #29, the user's call 2026-10-15): started from a video node's last
@@ -1277,6 +1302,7 @@ object WanVideoNode : NodeType {
         val firstReference: ByteArray,
         val secondReference: ByteArray,
         val diskGuide: Boolean,
+        val guideSize: Pair<Int, Int>,
         val options: TaraRenderOptions,
     )
 
@@ -1317,7 +1343,7 @@ object WanVideoNode : NodeType {
         var start = startPng
         var lock: WanParts.Lock? = null
         val buf = ByteArray(bytes)
-        val (guideW, guideH) = TaraParts.guideSize(w, h)
+        val (guideW, guideH) = tara?.guideSize ?: TaraParts.guideSize(w, h)
         val guideWindow = { _: Int, sw: Int, sh: Int ->
             val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
             val spanW = guideW * scale
@@ -1534,6 +1560,12 @@ object WanVideoNode : NodeType {
                         boundaries += TaraCheckpoint.Boundary(total, videoHash, audioEnd, soundHash,
                             audioFmt.takeIf(File::isFile)?.readText().orEmpty())
                         checkpoint.commit(boundaries)
+                        if (section != null && guideFile != null) {
+                            thermal.awaitReady()
+                            val guideMotion = runCatching { TaraFrameMotion.measure(guideFile, guideW, guideH, section.visible) }.getOrNull()
+                            val outputMotion = runCatching { TaraFrameMotion.measure(partRaw, w, h, section.visible) }.getOrNull()
+                            TaraTelemetry.motion(guideMotion, outputMotion)
+                        }
                         TaraTelemetry.waiting(0L, thermal.appCoolingMs)
                         TaraTelemetry.completed(total)
                         TaraStorage.persistDiagnostics(requireNotNull(ctx.android))

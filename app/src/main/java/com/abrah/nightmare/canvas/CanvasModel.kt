@@ -1148,6 +1148,9 @@ val String.nodeLabel: String
 // ⚠ Abbreviations a sentence-case rule would get wrong, and ids too terse to
 // read as words. Everything else is the id with `_` as a space, Capitalised.
 private val KNOB_OVERRIDES = mapOf(
+    "tara_soundtrack" to "TARA soundtrack",
+    "tara_first_section_test" to "TARA first section test",
+    "tara_detailed_motion_guide" to "TARA detailed motion guide",
     "cfg" to "CFG",
     // ⚠ The capitalisation everyone who trains one uses; "Loras" reads as a typo.
     "loras" to "LoRAs",
