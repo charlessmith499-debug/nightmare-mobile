@@ -53,6 +53,14 @@ class TaraConditioningMotionTrackTest {
         assertEquals(192 to 192, TaraParts.guideSize(384, 384, detailed = true))
     }
 
+    @Test fun alignedGuideKeepsFramingOfTheActualOutputCanvas() {
+        assertEquals(736f to 480f, TaraParts.guideSpan(736, 480, 736, 480))
+        val (width, height) = TaraParts.guideSpan(1920, 1080, 736, 480)
+        assertEquals(1920f, width, 0.001f)
+        assertEquals(1920f * 480 / 736, height, 0.001f)
+        assertTrue(height >= 1080f)
+    }
+
     @Test fun motionSampleDistinguishesHeldFramesFromChangedFrames() {
         val file = File.createTempFile("tara-motion-test-", ".nmv")
         try {
@@ -66,6 +74,27 @@ class TaraConditioningMotionTrackTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test fun publishedDmdUsesEightSimpleSigmaIntervalsAtH3Shift() {
+        val expected = listOf(1.0, 84.0 / 85, 36.0 / 37, 20.0 / 21, 12.0 / 13,
+            36.0 / 41, 4.0 / 5, 12.0 / 19, 0.0)
+        assertEquals(expected.size, TaraSampling.dmdSigmas.size)
+        expected.zip(TaraSampling.dmdSigmas).forEach { (want, actual) ->
+            assertEquals(want, actual, 1e-9)
+        }
+    }
+
+    @Test fun explicitDmdSelectionRemovesBothKnownNamesOfTheFourStepAdapter() {
+        val dmd = "/models/_loras/${TaraSampling.DMD}" to 1.0
+        val motion = "/models/_loras/minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors" to 1.0
+        val selected = listOf(dmd, motion,
+            "/models/_loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors" to 1.0,
+            "/models/_loras/ref2v_turbo4.safetensors" to 1.0)
+        assertTrue(TaraSampling.usesDmd(selected))
+        assertFalse(TaraSampling.usesDmd(listOf(motion, dmd.first to 0.0)))
+        assertFalse(TaraSampling.usesDmd(listOf(motion)))
+        assertEquals(listOf(dmd, motion), TaraSampling.withoutStockTurbo(selected, "ref2v_turbo4.safetensors"))
     }
 
     @Test fun everyMobileOptionCombinationHasItsOwnCheckpointKey() {

@@ -18,6 +18,12 @@ internal object TaraParts {
         return aligned(guideWidth) to aligned(guideHeight)
     }
 
+    /** The guide's smaller, aligned raster still represents the whole output canvas. */
+    fun guideSpan(sourceWidth: Int, sourceHeight: Int, outputWidth: Int, outputHeight: Int): Pair<Float, Float> {
+        val scale = maxOf(sourceWidth.toFloat() / outputWidth, sourceHeight.toFloat() / outputHeight)
+        return outputWidth * scale to outputHeight * scale
+    }
+
     fun forSmoke(guideFrames: Int): List<Section> {
         require(guideFrames >= 5) { "The TARA motion guide needs at least five frames." }
         return listOf(Section(first = 0, visible = 5, rendered = 5))

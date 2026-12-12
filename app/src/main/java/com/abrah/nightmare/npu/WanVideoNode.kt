@@ -645,12 +645,15 @@ object WanVideoNode : NodeType {
         // ⭐ On the 14B each path carries its expert ([expertOf]); the cache key below includes it.
         val loras = (picked.filter { (f, _) -> tagged.none { it.first == f } } + tagged)
             .map { (f, s) -> if (node.type == WanA14Node.name) expertOf(File(f).name).prefix + f to s else f to s }
-        if (loras.isNotEmpty()) {
-            ctx.say("  LoRAs: " + loras.joinToString { (f, s) -> "${File(f).nameWithoutExtension} $s" })
+        val taraDmd = tara && TaraSampling.usesDmd(loras)
+        val renderLoras = if (taraDmd) TaraSampling.withoutStockTurbo(loras, ModelCatalog.H3_REF_LORA) else loras
+        if (renderLoras.isNotEmpty()) {
+            ctx.say("  LoRAs: " + renderLoras.joinToString { (f, s) -> "${File(f).nameWithoutExtension} $s" })
         }
         // ⭐ Integer tensors made float and F32 matrices BF16, once, in place ([LoraClean]): the image nodes' rule, and
         // an F32 LoRA ran H3 7x slower than the same LoRA in BF16.
-        (picked + tagged).map { File(it.first) }.distinct().forEach { f ->
+        val filesToClean = if (taraDmd) renderLoras else picked + tagged
+        filesToClean.map { File(it.first) }.distinct().forEach { f ->
             if (runCatching { com.abrah.nightmare.LoraClean.ensure(f, bf16 = true) }.getOrDefault(false)) {
                 ctx.say("  ${f.name}: rewritten for the engine (BF16), once")
             }
@@ -664,13 +667,13 @@ object WanVideoNode : NodeType {
             require(selected == null || selected.second > 0.0) { "TARA requires a positive motion adapter strength." }
             (adapter.absolutePath to 1.0).takeUnless { selected != null }
         } else null
-        val clipLoras = loras + listOfNotNull(
+        val clipLoras = renderLoras + listOfNotNull(
             taraAdapter,
             (File(spec.dir(android), ModelCatalog.CAUSVID_LORA).absolutePath to 1.0).takeIf { node.type == WanNsfw13Node.name },
             // ⭐ A model's own LoRA ([com.abrah.nightmare.ModelSpec.ownLora]) rides on every clip, as on every picture
             // ([com.abrah.nightmare.BackendProcess.launchedOwnLora]): H3 Reference's 4-step turbo.
             spec.ownLoraFile(spec.dir(android))
-                ?.takeUnless { file -> H3Node.probeNoOwnLora || (tara && loras.any { it.first == file.absolutePath }) }
+                ?.takeUnless { file -> H3Node.probeNoOwnLora || taraDmd || (tara && loras.any { it.first == file.absolutePath }) }
                 ?.let { it.absolutePath to 1.0 },
         )
         val p = effectiveParams(node)
@@ -713,8 +716,15 @@ object WanVideoNode : NodeType {
         val ram = caps.ramBytes
         val arch = if (caps.known) caps.arch else 0
         // ⚠ Diagnostic: `nightmare-dit-sigmas.txt` replaces the schedule (the pi-H3 A/B, `docs/MINIMAX-H3.md` §5k).
-        val prof = profileOf(node.type, arch).let { p ->
-            com.abrah.nightmare.BackendProcess.readDitSigmasOverride(ctx.android)?.let { p.copy(sigmas = it, steps = it.size - 1) } ?: p
+        val explicitSigmas = com.abrah.nightmare.BackendProcess.readDitSigmasOverride(ctx.android)
+        val sigmas = if (taraDmd) TaraSampling.dmdSigmas else explicitSigmas
+        val prof = profileOf(node.type, arch).let { profile ->
+            if (sigmas == null) profile else profile.copy(sigmas = sigmas, steps = sigmas.size - 1)
+        }
+        val taraSchedule = when {
+            taraDmd -> "DMD Ref2VA · simple · flow shift 12"
+            explicitSigmas != null -> "Custom sigma override"
+            else -> "Built-in H3 schedule"
         }
         // ⭐ Motion transfer samples its driving video at the rate it asks for ([WanFun.MOTION_FPS]); the model has none.
         val fps = driving?.fps ?: prof.fps
@@ -903,7 +913,7 @@ object WanVideoNode : NodeType {
             }
             val guide = File(requireNotNull(guideVideo).path)
             "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}${taraOptions.checkpointSuffix()}" +
-                "/guide=${taraGuideSize.first}x${taraGuideSize.second}/soundtrack=${taraAudio.name}"
+                "/guide=2/${taraGuideSize.first}x${taraGuideSize.second}/soundtrack=${taraAudio.name}"
         } else null
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
         val key = sha1(
@@ -1002,7 +1012,7 @@ object WanVideoNode : NodeType {
         if (tara) {
             val adapters = clipLoras.joinToString(", ") { (path, weight) -> "${File(path).name} @ $weight" }
             TaraTelemetry.start(clipFrames, "${spec.id} · ${w}x$h @ $fps fps · seed $used · ${prof.steps} sampler steps · " +
-                "${prof.sampler} · ${taraParts?.size} sections · ${taraMode.label}\nAdapters $adapters\n" +
+                "${prof.sampler} · ${taraParts?.size} sections · ${taraMode.label}\nSampling $taraSchedule\nAdapters $adapters\n" +
                 "Ordered inputs Picture 1, Picture 2 and native Video 1 · guide ${taraGuideSize.first}x${taraGuideSize.second}\n" +
                 "Soundtrack preference ${taraAudio.label} · " + taraOptions.diagnosticLabel())
             TaraStorage.persistDiagnostics(android)
@@ -1345,15 +1355,13 @@ object WanVideoNode : NodeType {
         val buf = ByteArray(bytes)
         val (guideW, guideH) = tara?.guideSize ?: TaraParts.guideSize(w, h)
         val guideWindow = { _: Int, sw: Int, sh: Int ->
-            val scale = maxOf(sw.toFloat() / guideW, sh.toFloat() / guideH)
-            val spanW = guideW * scale
-            val spanH = guideH * scale
+            val (spanW, spanH) = TaraParts.guideSpan(sw, sh, w, h)
             MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
         }
         val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
         val cache = tara?.takeIf { it.diskGuide && (resume?.first ?: 0) < n }?.let {
             val android = requireNotNull(ctx.android)
-            val cacheKey = sha1("guide/1/${it.guideKey}/$guideW/$guideH/$frames/$fps")
+            val cacheKey = sha1("guide/2/${it.guideKey}/${w}x$h/$guideW/$guideH/$frames/$fps")
             val size = HEADER_BYTES + guideW.toLong() * guideH * 3 * frames
             TaraStorage.guide(android, cacheKey, size) { file ->
                 ctx.say("Preparing the guide once for the whole video")
