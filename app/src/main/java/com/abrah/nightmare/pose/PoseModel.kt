@@ -53,6 +53,19 @@ class PoseModel private constructor(
     private val env: OrtEnvironment,
     private val options: OrtSession.SessionOptions,
 ) : AutoCloseable {
+    // Only one inference at a time may borrow these buffers. Keep them local
+    // to this session so long video clips do not allocate a new native input
+    // buffer and pixel array for every frame.
+    private class InputScratch {
+        val frame = Bitmap.createBitmap(DIM, DIM, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(DIM * DIM)
+        val tensor = ByteBuffer.allocateDirect(4 * DIM * DIM * 3)
+            .order(ByteOrder.nativeOrder())
+            .asIntBuffer()
+    }
+
+    private var inputScratch: InputScratch? = null
+    private var closed = false
 
     /**
      * Detects every figure in [image] and returns their COCO-18 keypoints,
@@ -60,6 +73,7 @@ class PoseModel private constructor(
      *
      * Blocking (~50-100 ms on a phone CPU) -- call it off the main thread.
      */
+    @Synchronized
     fun detect(
         image: Bitmap,
         kpThreshold: Float = KP_THRESHOLD,
@@ -121,6 +135,7 @@ class PoseModel private constructor(
      * Motion transfer's follow crop and its picture alignment ([com.abrah.nightmare.npu.MotionTrack]). The
      * same pass as [detect]: MoveNet's own box per slot (ymin, xmin, ymax, xmax, score after the keypoints).
      */
+    @Synchronized
     fun mainBox(image: Bitmap, instThreshold: Float = INST_THRESHOLD): FloatArray? {
         val (tensorBuf, box) = letterbox(image)
         val shape = longArrayOf(1, DIM.toLong(), DIM.toLong(), 3)
@@ -166,7 +181,9 @@ class PoseModel private constructor(
         val dx = (DIM - nw) / 2
         val dy = (DIM - nh) / 2
 
-        val frame = Bitmap.createBitmap(DIM, DIM, Bitmap.Config.ARGB_8888)
+        check(!closed) { "PoseModel is closed" }
+        val scratch = inputScratch ?: InputScratch().also { inputScratch = it }
+        val frame = scratch.frame
         Canvas(frame).apply {
             drawColor(Color.BLACK)
             val scaled = Bitmap.createScaledBitmap(image, nw, nh, true)
@@ -175,15 +192,13 @@ class PoseModel private constructor(
         }
 
         val n = DIM * DIM
-        val px = IntArray(n)
+        val px = scratch.pixels
         frame.getPixels(px, 0, DIM, 0, 0, DIM, DIM)
-        frame.recycle()
 
         // NHWC int32, one element per channel -- the export takes raw 0..255
         // values as int32, not a normalised float.
-        val buf = ByteBuffer.allocateDirect(4 * n * 3)
-            .order(ByteOrder.nativeOrder())
-            .asIntBuffer()
+        val buf = scratch.tensor
+        buf.clear()
         for (i in 0 until n) {
             val p = px[i]
             buf.put((p shr 16) and 0xFF)
@@ -194,9 +209,14 @@ class PoseModel private constructor(
         return buf to Box(scale, dx.toFloat(), dy.toFloat())
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         runCatching { session.close() }
         runCatching { options.close() }
+        inputScratch?.frame?.recycle()
+        inputScratch = null
     }
 
     companion object {
