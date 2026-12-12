@@ -51,6 +51,7 @@ import kotlin.math.roundToInt
 class PoseModel private constructor(
     private val session: OrtSession,
     private val env: OrtEnvironment,
+    private val options: OrtSession.SessionOptions,
 ) : AutoCloseable {
 
     /**
@@ -195,6 +196,7 @@ class PoseModel private constructor(
 
     override fun close() {
         runCatching { session.close() }
+        runCatching { options.close() }
     }
 
     companion object {
@@ -277,9 +279,13 @@ class PoseModel private constructor(
             create: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession,
         ): PoseModel? = try {
             val env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR, "nightmare-pose")
-            OrtSession.SessionOptions().use { options ->
+            val options = OrtSession.SessionOptions()
+            try {
                 options.setIntraOpNumThreads(THREADS)
-                PoseModel(create(env, options), env)
+                PoseModel(create(env, options), env, options)
+            } catch (failure: Throwable) {
+                runCatching { options.close() }
+                throw failure
             }
         } catch (e: Exception) {
             Log.e(TAG, "failed to open pose detector", e)
