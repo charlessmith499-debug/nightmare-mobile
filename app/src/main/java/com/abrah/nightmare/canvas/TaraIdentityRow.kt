@@ -40,6 +40,8 @@ internal data class TaraIdentitySlot(
 internal fun TaraIdentityRow(slots: List<TaraIdentitySlot>, onPreview: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Identity references · ${slots.count { it.selected }} of ${slots.size}", style = MaterialTheme.typography.titleSmall)
+        Text("At the first clear pair, Picture 1 follows the left dancer and Picture 2 the right.",
+            style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             slots.forEach { slot ->
                 val launch = rememberImagePick { uri -> slot.pick?.invoke(uri) }

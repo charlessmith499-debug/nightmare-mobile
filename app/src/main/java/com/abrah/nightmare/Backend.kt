@@ -1078,6 +1078,7 @@ object Ops {
                         put("tara_lightweight_decoder", it.lightweightDecoder)
                         put("tara_skip_audio_decode", it.skipAudioDecode)
                         put("tara_native_attention_mask", it.nativeAttentionMask)
+                        it.subjectBoxes?.let { boxes -> put("tara_subject_boxes", org.json.JSONArray(boxes)) }
                     }
                 }
                 if (taraRefPng != null) {

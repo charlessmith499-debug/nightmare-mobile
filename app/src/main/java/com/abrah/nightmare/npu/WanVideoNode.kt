@@ -913,7 +913,7 @@ object WanVideoNode : NodeType {
             }
             val guide = File(requireNotNull(guideVideo).path)
             "tara_inputs=$files/$images/${guide.length()}/${guide.lastModified()}/${prof.sigmas}/${clipLoras.map { it.second }}${taraOptions.checkpointSuffix()}" +
-                "/guide=2/${taraGuideSize.first}x${taraGuideSize.second}/soundtrack=${taraAudio.name}"
+                "/guide=2/${taraGuideSize.first}x${taraGuideSize.second}/subjects=1/soundtrack=${taraAudio.name}"
         } else null
         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
         val key = sha1(
@@ -1359,6 +1359,38 @@ object WanVideoNode : NodeType {
             MotionTrack.Window((sw - spanW) / 2, (sh - spanH) / 2, spanW, spanH)
         }
         val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
+        val subjectTracks = tara?.takeIf { (resume?.first ?: 0) < n }?.let {
+            val android = requireNotNull(ctx.android)
+            CrashReport.videoStage(android, "TARA dancer tracking")
+            ctx.say("Finding the two dancers in the guide")
+            checkMemoryPressure()
+            val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            val tracks = try {
+                TaraSubjectScan.read(android, it.guide, frames, fps, w, h,
+                    beforeSample = {
+                        job?.ensureActive()
+                        beforeFrame()
+                    },
+                    onSample = { done, count ->
+                        ctx.onProgress(Ops.Progress(done, count, 0L, phase = "Tracking the two guide dancers"))
+                    })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                ctx.warn("Guide dancer tracking failed: ${e.javaClass.simpleName}")
+                null
+            }
+            val samples = tracks?.anchoredSamples ?: 0
+            val note = if (samples > 0) {
+                "$samples confident guide samples · Picture 1 starts left, Picture 2 starts right"
+            } else {
+                "No confident dancer pair found in this interval"
+            }
+            ctx.say(note)
+            TaraTelemetry.subjects(note)
+            TaraStorage.persistDiagnostics(android)
+            tracks
+        }
         val cache = tara?.takeIf { it.diskGuide && (resume?.first ?: 0) < n }?.let {
             val android = requireNotNull(ctx.android)
             val cacheKey = sha1("guide/2/${it.guideKey}/${w}x$h/$guideW/$guideH/$frames/$fps")
@@ -1451,6 +1483,7 @@ object WanVideoNode : NodeType {
                         checkMemoryPressure()
                         CrashReport.videoStage(android, "TARA backend preparation ($partLabel, ${section.rendered} frames)")
                     }
+                    val sectionOptions = tara?.options?.copy(subjectBoxes = section?.let { subjectTracks?.section(it) })
                     val c = coroutineScope {
                         val preparation = AtomicReference("$partLabel · Starting backend preparation")
                         val coolingSince = AtomicLong(-1L)
@@ -1505,7 +1538,7 @@ object WanVideoNode : NodeType {
                                     },
                                     vaeTileSize = vaeTile,
                                     refPng = tara?.firstReference, taraRefPng = tara?.secondReference,
-                                    taraGuide = guideFile?.absolutePath, taraOptions = tara?.options,
+                                    taraGuide = guideFile?.absolutePath, taraOptions = sectionOptions,
                                 )
                             }
                             var result = request()

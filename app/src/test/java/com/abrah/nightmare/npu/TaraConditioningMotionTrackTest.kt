@@ -85,6 +85,34 @@ class TaraConditioningMotionTrackTest {
         }
     }
 
+    @Test fun guideTracksKeepTheirPictureOrderWhenDancersCross() {
+        fun box(center: Float) = TaraSubjects.Box(center - 0.05f, 0.15f, center + 0.05f, 0.80f)
+        val track = TaraSubjects()
+        track.sample(0, listOf(box(0.76f), box(0.24f)))
+        track.sample(6, listOf(box(0.40f), box(0.60f)))
+        track.sample(12, listOf(box(0.44f), box(0.56f)))
+        val placed = requireNotNull(track.section(TaraParts.Section(0, 13, 22)))
+        assertEquals(3, track.anchoredSamples)
+        assertEquals(22 * 8, placed.size)
+        assertEquals(0.51f, placed[12 * 8], 0.001f)
+        assertEquals(0.39f, placed[12 * 8 + 4], 0.001f)
+        assertEquals(0.27f, placed[3 * 8], 0.001f)
+        assertEquals(placed.subList(12 * 8, 13 * 8), placed.takeLast(8))
+    }
+
+    @Test fun uncertainOrDiscontinuousTracksDoNotPlaceEitherDancer() {
+        val first = TaraSubjects.Box(0.13f, 0.15f, 0.35f, 0.8f)
+        val second = TaraSubjects.Box(0.65f, 0.15f, 0.87f, 0.8f)
+        val track = TaraSubjects()
+        track.sample(0, listOf(first, second))
+        track.sample(6, listOf(first))
+        track.sample(24, listOf(second, first))
+        val placed = requireNotNull(track.section(TaraParts.Section(0, 25, 39)))
+        assertTrue(placed.take(8).any { it > 0f })
+        assertTrue(placed.drop(8).all { it == 0f })
+        assertNull(track.section(TaraParts.Section(6, 19, 22)))
+    }
+
     @Test fun explicitDmdSelectionRemovesBothKnownNamesOfTheFourStepAdapter() {
         val dmd = "/models/_loras/${TaraSampling.DMD}" to 1.0
         val motion = "/models/_loras/minimax_h3_motion_transfer_tara_v1.0_ref2va.safetensors" to 1.0

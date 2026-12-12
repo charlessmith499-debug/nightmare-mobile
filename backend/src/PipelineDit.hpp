@@ -55,6 +55,7 @@ struct VideoRequest {
   int second_ref_height = 0;
   std::unique_ptr<ControlVideo> tara_guide;
   uint32_t tara_options = 0;
+  std::vector<float> tara_subject_boxes;
 };
 
 struct VideoResult {
@@ -331,9 +332,18 @@ class PipelineDit : public Pipeline {
       const dit_tara_params tara{
           req.second_ref_rgb.data(), req.second_ref_width, req.second_ref_height,
           guide.rgb(), guide.width, guide.height, guide.frames, guide.fps, req.tara_options};
-      ok = generate_tara(ctx_, &params, &tara, &PipelineDit::forwardVideoProgress,
-                         &PipelineDit::forwardVideoPreview,
-                         &PipelineDit::forwardVideoFrame, &callbacks);
+      if (req.tara_subject_boxes.empty()) {
+        ok = generate_tara(ctx_, &params, &tara, &PipelineDit::forwardVideoProgress,
+                           &PipelineDit::forwardVideoPreview, &PipelineDit::forwardVideoFrame, &callbacks);
+      } else {
+        auto generate_pair = reinterpret_cast<dit_generate_tara_pair_fn>(
+            dlsym(handle_, "dit_generate_tara_pair_v1"));
+        if (!generate_pair)
+          throw std::runtime_error("This engine does not support TARA dancer placement");
+        ok = generate_pair(ctx_, &params, &tara, req.tara_subject_boxes.data(),
+                           req.tara_subject_boxes.size(), &PipelineDit::forwardVideoProgress,
+                           &PipelineDit::forwardVideoPreview, &PipelineDit::forwardVideoFrame, &callbacks);
+      }
     } else {
       ok = api_->generate_video(
           ctx_, &params, &PipelineDit::forwardVideoProgress,

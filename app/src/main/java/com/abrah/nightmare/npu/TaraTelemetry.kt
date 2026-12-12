@@ -52,6 +52,7 @@ internal object TaraTelemetry {
     private var guideWall = 0L
     private var codecWall = 0L
     private var audioOutput = ""
+    private var subjects = ""
     private var guideMotion = MotionTotals()
     private var outputMotion = MotionTotals()
 
@@ -80,6 +81,7 @@ internal object TaraTelemetry {
         guideWall = 0
         codecWall = 0
         audioOutput = ""
+        subjects = ""
         guideMotion = MotionTotals()
         outputMotion = MotionTotals()
         thermalStatus = ""
@@ -177,6 +179,8 @@ internal object TaraTelemetry {
         measuredSections++
     }
 
+    @Synchronized fun subjects(summary: String) { subjects = summary }
+
     @Synchronized fun audioOutput(outcome: String) { audioOutput = outcome }
 
     @Synchronized fun motion(guide: TaraFrameMotion.Sample?, output: TaraFrameMotion.Sample?) {
@@ -215,6 +219,7 @@ internal object TaraTelemetry {
         appendLine("Render wall time ${formatMs(elapsed)} · $completedFrames/$totalFrames frames committed")
         appendLine("Time at thermal checkpoints ${formatMs(finishedCooling + requestCooling + appCooling)}")
         appendLine("Guide preparation wall time ${formatMs(guideWall)} · final codec wall time ${formatMs(codecWall)}")
+        if (subjects.isNotBlank()) appendLine("Guide dancer tracks · $subjects")
         if (audioOutput.isNotBlank()) appendLine("Soundtrack output · $audioOutput")
         guideMotion.describe()?.let { appendLine("Guide motion sample · $it") }
         outputMotion.describe()?.let { appendLine("Output motion sample · $it") }

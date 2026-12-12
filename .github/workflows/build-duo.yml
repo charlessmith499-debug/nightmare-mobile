@@ -4101,7 +4101,7 @@ jobs:
                            "canvas/GraphCanvas.kt", "canvas/InspectorControls.kt", "canvas/NodeInspector.kt",
                            "canvas/RunFrame.kt", "canvas/RunLog.kt", "canvas/Workflows.kt", "npu/DriverFrames.kt",
                            "npu/AudioMux.kt", "npu/H3Node.kt", "npu/MotionTrack.kt", "npu/RunResume.kt",
-                           "npu/WanVideoNode.kt", "ui/ErrorNotice.kt", "ui/SettingsScreen.kt"):
+                           "npu/WanVideoNode.kt", "pose/PoseModel.kt", "ui/ErrorNotice.kt", "ui/SettingsScreen.kt"):
                   file = root / name
                   base_file.write_bytes(subprocess.check_output(["git", "-C", "duo-repo", "show", f"{lab_base}:{file}"]))
                   incoming = (Path("duo-repo") / file).read_text()
@@ -4137,6 +4137,8 @@ jobs:
                        "app/src/main/java/com/abrah/nightmare/npu/TaraPrompt.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraRenderOptions.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraSampling.kt",
+                       "app/src/main/java/com/abrah/nightmare/npu/TaraSubjects.kt",
+                       "app/src/main/java/com/abrah/nightmare/npu/TaraSubjectScan.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraAudio.kt",
                        "app/src/main/java/com/abrah/nightmare/npu/TaraFrameMotion.kt",
                        "app/src/main/java/com/abrah/nightmare/ui/TaraDiagnosticButton.kt",
@@ -4164,8 +4166,8 @@ jobs:
           assert build.count('versionName = "1.6.364-two-person.12.14"') == 1
           assert build.count("versionCode = 713") == 1
           gradle.write_text(build.replace('versionName = "1.6.364-two-person.12.14"',
-                                         'versionName = "1.6.364-two-person.12.14-tara.14"')
-                                .replace("versionCode = 713", "versionCode = 727"))
+                                         'versionName = "1.6.364-two-person.12.14-tara.15"')
+                                .replace("versionCode = 713", "versionCode = 728"))
           PY
           if [ -n "$TARA_BACKEND_RUN" ]; then
             [[ "$TARA_BACKEND_RUN" =~ ^[0-9]+$ ]]
@@ -4223,6 +4225,19 @@ jobs:
           curl --fail --location --retry 3 --max-filesize 4096 "$source/raw/$pin/LICENSE" -o "$assets/TAEH3-LICENSE.txt"
           printf '%s  %s\n' 4fd022bfcab08772fe0536b17ea1a3bbb5625be11e397868d1c5d891863d4c13 "$assets/taeh3.safetensors" | sha256sum --check
           grep -F 'Copyright (c) 2025 Ollin Boer Bohan' "$assets/TAEH3-LICENSE.txt"
+      - name: Stage the verified MoveNet dancer detector
+        if: github.ref_name == 'nightmare-duo-tara-lab'
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=source/app/src/main/assets/tara
+          mkdir -p "$assets"
+          pin=8506174df310cf154b97352afa98d1ea4b1e4b47
+          url="https://huggingface.co/Xenova/movenet-multipose-lightning/resolve/$pin/onnx/model.onnx"
+          curl --fail --location --retry 3 --max-filesize 19049169 "$url" -o "$assets/movenet.onnx"
+          printf '%s  %s\n' 60f724a56f0119d22d2afcf530019db307c77d4ea598eb5bd53bb65afe93930d "$assets/movenet.onnx" | sha256sum --check
+          curl --fail --location --retry 3 --max-filesize 20000 https://www.apache.org/licenses/LICENSE-2.0.txt -o "$assets/MoveNet-LICENSE.txt"
+          printf '%s\n' "MoveNet MultiPose Lightning ONNX export by Xenova" "$url" "Apache License 2.0" > "$assets/MoveNet-NOTICE.txt"
       - name: Restore precompiled Foxlet library
         id: foxlet-cache
         uses: actions/cache/restore@v4
@@ -4376,9 +4391,9 @@ jobs:
           done
           mkdir -p ../output
           if [ "$GITHUB_REF_NAME" = nightmare-duo-tara-lab ]; then
-            filename=Nightmare-Duo-TARA-12.14-tara.14.apk
-            version=1.6.364-two-person.12.14-tara.14
-            version_code=727
+            filename=Nightmare-Duo-TARA-12.14-tara.15.apk
+            version=1.6.364-two-person.12.14-tara.15
+            version_code=728
           else
             filename=Nightmare-Duo-V12-Stable-1.6.364-713.apk
             version=1.6.364-two-person.12.14

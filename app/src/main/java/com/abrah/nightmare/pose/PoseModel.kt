@@ -264,19 +264,26 @@ class PoseModel private constructor(
         /** Opens the graph, or null if it isn't installed. Blocking. */
         fun open(context: Context): PoseModel? {
             if (!PoseDetector.isInstalled(context)) return null
-            return try {
-                val env = OrtEnvironment.getEnvironment(
-                    OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR, "nightmare-pose",
-                )
-                val session = env.createSession(
-                    PoseDetector.file(context).absolutePath,
-                    OrtSession.SessionOptions().apply { setIntraOpNumThreads(THREADS) },
-                )
-                PoseModel(session, env)
-            } catch (t: Throwable) {
-                Log.e(TAG, "failed to open pose detector", t)
-                null
+            return openSession { env, options -> env.createSession(PoseDetector.file(context).absolutePath, options) }
+        }
+
+        internal fun openForTara(context: Context): PoseModel? =
+            openSession { env, options ->
+                val model = context.assets.open("tara/movenet.onnx").use { it.readBytes() }
+                env.createSession(model, options)
+            } ?: open(context)
+
+        private fun openSession(
+            create: (OrtEnvironment, OrtSession.SessionOptions) -> OrtSession,
+        ): PoseModel? = try {
+            val env = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR, "nightmare-pose")
+            OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(THREADS)
+                PoseModel(create(env, options), env)
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "failed to open pose detector", e)
+            null
         }
 
         /**

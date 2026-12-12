@@ -99,6 +99,35 @@ extern "C" __attribute__((visibility("default"))) bool dit_generate_tara_v2(
     return false;
   }
 }
+extern "C" __attribute__((visibility("default"))) bool dit_generate_tara_pair_v1(
+    dit_ctx *ctx, const dit_video_params *params, const dit_tara_params *tara,
+    const float *boxes, size_t count, dit_progress_cb progress,
+    dit_preview_cb preview, dit_frame_cb frame, void *user_data) {
+  if (!ctx || !params || !tara || !boxes || tara->guide_frames < 5 ||
+      tara->guide_frames > 209 || count != static_cast<size_t>(tara->guide_frames) * 8 ||
+      sd::tara_memory::subject_boxes)
+    return false;
+  for (size_t i = 0; i < count; i += 4) {
+    const float *box = boxes + i;
+    const bool empty = box[0] == 0.f && box[1] == 0.f && box[2] == 0.f && box[3] == 0.f;
+    if (!empty && !(box[0] >= 0.f && box[1] >= 0.f && box[0] < box[2] &&
+                    box[1] < box[3] && box[2] <= 1.f && box[3] <= 1.f)) {
+      ctx->last_error = "Invalid TARA dancer coordinates";
+      return false;
+    }
+  }
+  struct ResetSubjects {
+    ~ResetSubjects() {
+      sd::tara_memory::subject_boxes = nullptr;
+      sd::tara_memory::subject_frames = 0;
+      sd::tara_memory::reported_subjects = false;
+    }
+  } reset;
+  sd::tara_memory::subject_boxes = boxes;
+  sd::tara_memory::subject_frames = tara->guide_frames;
+  return dit_generate_tara_v2(ctx, params, tara, progress, preview, frame, user_data);
+}
+
 extern "C" __attribute__((visibility("default"))) void dit_set_tara_cpu_threads(int threads) {
   sd::tara_memory::cpu_thread_limit.store(std::clamp(threads, 0, 32));
 }
@@ -160,7 +189,7 @@ updated_pipeline = replace(
             if (!has_references && (!start_image.empty() || !end_image.empty())) {""",
 )
 updated_exports = replace(export_map.read_text(), "    dit_engine_get_api;",
-    "    dit_engine_get_api;\n    dit_generate_tara_v2;\n    dit_set_tara_cpu_threads;")
+    "    dit_engine_get_api;\n    dit_generate_tara_v2;\n    dit_generate_tara_pair_v1;\n    dit_set_tara_cpu_threads;")
 # Android keeps the VAE and vision encoder's working buffers small and checks
 # shared system RAM before materializing each native graph segment.
 src = pipeline.parent.parent
@@ -679,6 +708,20 @@ updated_model = replace(
     updated_model,
     "                    auto f=tara_factor(layout,guide,video_input_cache.shape()[2],config.attention_head_dim);",
     """                    auto f=tara_factor(layout,guide,video_input_cache.shape()[2],config.attention_head_dim);
+                    if (sd::tara_memory::subject_boxes) {
+                        std::vector<int> picture_indices;
+                        for (const auto& block : reference_blocks)
+                            if (block.kind == MiniMaxH3ReferenceKind::IMAGE) picture_indices.push_back(block.video_index);
+                        const auto bound = tara_bind_subjects(f, layout, picture_indices,
+                            video_input_cache.shape()[0] / 2, video_input_cache.shape()[1] / 2,
+                            video_input_cache.shape()[2], config.attention_head_dim,
+                            sd::tara_memory::subject_boxes, sd::tara_memory::subject_frames);
+                        if (!sd::tara_memory::reported_subjects) {
+                            sd::tara_memory::reported_subjects = true;
+                            LOG_INFO("[tara-audit] Dancer placement weighted %zu queries for Picture 1 and %zu for Picture 2",
+                                     bound[0], bound[1]);
+                        }
+                    }
                     tara_native_mask = {};
                     if (sd::tara_memory::enabled(4u) && f.tokens <= 4096 &&
                         sd::tara_memory::can_allocate(sd::tara_memory::available_kib(),
@@ -794,6 +837,9 @@ namespace sd::tara_memory {
     inline thread_local bool reported_attention = false;
     inline thread_local bool reported_mask = false;
     inline thread_local uint32_t request_options = 0;
+    inline thread_local const float* subject_boxes = nullptr;
+    inline thread_local int subject_frames = 0;
+    inline thread_local bool reported_subjects = false;
     inline bool enabled(uint32_t option) {
         return active && (request_options & option) != 0;
     }

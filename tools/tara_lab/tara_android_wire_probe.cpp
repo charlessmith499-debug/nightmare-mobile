@@ -16,6 +16,7 @@ bool expect_tara = true;
 bool fail_once = false;
 bool expect_continuation = false;
 bool reversed_pictures = false;
+const float* expected_boxes = nullptr;
 }
 
 void sd_vid_gen_params_init(sd_vid_gen_params_t *params) { *params = {}; }
@@ -33,6 +34,8 @@ bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *request,
     assert(request->ref_images[0].data == (reversed_pictures ? second_image : first_image));
     assert(request->ref_videos_count == (expect_tara ? 1 : 0));
     assert(request->init_image.data == (expect_continuation ? first_image : nullptr));
+    assert(sd::tara_memory::subject_boxes == expected_boxes);
+    assert(sd::tara_memory::subject_frames == (expected_boxes ? 5 : 0));
     if (expect_tara) {
         assert(request->ref_images[1].data == (reversed_pictures ? first_image : second_image));
         assert(request->ref_images[0].data != request->ref_images[1].data);
@@ -96,6 +99,18 @@ int main() {
     };
     assert(dit_generate_tara_v2(&ctx, &request, &tara, thermal_progress, nullptr, deliver, nullptr));
     assert(thermal_checkpoints == 1 && sd::tara_memory::thermal_checkpoint == nullptr);
+    float boxes[40]{};
+    boxes[0] = 2.f;
+    assert(!dit_generate_tara_pair_v1(&ctx, &request, &tara, boxes, 40, nullptr, nullptr, deliver, nullptr));
+    assert(!dit_generate_tara_pair_v1(&ctx, &request, &tara, boxes, 39, nullptr, nullptr, deliver, nullptr));
+    boxes[0] = 0.10f;
+    boxes[1] = 0.15f;
+    boxes[2] = 0.40f;
+    boxes[3] = 0.80f;
+    expected_boxes = boxes;
+    assert(dit_generate_tara_pair_v1(&ctx, &request, &tara, boxes, 40, nullptr, nullptr, deliver, nullptr));
+    expected_boxes = nullptr;
+    assert(!sd::tara_memory::subject_boxes && sd::tara_memory::subject_frames == 0);
 
     request.start_image_rgb = first_image;
     request.width = request.height = 1;
@@ -117,5 +132,5 @@ int main() {
     expect_continuation = false;
     request.start_image_rgb = nullptr;
     assert(engine_generate_video(&ctx, &request, nullptr, nullptr, deliver, nullptr));
-    assert(calls == 5 && deliveries == 4);
+    assert(calls == 6 && deliveries == 5);
 }

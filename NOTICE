@@ -611,7 +611,8 @@ IFRNet-S (Smooth motion)
 MoveNet MultiPose Lightning (the openpose detector)
     Google; ONNX export by Xenova
     https://huggingface.co/Xenova/movenet-multipose-lightning
-    Apache 2.0. Downloaded from its own repository at the user's request.
+    Apache 2.0. The TARA lab APK bundles the checksum-pinned float ONNX export
+    with its license. Other builds download it through the pose tool installer.
     The skeleton renderer follows controlnet_aux's OpenPose drawing convention
     and is ported from LocalDream.
 

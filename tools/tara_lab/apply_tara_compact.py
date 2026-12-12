@@ -111,20 +111,89 @@ replace("    struct MiniMaxH3Runner : public DiffusionModelRunner {",'''    stru
         return f;
     }
 
+    // Assign two unused columns of the existing compact factor to the picture
+    // tokens. The head width and guide-time factors stay the same.
+    static std::array<size_t, 2> tara_bind_subjects(TaraFactors& f,
+            const PackedSequenceLayout& layout, const std::vector<int>& pictures,
+            int64_t width, int64_t height, int64_t frames, int64_t head_dim,
+            const float* boxes, int source_frames) {
+        std::array<size_t, 2> covered{};
+        if (pictures.size() != 2 || pictures[0] == pictures[1] || width <= 0 || height <= 0 ||
+            frames <= 0 || frames + 2 > f.rank || !boxes || source_frames <= 0)
+            return covered;
+        const SequenceSegment *target = nullptr;
+        std::array<const SequenceSegment*, 2> reference{};
+        for (const auto& segment : layout.sequence_segments) {
+            if (segment.kind == SequenceKind::TARGET_VIDEO) target = &segment;
+            if (segment.kind == SequenceKind::CONDITION_VIDEO) {
+                for (size_t i = 0; i < reference.size(); ++i)
+                    if (segment.source_index == pictures[i]) reference[i] = &segment;
+            }
+        }
+        if (!target || !reference[0] || !reference[1] ||
+            target->end - target->start != width * height * frames) return covered;
+
+        constexpr float boost = 1.6f;
+        constexpr float suppress = 1.0f;
+        const float scale = std::sqrt(static_cast<float>(head_dim));
+        for (int64_t t = 0; t < frames; ++t) {
+            // H3 restarts each chunk after 17 source frames (5 latents).
+            const auto source = (t / 5) * 17 + (t % 5) * 4;
+            if (source >= source_frames) break;
+            const auto* first = boxes + source * 8;
+            const auto* second = first + 4;
+            auto influence = [](const float* box, float x, float y) {
+                const float width = box[2] - box[0], height = box[3] - box[1];
+                if (width <= 0.f || height <= 0.f) return 0.f;
+                const float dx = std::abs((x - box[0]) / width - 0.5f) * 2.f;
+                const float dy = std::abs((y - box[1]) / height - 0.5f) * 2.f;
+                return std::max(0.f, 1.f - std::max(dx, dy));
+            };
+            for (int64_t y = 0; y < height; ++y) {
+                for (int64_t x = 0; x < width; ++x) {
+                    const float px = (x + 0.5f) / width, py = (y + 0.5f) / height;
+                    const float a = influence(first, px, py), b = influence(second, px, py);
+                    if ((a > 0.f) == (b > 0.f)) continue;
+                    const auto row = target->start + (t * height + y) * width + x;
+                    f.query[row * f.rank + frames] = (boost * a - suppress * b) * scale;
+                    f.query[row * f.rank + frames + 1] = (boost * b - suppress * a) * scale;
+                    ++covered[a > 0.f ? 0 : 1];
+                }
+            }
+        }
+        if (covered[0] == 0 || covered[1] == 0) {
+            for (auto row = target->start; row < target->end; ++row) {
+                f.query[row * f.rank + frames] = 0.f;
+                f.query[row * f.rank + frames + 1] = 0.f;
+            }
+            return {};
+        }
+        for (size_t subject = 0; subject < reference.size(); ++subject)
+            for (auto key = reference[subject]->start; key < reference[subject]->end; ++key)
+                f.key[key * f.rank + frames + subject] = 1.f;
+        return covered;
+    }
+
     static std::vector<ggml_fp16_t> tara_attention_mask(const TaraFactors& factors, int64_t head_dim) {
         if (factors.tokens <= 0 || factors.tokens > 4096)
             throw std::runtime_error("TARA native attention mask exceeds 32 MiB");
         const auto n = factors.tokens;
         const auto rank = factors.rank;
         std::vector<ggml_fp16_t> mask(static_cast<size_t>(n*n), ggml_fp32_to_fp16(0.f));
+        std::vector<std::pair<int64_t, float>> components;
+        components.reserve(3);
+        const float scale = 1.f / std::sqrt(static_cast<float>(head_dim));
         for (int64_t row = 0; row < n; ++row) {
             const auto begin = factors.query.data() + row * rank;
-            const auto nonzero = std::find_if(begin, begin + rank, [](float value) { return value != 0.f; });
-            if (nonzero == begin + rank) continue;
-            const auto component = nonzero - begin;
-            const float query_scale = *nonzero / std::sqrt(static_cast<float>(head_dim));
+            components.clear();
+            for (int64_t i = 0; i < rank; ++i)
+                if (begin[i] != 0.f) components.emplace_back(i, begin[i] * scale);
+            if (components.empty()) continue;
             for (int64_t key = 0; key < n; ++key) {
-                mask[row*n+key] = ggml_fp32_to_fp16(query_scale * factors.key[key*rank+component]);
+                float value = 0.f;
+                for (auto [component, query_scale] : components)
+                    value += query_scale * factors.key[key*rank+component];
+                mask[row*n+key] = ggml_fp32_to_fp16(value);
             }
         }
         return mask;

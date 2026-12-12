@@ -162,6 +162,17 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
             (req->frames - 5) % 17 != 0 || req->tara_guide->fps != req->fps ||
             req->tara_guide->frames != req->frames)
           throw std::invalid_argument("H3 TARA guide must match the 24 fps output frame grid");
+        if (json.contains("tara_subject_boxes")) {
+          const auto &boxes = json["tara_subject_boxes"];
+          if (!boxes.is_array() || boxes.size() != static_cast<size_t>(req->frames) * 8)
+            throw std::invalid_argument("TARA dancer tracks must match the guide frame count");
+          for (const auto &value : boxes) {
+            const float coordinate = value.get<float>();
+            if (!(coordinate >= 0.f && coordinate <= 1.f))
+              throw std::invalid_argument("TARA dancer coordinates must be normalized");
+            req->tara_subject_boxes.push_back(coordinate);
+          }
+        }
       }
       if (json.contains("loras")) {
         for (const auto &entry : json["loras"]) {

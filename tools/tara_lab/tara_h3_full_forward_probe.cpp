@@ -9,7 +9,7 @@
 #include <iostream>
 using namespace MiniMaxH3;
 struct Result { std::vector<float> video,audio; };
-enum class Change { None, PictureOne, PictureTwo, SwapPictures, Guide, DisableTemporal };
+enum class Change { None, PictureOne, PictureTwo, SwapPictures, Guide, DisableTemporal, Dancers, SwapDancers };
 static Result forward(bool compact, Change change = Change::None, bool native_mask = false) {
     Config cfg;
     cfg.hidden_size=128;cfg.num_layers=2;cfg.token_refiner_num_layers=1;
@@ -39,6 +39,32 @@ static Result forward(bool compact, Change change = Change::None, bool native_ma
     auto dense = tara_prepare(aligned, blocks, refs, F, true);
     if (change != Change::DisableTemporal) layout = aligned;
     auto factors=tara_factor(layout,1,F,cfg.attention_head_dim);
+    const bool place_dancers = change == Change::Dancers || change == Change::SwapDancers;
+    if (place_dancers) {
+        constexpr int source_frames = 18;
+        std::array<float, source_frames * 8> boxes{};
+        const std::array<float, 4> left{0, 0, 0.45f, 1};
+        const std::array<float, 4> right{0.55f, 0, 1, 1};
+        for (int t = 0; t < source_frames; ++t) {
+            std::copy(left.begin(), left.end(), boxes.begin() + t * 8);
+            std::copy(right.begin(), right.end(), boxes.begin() + t * 8 + 4);
+        }
+        const bool swap = change == Change::SwapDancers;
+        const auto covered = tara_bind_subjects(factors, layout, swap ? std::vector<int>{2, 0} : std::vector<int>{0, 2},
+                                                2, 2, F, 128, boxes.data(), source_frames);
+        if (covered[0] != 2 * F || covered[1] != 2 * F || factors.rank != 64)
+            throw std::runtime_error("dancer placement changed head width or lost a track");
+        const auto mask = tara_attention_mask(factors, 128);
+        const auto first = layout.sequence_segments[1].start;
+        const auto second = layout.sequence_segments[3].start;
+        const auto target = layout.sequence_segments.back().start;
+        auto score = [&](int64_t row, int64_t key) { return ggml_fp16_to_fp32(mask[row * factors.tokens + key]); };
+        const auto left_picture = swap ? second : first;
+        const auto right_picture = swap ? first : second;
+        if (score(target, left_picture) <= 0 || score(target, right_picture) >= 0 ||
+            score(target + 1, right_picture) <= 0 || score(target + 1, left_picture) >= 0)
+            throw std::runtime_error("dancer regions did not independently favor their pictures");
+    }
     std::vector<std::pair<ggml_tensor*,std::vector<float>>> inputs;
     std::mt19937 rng(77);
     std::normal_distribution<float> random(0.f,.12f);
@@ -69,7 +95,7 @@ static Result forward(bool compact, Change change = Change::None, bool native_ma
     // independent reference or the temporal attention policy changes.
     if (change == Change::SwapPictures) {
         std::swap(condition[0], condition[2]);
-    } else if (change != Change::None && change != Change::DisableTemporal) {
+    } else if (!place_dancers && change != Change::None && change != Change::DisableTemporal) {
         const auto index = change == Change::PictureOne ? 0 : change == Change::PictureTwo ? 2 : 1;
         for (auto& [tensor, values] : inputs) {
             if (tensor == condition[index]) {
@@ -134,6 +160,16 @@ int main(){
     std::cout << "Native 128-wide mask vs dense oracle: video error " << native_ve
               << ", audio error " << native_ae << std::endl;
     if (native_ve >= .003f || native_ae >= .003f) return 1;
+    const auto dancers = forward(true, Change::Dancers);
+    const auto dancers_mask = forward(true, Change::Dancers, true);
+    const auto dancers_swapped = forward(true, Change::SwapDancers);
+    const auto placement_delta = parity(b.video, dancers.video);
+    const auto swap_delta = parity(dancers.video, dancers_swapped.video);
+    const auto mask_error = parity(dancers.video, dancers_mask.video);
+    std::cout << "Two dancer regions: forward change " << placement_delta
+              << ", swapped picture assignment change " << swap_delta
+              << ", compact/native mask error " << mask_error << std::endl;
+    if (placement_delta <= 1e-5f || swap_delta <= 1e-5f || mask_error >= .003f) return 1;
     for (auto [label, change] : {
              std::pair{"Picture 1 only", Change::PictureOne},
              std::pair{"Picture 2 only", Change::PictureTwo},

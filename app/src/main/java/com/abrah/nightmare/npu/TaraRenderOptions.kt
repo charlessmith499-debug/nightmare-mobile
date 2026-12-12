@@ -5,6 +5,7 @@ data class TaraRenderOptions(
     val lightweightDecoder: Boolean = false,
     val skipAudioDecode: Boolean = false,
     val nativeAttentionMask: Boolean = false,
+    val subjectBoxes: List<Float>? = null,
 ) {
     internal fun checkpointSuffix(): String {
         val flags = listOf(lightweightDecoder, skipAudioDecode, nativeAttentionMask)
