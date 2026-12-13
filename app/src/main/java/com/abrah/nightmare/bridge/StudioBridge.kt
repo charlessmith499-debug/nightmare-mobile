@@ -20,7 +20,9 @@ import kotlinx.coroutines.channels.Channel
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class StudioGate:AbstractCoroutineContextElement(Key) {
+internal class StudioGate(
+    val referenceBoard: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
+):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
     @Volatile var paused=false
     suspend fun checkpoint() { while(paused)delay(200) }
@@ -185,6 +187,8 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val gpu=if(w.graph.nodes.any{it.type==H3Node.name && DitGpu.runs(H3Node.specFor(it),cap)})1 else 0
             msg.put("eligible",idle && !memory.lowMemory && memory.availMem>1024L*1024*1024 &&
                 missing<s.root.usableSpace && eligible(w,memory.totalMem))
+                .put("assist",if(StudioAssist.ready(app))StudioAssist.VERSION else 0)
+                .put("soc",cap.soc)
                 .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
                 .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
                 .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
@@ -209,6 +213,8 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         if(fresh.getString("rev")==revision)for(k in listOf("workflow","history"))
             if(!fresh.has(k))fresh.put(k,previous.opt(k))
         state=fresh
+        s.assistJob=if(fresh.active() && fresh.optInt("executor",-1)==1-actor &&
+            fresh.optString("phase")=="Running" && !vm.busy && !conflict)fresh.optString("job") else ""
         val rev=fresh.getString("rev")
         val flow=fresh.optJSONObject("workflow")
         val incoming=flow?.toString().orEmpty()
@@ -345,7 +351,13 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         outputs=emptyList()
         preview=""
         lastPreview=""
-        gate=StudioGate()
+        gate=StudioGate(referenceBoard={width,height,images ->
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
+            else try {
+                withContext(Dispatchers.IO){s.referenceBoard(id,width,height,images)}
+            } catch(e:CancellationException){throw e} catch(_:Exception){null}
+        })
         render=scope.launch {
             val start=android.os.SystemClock.elapsedRealtime()
             try {
