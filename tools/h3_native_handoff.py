@@ -110,13 +110,33 @@ edit("src/pipeline/video.cpp",
 edit("src/pipeline/video.cpp",
      "        auto result = decode_video_outputs(sd, latent_upscale_enabled ? hires_request : request, final_latent, num_frames_out);",
      """        sd_image_t* result = nullptr;
-        if (studio_handoff_dir && !latent_upscale_enabled && sd_version_is_minimax_h3(sd->version)) {
+        const bool measure = studio_handoff_dir && !latent_upscale_enabled && sd_version_is_minimax_h3(sd->version);
+        const std::string measure_root = measure ? studio_handoff_dir : "";
+        struct stat local_marker{};
+        const bool local_only = measure && ::stat((measure_root + "/prefer-local").c_str(), &local_marker) == 0;
+        auto decode_start = std::chrono::steady_clock::now();
+        if (measure && !local_only) {
             result = studio_h3_try_remote(sd, request, final_latent, studio_handoff_dir, num_frames_out);
         }
+        const bool remote_decoded = result != nullptr;
         // No resampling on ordinary peer failure. Retain the original native
         // tensor and original audio until this decision has been resolved.
-        if (!result && sd->get_cancel_flag() != SD_CANCEL_ALL)
-            result = decode_video_outputs(sd, latent_upscale_enabled ? hires_request : request, final_latent, num_frames_out);""")
+        if (!result && sd->get_cancel_flag() != SD_CANCEL_ALL) {
+            decode_start = std::chrono::steady_clock::now();
+            result = decode_video_outputs(sd, latent_upscale_enabled ? hires_request : request, final_latent, num_frames_out);
+        }
+        if (measure && result && sd->get_cancel_flag() != SD_CANCEL_ALL) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - decode_start).count();
+            const std::string path = measure_root + "/timing";
+            const std::string part = path + ".part";
+            if (FILE* f = std::fopen(part.c_str(), "wbx")) {
+                const bool wrote = std::fprintf(f, "%s %lld\\n", remote_decoded ? "remote" : "local",
+                    static_cast<long long>(std::max<int64_t>(1, ms))) > 0;
+                if (std::fclose(f) == 0 && wrote) std::rename(part.c_str(), path.c_str());
+                else std::remove(part.c_str());
+            }
+        }""")
 
 edit("include/stable-diffusion.h", "typedef struct upscaler_ctx_t upscaler_ctx_t;",
      """// Experimental one-shot generation with app-owned local rendezvous.
