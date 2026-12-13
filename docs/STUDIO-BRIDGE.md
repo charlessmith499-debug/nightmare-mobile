@@ -56,6 +56,12 @@ The app records the exact VAE file from the H3 launch (including the ordered don
 
 This path is experimental, with an initial CPU decoder. It does not claim an Exynos NPU or Vulkan acceleration, improved render time, shared RAM, or a successfully installed package. The decoder and sampling engine must still be packaged together with a matching shared-source manifest, then validated using real H3 weights on the two devices. The tablet must have sufficient available RAM, storage and thermal headroom; otherwise the existing local generation remains the default.
 
+## Release-candidate acceptance gates
+
+Do not publish an APK simply because an earlier native compile passed. The exact candidate must pass the staged ABI113 core and focused Android tests, the CPU and Vulkan cross-builds, the native frame-reader test, and the full Qualcomm engine compile. Stage the matching native binaries through the explicit native-input workflow, then dispatch packaging for that same source revision. Verify the application ID, version, embedded engine/decoder hashes and certificate fingerprint against the actual installed app. A newly generated runner debug key is not a substitute for the existing signing key.
+
+For a physical smoke test, pair the existing H3 Studio workspace, install only the tablet VAE if needed, confirm matching model fingerprints and adequate free RAM. Start with a short real clip using existing reference images and soundtrack. Verify local calibration, tablet CPU/Vulkan execution, frame dimensions/count, soundtrack alignment, cancellation, disconnection fallback and subsequent segment recovery. Compare timings and peak memory; compilation alone proves neither quality equivalence nor performance on Exynos. Confirm no temporary stage files remain after acknowledgement. Completed user videos and workspace history are durable; intermediate encoder and decoder outputs are transient.
+
 ## Two-device acceptance checks
 
 - Exercise each connection without a router. Test a mismatched pairing code, denial of USB and radio permissions, unplugging a cable and reconnecting.
