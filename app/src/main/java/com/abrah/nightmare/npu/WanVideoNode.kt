@@ -733,29 +733,12 @@ object WanVideoNode : NodeType {
         val h3Ref: ByteArray? = if (studio) {
             if (source != null) throw IllegalArgumentException("MiniMax H3 studio takes references OR a first frame, not both.")
             ctx.say("  H3 studio reference board: " + H3ReferenceSheet.panels(studioRoles).joinToString { it.role + " = " + it.position })
-            fun referenceBitmap(role: String): Bitmap {
+            H3ReferenceSheet.encode(w, h, studioRoles) { role ->
                 val img = inputs[role] as? Value.Image
                     ?: throw IllegalArgumentException("H3 studio: $role is not an image")
-                return ctx.images.get(img.id)
+                ctx.images.get(img.id)
                     ?: throw IllegalStateException("H3 studio: image for $role is no longer in the store")
             }
-            val assistant = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.referenceBoard
-            val remoteBoard = if (assistant != null) {
-                val source = studioRoles.associateWith(::referenceBitmap)
-                if (source.values.sumOf { it.width.toLong() * it.height } <= com.abrah.nightmare.bridge.StudioAssist.MAX_PIXELS) {
-                    val images = linkedMapOf<String, ByteArray>()
-                    var total = 0L
-                    for ((role, bitmap) in source) {
-                        val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-                        total += png.size
-                        if (total > com.abrah.nightmare.bridge.StudioAssist.MAX_INPUT) break
-                        images[role] = png
-                    }
-                    if (images.size == source.size) assistant(w, h, images) else null
-                } else null
-            } else null
-            if (remoteBoard != null) ctx.say("  Studio bridge: paired device prepared H3 reference board")
-            remoteBoard ?: H3ReferenceSheet.encode(w, h, studioRoles, ::referenceBitmap)
         } else (inputs[H3Node.REFERENCE] as? Value.Image)?.let { img ->
             val bmp = ctx.images.get(img.id)
                 ?: throw IllegalStateException("node \"${node.id}\": image ${img.id} is no longer in the store")
