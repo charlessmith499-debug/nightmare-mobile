@@ -131,8 +131,10 @@ fun WorkflowsScreen(
                                     // is not clickable, and says why — the Models tab's
                                     // "Unsupported" treatment for a whole flow
                                     // ([Recipe.runsOnDevice]).
-                                    val ok = r.runsOnDevice(caps)
-                                    RecipeCard(r, ok, caps) { onOpenRecipe(r) }
+                                    val local = r.runsOnDevice(caps)
+                                    // The H3 canvas must be accessible before pairing a compatible worker.
+                                    val remote = !local && (r.id == com.abrah.nightmare.canvas.H3REF || r.id == com.abrah.nightmare.canvas.H3STUDIO)
+                                    RecipeCard(r, local || remote, caps, remote) { onOpenRecipe(r) }
                                 }
                             }
                         }
@@ -293,6 +295,7 @@ private fun RecipeCard(
     r: Recipe,
     ok: Boolean,
     caps: com.abrah.nightmare.DeviceProbe.Caps,
+    remoteOnly: Boolean = false,
     onOpen: () -> Unit,
 ) {
     val fade = if (ok) 1f else 0.45f
@@ -336,7 +339,13 @@ private fun RecipeCard(
                     modifier = Modifier.padding(top = 6.dp),
                 )
                 // ⭐ Open on a chip with no Snapdragon NPU ([Recipe.anyChip]), and says what it runs with: no download here will.
-                if (ok && !caps.qualcomm) {
+                if (remoteOnly) {
+                    Text(
+                        "Connect a compatible Studio worker to generate. This device can edit the H3 project.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (ok && !caps.qualcomm) {
                     Text(
                         stringResource(R.string.flow_no_npu_route, caps.soc.ifEmpty { stringResource(R.string.flow_this_chip) }),
                         style = MaterialTheme.typography.bodySmall,
