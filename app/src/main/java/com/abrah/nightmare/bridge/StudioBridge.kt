@@ -137,6 +137,9 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     }
     private fun eligible(w:Workflow,ram:Long):Boolean {
         val caps=DeviceProbe.caps()
+        // This bridge currently executes the entire H3 graph on one device.
+        // Do not advertise a non-Qualcomm controller as a full-graph worker.
+        if(!caps.qualcomm)return false
         val nodes=w.graph.nodes.filter{it.type==H3Node.name}
         if(nodes.isEmpty())return false
         val installed=BackendProcess.lorasDir(app).list()?.toList().orEmpty()
