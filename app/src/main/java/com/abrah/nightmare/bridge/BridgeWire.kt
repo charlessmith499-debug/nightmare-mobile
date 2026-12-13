@@ -14,16 +14,26 @@ import kotlin.concurrent.thread
 internal object BridgeWire {
     fun digest(bytes:ByteArray):ByteArray=MessageDigest.getInstance("SHA-256").digest(bytes)
 
+    const val PROTOCOL_MAGIC=0x48334103
+    fun checkHelloMagic(received:Int) {
+        if(received==PROTOCOL_MAGIC)return
+        val actual=received.toUInt().toString(16).padStart(8,'0')
+        if(received ushr 8 == PROTOCOL_MAGIC ushr 8) {
+            throw IOException("Studio bridge protocol mismatch: local ${PROTOCOL_MAGIC and 255}, peer ${received and 255}. Install the same build on both devices.")
+        }
+        throw IOException("Unexpected bridge stream (header $actual). Stop the connection on both devices and reconnect.")
+    }
+
     fun hello(socket:Socket,self:String):String {
         socket.soTimeout=15000
-        val magic=0x48334103
+        val magic=PROTOCOL_MAGIC
         DataOutputStream(socket.getOutputStream()).apply {
             writeInt(magic)
             write(BridgePairing.parse(self))
             flush()
         }
         val input=DataInputStream(socket.getInputStream())
-        require(input.readInt()==magic){"Incompatible Studio version"}
+        checkHelloMagic(input.readInt())
         val peer=BridgePairing.format(ByteArray(32).also(input::readFully))
         require(peer!=self)
         return peer
@@ -68,7 +78,16 @@ internal object BridgeWire {
         val closed=AtomicBoolean()
         fun pump(source:InputStream,sink:OutputStream) {
             thread(isDaemon=true,name="Studio stream") {
-                try { source.copyTo(sink,16384) }
+                try {
+                    val buffer=ByteArray(16384)
+                    while(true) {
+                        val n=source.read(buffer)
+                        if(n<0)break
+                        if(n==0)continue
+                        sink.write(buffer,0,n)
+                        sink.flush()
+                    }
+                }
                 catch(_:IOException) { /* unplug or disconnect */ }
                 finally {
                     if(closed.compareAndSet(false,true)) {
