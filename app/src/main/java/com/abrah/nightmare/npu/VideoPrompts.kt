@@ -152,16 +152,36 @@ N/A - no score, no soundtrack, no musical arrangement at any point."""
      * Reset puts back ([com.abrah.nightmare.canvas.CanvasState.resetNodeForItsModel]). ⚠ The 14B fed by a picture
      * model is text to video ([WAN14_T2V]), as its recipe opens.
      */
+    const val H3_STUDIO = """subject_definitions:
+S1 and S2 are the two distinct people supplied in the character references. Neither speaks.
+
+summary:
+A continuous live-action shot of the two people interacting naturally in a new scene.
+
+retention_analysis:
+Use each character reference for that individual's identity and the pose reference for placement only.
+
+detailed_description:
+Full-body composition, both individuals visible, natural anatomy and grounded feet. The target video lasts 1.62 seconds.
+[Shot 1] The two people adopt the supplied pose and maintain natural, coordinated movement. Keep their appearances and clothing consistent.
+
+overall_soundscape:
+Natural ambient sound, no dialogue.
+
+non_diegetic_music:
+N/A."""
+
     fun forNode(node: com.abrah.nightmare.Node, graph: com.abrah.nightmare.Graph): String? {
         if (node.type !in VIDEO_TYPES) return null
         // ⭐ A wired reference opens on its own prompt, as its flow does ([com.abrah.nightmare.canvas.H3REF]).
-        if (node.type == H3Node.name && node.inputs[H3Node.REFERENCE] != null) return H3_REF
+        if (node.type == H3Node.name && H3Node.isStudio(node)) return H3_STUDIO
+        if (node.type == H3Node.name && H3Node.hasReference(node)) return H3_REF
         val image = node.inputs["image"]?.node?.let { graph.byId[it] }
         if (node.type == WanA14Node.name && image != null && image.type != "core.image") return WAN14_T2V
         return forType(node.type, i2v = image != null)
     }
 
-    private val ALL = listOf(WAN_T2V, WAN_I2V, WAN14_I2V, WAN14_T2V, NSFW13, NEODRAGON, MOTION, H3, H3_I2V, H3_REF)
+    private val ALL = listOf(WAN_T2V, WAN_I2V, WAN14_I2V, WAN14_T2V, NSFW13, NEODRAGON, MOTION, H3, H3_I2V, H3_REF, H3_STUDIO)
 
     /**
      * ⚠ Pure: whether [prompt] is still an opening prompt (or empty), so a model switch may replace it.
