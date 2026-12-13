@@ -129,6 +129,48 @@ class StudioBridgeTest {
         } finally {dir.deleteRecursively()}
     }
 
+    @Test(timeout=15000) fun nativeVaeRendezvousDecidesWithoutResampling() {
+        val root=createTempDirectory().toFile()
+        try {
+            val shape=H3VideoLatent.Shape(32,32,22)
+            val contract=H3VideoLatent.Contract("a".repeat(64),"b".repeat(64))
+            val header=java.nio.ByteBuffer.allocate(20).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put("NMV1".toByteArray()).putInt(32).putInt(32).putInt(22).putInt(24).array()
+            for(mode in listOf("valid","malformed","failed","mismatch")) {
+                var nativeCalls=0
+                var remoteCalls=0
+                val gate=StudioGate(peerVaeContract={
+                    if(mode=="mismatch")contract.copy(vaeSha256="c".repeat(64)) else contract
+                },decodeVae={latent,out,_,_,_ ->
+                    remoteCalls++
+                    assertTrue(latent.isFile)
+                    if(mode=="valid")out.writeBytes(header+ByteArray(32*32*3*22))
+                    if(mode=="malformed")out.writeBytes(header)
+                    mode!="failed"
+                })
+                val decision=kotlinx.coroutines.runBlocking(gate) {
+                    StudioNativeVaeHandoff.run(root,shape,contract){path->
+                        nativeCalls++
+                        if(path==null)"disabled" else {
+                            val dir=File(path)
+                            File(dir,"latent.part").writeText("synthetic handoff signal")
+                            check(File(dir,"latent.part").renameTo(File(dir,"latent.h3")))
+                            kotlinx.coroutines.withTimeout(5000){
+                                val result=File(dir,"decision")
+                                while(!result.isFile)kotlinx.coroutines.delay(25)
+                                result.readText()
+                            }
+                        }
+                    }
+                }
+                assertEquals(1,nativeCalls)
+                assertEquals(if(mode=="mismatch")0 else 1,remoteCalls)
+                assertEquals(when(mode){"valid"->"remote";"mismatch"->"disabled";else->"local"},decision)
+                assertEquals(0,root.listFiles()?.size)
+            }
+        } finally {root.deleteRecursively()}
+    }
+
     @Test fun rawEncodeShapeAndExactLength() {
         val dir=createTempDirectory().toFile()
         try {
