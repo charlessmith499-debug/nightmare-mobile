@@ -21,6 +21,7 @@ internal class StudioVaeAssist(
         @Volatile var millis=0L
         @Volatile var measurement:StudioVaePolicy.Sample?=null
         @Volatile var backend=""
+        @Volatile var receiveMs=0L
         @Volatile var thread:Thread?=null
     }
     @Volatile private var work:Work?=null
@@ -66,6 +67,7 @@ internal class StudioVaeAssist(
                         check(!stopped())
                         fetch(ref[1],offset)
                     }
+                    next.receiveMs=((System.nanoTime()-start)/1_000_000).coerceAtLeast(1)
                     H3VideoLatent.verify(latent,shape,ref[1],installed.contract,contract,::stopped)
                     check(!stopped())
                     next.phase="Decoding H3 video VAE"
@@ -114,7 +116,7 @@ internal class StudioVaeAssist(
         if(work===w)work=null
     }
     private fun response(w:Work)=JSONObject().put("phase",w.phase).put("result",w.result).put("millis",w.millis)
-        .put("backend",w.backend).put("decodeMs",w.measurement?.millis ?: 0L)
+        .put("backend",w.backend).put("receiveMs",w.receiveMs).put("decodeMs",w.measurement?.millis ?: 0L)
         .put("minimumRam",w.measurement?.minimumRamMiB ?: 0L).put("peakThermal",w.measurement?.peakThermal ?: 0)
     companion object {
         fun contractJson(c:H3VideoLatent.Contract)=JSONObject().put("engine",c.engineSha256).put("vae",c.vaeSha256)
