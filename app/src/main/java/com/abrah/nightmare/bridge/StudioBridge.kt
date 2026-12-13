@@ -192,7 +192,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val gpu=if(w.graph.nodes.any{it.type==H3Node.name && DitGpu.runs(H3Node.specFor(it),cap)})1 else 0
             msg.put("eligible",idle && !memory.lowMemory && memory.availMem>1024L*1024*1024 &&
                 missing<s.root.usableSpace && eligible(w,memory.totalMem))
-                .put("ram",memory.availMem/1048576).put("cpu",Runtime.getRuntime().availableProcessors())
+                .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
                 .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
                 .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
                 .put("missing",missing).put("rate",s.bytesPerSecond).put("millis",times.getLong(shape(w),0))

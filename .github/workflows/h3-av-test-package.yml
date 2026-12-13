@@ -3,6 +3,7 @@ on:
   push:
     branches: [h3-studio-av]
     paths:
+      - 'app/src/main/java/com/abrah/nightmare/bridge/**'
       - '.github/workflows/h3-av-test-package.yml'
       - 'backend-patches/dit/spike-h3-av-bundled-test-engine.patch'
       - 'backend-patches/dit/spike-h3-av-soundtrack-android.patch'
