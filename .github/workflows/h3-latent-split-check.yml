@@ -1,0 +1,156 @@
+name: H3 video latent split experimental native compile
+on:
+  push:
+    branches: [h3-studio-av]
+    paths:
+      - '.github/workflows/h3-latent-split-check.yml'
+      - 'tools/h3_native_split.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: h3-latent-split-experiment
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.ref == 'refs/heads/h3-studio-av'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reclaim disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Resolve exact shipping source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          cd local-dream
+          sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          git ls-tree HEAD "$sub"
+          git submodule update --init --recursive --depth 1 -- "$sub"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+          out="$GITHUB_WORKSPACE/audit"
+          git rev-parse HEAD > "$out/local-dream.sha"
+          git -C "$sub" rev-parse HEAD > "$out/sdcpp.sha"
+          git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
+          git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
+          git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          # The upstream tag is ABI 5, not the shipping ABI 111 engine.
+          # Replay the ordered repository series plus the current NPU release's 106-108 additions.
+          root="$GITHUB_WORKSPACE"
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch$' "$root/backend-patches/dit/series")
+          test "${#patches[@]}" -gt 0
+          for n in 106 107 108; do
+            if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
+            mapfile -t matches < <(find "$root/backend-patches/dit" -maxdepth 1 -name "$n-*.patch" -printf '%P\n' | sort)
+            test "${#matches[@]}" -eq 1
+            patches+=("backend-patches/dit/${matches[0]}")
+          done
+          printf '%s\n' "${patches[@]}" > "$out/patch-series.txt"
+          for rel in "${patches[@]}"; do
+            case "$rel" in
+              *.ggml.patch) target="$sub/ggml"; args=() ;;
+              *.sdcpp.patch) target="$sub"; args=() ;;
+              *) target="."; args=(--directory=app/src/main/cpp) ;;
+            esac
+            git -C "$target" add -A -N
+            before=$(git -C "$target" diff | sha256sum)
+            git -C "$target" apply "${args[@]}" "$root/$rel"
+            git -C "$target" add -A -N
+            after=$(git -C "$target" diff | sha256sum)
+            test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
+          done
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111$' app/src/main/cpp/include/DitEngine.h
+          git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
+          # Stage ABI 112 only in this disposable audit checkout; never publish it.
+          bridge="$root/backend-patches/dit/spike-h3-av-audio-abi112.patch"
+          git apply --check --directory=app/src/main/cpp "$bridge"
+          git apply --directory=app/src/main/cpp "$bridge"
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' app/src/main/cpp/include/DitEngine.h
+          git diff --check -- app/src/main/cpp/include/DitEngine.h app/src/main/cpp/dit/DitEngine.cpp
+          echo "ABI 112 independent image/audio bridge applied; native compilation remains unverified"
+          # Test the mixed start/reference patch against the reconstructed engine.
+          mixed="$root/backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch"
+          git -C "$sub" apply --check "$mixed"
+          git -C "$sub" apply "$mixed"
+          git -C "$sub" diff --check
+          git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
+          echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
+      - name: Stage experimental H3 video-latent split
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          python3 tools/h3_native_split.py "$sub"
+          git -C "$sub" diff --check
+          grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
+          echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned Android NDK
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK" --licenses >/dev/null 2>&1 || true
+          "$SDK" "ndk;29.0.14206865" || "$SDK" --channel=3 "ndk;29.0.14206865"
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          test -d "$NDK"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+      - name: Extract the Hexagon SDK
+        run: |
+          set -euo pipefail
+          docker create --name hexsdk ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+          DEST="$RUNNER_TEMP/hexsdk"
+          mkdir -p "$DEST"
+          # NOT plain `docker cp DIR DEST`. That replays the image's own modes as
+          # it extracts, and this SDK has directories without an owner-write bit,
+          # so the copy creates 6.6.0.0 read-only and then fails on the very next
+          # entry with "mkdir .../6.6.0.0/build: permission denied" -- which it
+          # does whether the destination is root-owned or ours, because the
+          # destination was never the problem.
+          #
+          # Streaming the tar and unpacking it ourselves applies our umask
+          # instead, and a chmod afterwards makes sure the toolchain can write
+          # its own temporaries.
+          docker cp hexsdk:/opt/hexagon - | tar -x -C "$DEST" --no-same-permissions --no-same-owner
+          docker rm hexsdk
+          chmod -R u+rwX "$DEST"
+          # The SDK root is a versioned directory (6.6.0.0 in image tag v0.7);
+          # find it rather than hardcode a version that moves with the tag.
+          # (`dirname` rather than a `find -printf` format: the format string has
+          # to survive YAML, and a doubled backslash makes printf emit a literal
+          # escape instead of a newline.)
+          MARK=$(find "$DEST" -maxdepth 3 -name setup_sdk_env.source | sort -V | tail -1)
+          if [ -n "$MARK" ]; then
+            ROOT=$(dirname "$MARK")
+          else
+            ROOT=$(find "$DEST" -mindepth 2 -maxdepth 2 -type d -name '[0-9]*' | sort -V | tail -1)
+          fi
+          if [ -z "$ROOT" ]; then
+            echo "::error::no Hexagon SDK root under $DEST"; find "$DEST" -maxdepth 3 | head -40; exit 1
+          fi
+          echo "HEXAGON_SDK_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "found SDK at $ROOT"
+          ls -ld "$ROOT" "$ROOT/build" 2>&1 | head -4
+          du -sh "$ROOT" || true
+
+      - name: Compile experimental H3 split with ABI 112 engine
+        run: |
+          set -euo pipefail
+          cd local-dream/app/src/main/cpp
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' include/DitEngine.h
+          bash dit/build.sh
+          cd ..
+          test -s jniLibs/arm64-v8a/libdit_engine.so
+          test -s assets/ditlibs/libggml-htp-v81.so
+          file jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
+          sha256sum jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
+          echo "Experimental split compiled into test engine; decoder-only initialization and device inference not tested" >> "$GITHUB_STEP_SUMMARY"
+          # No APK, release, archive, or native binary upload.
