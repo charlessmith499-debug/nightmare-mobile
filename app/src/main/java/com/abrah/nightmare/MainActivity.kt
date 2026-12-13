@@ -681,10 +681,11 @@ fun HarnessScreen(
                 vm.nodeTypes.filterKeys { it != com.abrah.nightmare.npu.VideoGate.VIDEO_TYPE }
             } else vm.nodeTypes,
             status = vm.canvasStatus,
-            busy = vm.busy,
+            busy = vm.busy || (vm.studioBridge.connected && vm.studioBridge.active),
             image = vm.image,
             onGesture = vm::updateCanvas,
-            onRun = vm::runCanvasOrBatch,
+            bridgeControls = { com.abrah.nightmare.bridge.StudioControls(vm.studioBridge) },
+            onRun = vm.studioBridge::run,
             onBatch = vm::openBatch,
             batchProgress = vm.batchProgress,
             onCancelBatch = vm::cancelBatchRun,
@@ -756,7 +757,7 @@ fun HarnessScreen(
             onTranslate = vm::translatePrompt,
             onEnhance = if (com.abrah.nightmare.vlm.VisionDescriber.offered) vm::enhancePrompt else null,
             onDescribe = vm::describePicture,
-            onCancelRun = vm::requestCancelRun,
+            onCancelRun = vm.studioBridge::cancel,
             onSetResolution = vm::setNodeResolution,
             onSetAspect = vm::selectAspect,
             validateWorkflowName = vm::workflowNameError,
@@ -1382,7 +1383,7 @@ private fun MissingModelDialog(m: HarnessViewModel.MissingModel, vm: HarnessView
                     com.abrah.nightmare.ui.StudioButton(onClick = { vm.dismissMissingModel() }) { Text(stringResource(R.string.ok)) }
                 done -> com.abrah.nightmare.ui.StudioButton(onClick = {
                     vm.dismissMissingModel()
-                    vm.runCanvasOrBatch()
+                    vm.studioBridge.run()
                 }) { Text(stringResource(R.string.run)) }
                 progress != null -> com.abrah.nightmare.ui.StudioButton(onClick = { vm.dismissMissingModel() }) {
                     Text(stringResource(R.string.model_hide))

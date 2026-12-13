@@ -387,6 +387,7 @@ fun CanvasScreen(
      */
     version: String = com.abrah.nightmare.BuildConfig.VERSION_NAME,
     modifier: Modifier = Modifier,
+    bridgeControls: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current.density
     // ⚠ The gesture modifier outlives every recomposition (see below), so it
@@ -555,6 +556,7 @@ fun CanvasScreen(
         // graph's own buttons, and Agent its log — the chat shows the run as it goes. ⚠ None in
         // the library destinations.
         if (mainView.isCanvas) RunBar(
+            bridgeControls = bridgeControls,
             graphControls = mainView == com.abrah.nightmare.MainView.GRAPH,
             folded = runBarFolded,
             onToggleFold = { runBarFolded = !runBarFolded },
@@ -1346,6 +1348,7 @@ private fun RunBar(
     /** ⭐ The chevron at the top of the card. Null draws none. */
     onToggleFold: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    bridgeControls: (@Composable () -> Unit)? = null,
 ) {
     // ⭐ Sideways (GitHub #95's mock): ONE row. + Node and Run together at the left, the seed and RAM beside them, the
     // locks and the fold chevron at the end; the portrait strip above and the seed row cost a third of the window.
@@ -1366,6 +1369,7 @@ private fun RunBar(
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        bridgeControls?.invoke()
         // ⭐⭐ A sheet's handle: the whole strip toggles, the chevron says which way. ⚠ Full width,
         // so an 18dp-tall target is still easy to hit; nothing else in the bar moves.
         if (onToggleFold != null && !sideways) Box(

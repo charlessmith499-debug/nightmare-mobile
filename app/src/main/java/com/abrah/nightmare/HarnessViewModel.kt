@@ -133,6 +133,7 @@ data class ResultTags(
 )
 
 class HarnessViewModel(app: Application) : AndroidViewModel(app) {
+    internal val studioBridge by lazy { com.abrah.nightmare.bridge.StudioBridge(this, viewModelScope) }
 
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
     private fun text(@androidx.annotation.StringRes id: Int, vararg args: Any): String =
@@ -9677,6 +9678,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * pending write is forced through here rather than cancelled with the scope.
      */
     override fun onCleared() {
+        studioBridge.close()
         flushAutosave()
         super.onCleared()
     }
@@ -10396,6 +10398,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 // node and on the Output it feeds, so a long clip is watched as it grows (the user's ask, 2026-10-31).
                 // The run's end writes the final ones over these.
                 if (v is Value.Video) {
+                    studioBridge.poster(v.posterId) { ops.images.png(v.posterId) }
                     val g = canvas.workflow.graph
                     val ids = listOf(id) + g.nodes.filter { n ->
                         n.type == MediaOutputNode.name && n.inputs.values.any { it.node == id }
@@ -10474,6 +10477,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             (v as? Value.Video)?.let { id to it.path }
         }.toMap()
         if (clips.isNotEmpty()) canvas = canvas.copy(videos = canvas.videos + clips)
+        if (studioBridge.gate != null) {
+            studioBridge.outputs = clips.values.distinct().map { java.io.File(it) }
+        }
         rememberRanFlow(r, ran)
 
         // ⭐⭐⭐ **Autosave**: the output node says every Run is worth keeping,
@@ -10942,7 +10948,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         // ⭐ For [RunAlert]: how long the run took, and whether a person stopped it.
         val startedAt = android.os.SystemClock.elapsedRealtime()
         var cancelled = false
-        runJob = viewModelScope.launch {
+        val sharedGate = if (label == "canvas") studioBridge.gate else null
+        runJob = viewModelScope.launch(sharedGate ?: kotlin.coroutines.EmptyCoroutineContext) {
             try {
                 block()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -10993,7 +11000,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 busy = false
                 runJob = null
                 refreshLoad()
-                val retry = label == "canvas" && retryAfterLearning && !cancelled
+                val retry = sharedGate == null && label == "canvas" && retryAfterLearning && !cancelled
                 retryAfterLearning = false
                 if (retry) {
                     say(text(R.string.run_auto_retry))

@@ -1,0 +1,415 @@
+package com.abrah.nightmare.bridge
+
+import android.app.ActivityManager
+import android.content.Context
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.PowerManager
+import androidx.compose.runtime.*
+import com.abrah.nightmare.*
+import com.abrah.nightmare.canvas.Workflow
+import com.abrah.nightmare.canvas.toJson
+import com.abrah.nightmare.canvas.workflowFromJson
+import com.abrah.nightmare.npu.H3Node
+import com.abrah.nightmare.npu.WanVideoNode
+import java.io.File
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class StudioGate:AbstractCoroutineContextElement(Key) {
+    companion object Key:CoroutineContext.Key<StudioGate>
+    @Volatile var paused=false
+    suspend fun checkpoint() { while(paused)delay(200) }
+}
+
+/** Bound to the existing canvas ViewModel. UI rotation never owns the job. */
+internal class StudioBridge(private val vm:HarnessViewModel,private val scope:CoroutineScope) {
+    private val app=vm.getApplication<android.app.Application>()
+    private val identity=AndroidBridgeIdentity(app)
+    var status by mutableStateOf("Standalone")
+        private set
+    var key by mutableStateOf("")
+    var local by mutableStateOf("")
+    var peer by mutableStateOf("")
+    var host by mutableStateOf("")
+    var connected by mutableStateOf(false)
+        private set
+    var conflict by mutableStateOf(false)
+        private set
+    var state by mutableStateOf(JSONObject())
+        private set
+    var actor by mutableStateOf(0)
+        private set
+    val active get()=state.active()
+    private var loop:Job?=null
+    private var link:StudioLink?=null
+    private data class Command(val op:String,val revision:String,val canvas:Workflow,val at:Long=System.nanoTime())
+    private var queue=Channel<Command>(8)
+    private var render:Job?=null
+    var gate:StudioGate?=null
+        private set
+    private var runningId=""
+    private var finished:JSONObject?=null
+    private var baseline:Workflow?=null
+    private var accepted=""
+    private var pending=""
+    private var lastLocal:Workflow?=null
+    private var prepared=""
+    private var preparing:Job?=null
+    private var inputsReady=""
+    private var startAfterSync:Command?=null
+    private var transfer:Job?=null
+    var outputs=listOf<File>()
+    private var preview=""
+    private var lastPreview=""
+    private val times=app.getSharedPreferences("studio-times",Context.MODE_PRIVATE)
+
+    fun identify() {
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) {
+                Triple(identity.fingerprint(),identity.pairedPin()?.let(BridgePairing::format),StudioLink.localAddress().hostAddress)
+            }}.onSuccess { key=it.first;peer=it.second.orEmpty();local=it.third.orEmpty() }
+                .onFailure { status="Connect to local Wi-Fi first" }
+        }
+    }
+    fun connect() {
+        if(loop!=null || vm.busy)return
+        val pin=peer.trim()
+        val address=host.trim()
+        loop=scope.launch {
+            try {
+                status="Connecting"
+                val session=withContext(Dispatchers.IO) {
+                    identity.confirmPeer(pin,pin)
+                    StudioLink(app,identity,address)
+                }
+                link=session
+                actor=session.actor
+                state=JSONObject()
+                conflict=false
+                accepted=""
+                baseline=null
+                pending=""
+                prepared=""
+                inputsReady=""
+                startAfterSync=null
+                lastLocal=null
+                runningId=""
+                finished=null
+                connected=true
+                queue=Channel(8)
+                while(isActive) {
+                    try { tick(session) }
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){status="Waiting to reconcile · "+(e.message ?: e.javaClass.simpleName).take(110)}
+                    delay(1100)
+                }
+            } catch(e:Exception) {
+                status=e.message ?: "Bridge disconnected"
+            } finally {
+                link?.close()
+                link=null
+                connected=false
+                loop=null
+            }
+        }
+    }
+    fun forget() {
+        if(loop==null) {
+            identity.forgetPeer()
+            peer=""
+            host=""
+            status="Pairing removed"
+        }
+    }
+    fun disconnect() {
+        if(active || render!=null)return
+        preparing?.cancel()
+        transfer?.cancel()
+        loop?.cancel()
+        status="Standalone"
+    }
+    fun close() { link?.close() }
+    fun command(op:String) {
+        if(!connected)return
+        if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow)).isSuccess)status="Command queue busy"
+    }
+    fun run() {
+        if(!connected)vm.runCanvasOrBatch()
+        else command("start")
+    }
+    fun cancel() {
+        if(connected && active)command("cancel") else vm.requestCancelRun()
+    }
+    private fun eligible(w:Workflow,ram:Long):Boolean {
+        val caps=DeviceProbe.caps()
+        val nodes=w.graph.nodes.filter{it.type==H3Node.name}
+        if(nodes.isEmpty())return false
+        val installed=BackendProcess.lorasDir(app).list()?.toList().orEmpty()
+        for(prompt in w.graph.nodes.filter{it.type=="core.prompt"}) {
+            for(key in listOf("prompt","negative")) {
+                if(PromptLoras.extract(prompt.params[key].orEmpty()).tags.any{PromptLoras.resolve(it.name,installed)==null})return false
+            }
+        }
+        return nodes.all { n ->
+            val model=H3Node.specFor(n)
+            val (width,height)=H3Node.framesTo(n)
+            val loras=LoraSpec.parse(n.params["loras"])
+            val dir=BackendProcess.lorasDir(app)
+            model.installed(app) && !model.chipBlocked(caps) && DitEngine.isInstalled(app) &&
+                loras.all{File(dir,it.name).isFile && File(it.name).name==it.name} &&
+                WanVideoNode.fitsPhone(width,height,H3Node.framesOf(n.params),loras.size,ram,caps.arch,WanVideoNode.H3)
+        }
+    }
+    private fun shape(w:Workflow)=w.graph.nodes.filter{it.type==H3Node.name}.joinToString {
+        H3Node.specFor(it).id+"-"+H3Node.framesTo(it)+"-"+H3Node.framesOf(it.params)
+    }
+    private suspend fun report(s:StudioLink,w:Workflow):JSONObject {
+        val log=vm.runLog
+        val elapsed=vm.runElapsedMs()
+        val percent=if(log.running)(log.fraction(elapsed)*100).toInt().coerceIn(0,100) else 0
+        val idle=!vm.busy && !conflict && baseline==w && accepted==state.optString("rev") && !active
+        val msg=JSONObject().put("rev",accepted).put("phase",log.phase ?: log.now ?: "")
+            .put("log",if(gate!=null)log.lines.takeLast(4).joinToString("\n"){it.text.take(128)} else "")
+            .put("percent",percent).put("elapsed",elapsed).put("preview",preview)
+            .put("eta",if(percent in 1..99)elapsed*(100-percent)/percent else 0L)
+        return withContext(Dispatchers.IO) {
+            val memory=ActivityManager.MemoryInfo()
+            app.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+            val battery=app.getSystemService(BatteryManager::class.java)
+            val power=app.getSystemService(PowerManager::class.java)
+            var missing=0L
+            if(idle)state.optJSONObject("workflow")?.let { flow ->
+                s.media.map(flow,false){ref->
+                    if(!s.media.available(ref))missing+=ref.substringAfterLast(':').toLong()
+                }
+            }
+            val cap=DeviceProbe.caps()
+            val gpu=if(w.graph.nodes.any{it.type==H3Node.name && DitGpu.runs(H3Node.specFor(it),cap)})1 else 0
+            msg.put("eligible",idle && !memory.lowMemory && memory.availMem>1024L*1024*1024 &&
+                missing<s.root.usableSpace && eligible(w,memory.totalMem))
+                .put("ram",memory.availMem/1048576).put("cpu",Runtime.getRuntime().availableProcessors())
+                .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
+                .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+                .put("missing",missing).put("rate",s.bytesPerSecond).put("millis",times.getLong(shape(w),0))
+        }
+    }
+    private suspend fun call(s:StudioLink,msg:JSONObject):JSONObject =
+        withContext(Dispatchers.IO){s.exchange(msg)}
+    private fun validate(w:Workflow) {
+        val allowed=setOf("core.prompt","core.image","core.video","h3.sample","core.output","video.output","image.output")
+        require(w.graph.nodes.all{it.type in allowed}){"Shared mode supports Studio H3 graphs only"}
+        for(node in w.graph.nodes) {
+            require(LoraSpec.parse(node.params["loras"]).all{File(it.name).name==it.name && it.name !in listOf(".","..")})
+        }
+    }
+    private suspend fun tick(s:StudioLink) {
+        val w=vm.canvas.workflow
+        val previous=state
+        val revision=previous.optString("rev")
+        val poll=JSONObject().put("op","poll").put("known",revision).put("report",report(s,w))
+        val fresh=call(s,poll)
+        if(fresh.getString("rev")==revision)for(k in listOf("workflow","history"))
+            if(!fresh.has(k))fresh.put(k,previous.opt(k))
+        state=fresh
+        val rev=fresh.getString("rev")
+        val flow=fresh.optJSONObject("workflow")
+        val incoming=flow?.toString().orEmpty()
+        status=if(fresh.optBoolean("online"))"Connected" else "Waiting for peer"
+        val action=queue.tryReceive().getOrNull()
+        val op=action?.op
+        if(action!=null && (action.revision!=rev || System.nanoTime()-action.at>30_000_000_000L)) {
+            status="Project changed · review before retrying"
+            return
+        }
+        if(op=="start" && !active)startAfterSync=action
+        startAfterSync?.let {
+            if(it.canvas!=vm.canvas.workflow || System.nanoTime()-it.at>30_000_000_000L) {
+                startAfterSync=null
+                vm.toast("Run request expired or canvas changed. Review and start again.")
+            }
+        }
+        if(active || conflict)startAfterSync=null
+        if(w!=vm.canvas.workflow)return
+        if(op=="take" || op=="pause" || op=="resume" || op=="cancel") {
+            call(s,JSONObject().put("op",op).put("rev",rev))
+            return
+        }
+        if(active && fresh.getInt("executor")==actor && runningId==fresh.getString("job")) {
+            gate?.paused=fresh.getString("phase")=="Paused"
+            if(fresh.getString("phase")=="Cancelling" && render?.isActive==true)vm.cancelRun()
+            finished?.let { call(s,it) }
+            return
+        }
+        if(vm.busy)return
+        val remoteChanged=incoming!=prepared
+        if(remoteChanged && flow!=null)startAfterSync=null
+        if(incoming.isNotEmpty() && remoteChanged && op!="publish") {
+            if(baseline!=w && op!="accept" && pending!=incoming) {
+                startAfterSync=null
+                conflict=true
+                status="Choose a canvas to share"
+                return
+            }
+            val imported=withContext(Dispatchers.IO) {
+                val loaded=workflowFromJson(s.media.map(requireNotNull(flow),false).toString())
+                require(loaded.requires.isEmpty() && loaded.notes.isEmpty())
+                loaded.workflow.also(::validate)
+            }
+            if(w!=vm.canvas.workflow || vm.busy)return
+            if(w!=imported) {
+                val original=w.toJson(vm.nodeTypes)
+                withContext(Dispatchers.IO){atomicWrite(File(s.root,"backup-"+System.currentTimeMillis()+".json"),original)}
+                if(w!=vm.canvas.workflow || vm.busy)return
+                vm.openWorkflow(imported)
+            }
+            baseline=imported
+            prepared=incoming
+            pending=""
+            conflict=false
+        }
+        if(!active && (op=="publish" || (!conflict && (flow==null || baseline!=vm.canvas.workflow)))) {
+            val current=vm.canvas.workflow
+            if(op!="publish" && lastLocal!=current) { lastLocal=current; return }
+            validate(current)
+            val json=current.toJson(vm.nodeTypes)
+            val exported=withContext(Dispatchers.IO){s.media.map(JSONObject(json),true)}
+            if(vm.canvas.workflow!=current || vm.busy)return
+            pending=exported.toString()
+            call(s,JSONObject().put("op","edit").put("rev",rev).put("workflow",exported))
+            baseline=current
+            prepared=pending
+            conflict=false
+            status="Synchronizing edits"
+            return
+        }
+        accepted=rev
+        if(active && fresh.getInt("executor")==actor && runningId!=fresh.getString("job")) {
+            begin(s,fresh)
+        } else if(startAfterSync?.canvas==vm.canvas.workflow && !active && !conflict && baseline==vm.canvas.workflow && revision==accepted &&
+            poll.getJSONObject("report").optString("rev")==rev) {
+            startAfterSync=null
+            if(!fresh.getBoolean("online")) { vm.toast("Connect both devices to start"); return }
+            val devices=fresh.getJSONArray("devices")
+            if((0..1).none{devices.getJSONObject(it).optBoolean("eligible")}) {
+                vm.toast("No H3 device ready. Check models, LoRAs, memory and workspace sync.")
+                return
+            }
+            call(s,JSONObject().put("op","start").put("rev",rev))
+        }
+    }
+    private suspend fun begin(s:StudioLink,snapshot:JSONObject) {
+        val id=snapshot.getString("job")
+        val receipt=File(s.root,"receipt.json")
+        val old=withContext(Dispatchers.IO){if(receipt.exists())JSONObject(receipt.readText()) else JSONObject()}
+        val end=JSONObject().put("op","finish").put("job",id)
+        if(old.optString("job")==id) {
+            finished=if(old.has("status"))old else end.put("status","Interrupted")
+            runningId=id
+            return
+        }
+        if(snapshot.getString("phase")=="Cancelling") {
+            preparing?.cancel()
+            finished=end.put("status","Cancelled")
+            runningId=id
+            return
+        }
+        if(snapshot.getString("phase")=="Paused" || conflict || vm.canvas.workflow!=baseline)return
+        val w=vm.canvas.workflow
+        if(inputsReady!=id) {
+            status="Checking shared inputs"
+            if(preparing?.isActive!=true)preparing=scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        s.media.map(snapshot.getJSONObject("workflow"),false){ref->
+                            s.media.resolve(ref){hash,offset->
+                                ensureActive()
+                                s.fetch(hash,offset)
+                            }
+                        }
+                    }
+                    inputsReady=id
+                } catch(e:java.io.IOException) {
+                    status="Waiting to resume media transfer"
+                } catch(e:CancellationException) { throw e } catch(e:Exception) {
+                    status=e.message ?: "Input verification failed"
+                    runningId=id
+                    finished=end.put("status","Failed")
+                }
+            }
+            return
+        }
+        val checkState=call(s,JSONObject().put("op","poll").put("known",accepted).put("report",report(s,w)))
+        if(checkState.getString("rev")!=accepted || vm.busy || vm.canvas.workflow!=w)return
+        // A durable fence precedes the only invocation of Studio's existing run pipeline.
+        withContext(Dispatchers.IO){atomicWrite(receipt,end.toString())}
+        runningId=id
+        finished=null
+        outputs=emptyList()
+        preview=""
+        lastPreview=""
+        gate=StudioGate()
+        render=scope.launch {
+            val start=android.os.SystemClock.elapsedRealtime()
+            try {
+                check(!vm.busy && vm.canvas.workflow==w)
+                check(vm.runCanvas()==null)
+                val job=vm.runJobNow()
+                job?.join()
+                check(job?.isCancelled!=true && vm.runError==null && outputs.isNotEmpty())
+                val files=outputs
+                val media=withContext(Dispatchers.IO) {
+                    JSONArray().apply { for(file in files.distinct())put(s.media.keep(file)) }
+                }
+                times.edit().putLong(shape(w),android.os.SystemClock.elapsedRealtime()-start).apply()
+                end.put("status","Completed").put("media",media)
+            } catch(e:Exception) {
+                end.put("status","Failed")
+            } finally {
+                gate=null
+                render=null
+                finished=end
+                withContext(NonCancellable+Dispatchers.IO){atomicWrite(receipt,end.toString())}
+            }
+        }
+    }
+    fun poster(id:String,png:()->ByteArray?) {
+        if(gate==null || lastPreview==id)return
+        lastPreview=id
+        val stamp=runningId
+        scope.launch {
+            val encoded=withContext(Dispatchers.Default) {
+                runCatching {
+                    val data=requireNotNull(png())
+                    val image=android.graphics.BitmapFactory.decodeByteArray(data,0,data.size)
+                    val scale=256.0/maxOf(image.width,image.height)
+                    val thumb=android.graphics.Bitmap.createScaledBitmap(image,(image.width*scale).toInt().coerceAtLeast(1),
+                        (image.height*scale).toInt().coerceAtLeast(1),true)
+                    val buf=java.io.ByteArrayOutputStream()
+                    thumb.compress(android.graphics.Bitmap.CompressFormat.JPEG,75,buf)
+                    android.util.Base64.encodeToString(buf.toByteArray(),android.util.Base64.NO_WRAP)
+                }.getOrNull()
+            }
+            if(stamp==runningId && encoded!=null)preview=encoded
+        }
+    }
+    fun export(ref:String,destination:Uri) {
+        val s=link ?: return
+        if(transfer?.isActive==true)return
+        transfer=scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val path=s.media.resolve(ref,s::fetch)
+                    requireNotNull(app.contentResolver.openOutputStream(destination)).use { out->
+                        File(path).inputStream().use{it.copyTo(out)}
+                    }
+                }
+            }.onSuccess{vm.toast("Studio video saved")}
+                .onFailure{vm.toast("Transfer interrupted. Save again to resume.")}
+        }
+    }
+}

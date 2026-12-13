@@ -1027,6 +1027,7 @@ class Executor(
         var loaded: ContextKey? = null
         try {
             for (node in scheduled) {
+                kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.checkpoint()
                 // ⭐⭐ The relaunch. ⚠ Before the node runs and after everything the
                 // previous key needed is done — which is what [scheduleByKey]
                 // guarantees, and why the switch can be this simple.

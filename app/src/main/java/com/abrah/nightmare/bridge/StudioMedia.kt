@@ -1,0 +1,143 @@
+package com.abrah.nightmare.bridge
+
+import android.content.Context
+import android.net.Uri
+import java.io.*
+import java.security.MessageDigest
+import org.json.JSONObject
+
+internal const val CHUNK=1024*1024
+internal const val MAX_FILE=32L*1024*1024*1024
+
+internal fun fingerprint(input:InputStream):Pair<String,Long> = input.use {
+    val hash=MessageDigest.getInstance("SHA-256")
+    val buf=ByteArray(256*1024)
+    var count=0L
+    while(true) {
+        val n=it.read(buf)
+        if(n<0)break
+        count+=n
+        require(count<=MAX_FILE)
+        hash.update(buf,0,n)
+    }
+    require(count>0)
+    BridgePairing.format(hash.digest()) to count
+}
+
+internal fun receive(target:File,size:Long,fetch:(Long)->ByteArray) {
+    require(size in 1..MAX_FILE)
+    BridgePairing.parse(target.name)
+    val part=File(target.parentFile,target.name+".part")
+    RandomAccessFile(part,"rw").use { out ->
+        if(out.length()>size)out.setLength(0)
+        check(target.parentFile!!.usableSpace>size-out.length())
+        out.seek(out.length())
+        while(out.filePointer<size) {
+            val bytes=fetch(out.filePointer)
+            require(bytes.size in 1..CHUNK && bytes.size<=size-out.filePointer)
+            out.write(bytes)
+        }
+        out.fd.sync()
+    }
+    if(fingerprint(part.inputStream()).first!=target.name) {
+        part.delete()
+        error("Media checksum mismatch")
+    }
+    check(part.renameTo(target))
+}
+
+/** Only files explicitly referenced by this pair's local canvas or generated outputs
+ * enter the registry. A remote command never supplies a filesystem path. */
+internal class StudioMedia(private val context:Context,private val root:File) {
+    private val registry=File(root,"sources.json")
+    private val sources=if(registry.exists())JSONObject(registry.readText()) else JSONObject()
+    private val references=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private val keys=setOf("uri","drawing","soundtrack_wav")
+    private fun open(path:String):InputStream = if(path.startsWith("content://"))
+        requireNotNull(context.contentResolver.openInputStream(Uri.parse(path)))
+        else if(path.startsWith("file://")) File(requireNotNull(Uri.parse(path).path)).inputStream()
+        else File(path).inputStream()
+
+    fun publish(path:String):String {
+        references[path]?.let{return it}
+        val (hash,size)=fingerprint(open(path))
+        synchronized(sources) {
+            sources.put(hash,path)
+            atomicWrite(registry,sources.toString())
+        }
+        return "studio:$hash:$size".also { references[path]=it }
+    }
+    /** Keep the rendered MP4 available if Studio evicts its cache entry. */
+    fun keep(file:File):String {
+        val (hash,size)=fingerprint(file.inputStream())
+        val target=File(root,hash)
+        if(!target.exists()) {
+            runCatching { java.nio.file.Files.createLink(target.toPath(),file.toPath()) }
+                .getOrElse {
+                    val temp=File(root,"$hash.output")
+                    file.copyTo(temp,true)
+                    check(fingerprint(temp.inputStream()).first==hash && temp.renameTo(target))
+                }
+        }
+        synchronized(sources) {
+            sources.put(hash,target.path)
+            atomicWrite(registry,sources.toString())
+        }
+        return "studio:$hash:$size"
+    }
+    fun chunk(hash:String,offset:Long):ByteArray {
+        BridgePairing.parse(hash)
+        require(offset in 0 until MAX_FILE)
+        val path=synchronized(sources){sources.getString(hash)}
+        return open(path).use { input ->
+            var left=offset
+            while(left>0) {
+                val skipped=input.skip(left)
+                require(skipped>0)
+                left-=skipped
+            }
+            val bytes=ByteArray(CHUNK)
+            val n=input.read(bytes)
+            require(n>0)
+            bytes.copyOf(n)
+        }
+    }
+    private fun parse(ref:String):Pair<String,Long> {
+        val parts=ref.split(':')
+        require(parts.size==3 && parts.first()=="studio")
+        BridgePairing.parse(parts[1])
+        return parts[1] to parts.last().toLong().also{require(it in 1..MAX_FILE)}
+    }
+    private fun local(ref:String):String {
+        val (hash,_)=parse(ref)
+        val path=synchronized(sources){sources.optString(hash)}
+        return path.ifEmpty{File(root,hash).path}.also{references[it]=ref}
+    }
+    fun available(ref:String):Boolean {
+        val path=local(ref)
+        return path.startsWith("content://") || File(path).isFile
+    }
+    @Synchronized fun resolve(ref:String,fetch:(String,Long)->ByteArray):String {
+        val (hash,size)=parse(ref)
+        val path=local(ref)
+        if(path==File(root,hash).path && !File(path).exists())receive(File(path),size){fetch(hash,it)}
+        check(fingerprint(open(path))==Pair(hash,size)){"Shared media changed"}
+        return path
+    }
+    fun map(flow:JSONObject,export:Boolean,visit:(String)->Unit={}):JSONObject {
+        val copy=JSONObject(flow.toString())
+        val nodes=copy.getJSONArray("nodes")
+        for(i in 0 until nodes.length()) {
+            val node=nodes.getJSONObject(i)
+            val params=node.getJSONObject("params")
+            for(key in keys) {
+                val value=params.optString(key)
+                if(value.isBlank())continue
+                val mapped=if(export)publish(value) else local(value)
+                if(!export)visit(value)
+                params.put(key,mapped)
+            }
+        }
+        return copy
+    }
+}

@@ -1,0 +1,60 @@
+package com.abrah.nightmare.bridge
+
+import org.json.JSONObject
+import org.junit.Test
+import org.junit.Assert.*
+import java.io.File
+import kotlin.io.path.createTempDirectory
+
+class StudioBridgeTest {
+    @Test fun handoffAndRecovery() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val file=File(dir,"state")
+            var journal=StudioJournal(file)
+            fun request(actor:Int,op:String,rev:String="",extra:JSONObject=JSONObject())=
+                journal.exchange(actor,extra.put("op",op).put("rev",rev),1000L)
+            val workflow=JSONObject("""{"nodes":[{"type":"h3.sample","params":{"soundtrack_wav":"studio:hash:21","seconds":"1.6"}}]}""")
+            val saved=request(1,"edit",extra=JSONObject().put("workflow",workflow))
+            val rev=saved.getString("rev")
+            assertThrows(IllegalStateException::class.java){request(0,"edit","")}
+            for(actor in 0..1) {
+                val report=JSONObject().put("rev",rev).put("eligible",true).put("battery",80).put("millis",1000+actor*500)
+                request(actor,"poll",extra=JSONObject().put("report",report))
+            }
+            val started=request(1,"start",rev)
+            assertEquals(0,started.getInt("executor"))
+            assertEquals(1,started.getInt("owner"))
+            assertThrows(IllegalStateException::class.java){request(0,"start",rev)}
+            journal=StudioJournal(file)
+            val handoff=request(0,"take",started.getString("rev"))
+            assertEquals(started.getString("job"),handoff.getString("job"))
+            assertThrows(IllegalStateException::class.java){request(1,"cancel",handoff.getString("rev"))}
+            val paused=request(0,"pause",handoff.getString("rev"))
+            request(0,"resume",paused.getString("rev"))
+            val done=JSONObject().put("job",started.getString("job")).put("status","Completed")
+            assertThrows(IllegalStateException::class.java){request(1,"finish",extra=done)}
+            repeat(2){assertEquals(1,request(0,"finish",extra=done).getJSONArray("history").length())}
+        } finally {dir.deleteRecursively()}
+    }
+    @Test fun verifiedResume() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val data=ByteArray(2*CHUNK+12){(it%191).toByte()}
+            val (hash,size)=fingerprint(data.inputStream())
+            val target=File(dir,hash)
+            assertThrows(IllegalStateException::class.java) {
+                receive(target,size){offset->check(offset==0L);data.copyOf(CHUNK)}
+            }
+            assertFalse(target.exists())
+            receive(target,size){offset->
+                assertTrue(offset>=CHUNK)
+                data.copyOfRange(offset.toInt(),minOf(data.size,offset.toInt()+CHUNK))
+            }
+            assertArrayEquals(data,target.readBytes())
+            val wrong=File(dir,"aa".repeat(32))
+            assertThrows(IllegalStateException::class.java){receive(wrong,1){byteArrayOf(1)}}
+            assertFalse(wrong.exists())
+        } finally {dir.deleteRecursively()}
+    }
+}

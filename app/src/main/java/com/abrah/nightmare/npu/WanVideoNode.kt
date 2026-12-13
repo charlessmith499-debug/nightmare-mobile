@@ -1122,6 +1122,7 @@ object WanVideoNode : NodeType {
             }
             for (pi in 0 until n) {
                 if (resume != null && pi < resume.first) continue
+                kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.checkpoint()
                 kotlin.coroutines.coroutineContext.ensureActive()
                 if (pi > 0) {
                     all.seek(HEADER_BYTES + (total - 1).toLong() * bytes)
