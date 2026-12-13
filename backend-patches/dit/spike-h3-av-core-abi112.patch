@@ -1,0 +1,160 @@
+diff --git a/backend/src/DitEngine.h b/backend/src/DitEngine.h
+--- a/backend/src/DitEngine.h
++++ b/backend/src/DitEngine.h
+@@ -40,7 +40,7 @@
+ // 110: MiniMax-H3 video with audio -- dit_ctx_params.audio_vae_path and
+ // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
+ // is skipped: the shelved FlashVSR branch used it.
+-#define DIT_ENGINE_ABI_VERSION 111
++#define DIT_ENGINE_ABI_VERSION 112
+ 
+ // Name of the single symbol the core resolves after dlopen.
+ #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
+@@ -205,8 +205,17 @@
+   // --- ABI 110 ---
+   // Receives the soundtrack of a model that makes one (MiniMax-H3); NULL drops
+   // it. Gets generate_video's user_data.
+-  dit_audio_cb on_audio;
+-} dit_video_params;
++  dit_audio_cb on_audio;
++  // ABI 112: independent RGB8 references and borrowed interleaved float PCM.
++  const uint8_t *const *av_reference_rgb;
++  const int *av_reference_width;
++  const int *av_reference_height;
++  int av_reference_count;
++  const float *reference_audio_pcm;
++  uint64_t reference_audio_samples;
++  uint32_t reference_audio_channels;
++  uint32_t reference_audio_rate;
++} dit_video_params;
+ 
+ // One decoded frame, RGB8, valid only during the call. Frames arrive in order
+ // after sampling and decode; returning false stops delivery and fails the
+diff --git a/backend/src/PipelineDit.hpp b/backend/src/PipelineDit.hpp
+--- a/backend/src/PipelineDit.hpp
++++ b/backend/src/PipelineDit.hpp
+@@ -49,8 +49,17 @@
+   int control_height = 0;
+   std::vector<uint8_t> ref_rgb;
+   int ref_width = 0;
+-  int ref_height = 0;
+-};
++  int ref_height = 0;
++  struct AvReference {
++    std::vector<uint8_t> rgb;
++    int width = 0;
++    int height = 0;
++  };
++  std::vector<AvReference> av_references;
++  std::vector<float> reference_audio;
++  uint32_t reference_audio_rate = 0;
++  uint32_t reference_audio_channels = 0;
++};
+ 
+ struct VideoResult {
+   int frames = 0;
+@@ -281,9 +290,39 @@
+       params.ref_width = req.ref_width;
+       params.ref_height = req.ref_height;
+     }
+-    std::vector<const char *> lora_paths;
+-    std::vector<float> lora_multipliers;
+-    for (const auto &lora : req.loras) {
++    // Keep all borrowed reference pointers alive through generate_video().
++    std::vector<const uint8_t *> av_ptrs;
++    std::vector<int> av_widths, av_heights;
++    if (!req.av_references.empty()) {
++      if (!isH3() || !req.ref_rgb.empty() || req.control_count > 0 || req.av_references.size() > 4)
++        throw std::invalid_argument("invalid or conflicting H3 AV references");
++      for (const auto &ref : req.av_references) {
++        if (ref.width < 32 || ref.height < 32 || ref.width > 1024 || ref.height > 1024 ||
++            ref.rgb.size() != static_cast<size_t>(ref.width) * ref.height * 3)
++          throw std::invalid_argument("invalid H3 AV reference dimensions");
++        av_ptrs.push_back(ref.rgb.data());
++        av_widths.push_back(ref.width);
++        av_heights.push_back(ref.height);
++      }
++      params.av_reference_rgb = av_ptrs.data();
++      params.av_reference_width = av_widths.data();
++      params.av_reference_height = av_heights.data();
++      params.av_reference_count = static_cast<int>(av_ptrs.size());
++    }
++    if (!req.reference_audio.empty()) {
++      if (!isH3() || req.control_count > 0 || req.reference_audio_channels < 1 ||
++          req.reference_audio_channels > 2 || req.reference_audio_rate < 8000 || req.reference_audio_rate > 96000 ||
++          req.reference_audio.size() % req.reference_audio_channels != 0 ||
++          req.reference_audio.size() / req.reference_audio_channels > uint64_t(req.reference_audio_rate) * 10)
++        throw std::invalid_argument("invalid H3 AV audio");
++      params.reference_audio_pcm = req.reference_audio.data();
++      params.reference_audio_samples = req.reference_audio.size() / req.reference_audio_channels;
++      params.reference_audio_channels = req.reference_audio_channels;
++      params.reference_audio_rate = req.reference_audio_rate;
++    }
++    std::vector<const char *> lora_paths;
++    std::vector<float> lora_multipliers;
++    for (const auto &lora : req.loras) {
+       lora_paths.push_back(lora.path.c_str());
+       lora_multipliers.push_back(lora.multiplier);
+     }
+diff --git a/backend/src/VideoEndpoint.hpp b/backend/src/VideoEndpoint.hpp
+--- a/backend/src/VideoEndpoint.hpp
++++ b/backend/src/VideoEndpoint.hpp
+@@ -131,7 +131,57 @@
+         decode_reference_image(dec_buf, req->ref_rgb, req->ref_width, req->ref_height);
+         if (req->ref_rgb.empty()) throw std::invalid_argument("ref_image is not a picture");
+       }
+-      if (json.contains("loras")) {
++      // ABI 112 AV inputs use bounded raw RGB8 and signed 16-bit LE PCM.
++      // Do not decode arbitrary-size compressed pictures into working memory.
++      if (json.contains("av_references")) {
++        const auto &refs = json.at("av_references");
++        if (!pipeline->isH3() || !refs.is_array() || refs.empty() || refs.size() > 4 ||
++            !req->ref_rgb.empty() || req->control_count > 0)
++          throw std::invalid_argument("invalid or conflicting H3 AV reference list");
++        size_t pixels = 0;
++        for (const auto &entry : refs) {
++          VideoRequest::AvReference ref;
++          ref.width = entry.at("width").get<int>();
++          ref.height = entry.at("height").get<int>();
++          if (ref.width < 32 || ref.height < 32 || ref.width > 1024 || ref.height > 1024)
++            throw std::invalid_argument("invalid H3 AV reference dimensions");
++          const size_t area = static_cast<size_t>(ref.width) * ref.height;
++          pixels += area;
++          if (pixels > 1024u * 1024u) throw std::invalid_argument("AV reference pixel budget exceeded");
++          const size_t bytes = area * 3;
++          const auto &encoded = entry.at("rgb8").get_ref<const std::string &>();
++          if (encoded.size() != ((bytes + 2) / 3) * 4)
++            throw std::invalid_argument("invalid H3 AV reference payload length");
++          const auto raw = base64_decode(encoded);
++          if (raw.size() != bytes) throw std::invalid_argument("invalid H3 AV reference RGB data");
++          ref.rgb.assign(raw.begin(), raw.end());
++          req->av_references.push_back(std::move(ref));
++        }
++      }
++      if (json.contains("reference_audio")) {
++        const auto &audio = json.at("reference_audio");
++        const int rate = audio.at("rate").get<int>();
++        const int channels = audio.at("channels").get<int>();
++        if (!pipeline->isH3() || req->control_count > 0 || rate < 8000 || rate > 96000 || channels < 1 || channels > 2)
++          throw std::invalid_argument("invalid H3 AV audio format");
++        const size_t max_bytes = static_cast<size_t>(rate) * channels * 2 * 10;
++        const auto &encoded = audio.at("pcm_s16le").get_ref<const std::string &>();
++        if (encoded.empty() || encoded.size() > ((max_bytes + 2) / 3) * 4 || encoded.size() % 4 != 0)
++          throw std::invalid_argument("H3 AV audio payload exceeds bounded duration");
++        const auto raw = base64_decode(encoded);
++        if (raw.empty() || raw.size() > max_bytes || raw.size() % (2 * channels) != 0)
++          throw std::invalid_argument("invalid H3 AV PCM data");
++        req->reference_audio_rate = static_cast<uint32_t>(rate);
++        req->reference_audio_channels = static_cast<uint32_t>(channels);
++        req->reference_audio.reserve(raw.size() / 2);
++        for (size_t i = 0; i < raw.size(); i += 2) {
++          int sample = static_cast<unsigned char>(raw[i]) |
++                       (static_cast<unsigned char>(raw[i + 1]) << 8);
++          if (sample >= 32768) sample -= 65536;
++          req->reference_audio.push_back(sample / 32768.f);
++        }
++      }
++      if (json.contains("loras")) {
+         for (const auto &entry : json["loras"]) {
+           LoraRef lora;
+           if (entry.is_string()) {
