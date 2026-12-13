@@ -73,6 +73,25 @@ jobs:
           git -C "$sub" diff --check
           git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
           echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
+          # Exercise the matching core-side ABI in this disposable checkout.
+          core="$root/backend-patches/dit/spike-h3-av-core-abi112.patch"
+          git -C "$root" apply --check "$core"
+          git -C "$root" apply "$core"
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' "$root/backend/src/DitEngine.h" || grep -Eq '^#define DIT_ENGINE_ABI_VERSION 112[[:space:]]*$' "$root/backend/src/DitEngine.h"
+          # Compare the complete video parameter declarations, stripping comments and whitespace.
+          python3 - "$root/backend/src/DitEngine.h" app/src/main/cpp/include/DitEngine.h <<'PY'
+          from pathlib import Path
+          import re, sys
+          def fields(path):
+              s = Path(path).read_text()
+              s = re.sub(r'/\*.*?\*/|//[^\n]*', '', s, flags=re.S)
+              m = re.search(r'typedef struct \{([^{}]*)\}\s*dit_video_params\s*;', s)
+              assert m, path
+              return re.sub(r'\s+', '', m.group(1))
+          assert fields(sys.argv[1]) == fields(sys.argv[2]), "core/engine video parameter ABI mismatch"
+          print("ABI 112 video parameter declarations match")
+          PY
+          echo "Core-side AV transport patch applied; runtime remains unverified"
           cp "$sub/include/stable-diffusion.h" "$out/"
           cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
           cp app/src/main/cpp/include/DitEngine.h "$out/"
