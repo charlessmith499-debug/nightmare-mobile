@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Apply only in isolated validation checkouts, after all ABI112 patches.
+Bump the plugin and core together, so older binaries cannot misread the new
+parameter. No production ABI112 packages are modified.
+Usage: h3_handoff_abi113.py engine <local-dream/app/src/main/cpp>
+       h3_handoff_abi113.py app <nightmare-mobile root>
+"""
+from pathlib import Path
+import sys
+mode, directory = sys.argv[1:]
+root=Path(directory)
+pending={}
+def edit(file, old, new):
+    p=root/file
+    text=pending.get(p,p.read_text())
+    if text.count(old)!=1:
+        raise RuntimeError(f"{file}: expected one anchor, found {text.count(old)}")
+    pending[p]=text.replace(old,new)
+
+def abi_header(file):
+    edit(file,"#define DIT_ENGINE_ABI_VERSION 112","#define DIT_ENGINE_ABI_VERSION 113")
+    edit(file,"  uint32_t reference_audio_rate;\n} dit_video_params;",
+         """  uint32_t reference_audio_rate;
+  // Experimental ABI 113: app-owned private rendezvous directory or NULL.
+  const char *studio_handoff_dir;
+} dit_video_params;""")
+
+if mode=="engine":
+    abi_header("include/DitEngine.h")
+    edit("dit/DitEngine.cpp",
+         "  const bool ok = generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);",
+         """  const bool ok = params->studio_handoff_dir && params->studio_handoff_dir[0]
+      ? studio_h3_generate_with_handoff(ctx->sd, &gen, params->studio_handoff_dir,
+                                       &frames, &frame_count, &audio)
+      : generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);""")
+elif mode=="app":
+    abi_header("backend/src/DitEngine.h")
+    edit("backend/src/PipelineDit.hpp","  std::vector<AvReference> av_references;",
+         "  std::string studio_handoff_dir;\n  std::vector<AvReference> av_references;")
+    edit("backend/src/PipelineDit.hpp","    params.on_audio = &PipelineDit::forwardVideoAudio;  // engine ABI 110",
+         """    params.studio_handoff_dir = req.studio_handoff_dir.empty() ? nullptr : req.studio_handoff_dir.c_str();
+    params.on_audio = &PipelineDit::forwardVideoAudio;  // engine ABI 110""")
+    edit("backend/src/VideoEndpoint.hpp","#include <random>","#include <random>\n#include <regex>\n#include <sys/stat.h>")
+    edit("backend/src/VideoEndpoint.hpp",'      if (out.empty()) throw std::invalid_argument("\'out\' is required");',
+         """      if (out.empty()) throw std::invalid_argument("'out' is required");
+      if (json.contains("studio_handoff")) {
+        // Accept only a generated basename under the local output's parent.
+        // The loopback API already requires the per-launch authentication token.
+        const auto name = json.at("studio_handoff").get<std::string>();
+        static const std::regex pattern("h3-handoff-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+        const auto slash = out.find_last_of('/');
+        if (!pipeline->isH3() || slash == std::string::npos ||
+            !std::regex_match(name, pattern))
+          throw std::invalid_argument("invalid H3 handoff");
+        req->studio_handoff_dir = out.substr(0,slash+1) + name;
+        struct stat info{};
+        if (::lstat(req->studio_handoff_dir.c_str(), &info) ||
+            !S_ISDIR(info.st_mode) || info.st_uid != ::getuid())
+          throw std::invalid_argument("H3 handoff must be an owned directory");
+      }""")
+    # Wrap the existing SSE call, not the whole graph or sampling loop.
+    edit("app/src/main/java/com/abrah/nightmare/Backend.kt",
+         '        val r = Backend.postSse("/video", body, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->',
+         """        suspend fun renderWithHandoff(handoff: String?): Backend.Response {
+            val request = if (handoff == null) body else JSONObject(body)
+                .put("studio_handoff", java.io.File(handoff).name).toString()
+            return Backend.postSse("/video", request, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->""")
+    edit("app/src/main/java/com/abrah/nightmare/Backend.kt",
+         """        if (r.code != 200) return Result.Err(r.code, r.body)
+        streamError?.let { return Result.Err(200, it) }
+        val j = complete ?: return Result.Err(200, "stream ended with no complete event")
+        return Result.Ok(
+            Clip(""",
+         """        }
+        val r = com.abrah.nightmare.bridge.StudioHandoffEntry.run(width,height,frames,fps,out,::renderWithHandoff)
+        if (r.code != 200) return Result.Err(r.code, r.body)
+        streamError?.let { return Result.Err(200, it) }
+        val j = complete ?: return Result.Err(200, "stream ended with no complete event")
+        return Result.Ok(
+            Clip(""")
+else:
+    raise SystemExit("mode must be engine or app")
+for p,s in pending.items():
+    # Keep the core header's existing CRLF convention.
+    if mode=="app" and p.name=="DitEngine.h":
+        p.write_bytes(s.replace("\n","\r\n").encode())
+    else:
+        p.write_text(s)
+print(f"Staged experimental ABI113 {mode} handoff")
