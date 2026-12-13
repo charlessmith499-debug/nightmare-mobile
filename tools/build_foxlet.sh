@@ -36,6 +36,35 @@ else
     exit 1
 fi
 
+# Building a local AAR does not need the Maven Central publishing plugin.
+# The pinned Foxlet revision puts its publishing-only configuration at the end
+# of the module build script. Remove that configuration from the local checkout
+# when building H3 Studio, without changing runtime code or license resources.
+python3 - "$SRC" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+project = root / "build.gradle.kts"
+module = root / "foxlet/build.gradle.kts"
+p = project.read_text()
+m = module.read_text()
+decl = '    id("com.vanniktech.maven.publish") version "0.37.0" apply false\n'
+use = '    id("com.vanniktech.maven.publish")\n'
+start = '// Keep the Maven group aligned with the GitHub owner;'
+if decl in p and use in m:
+    assert p.count(decl) == 1 and m.count(use) == 1
+    assert m.count(start) == 1
+    head, tail = m.split(start, 1)
+    assert "mavenPublishing {" in tail and "publishing {" in tail
+    assert "generateDistributionResources" in head and "tasks.named" in head
+    project.write_text(p.replace(decl, ""))
+    module.write_text(head.replace(use, ""))
+elif "com.vanniktech.maven.publish" in p or "com.vanniktech.maven.publish" in m:
+    raise SystemExit("Unexpected Foxlet publishing configuration; refusing partial edit")
+print("Local Foxlet AAR build: Maven publishing plugin omitted")
+PY
+
 # ⚠ Forward slashes: a backslash path in local.properties is read as escapes.
 if [ ! -f "$SRC/local.properties" ]; then
     sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:-}/Android/Sdk}}"
