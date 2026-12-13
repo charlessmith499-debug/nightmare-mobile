@@ -1,0 +1,25 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt b/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt
+--- a/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt
++++ b/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt
+@@ -1447,7 +1447,11 @@
+                 variesInLength = true,
+             )
+         }
+-        H3ReferenceNote(node)
++        H3ReferenceNote(node)
++        if (node.type == com.abrah.nightmare.npu.H3Node.name) {
++            val soundtrackKey = com.abrah.nightmare.npu.H3Node.SOUNDTRACK_WAV
++            H3SoundtrackPicker(node.params[soundtrackKey].orEmpty()) { onSetParam(nodeId, soundtrackKey, it) }
++        }
+         // ⚠⚠ Called from a composable LAMBDA, as [NodeLoraPicker] and the knob list are: inline, R8 gave this lookup's
+         // iterator a register the body later reads as an int, and ART's verifier rejected the whole class
+         // (`tools/verify_dex.sh` on the 1.6.360 candidate, `[0x1250] ... Iterator but expected Integer`). The lambda
+@@ -2538,7 +2542,7 @@
+             if (!moreOpen) break
+         }
+         for (w in when (pass) { 0 -> mainWidgets; 1 -> samplingWidgets; else -> moreWidgets }) {
+-            if (w.name == picked) continue
++            if (w.name == picked || (node.type == com.abrah.nightmare.npu.H3Node.name && w.name == com.abrah.nightmare.npu.H3Node.SOUNDTRACK_WAV)) continue
+             // ⭐ Detection settings (GitHub #46): above Fix strength, under the same rule ([DetectSettingsRow]).
+             if (w.name == com.abrah.nightmare.detail.Detailer.DETAIL_DENOISE && !hiddenKnob(node, w.name)) {
+                 DetectSettingsRow(
