@@ -45,6 +45,13 @@ internal fun StudioControls(bridge:StudioBridge) {
                 Text("Studio bridge",style=MaterialTheme.typography.titleLarge)
                 VaeSetupPanel(bridge)
                 if(direct.route!=null)Text(direct.message)
+                val reportContext=androidx.compose.ui.platform.LocalContext.current
+                if(direct.connectionReport.isNotBlank()) {
+                    OutlinedButton(onClick={
+                        val clipboard=reportContext.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Studio bridge diagnostics",direct.connectionReport))
+                    },modifier=Modifier.fillMaxWidth()){Text("Copy bridge diagnostics")}
+                }
                 if(!bridge.connected) {
                     ConnectionSetup(bridge)
                 } else {
