@@ -74,10 +74,12 @@ edit("src/pipeline/video.cpp", "    bool generate_video(StableDiffusionGGML* sd,
             packed.shape()[0] != shape[0] || packed.shape()[1] != shape[1] ||
             packed.shape()[2] != shape[2] || packed.shape()[3] < shape[3] ||
             (packed.dim() == 5 && packed.shape()[4] != 1)) return false;
-        // H3's packed channel axis contains video first, audio second. Match
-        // decode_video_outputs, which strips audio before calling the VAE.
-        auto latent = packed.shape()[3] == shape[3] ? packed : sd::ops::slice(packed, 3, 0, shape[3]);
-        if (latent.numel() != n) return false;
+        // H3 stores its 24 video channels contiguously before the audio.
+        // The upstream audio unpacker uses the same spatial*channel offset.
+        // Write the prefix directly: never allocate a second video tensor on
+        // the memory-constrained sampling phone.
+        if (packed.numel() < n) return false;
+        const float* video = packed.data();
         const int64_t meta[4] = {request.width, request.height, request.frames, request.fps};
         FILE* f = std::fopen(path, "wbx");
         if (!f) return false;
@@ -88,8 +90,8 @@ edit("src/pipeline/video.cpp", "    bool generate_video(StableDiffusionGGML* sd,
             if (sd->get_cancel_flag() == SD_CANCEL_ALL) { ok = false; break; }
             const size_t chunk = static_cast<size_t>(std::min<int64_t>(n-i, 65536));
             for (size_t j = 0; j < chunk; ++j)
-                if (!std::isfinite(latent.data()[i+j])) { ok = false; break; }
-            if (ok) ok = std::fwrite(latent.data()+i, sizeof(float), chunk, f) == chunk;
+                if (!std::isfinite(video[i+j])) { ok = false; break; }
+            if (ok) ok = std::fwrite(video+i, sizeof(float), chunk, f) == chunk;
             i += chunk;
         }
         if (std::fclose(f) != 0 || sd->get_cancel_flag() == SD_CANCEL_ALL) ok = false;
