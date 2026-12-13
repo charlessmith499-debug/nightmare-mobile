@@ -24,7 +24,7 @@ internal object StudioNativeVaeHandoff {
         if(rawBytes>StudioVaeRuntime.MAX_RAW)return native(null)
         val dir=withContext(Dispatchers.IO) {
             if(!privateRoot.isDirectory && !privateRoot.mkdirs())null
-            else if(privateRoot.usableSpace<shape.bytes+rawBytes*2+128L*1024*1024)null
+            else if(privateRoot.usableSpace<shape.bytes+rawBytes+128L*1024*1024)null
             else File(privateRoot,"h3-handoff-"+UUID.randomUUID()).takeIf{it.mkdir()}
         } ?: return native(null)
         val preferRemote=runCatching{gate.chooseVae?.invoke(shape,local) ?: true}.getOrDefault(false)
