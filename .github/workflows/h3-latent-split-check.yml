@@ -232,14 +232,15 @@ jobs:
           file jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
           sha256sum jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
           echo "Experimental split compiled into test engine; decoder-only initialization and device inference not tested" >> "$GITHUB_STEP_SUMMARY"
-      - name: Stage matching ABI113 native inputs only when explicitly requested
-        if: github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs
+      - name: Verify and stage exact-revision native inputs
         run: |
           set -euo pipefail
           python3 tools/stage_h3_bridge_inputs.py collect . bridge-native-inputs \
             local-dream/app/src/main \
             "$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_vae.so" \
             "$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
+          (cd bridge-native-inputs && sha256sum -c SHA256SUMS)
+          echo "All matching ABI113 native components staged and checksummed; no APK assembled." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs
         with:
