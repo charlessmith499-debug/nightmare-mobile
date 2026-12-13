@@ -15,13 +15,14 @@ internal object BridgeWire {
     fun digest(bytes:ByteArray):ByteArray=MessageDigest.getInstance("SHA-256").digest(bytes)
 
     const val PROTOCOL_MAGIC=0x48334103
+    class ProtocolException(message:String):IOException(message)
     fun checkHelloMagic(received:Int) {
         if(received==PROTOCOL_MAGIC)return
         val actual=received.toUInt().toString(16).padStart(8,'0')
         if(received ushr 8 == PROTOCOL_MAGIC ushr 8) {
-            throw IOException("Studio bridge protocol mismatch: local ${PROTOCOL_MAGIC and 255}, peer ${received and 255}. Install the same build on both devices.")
+            throw ProtocolException("Studio bridge protocol mismatch: local ${PROTOCOL_MAGIC and 255}, peer ${received and 255}. Install the same build on both devices.")
         }
-        throw IOException("Unexpected bridge stream (header $actual). Stop the connection on both devices and reconnect.")
+        throw ProtocolException("Unexpected bridge stream (header $actual). Stop the connection on both devices and reconnect.")
     }
 
     fun hello(socket:Socket,self:String):String {
@@ -44,7 +45,7 @@ internal object BridgeWire {
         return BridgePairing.format(digest(pair.toByteArray())).take(20).chunked(4).joinToString(" ")
     }
 
-    fun secure(raw:Socket,client:Boolean,tls:SSLContext,pin:ByteArray):SSLSocket {
+    fun secure(raw:Socket,client:Boolean,tls:SSLContext,pin:ByteArray,tls12:Boolean=false):SSLSocket {
         raw.soTimeout=120000
         // Wait for both screens to confirm before initiating the TLS handshake.
         raw.getOutputStream().apply{write(1);flush()}
@@ -53,9 +54,10 @@ internal object BridgeWire {
         socket.useClientMode=client
         if(!client)socket.needClientAuth=true
         socket.soTimeout=30000
-        socket.enabledProtocols=socket.enabledProtocols.filter{it=="TLSv1.3" || it=="TLSv1.2"}.toTypedArray()
+        socket.enabledProtocols=socket.supportedProtocols.filter{it=="TLSv1.2" || (!tls12 && it=="TLSv1.3")}.toTypedArray()
         socket.startHandshake()
-        require(MessageDigest.isEqual(pin,digest(socket.session.peerCertificates.first().encoded)))
+        if(!MessageDigest.isEqual(pin,digest(socket.session.peerCertificates.first().encoded)))
+            throw javax.net.ssl.SSLPeerUnverifiedException("Peer certificate changed")
         socket.soTimeout=120000
         return socket
     }
