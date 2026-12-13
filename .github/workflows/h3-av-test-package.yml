@@ -1,6 +1,15 @@
 name: H3 Studio AV verified test package
 on:
   workflow_dispatch:
+    inputs:
+      native_run_id:
+        description: 'Successful ABI113 native-input run from this exact commit'
+        required: true
+        type: string
+      expected_signer_sha256:
+        description: 'SHA-256 fingerprint of the installed Studio signing certificate'
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,13 +26,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Apply staged ABI 112 core and Android patches for development
+      - name: Apply staged ABI 113 core and Android patches
         run: |
           set -euo pipefail
           for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
             git apply --check "$p"
             git apply "$p"
           done
+          python3 tools/h3_handoff_abi113.py app .
           # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
       - name: Install pinned Android build prerequisites
@@ -52,58 +62,64 @@ jobs:
           bash tools/fetch_prebuilt_assets.sh
       - name: Run focused H3 unit tests
         run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
-      - name: Build matching ABI 112 Android core and stage
+      - name: Build matching ABI 113 Android core and stage
         run: |
           set -euo pipefail
-          grep -F 'DIT_ENGINE_ABI_VERSION 112' backend/src/DitEngine.h
+          grep -F 'DIT_ENGINE_ABI_VERSION 113' backend/src/DitEngine.h
           bash backend/build.sh
           test -s app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
-      - name: Check reused native input provenance
+      - name: Verify native build origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.native_run_id }}
         run: |
           set -euo pipefail
-          git fetch --depth 1 origin f89f97c6ab04843141fd4280504be7ea3bab26bc
-          for p in backend-patches/dit/series backend-patches/dit/[0-9]*.patch backend-patches/dit/spike-h3-av-audio-abi112.patch backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch; do
-            git show "f89f97c6ab04843141fd4280504be7ea3bab26bc:$p" | cmp - "$p"
-          done
-      # Reuse the verified native build from the same unchanged ABI112 sources.
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > /tmp/studio-native-run.json
+          jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .conclusion == "success" and .event == "workflow_dispatch" and .path == ".github/workflows/h3-latent-split-check.yml"' /tmp/studio-native-run.json
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49120698129
-          name: h3-av-abi112-build-input
+          run-id: ${{ inputs.native_run_id }}
+          name: h3-abi113-native-inputs
           path: av-engine
-      - name: Embed verified engine and v79/v81 DSP libraries
+      - name: Embed matching native inputs and manifests
         run: |
           set -euo pipefail
-          (cd av-engine && sha256sum -c SHA256SUMS)
-          echo "87a827077e0c8827c3ba7ff58a62906fbe2c6f914ed4ad278dda1581bca7ca40  av-engine/libdit_engine.so" | sha256sum -c -
-          echo "8769aaed07083b38138fc60e32b9a2b7c6a29a85d94547570373f0064ccdfa3b  av-engine/libggml-htp-v81.so" | sha256sum -c -
-          DEST=app/src/main/assets/h3-av-engine
-          mkdir -p "$DEST" app/src/main/assets/ditlibs
-          cp av-engine/libdit_engine.so "$DEST/"
-          cp av-engine/libggml-htp-v{79,81}.so app/src/main/assets/ditlibs/
-          printf '112 %s %s\n' "$(stat -c%s "$DEST/libdit_engine.so")" "$(sha256sum "$DEST/libdit_engine.so" | cut -d' ' -f1)" > "$DEST/manifest.txt"
+          python3 tools/stage_h3_bridge_inputs.py embed . av-engine
           python3 - <<'PY'
           from pathlib import Path
           p=Path('app/build.gradle.kts')
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 681').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.372-h3studioav.4"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 682').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.373-h3studioav.5"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
       - name: Verify signed APK and embedded engine
+        env:
+          EXPECTED_SIGNER: ${{ inputs.expected_signer_sha256 }}
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='681' versionName='1.6.372-h3studioav.4'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='682' versionName='1.6.372-h3studioav.4'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
+          expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/studio-cert.txt)"
+          test "$actual" = "$expected" || { echo "::error::Signing certificate mismatch; refusing to publish replacement"; exit 1; }
           for entry in libdit_engine.so manifest.txt; do
             unzip -p "$APK" "assets/h3-av-engine/$entry" | cmp - "app/src/main/assets/h3-av-engine/$entry"
+          done
+          for entry in manifest.txt vulkan-manifest.txt; do
+            unzip -p "$APK" "assets/h3-vae-runtime/$entry" | cmp - "app/src/main/assets/h3-vae-runtime/$entry"
+          done
+          for entry in libstudio_h3_vae.so libstudio_h3_vae_vk.so; do
+            unzip -p "$APK" "lib/arm64-v8a/$entry" | cmp - "av-engine/$entry"
           done
           for arch in 79 81; do
             unzip -p "$APK" "assets/ditlibs/libggml-htp-v$arch.so" | cmp - "av-engine/libggml-htp-v$arch.so"
@@ -119,7 +135,7 @@ jobs:
           mkdir -p verified-package
           cp "$APK" verified-package/H3-Studio-AV-1.6.372-h3studioav.4.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
-          echo "Verified standalone ABI 112 H3 Studio AV test APK. Device inference not yet tested." >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified matching ABI113 H3 Studio AV test APK. Device inference not yet tested." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload verified test package (GitHub downloads as ZIP)
         uses: actions/upload-artifact@v4
         with:
