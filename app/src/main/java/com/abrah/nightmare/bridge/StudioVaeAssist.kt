@@ -83,6 +83,9 @@ internal class StudioVaeAssist(
                 } finally {
                     latent.delete()
                     if(next.phase!="Completed")raw.delete()
+                    synchronized(this@StudioVaeAssist) {
+                        if(next.cancelled || authorizedJob()!=job)cleanup(next)
+                    }
                 }
             }
             next.thread?.start()
