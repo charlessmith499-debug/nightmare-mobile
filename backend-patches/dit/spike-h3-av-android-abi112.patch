@@ -171,7 +171,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
          val seed = p["seed"]?.toLongOrNull() ?: 0L
          // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
          // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
-@@ -727,28 +727,14 @@
+@@ -727,28 +727,41 @@
          // ⭐⭐ The picture starts the clip. On Motion transfer it is ALSO the reference (identity, the model's `ref_conv`):
          // as the first frame too it kept the strap and brooch the reference alone lost (the user's "A", 2026-10-27).
          val startPng = framedPng
@@ -196,9 +196,36 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
 -        )
 -        val refPng = h3Ref ?: framedPng.takeIf { motion != null }
 +        // ABI 112: preserve independent references on every generated part.
-+        val avReferences = if (studio) H3ReferenceSheet.encodeIndependent(w, h, studioRoles) { role ->
-+            val img = inputs[role] as? Value.Image ?: error("H3 studio: $role is not an image")
-+            ctx.images.get(img.id) ?: error("H3 studio: reference $role is missing")
++        val avReferences = if (studio) {
++            fun referenceBitmap(role: String): Bitmap {
++                val img = inputs[role] as? Value.Image ?: error("H3 studio: $role is not an image")
++                return ctx.images.get(img.id) ?: error("H3 studio: reference $role is missing")
++            }
++            val helper = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.referenceImages
++            val remote = if (helper != null) {
++                try {
++                    val roles = H3ReferenceSheet.ports.filter { it in studioRoles }
++                    val sources = roles.map(::referenceBitmap)
++                    if (sources.sumOf { it.width.toLong() * it.height } > com.abrah.nightmare.bridge.StudioAssist.MAX_PIXELS) null
++                    else {
++                        val images = linkedMapOf<String, ByteArray>()
++                        var bytesTotal = 0L
++                        for ((i, bitmap) in sources.withIndex()) {
++                            val png = ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
++                            bytesTotal += png.size
++                            if (bytesTotal > com.abrah.nightmare.bridge.StudioAssist.MAX_INPUT) break
++                            images[roles[i]] = png
++                        }
++                        if (images.size != roles.size) null else helper(w, h, images)?.let { bytes ->
++                            com.abrah.nightmare.bridge.StudioAssist.decodeReferences(bytes, w, h, roles,
++                                sources.map { H3ReferenceBudget.Shape(it.width, it.height) })
++                                .map { Ops.AvReference(it.width, it.height, it.rgb) }
++                        }
++                    }
++                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
++            } else null
++            if (remote != null) ctx.say("  Studio bridge: paired device prepared independent H3 references")
++            remote ?: H3ReferenceSheet.encodeIndependent(w, h, studioRoles, ::referenceBitmap)
 +        } else emptyList()
 +        val refPng = framedPng.takeIf { motion != null }
  
@@ -206,7 +233,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
          // [FilmJoin] times both pieces at one fps, so a 32 fps part on a 16 fps film played the film at double speed.
          val prevFilm = source?.film?.let { File(it) }?.takeIf { it.isFile && motion == null }
          val asked = p[SMOOTH] == "true"
-@@ -778,11 +764,8 @@
+@@ -778,11 +791,8 @@
          val shotPlan = if (node.type == H3Node.name && driving == null && frames > 1)
              H3ShotPlan.compile(pos.text, frames, H3.fps) else null
          val partCount = shotPlan?.count ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
@@ -219,7 +246,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
              pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
          ).let { ps ->
              // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
-@@ -790,7 +773,7 @@
+@@ -790,7 +800,7 @@
          }
          // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
          // Keep this independent of the native reference + continuation capability guard above.
@@ -228,7 +255,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
          val keepColours = p[WanParts.KEEP_COLOURS] != "false"
          // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
          val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
-@@ -806,9 +789,9 @@
+@@ -806,9 +816,9 @@
                  vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                  // The actual reference pixels affect the result even with identical prompts and seed.
                  // Key the cache and resume files by content, not just the presence of a reference.
@@ -240,7 +267,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
                  "smooth=2x".takeIf { smooth },
                  // ⭐ Parts: their count, prompts and colour lock make different frames.
                  partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
-@@ -873,16 +856,16 @@
+@@ -873,16 +883,16 @@
          val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
          if ((motion == null || plan == null) && partCount > 1) runParts(
              ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
@@ -267,7 +294,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
              ),
              raw,
          ) else {
-@@ -1091,9 +1074,10 @@
+@@ -1091,9 +1101,10 @@
          ctx: NodeCtx, node: Node, spec: com.abrah.nightmare.ModelSpec, arch: Int, n: Int, prompts: List<String>,
          keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
          startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
@@ -278,7 +305,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
          val marker = File(dir, "wan_$key.parts")
          val resume = WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)
          // ⭐ MiniMax H3's parts each have a soundtrack: joined beside the frames ([AudioMux.appendPart]).
-@@ -1141,16 +1125,17 @@
+@@ -1141,16 +1152,17 @@
                  val partRaw = File(dir, "wan_${key}_p$pi.nmv")
                  try {
                      val c = unwrap(
