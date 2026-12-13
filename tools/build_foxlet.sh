@@ -62,7 +62,23 @@ if decl in p and use in m:
     module.write_text(head.replace(use, ""))
 elif "com.vanniktech.maven.publish" in p or "com.vanniktech.maven.publish" in m:
     raise SystemExit("Unexpected Foxlet publishing configuration; refusing partial edit")
-print("Local Foxlet AAR build: Maven publishing plugin omitted")
+# Dokka is documentation-only and is not needed for assembleRelease.
+p = project.read_text()
+m = module.read_text()
+import re
+p, pn = re.subn(r'(?m)^[ \t]*id\("org\.jetbrains\.dokka"\) version "2\.2\.0" apply false[ \t]*\n', '', p)
+m, mn = re.subn(r'(?m)^[ \t]*id\("org\.jetbrains\.dokka"\)[ \t]*\n', '', m)
+# Do not silently remove additional project configuration.
+if pn or mn:
+    assert pn == 1 and mn == 1
+    m, bn = re.subn(r'(?ms)^dokka\s*\{\n.*?^\}[ \t]*\n', '', m)
+    assert bn <= 1
+    assert "org.jetbrains.dokka" not in p and "org.jetbrains.dokka" not in m
+    project.write_text(p)
+    module.write_text(m)
+elif "org.jetbrains.dokka" in p or "org.jetbrains.dokka" in m:
+    raise SystemExit("Unexpected Dokka configuration")
+print("Local Foxlet AAR build: publishing and documentation plugins omitted")
 PY
 
 # ⚠ Forward slashes: a backslash path in local.properties is read as escapes.
