@@ -8,7 +8,8 @@ import javax.net.ssl.SSLSocket
 import org.json.JSONObject
 
 /** Transport roles never determine ownership of the workspace or the executing device. */
-internal class StudioLink(context:Context,self:String,val peer:String):Closeable {
+internal class StudioLink(private val context:Context,self:String,val peer:String):Closeable {
+    @Volatile var assistJob: String = ""
     val actor=if(self<peer)0 else 1
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
@@ -21,14 +22,21 @@ internal class StudioLink(context:Context,self:String,val peer:String):Closeable
         channel?.close()
         channel=Duplex(socket) { data ->
             val request=JSONObject(data.decodeToString())
-            if(request.getString("op")=="chunk")
-                media.chunk(request.getString("hash"),request.getLong("offset"))
-            else requireNotNull(journal).exchange(1,request).toString().toByteArray()
+            when(request.getString("op")) {
+                "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"))
+                "assist_board" -> StudioAssist.board(context, request, assistJob)
+                else -> requireNotNull(journal).exchange(1,request).toString().toByteArray()
+            }
         }
     }
     private fun remote(msg:JSONObject):ByteArray {
         val pipe=channel?.takeIf{it.live} ?: throw IOException("Peer disconnected")
         return pipe.call(msg.toString().toByteArray())
+    }
+    fun referenceBoard(job:String,width:Int,height:Int,images:Map<String,ByteArray>):ByteArray {
+        val bytes=remote(StudioAssist.request(job,width,height,images))
+        check(StudioAssist.validBoard(bytes,width,height)) { "Invalid remote H3 reference board" }
+        return bytes
     }
     fun exchange(msg:JSONObject)=journal?.exchange(0,msg) ?: JSONObject(remote(msg).decodeToString())
     fun fetch(hash:String,offset:Long):ByteArray {
