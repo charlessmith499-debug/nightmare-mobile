@@ -19,6 +19,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
+    environment: studio-signing
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +49,20 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
           rustup target add aarch64-linux-android
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Check existing update signing identity before build
+        env:
+          STUDIO_KEYSTORE_B64: ${{ secrets.STUDIO_KEYSTORE_B64 }}
+          STUDIO_KEY_ALIAS: ${{ secrets.STUDIO_KEY_ALIAS }}
+          STUDIO_STORE_PASSWORD: ${{ secrets.STUDIO_STORE_PASSWORD }}
+          STUDIO_KEY_PASSWORD: ${{ secrets.STUDIO_KEY_PASSWORD }}
+          STUDIO_EXPECTED_CERT_SHA256: ${{ inputs.expected_signer_sha256 }}
+        run: |
+          set -euo pipefail
+          : "${STUDIO_KEYSTORE_B64:?Original signing key has not been configured in the protected environment}"
+          umask 077
+          export STUDIO_KEYSTORE="$RUNNER_TEMP/studio-existing-signing.keystore"
+          printf '%s' "$STUDIO_KEYSTORE_B64" | base64 --decode > "$STUDIO_KEYSTORE"
+          bash tools/sign_studio_update.sh --check
       - name: Restore pinned Foxlet AAR
         id: foxlet-cache
         uses: actions/cache@v4
@@ -97,12 +112,22 @@ jobs:
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
+      - name: Sign candidate using the existing installation key
+        env:
+          STUDIO_KEY_ALIAS: ${{ secrets.STUDIO_KEY_ALIAS }}
+          STUDIO_STORE_PASSWORD: ${{ secrets.STUDIO_STORE_PASSWORD }}
+          STUDIO_KEY_PASSWORD: ${{ secrets.STUDIO_KEY_PASSWORD }}
+          STUDIO_EXPECTED_CERT_SHA256: ${{ inputs.expected_signer_sha256 }}
+        run: |
+          set -euo pipefail
+          export STUDIO_KEYSTORE="$RUNNER_TEMP/studio-existing-signing.keystore"
+          bash tools/sign_studio_update.sh app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/studio-signed.apk"
       - name: Verify signed APK and embedded engine
         env:
           EXPECTED_SIGNER: ${{ inputs.expected_signer_sha256 }}
         run: |
           set -euo pipefail
-          APK=app/build/outputs/apk/debug/app-debug.apk
+          APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
           grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='682' versionName='1.6.373-h3studioav.5'" /tmp/h3-av-badging.txt
@@ -136,12 +161,16 @@ jobs:
           cp "$APK" verified-package/H3-Studio-AV-1.6.373-h3studioav.5.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
           echo "Verified matching ABI113 H3 Studio AV test APK. Device inference not yet tested." >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload verified test package (GitHub downloads as ZIP)
+      - name: Upload verified test package (private repository only)
+        if: github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
           name: H3-Studio-AV-1.6.373-h3studioav.5
           path: verified-package/
           if-no-files-found: error
+      - name: Remove private signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/studio-existing-signing.keystore" "$RUNNER_TEMP/studio-signed.apk"
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
