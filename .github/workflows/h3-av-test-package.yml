@@ -58,7 +58,7 @@ jobs:
           if [ ! -s app/libs/foxlet-release.aar ]; then bash tools/build_foxlet.sh; fi
           bash tools/fetch_prebuilt_assets.sh
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
       - name: Build matching ABI 112 Android core and stage
         run: |
           set -euo pipefail
@@ -96,7 +96,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 679').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.370-h3studioav.2"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 680').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.371-h3studioav.3"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -106,7 +106,7 @@ jobs:
           APK=app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='679' versionName='1.6.370-h3studioav.2'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='680' versionName='1.6.371-h3studioav.3'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
           for entry in libdit_engine.so manifest.txt; do
@@ -116,14 +116,20 @@ jobs:
             unzip -p "$APK" "assets/ditlibs/libggml-htp-v$arch.so" | cmp - "av-engine/libggml-htp-v$arch.so"
           done
           unzip -p "$APK" lib/arm64-v8a/libstable_diffusion_core.so | cmp - app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              assert any(b'Lcom/abrah/nightmare/bridge/StudioBridge;' in apk.read(f)
+                         for f in apk.namelist() if f.endswith('.dex')), "Studio bridge missing"
+          PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.370-h3studioav.2.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.371-h3studioav.3.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
           echo "Verified standalone ABI 112 H3 Studio AV test APK. Device inference not yet tested." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload verified test package (GitHub downloads as ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.370-h3studioav.2
+          name: H3-Studio-AV-1.6.371-h3studioav.3
           path: verified-package/
           if-no-files-found: error
       - name: Upload test results
