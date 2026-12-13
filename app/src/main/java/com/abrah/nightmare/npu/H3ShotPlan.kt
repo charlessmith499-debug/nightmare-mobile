@@ -1,0 +1,41 @@
+package com.abrah.nightmare.npu
+
+/**
+ * A master H3 prompt is compiled into independent, duration-correct shot prompts.
+ * Only numbered, line-leading [Shot N] markers in detailed_description are
+ * interpreted. All other sections are kept verbatim.
+ */
+object H3ShotPlan {
+    private val section = Regex("(?m)^[ \\t]*detailed_description:[ \\t]*$")
+    private val nextSection = Regex("(?m)^[ \\t]*[a-z][a-z_]*:[ \\t]*$")
+    private val marker = Regex("(?m)^[ \\t]*\\[Shot ([1-9][0-9]*)\\][ \\t]*")
+
+    data class Plan(val prompts: List<String>) {
+        val count: Int get() = prompts.size
+    }
+
+    /** Null means legacy single-shot or plain prompt; malformed sequences fail loudly. */
+    fun compile(master: String, frames: Int, fps: Int = 24): Plan? {
+        require(frames > 0 && fps > 0)
+        val start = section.find(master)?.range?.last?.plus(1) ?: return null
+        val end = nextSection.find(master, start)?.range?.first ?: master.length
+        val detail = master.substring(start, end)
+        val marks = marker.findAll(detail).toList()
+        if (marks.size <= 1) return null
+        require("subject_definitions:" in master) { "Numbered H3 shots need a structured master prompt" }
+        val numbers = marks.map { it.groupValues[1].toIntOrNull() }
+        require(numbers == (1..marks.size).toList()) { "Number H3 shots consecutively from Shot 1" }
+        require(marks.size <= 120) { "H3 shot plan exceeds 120 shots" }
+        val before = detail.substring(0, marks.first().range.first)
+        val suffix = master.substring(end)
+        val prompts = marks.mapIndexed { index, shot ->
+            val stop = marks.getOrNull(index + 1)?.range?.first ?: detail.length
+            val movement = detail.substring(shot.range.last + 1, stop).trim()
+            require(movement.isNotBlank()) { "H3 Shot ${index + 1} has no movement instructions" }
+            val prefix = master.substring(0, start) + before
+            val rebuilt = prefix + "[Shot 1] " + movement + "\n\n" + suffix
+            H3Prompt.build(rebuilt, frames, fps)
+        }
+        return Plan(prompts)
+    }
+}
