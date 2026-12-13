@@ -18,9 +18,12 @@ import javax.security.auth.x500.X500Principal
 
 /** A single explicitly paired counterpart. Private key remains in Android Keystore.
  * Never provision a peer pin from an unauthenticated network advertisement. */
-internal class AndroidBridgeIdentity(context: Context) {
-    private val prefs=context.applicationContext.getSharedPreferences("studio_bridge_pair_v1",Context.MODE_PRIVATE)
-    private val alias="studio.bridge.ec.v1"
+internal class AndroidBridgeIdentity(
+    context: Context,
+    private val alias: String = "studio.bridge.ec.v1",
+    preferenceName: String = "studio_bridge_pair_v1"
+) {
+    private val prefs=context.applicationContext.getSharedPreferences(preferenceName,Context.MODE_PRIVATE)
     @Synchronized private fun store(): KeyStore {
         val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if(!ks.containsAlias(alias)) {
