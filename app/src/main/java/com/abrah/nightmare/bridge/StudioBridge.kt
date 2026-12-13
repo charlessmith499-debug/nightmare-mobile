@@ -24,6 +24,8 @@ internal class StudioGate(
     val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
     val videoEncoder: (suspend (File, File, () -> Boolean) -> Boolean)? = null,
     val canEncode: ((Long) -> Boolean)? = null,
+    val peerVaeContract: (() -> H3VideoLatent.Contract?)? = null,
+    val decodeVae: (suspend (File,File,H3VideoLatent.Shape,H3VideoLatent.Contract,()->Boolean)->Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
     @Volatile var paused=false
@@ -194,6 +196,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 .put("assist",if(StudioAssist.ready(app))StudioAssist.VERSION else 0)
                 .put("soc",cap.soc)
                 .put("assistStage",s.assistStatus)
+                .put("vaeContract",if(!DeviceProbe.caps().qualcomm && !vm.busy) s.vaeCapability() else null)
                 .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
                 .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
                 .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
@@ -375,7 +378,21 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             else try {
                 withContext(Dispatchers.IO){s.encodeRemote(id,raw,out,cancelled)}
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
-        },canEncode=::suitableEncode)
+        },canEncode=::suitableEncode,peerVaeContract={
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            if(!s.live || direct.route==Route.BT) null else runCatching {
+                StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))
+            }.getOrNull()
+        },decodeVae={latent,out,shape,contract,cancelled ->
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            val peerContract=runCatching {
+                StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))
+            }.getOrNull()
+            if(!s.live || direct.route==Route.BT || peerContract!=contract || cancelled())false
+            else try {
+                withContext(Dispatchers.IO){s.decodeRemote(id,latent,out,shape,contract,cancelled)}
+            } catch(e:CancellationException){throw e} catch(_:Exception){false}
+        })
         render=scope.launch {
             val start=android.os.SystemClock.elapsedRealtime()
             try {
