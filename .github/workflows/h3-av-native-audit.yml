@@ -65,6 +65,13 @@ jobs:
             echo "Staged audio patch does not apply; repair required" >> "$out/audio-bridge-apply-check.txt"
           fi
           cat "$out/audio-bridge-apply-check.txt"
+          # Test the mixed start/reference patch against the reconstructed engine.
+          mixed="$root/backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch"
+          git -C "$sub" apply --check "$mixed"
+          git -C "$sub" apply "$mixed"
+          git -C "$sub" diff --check
+          git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
+          echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
           cp "$sub/include/stable-diffusion.h" "$out/"
           cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
           cp app/src/main/cpp/include/DitEngine.h "$out/"
