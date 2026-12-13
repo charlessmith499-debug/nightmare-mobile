@@ -22,6 +22,7 @@ import org.json.JSONObject
 
 internal class StudioGate(
     val referenceBoard: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
+    val videoEncoder: (suspend (File, File, () -> Boolean) -> Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
     @Volatile var paused=false
@@ -189,6 +190,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 missing<s.root.usableSpace && eligible(w,memory.totalMem))
                 .put("assist",if(StudioAssist.ready(app))StudioAssist.VERSION else 0)
                 .put("soc",cap.soc)
+                .put("assistStage",s.assistStatus)
                 .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
                 .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
                 .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
@@ -357,6 +359,16 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             else try {
                 withContext(Dispatchers.IO){s.referenceBoard(id,width,height,images)}
             } catch(e:CancellationException){throw e} catch(_:Exception){null}
+        }, videoEncoder={raw,out,cancelled ->
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            val rate=s.bytesPerSecond
+            // Raw frames are large: do not route them over Bluetooth or an unmeasured slow link.
+            val suitable=direct.route!=Route.BT && raw.length()<=StudioEncodeAssist.MAX_RAW &&
+                (rate>=8L*1024*1024 || raw.length()<=64L*1024*1024)
+            if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION || !suitable)false
+            else try {
+                withContext(Dispatchers.IO){s.encodeRemote(id,raw,out,cancelled)}
+            } catch(e:CancellationException){throw e} catch(_:Exception){false}
         })
         render=scope.launch {
             val start=android.os.SystemClock.elapsedRealtime()
