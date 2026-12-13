@@ -16,6 +16,11 @@ internal class StudioVaeRuntime(private val context:Context) {
     data class Installed(val executable:File,val weights:File,val contract:H3VideoLatent.Contract,
                          val vulkanExecutable:File?=null)
     private data class Stamp(val path:String,val bytes:Long,val modified:Long)
+    private val history=StudioVaeHistory(context)
+    @Volatile var lastMeasurement:StudioVaePolicy.Sample?=null
+        private set
+    @Volatile var lastBackend=""
+        private set
     private var cached:Pair<List<Stamp>,Installed>?=null
     private var gpuProbe:Pair<Stamp,Boolean>?=null
     private fun stamp(f:File)=Stamp(f.canonicalPath,f.length(),f.lastModified())
@@ -90,21 +95,54 @@ internal class StudioVaeRuntime(private val context:Context) {
         require(!raw.exists() && hasHeadroom() && !cancelled())
         require(20L+shape.width.toLong()*shape.height*3*shape.frames<=MAX_RAW)
         val deadline=System.nanoTime()+15L*60*1_000_000_000
+        lastMeasurement=null
+        lastBackend=""
+        val cpuKey=history.key("worker",installed.contract,shape,"CPU")
+        val gpuKey=history.key("worker",installed.contract,shape,"Vulkan0")
         val gpu=installed.vulkanExecutable
-        if(gpu!=null && gpuReady(gpu,requireNotNull(raw.parentFile),cancelled) && hasHeadroom() && !cancelled()) {
-            val success=runCatching {
+        val info=ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        val thermal=context.getSystemService(PowerManager::class.java).currentThermalStatus
+        val gpuReady=gpu!=null && gpuReady(gpu,requireNotNull(raw.parentFile),cancelled)
+        val choice=StudioVaePolicy.backend(history.get(cpuKey),history.get(gpuKey),gpuReady,
+            info.availMem/1048576,thermal)
+        if(gpu!=null && choice==StudioVaePolicy.Backend.VULKAN && hasHeadroom() && !cancelled()) {
+            val result=runCatching {
                 decodeAttempt(installed,gpu,"Vulkan0",latent,raw,shape,cancelled,
                     minOf(deadline,System.nanoTime()+5L*60*1_000_000_000))
-            }.isSuccess
-            if(success)return
-            synchronized(this){gpuProbe=stamp(gpu) to false}
+            }
+            val measurement=result.getOrNull()
+            if(measurement!=null) {
+                history.record(gpuKey,measurement)
+                lastMeasurement=measurement
+                lastBackend="Vulkan"
+                return
+            }
+            if(result.exceptionOrNull() is DecoderStillRunning)throw result.exceptionOrNull()!!
+            if(!cancelled())history.fail(gpuKey)
         }
         check(!cancelled() && hasHeadroom() && System.nanoTime()<deadline)
-        decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,deadline)
+        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,deadline)
+        history.record(cpuKey,result)
+        lastMeasurement=result
+        lastBackend="CPU"
     }
 
+    private class DecoderStillRunning:IllegalStateException("Decoder process did not stop")
     private fun decodeAttempt(installed:Installed,binary:File,backend:String,latent:File,raw:File,
-                              shape:H3VideoLatent.Shape,cancelled:()->Boolean,deadline:Long) {
+                              shape:H3VideoLatent.Shape,cancelled:()->Boolean,deadline:Long):StudioVaePolicy.Sample {
+        val start=System.nanoTime()
+        var minimumRam=Long.MAX_VALUE
+        var peakHeat=0
+        fun resources():Boolean {
+            val info=ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+            val heat=context.getSystemService(PowerManager::class.java).currentThermalStatus
+            minimumRam=minOf(minimumRam,info.availMem/1048576)
+            peakHeat=maxOf(peakHeat,heat)
+            return !info.lowMemory && info.availMem>384L*1024*1024 && heat<3
+        }
+        check(resources())
         val log=File(raw.parentFile,"decoder.log")
         val process=ProcessBuilder(binary.absolutePath,installed.weights.absolutePath,
             latent.absolutePath,raw.absolutePath,backend,"4","3.0")
@@ -118,20 +156,19 @@ internal class StudioVaeRuntime(private val context:Context) {
                 // The initial headroom requirement is not reapplied after
                 // allocating weights: actual Android low-memory/heat signals
                 // determine whether the running stage needs to stop.
-                val info=ActivityManager.MemoryInfo()
-                context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
-                check(!info.lowMemory && info.availMem>384L*1024*1024 &&
-                    context.getSystemService(PowerManager::class.java).currentThermalStatus<3){"H3 VAE resource limit"}
+                check(resources()){"H3 VAE resource limit"}
             }
             check(process.exitValue()==0 && !cancelled()){"H3 VAE process failed"}
             check(StudioEncodeAssist.inspect(raw)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
+            check(resources())
             ok=true
+            return StudioVaePolicy.Sample(((System.nanoTime()-start)/1_000_000).coerceAtLeast(1),minimumRam,peakHeat)
         } finally {
             if(process.isAlive) {
                 process.destroy()
                 if(!process.waitFor(2,TimeUnit.SECONDS)) {
                     process.destroyForcibly()
-                    check(process.waitFor(2,TimeUnit.SECONDS)){"Decoder process did not stop"}
+                    if(!process.waitFor(2,TimeUnit.SECONDS))throw DecoderStillRunning()
                 }
             }
             log.delete()
