@@ -133,7 +133,7 @@ fun WorkflowsScreen(
                                     // ([Recipe.runsOnDevice]).
                                     val local = r.runsOnDevice(caps)
                                     // The H3 canvas must be accessible before pairing a compatible worker.
-                                    val remote = !local && (r.id == com.abrah.nightmare.canvas.H3REF || r.id == com.abrah.nightmare.canvas.H3STUDIO)
+                                    val remote = !caps.qualcomm && !local && (r.id == com.abrah.nightmare.canvas.H3REF || r.id == com.abrah.nightmare.canvas.H3STUDIO)
                                     RecipeCard(r, local || remote, caps, remote) { onOpenRecipe(r) }
                                 }
                             }
