@@ -46,13 +46,17 @@ internal object BridgeWire {
         raw.soTimeout=120000
         // Wait for both screens to confirm before initiating the TLS handshake.
         raw.getOutputStream().apply{write(1);flush()}
-        require(raw.getInputStream().read()==1)
+        if(raw.getInputStream().read()!=1)throw IOException("Peer disconnected before TLS approval acknowledgement")
         val socket=tls.socketFactory.createSocket(raw,raw.inetAddress.hostAddress,raw.port,true) as SSLSocket
         socket.useClientMode=client
         if(!client)socket.needClientAuth=true
         socket.soTimeout=30000
         socket.enabledProtocols=socket.supportedProtocols.filter{it=="TLSv1.2" || (!tls12 && it=="TLSv1.3")}.toTypedArray()
-        socket.startHandshake()
+        try {socket.startHandshake()} catch(e:IOException) {
+            val reason=generateSequence<Throwable>(e){it.cause}.take(5).joinToString(" / "){it.javaClass.simpleName+": "+(it.message ?: "")}
+            runCatching{socket.close()}
+            throw IOException("TLS ${if(client) "client" else "server"} ${socket.enabledProtocols.joinToString("+")}: $reason",e)
+        }
         if(!MessageDigest.isEqual(pin,digest(socket.session.peerCertificates.first().encoded)))
             throw javax.net.ssl.SSLPeerUnverifiedException("Peer certificate changed")
         socket.soTimeout=120000
