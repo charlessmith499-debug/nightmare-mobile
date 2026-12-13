@@ -1,0 +1,30 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+--- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+@@ -806,7 +806,7 @@
+                 avReferences.takeIf { it.isNotEmpty() }?.joinToString(";") { ref ->
+                     "h3_av112=${ref.width}x${ref.height}:" + MessageDigest.getInstance("SHA-256").digest(ref.rgb).joinToString("") { "%02x".format(it) }
+                 },
+-                soundtrackFingerprint?.let { "soundtrack=$it" },
++                soundtrackFingerprint?.let { "soundtrack=$it/${H3AudioPrompt.VERSION}" },
+                 "smooth=2x".takeIf { smooth },
+                 // ⭐ Parts: their count, prompts and colour lock make different frames.
+                 partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
+@@ -877,7 +877,7 @@
+             startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap, avReferences, soundtrack,
+         ) else if (motion == null || plan == null) unwrap(
+             ctx.host.videoAv(
+-                prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
++                prompt = if (soundtrack != null) H3AudioPrompt.apply(promptText) else promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
+                 // ⚠ No tiling args = no temporal tiling: H3's VAE decodes in its own chunks ([WanProfile.sound]).
+                 seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = if (sound) "" else TILING,
+                 out = raw.absolutePath, startPng = startPng, loras = clipLoras,
+@@ -1163,7 +1163,7 @@
+                 try {
+                     val c = unwrap(
+                         ctx.host.videoAv(
+-                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
++                            prompt = if (soundtrack != null) H3AudioPrompt.apply(prompts[pi]) else prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
+                             seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+                             tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
+                             onProgress = { pr -> ctx.onProgress(pr) },
