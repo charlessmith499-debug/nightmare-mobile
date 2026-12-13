@@ -41,6 +41,62 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private val app=vm.getApplication<android.app.Application>()
     private val identity=AndroidBridgeIdentity(app)
     private val vaeHistory=StudioVaeHistory(app)
+    private val vaeSetup=StudioVaeRuntime(app)
+    var vaeSetupStatus by mutableStateOf("")
+        private set
+    var vaeInstallProgress by mutableStateOf(0f)
+        private set
+    var vaeInstalling by mutableStateOf(false)
+        private set
+    var vaeCanInstall by mutableStateOf(false)
+        private set
+    private var vaeInstallJob:Job?=null
+    @Volatile private var vaeInstallCancelled=false
+    val vaeLicence get()=ModelCatalog.MINIMAX_H3.licence
+    fun vaeLicenceAccepted()=StudioVaeWeights.accepted(app)
+    fun refreshVaeSetup() {
+        if(vaeInstalling)return
+        scope.launch {
+            val (label,available)=withContext(Dispatchers.IO){
+                val label=vaeSetup.setupState()
+                label to (label=="H3 video VAE weights missing")
+            }
+            if(!vaeInstalling) {
+                vaeSetupStatus=label
+                vaeCanInstall=available && !DeviceProbe.caps().qualcomm
+            }
+        }
+    }
+    fun installVae(acceptLicence:Boolean=false) {
+        if(vaeInstalling || active || vm.busy || !vaeCanInstall)return
+        if(acceptLicence)StudioVaeWeights.accept(app)
+        if(!StudioVaeWeights.accepted(app))return
+        vaeInstalling=true
+        vaeInstallCancelled=false
+        vaeInstallProgress=0f
+        vaeSetupStatus="Downloading H3 video VAE only"
+        vaeInstallJob=scope.launch {
+            try {
+                val parentJob=coroutineContext[Job]
+                withContext(Dispatchers.IO) {
+                    StudioVaeWeights.install(app,{p->
+                        scope.launch {
+                            if(vaeInstalling)vaeInstallProgress=p.fraction
+                        }
+                    },{vaeInstallCancelled || parentJob?.isActive!=true})
+                }
+                vaeInstallProgress=1f
+                vaeSetupStatus="H3 video VAE installed"
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){vaeSetupStatus=if(vaeInstallCancelled)"Download paused; partial file retained" else "VAE setup: "+(e.message ?: "download failed").take(150)}
+            finally {
+                vaeInstalling=false
+                vaeInstallJob=null
+                if(vaeInstallProgress==1f)refreshVaeSetup()
+            }
+        }
+    }
+    fun pauseVaeInstall(){vaeInstallCancelled=true}
     var status by mutableStateOf("Standalone")
         private set
     val direct=DirectConnections(app,scope,identity,::startSession)
@@ -127,7 +183,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         loop?.cancel()
         status="Standalone"
     }
-    fun close() { direct.stop() }
+    fun close() { vaeInstallCancelled=true;vaeInstallJob?.cancel();direct.stop() }
     fun command(op:String) {
         if(!connected)return
         if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow)).isSuccess)status="Command queue busy"
@@ -199,7 +255,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 .put("assist",if(StudioAssist.ready(app))StudioAssist.VERSION else 0)
                 .put("soc",cap.soc)
                 .put("assistStage",s.assistStatus)
-                .put("vaeContract",if(!DeviceProbe.caps().qualcomm && !vm.busy) s.vaeCapability() else null)
+                .put("vaeContract",if(!DeviceProbe.caps().qualcomm && !vm.busy && !vaeInstalling) s.vaeCapability() else null)
                 .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
                 .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
                 .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
