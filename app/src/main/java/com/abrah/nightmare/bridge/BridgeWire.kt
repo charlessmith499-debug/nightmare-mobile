@@ -28,11 +28,8 @@ internal object BridgeWire {
     fun hello(socket:Socket,self:String):String {
         socket.soTimeout=15000
         val magic=PROTOCOL_MAGIC
-        DataOutputStream(socket.getOutputStream()).apply {
-            writeInt(magic)
-            write(BridgePairing.parse(self))
-            flush()
-        }
+        val header=java.nio.ByteBuffer.allocate(36).putInt(magic).put(BridgePairing.parse(self)).array()
+        socket.getOutputStream().apply {write(header);flush()}
         val input=DataInputStream(socket.getInputStream())
         checkHelloMagic(input.readInt())
         val peer=BridgePairing.format(ByteArray(32).also(input::readFully))
@@ -64,7 +61,7 @@ internal object BridgeWire {
 
     /** Android SSLSocket requires a TCP descriptor. Carry the same TLS byte stream over
      * USB and secure RFCOMM via an ephemeral, process-local loopback pair. */
-    fun adapt(input:InputStream,output:OutputStream,device:Closeable):Socket {
+    fun adapt(input:InputStream,output:OutputStream,device:Closeable,onFailure:(String)->Unit={}):Socket {
         val address=InetAddress.getLoopbackAddress()
         val local=Socket()
         val pipe=ServerSocket(0,1,address).use { server ->
@@ -82,15 +79,21 @@ internal object BridgeWire {
             thread(isDaemon=true,name="Studio stream") {
                 try {
                     val buffer=ByteArray(16384)
-                    while(true) {
+                    var emptyReads=0
+                    while(!closed.get()) {
                         val n=source.read(buffer)
                         if(n<0)break
-                        if(n==0)continue
+                        if(n==0) {
+                            if(++emptyReads>=100)throw IOException("Transport made no read progress")
+                            Thread.sleep(10)
+                            continue
+                        }
+                        emptyReads=0
                         sink.write(buffer,0,n)
                         sink.flush()
                     }
                 }
-                catch(_:IOException) { /* unplug or disconnect */ }
+                catch(e:Exception) { if(!closed.get())onFailure(e.message ?: e.javaClass.simpleName) }
                 finally {
                     if(closed.compareAndSet(false,true)) {
                         runCatching{pipe.close()}
