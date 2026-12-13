@@ -13,10 +13,10 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     val actor=if(self<peer)0 else 1
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
-    private val encoder=StudioEncodeAssist(context,root,media,::fetch){assistJob}
+    private val encoder=StudioEncodeAssist(context,root,media,::fetch){if(live)assistJob else ""}
     private val vae=StudioVaeAssist(context,root,media,::fetch,{if(live)assistJob else ""}){!encoder.active && live}
     val assistStatus get()=if(vae.status.isNotEmpty())vae.status else encoder.status
-    fun vaeCapability():JSONObject? { vae.reap();return vae.capability() }
+    fun vaeCapability():JSONObject? { encoder.reap();vae.reap();return vae.capability() }
     private val journal=if(actor==0) StudioJournal(File(root,"journal.json")) else null
     @Volatile private var channel:Duplex?=null
     @Volatile var bytesPerSecond=0L
@@ -37,7 +37,8 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             when(request.getString("op")) {
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"))
                 "assist_references" -> StudioAssist.references(context, request, assistJob)
-                "assist_encode_start", "assist_encode_status", "assist_encode_cancel" -> {
+                "assist_encode_start", "assist_encode_status", "assist_encode_cancel", "assist_encode_ack" -> {
+                    encoder.reap()
                     check(request.getString("op")!="assist_encode_start" || !vae.active)
                     encoder.request(request).toString().toByteArray()
                 }
@@ -65,34 +66,36 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     fun encodeRemote(job:String,raw:File,out:File,cancelled:()->Boolean):Boolean {
         val shape=StudioEncodeAssist.inspect(raw)
         val id=java.util.UUID.randomUUID().toString()
+        val connection=channel?.takeIf{it.live} ?: return false
         val ref=media.transient(raw)
         val temp=File(out.parentFile,out.name+".remote-$id")
-        fun call(op:String):JSONObject=JSONObject(remote(JSONObject().put("op",op)
-            .put("job",job).put("id",id).put("raw",ref)).decodeToString())
+        fun stopped()=cancelled() || channel!==connection || !connection.live
+        fun call(op:String):JSONObject=JSONObject(connection.call(JSONObject().put("op",op)
+            .put("job",job).put("id",id).put("raw",ref).toString().toByteArray()).decodeToString())
         var complete=false
         try {
             val deadline=System.nanoTime()+180_000_000_000L
             var response=call("assist_encode_start")
             while(response.optString("phase") !in setOf("Completed","Failed","Cancelled")) {
-                check(!cancelled() && System.nanoTime()<deadline)
+                check(!stopped() && System.nanoTime()<deadline)
                 Thread.sleep(400)
                 response=call("assist_encode_status")
             }
-            if(response.optString("phase")!="Completed" || cancelled())return false
+            if(response.optString("phase")!="Completed" || stopped())return false
             val result=response.getString("result")
             val fields=result.split(':')
             require(fields.size==3 && fields[0]=="studio" && fields[2].toLong() in 1..StudioEncodeAssist.MAX_RAW)
             BridgePairing.parse(fields[1])
-            receiveVerified(temp,fields[1],fields[2].toLong(),cancelled){offset->
-                check(!cancelled() && System.nanoTime()<deadline)
-                fetch(fields[1],offset)
+            receiveVerified(temp,fields[1],fields[2].toLong(),::stopped){offset->
+                check(!stopped() && System.nanoTime()<deadline)
+                connection.call(JSONObject().put("op","chunk").put("hash",fields[1]).put("offset",offset).toString().toByteArray())
             }
-            check(StudioEncodeAssist.verify(temp,shape) && !cancelled())
+            check(StudioEncodeAssist.verify(temp,shape) && !stopped())
             check(temp.renameTo(out))
             complete=true
             return true
         } finally {
-            if(!complete)runCatching{call("assist_encode_cancel")}
+            if(channel===connection && connection.live)runCatching{call(if(complete)"assist_encode_ack" else "assist_encode_cancel")}
             temp.delete()
             File(temp.path+".part").delete()
             media.releaseTransient(ref,raw)
