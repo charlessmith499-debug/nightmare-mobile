@@ -27,8 +27,10 @@ internal object StudioNativeVaeHandoff {
             else if(privateRoot.usableSpace<shape.bytes+rawBytes*2+128L*1024*1024)null
             else File(privateRoot,"h3-handoff-"+UUID.randomUUID()).takeIf{it.mkdir()}
         } ?: return native(null)
+        val preferRemote=gate.chooseVae?.invoke(shape,local) ?: true
+        if(!preferRemote)withContext(Dispatchers.IO){File(dir,"prefer-local").createNewFile()}
         return coroutineScope {
-            val watcher=launch(Dispatchers.IO) {
+            val watcher=if(preferRemote)launch(Dispatchers.IO) {
                 val job=coroutineContext[Job]
                 val latent=File(dir,"latent.h3")
                 val frames=File(dir,"frames.nmv")
@@ -48,13 +50,22 @@ internal object StudioNativeVaeHandoff {
                 } catch(_:Exception) {
                     runCatching{publishDecision(dir,"local")}
                 }
-            }
+            } else null
             try {
                 native(dir.absolutePath)
             } finally {
                 withContext(NonCancellable+Dispatchers.IO) {
-                    watcher.cancelAndJoin()
-                    dir.deleteRecursively()
+                    watcher?.cancelAndJoin()
+                    try {
+                        val timing=File(dir,"timing")
+                        if(timing.isFile && timing.length() in 1..64) {
+                            val fields=timing.readText().trim().split(' ')
+                            val ms=fields.getOrNull(1)?.toLongOrNull()
+                            val mode=fields.firstOrNull()
+                            if(fields.size==2 && ms!=null && ms in 1..3_600_000 && mode in setOf("local","remote"))
+                                gate.recordVae?.invoke(shape,local,mode!!,ms,preferRemote)
+                        }
+                    } finally {dir.deleteRecursively()}
                 }
             }
         }
