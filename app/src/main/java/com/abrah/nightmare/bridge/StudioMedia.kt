@@ -24,25 +24,48 @@ internal fun fingerprint(input:InputStream):Pair<String,Long> = input.use {
     BridgePairing.format(hash.digest()) to count
 }
 
-internal fun receive(target:File,size:Long,fetch:(Long)->ByteArray) {
+internal fun receive(target:File,size:Long,fetch:(Long)->ByteArray) =
+    receiveVerified(target,target.name,size,fetch=fetch)
+
+/** Verify bytes as they arrive; only a resumed prefix needs to be read back.
+ * A fresh file never requires a second full disk scan or an intermediate copy.
+ * The supplied target is local, not a remote path. */
+internal fun receiveVerified(target:File,expectedHash:String,size:Long,
+                             cancelled:()->Boolean={false},fetch:(Long)->ByteArray) {
     require(size in 1..MAX_FILE)
-    BridgePairing.parse(target.name)
+    BridgePairing.parse(expectedHash)
     val part=File(target.parentFile,target.name+".part")
+    val digest=MessageDigest.getInstance("SHA-256")
     RandomAccessFile(part,"rw").use { out ->
         if(out.length()>size)out.setLength(0)
-        check(target.parentFile!!.usableSpace>size-out.length())
-        out.seek(out.length())
+        val prefix=out.length()
+        check(target.parentFile!!.usableSpace>size-prefix)
+        val buffer=ByteArray(256*1024)
+        out.seek(0)
+        var remaining=prefix
+        while(remaining>0) {
+            check(!cancelled())
+            val n=minOf(remaining,buffer.size.toLong()).toInt()
+            out.readFully(buffer,0,n)
+            digest.update(buffer,0,n)
+            remaining-=n
+        }
         while(out.filePointer<size) {
+            check(!cancelled())
             val bytes=fetch(out.filePointer)
             require(bytes.size in 1..CHUNK && bytes.size<=size-out.filePointer)
+            check(!cancelled())
             out.write(bytes)
+            digest.update(bytes)
         }
+        check(!cancelled())
         out.fd.sync()
     }
-    if(fingerprint(part.inputStream()).first!=target.name) {
+    if(BridgePairing.format(digest.digest())!=expectedHash) {
         part.delete()
         error("Media checksum mismatch")
     }
+    check(!cancelled())
     check(part.renameTo(target))
 }
 
@@ -108,6 +131,19 @@ internal class StudioMedia(private val context:Context,private val root:File) {
         BridgePairing.parse(hash)
         require(offset in 0 until MAX_FILE)
         val path=synchronized(sources){sources.getString(hash)}
+        // Stage files are ordinary local files. Seek straight to the offset
+        // and allocate only the requested bytes, rather than copying 1 MiB.
+        val file=when {
+            path.startsWith("content://")->null
+            path.startsWith("file://")->Uri.parse(path).path?.let(::File)
+            else->File(path)
+        }
+        if(file!=null)return RandomAccessFile(file,"r").use { input->
+            require(offset<input.length())
+            val n=minOf(CHUNK.toLong(),input.length()-offset).toInt()
+            input.seek(offset)
+            ByteArray(n).also(input::readFully)
+        }
         return open(path).use { input ->
             var left=offset
             while(left>0) {
@@ -118,7 +154,7 @@ internal class StudioMedia(private val context:Context,private val root:File) {
             val bytes=ByteArray(CHUNK)
             val n=input.read(bytes)
             require(n>0)
-            bytes.copyOf(n)
+            if(n==bytes.size)bytes else bytes.copyOf(n)
         }
     }
     private fun parse(ref:String):Pair<String,Long> {
