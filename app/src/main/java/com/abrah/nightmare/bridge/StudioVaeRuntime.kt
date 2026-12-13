@@ -153,6 +153,8 @@ internal class StudioVaeRuntime(private val context:Context) {
             return !info.lowMemory && info.availMem>384L*1024*1024 && heat<3
         }
         check(resources())
+        val writing=File(raw.path+".writing")
+        require(!writing.exists())
         val log=File(raw.parentFile,"decoder.log")
         val process=ProcessBuilder(binary.absolutePath,installed.weights.absolutePath,
             latent.absolutePath,raw.absolutePath,backend,"4","3.0")
@@ -162,7 +164,7 @@ internal class StudioVaeRuntime(private val context:Context) {
             while(!process.waitFor(250,TimeUnit.MILLISECONDS)) {
                 check(!cancelled() && System.nanoTime()<deadline){"H3 VAE cancelled or timed out"}
                 check(log.length()<4L*1024*1024){"H3 VAE log limit"}
-                check(raw.length()<=MAX_RAW){"H3 VAE output limit"}
+                check(raw.length()<=MAX_RAW && writing.length()<=MAX_RAW){"H3 VAE output limit"}
                 // The initial headroom requirement is not reapplied after
                 // allocating weights: actual Android low-memory/heat signals
                 // determine whether the running stage needs to stop.
@@ -182,6 +184,7 @@ internal class StudioVaeRuntime(private val context:Context) {
                 }
             }
             log.delete()
+            writing.delete()
             if(!ok)raw.delete()
         }
     }
