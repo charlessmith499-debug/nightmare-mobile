@@ -48,6 +48,14 @@ Acceptance gates before connecting this decoder to Studio:
 4. Integrate the validated stage with the authenticated bridge, using local model fingerprints, bounded streaming, cancellation and a tested local decode fallback from the same latent. Do not resample on routine peer failure.
 5. Only after these pass, build a signed in-place Studio update. The experiment is excluded from the production patch series and package.
 
+## ABI113 experimental end-to-end generation interface
+
+The development validation checkout now applies `tools/h3_handoff_abi113.py` after the ABI112 patches, and the matching native build stages the H3 split, VAE-only runtime and same-latent rendezvous before compiling ABI113. Ordinary ABI112 packages are unchanged. The ABI bump prevents a core/engine mismatch from reading a new field beyond an older struct.
+
+The app records the exact VAE file from the H3 launch (including the ordered donor directories). The signed APK must provide the verified ABI113 engine and decoder manifests, and the peer must advertise matching VAE and shared-source fingerprints. The authenticated loopback /video request then includes only an app-generated rendezvous basename, constrained to the private output directory. The native engine publishes a completed latent and retains the original tensor and audio while the bridge obtains and checks the remote NMV1 output. If the peer fails, times out or returns invalid data, the same invocation continues with its original local video VAE, without repeating sampling.
+
+This path is experimental, with an initial CPU decoder. It does not claim an Exynos NPU or Vulkan acceleration, improved render time, shared RAM, or a successfully installed package. The decoder and sampling engine must still be packaged together with a matching shared-source manifest, then validated using real H3 weights on the two devices. The tablet must have sufficient available RAM, storage and thermal headroom; otherwise the existing local generation remains the default.
+
 ## Two-device acceptance checks
 
 - Exercise each connection without a router. Test a mismatched pairing code, denial of USB and radio permissions, unplugging a cable and reconnecting.
