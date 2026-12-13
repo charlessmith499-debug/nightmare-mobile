@@ -234,7 +234,7 @@ internal class DirectConnections(
                 // On the owner Android may report the address before it is
                 // assigned to an interface. Never bind to a different network.
                 val deadline=android.os.SystemClock.elapsedRealtime()+20000L
-                while(NetworkInterface.getByInetAddress(address)==null) {
+                while(!address.isAnyLocalAddress && NetworkInterface.getByInetAddress(address)==null) {
                     ensureActive()
                     if(android.os.SystemClock.elapsedRealtime()>=deadline)
                         throw IOException("Group owner address ${address.hostAddress} is not assigned locally")
@@ -245,32 +245,67 @@ internal class DirectConnections(
                     it.reuseAddress=true
                     it.bind(to)
                     it.soTimeout=60000
+                    val shown=if(address.isAnyLocalAddress) privateAddresses().joinToString(", "){entry->entry.second.hostAddress.orEmpty()} else address.hostAddress.orEmpty()
                     withContext(Dispatchers.Main) {
-                        if(attempt===res)message="Listening on ${address.hostAddress}:41372; waiting for joining device"
+                        if(attempt===res)message=if(shown.isBlank()) "Listening on port 41372; no private IPv4 detected yet. Connect both devices to the same hotspot or LAN and check this device's IP in Android settings."
+                            else "Listening on $shown · port 41372; waiting for joining device"
                     }
-                    it.accept().also(res::track)
+                    val deadline=android.os.SystemClock.elapsedRealtime()+60000L
+                    while(true) {
+                        ensureActive()
+                        val remaining=deadline-android.os.SystemClock.elapsedRealtime()
+                        if(remaining<=0)throw SocketTimeoutException("No joining device reached port 41372")
+                        it.soTimeout=remaining.toInt()
+                        val incoming=it.accept()
+                        // The manual wildcard listener is explicit opt-in and only serves private peers.
+                        // Mutual pinned TLS and explicit first pairing remain mandatory.
+                        if(!address.isAnyLocalAddress || incoming.inetAddress.isSiteLocalAddress) {
+                            res.track(incoming)
+                            return@use incoming
+                        }
+                        incoming.close()
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    error("Listener stopped")
                 }
             }
             socket.tcpNoDelay=true
             socket to client
         }
     }
+    private fun privateAddresses():List<Pair<String,InetAddress>> = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList().flatMap { n ->
+            n.inetAddresses.toList().filter{it.isSiteLocalAddress && it is Inet4Address}.map{n.name to it}
+        }
+    }.getOrDefault(emptyList())
+
+    private fun enteredAddress():InetAddress? {
+        val parts=host.trim().split('.')
+        if(parts.size!=4 || parts.any{it.isEmpty() || it.length>3 || !it.all(Char::isDigit) || (it.toIntOrNull() ?: -1) !in 0..255})return null
+        return runCatching{InetAddress.getByAddress(parts.map{it.toInt().toByte()}.toByteArray())}.getOrNull()?.takeIf{it.isSiteLocalAddress}
+    }
+
     private suspend fun network(res:Resources):Pair<Socket,Boolean> {
         if(lan==null) {
-            val addresses=withContext(Dispatchers.IO) {
-                NetworkInterface.getNetworkInterfaces().toList().flatMap { n ->
-                    n.inetAddresses.toList().filter{it.isSiteLocalAddress && it is Inet4Address}.map{n.name to it}
+            // Always make listener and join choices available, even when Android
+            // interface enumeration returns no private addresses.
+            message="Connect both devices to the same hotspot, Wi-Fi network or USB network. On one device select Listen; on the other enter its private IPv4 address and select Join."
+            val basic=listOf<Pair<String,()->Unit>>(
+                "Listen on this device (automatic)" to {lan=InetAddress.getByAddress(byteArrayOf(0,0,0,0)) to false},
+                "Listen on entered address" to {
+                    val ip=enteredAddress()
+                    if(ip!=null)lan=ip to false else message="Enter this device's private IPv4 address first."
+                },
+                "Join address" to {
+                    val ip=enteredAddress()
+                    if(ip!=null)lan=ip to true else message="Enter the listening device's private IPv4 address."
                 }
-            }
-            message="Enable USB tethering on one device. Listen on its USB address, then enter that address on the other device."
-            options=addresses.map { (name,address) ->
+            )
+            options=basic
+            val addresses=withContext(Dispatchers.IO){privateAddresses()}
+            if(lan==null)options=basic+addresses.map { (name,address) ->
                 "Listen · $name ${address.hostAddress}" to {lan=address to false}
-            } + listOf("Join address" to {
-                if(host.matches(Regex("[0-9]{1,3}([.][0-9]{1,3}){3}"))) {
-                    val ip=runCatching{InetAddress.getByName(host)}.getOrNull()
-                    if(ip?.isSiteLocalAddress==true)lan=ip to true else message="Use a private IPv4 address"
-                } else message="Enter the listening device’s IPv4 address"
-            })
+            }
             while(lan==null)delay(200)
             options=emptyList()
         }
