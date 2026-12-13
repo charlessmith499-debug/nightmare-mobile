@@ -25,8 +25,10 @@ object H3AudioPrompt {
                         result.append("Audio 1: follow the supplied music and timing.")
                     else {
                         result.append(body)
-                        if (body.isNotEmpty()) result.append("\n")
-                        if (!body.contains("Audio 1: follow the supplied music and timing.")) result.append("Audio 1: follow the supplied music and timing.")
+                        if (!body.contains("Audio 1: follow the supplied music and timing.")) {
+                            if (body.isNotEmpty()) result.append("\n")
+                            result.append("Audio 1: follow the supplied music and timing.")
+                        }
                     }
                 }
                 else -> result.append(body)

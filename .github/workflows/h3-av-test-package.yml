@@ -6,6 +6,7 @@ on:
       - '.github/workflows/h3-av-test-package.yml'
       - 'backend-patches/dit/spike-h3-av-bundled-test-engine.patch'
       - 'backend-patches/dit/spike-h3-av-soundtrack-android.patch'
+      - 'app/src/main/java/com/abrah/nightmare/npu/H3AudioPrompt.kt'
   workflow_dispatch:
 permissions:
   contents: read
