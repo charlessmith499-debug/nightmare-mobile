@@ -251,10 +251,17 @@ object AudioMux {
         val rate = b.int
         val channels = b.int
         val frames = b.long
-        val have = ((bytes.size - 20) / 4 / channels.coerceAtLeast(1)).toLong()
-        val drop = (rate.toLong() * dropFrames / fps.coerceAtLeast(1)).coerceAtMost(minOf(frames, have))
-        val keep = minOf(frames, have) - drop
-        val held = partFrames(fmt)
+        require(rate > 0 && channels in 1..8 && frames >= 0 && dropFrames >= 0 && fps > 0) { "invalid part audio format" }
+        val have = ((bytes.size - 20) / 4 / channels).toLong()
+        require(frames <= have) { "truncated part audio" }
+        val drop = (rate.toLong() * dropFrames / fps).coerceAtMost(frames)
+        val keep = frames - drop
+        val held = if (fmt.exists()) {
+            val previous = fmt.readText().trim().split(' ').map { it.toLong() }
+            require(previous.size == 3 && previous[0] == rate.toLong() && previous[1] == channels.toLong()) { "part audio format changed" }
+            require(previous[2] >= 0 && previous[2] <= into.length() / (channels * 4L)) { "invalid audio checkpoint" }
+            previous[2]
+        } else 0L
         java.io.RandomAccessFile(into, "rw").use { f ->
             f.setLength(held * channels * 4)
             f.seek(f.length())
@@ -262,9 +269,6 @@ object AudioMux {
         }
         fmt.writeText("$rate $channels ${held + keep}")
     }
-
-    private fun partFrames(fmt: File): Long =
-        runCatching { fmt.readText().trim().split(' ')[2].toLong() }.getOrDefault(0L)
 
     /** ⭐ The joined parts' soundtrack ([appendPart]) as one NMA1 file at [out], or null when no part had sound. */
     fun finishParts(into: File, fmt: File, out: File): File? {
