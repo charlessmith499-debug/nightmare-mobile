@@ -7,6 +7,62 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test(timeout=90000) fun actualMutualTlsOverTcpAndRelayedTransport() {
+        val dir=createTempDirectory().toFile()
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            fun identity(name:String):Pair<java.security.PrivateKey,java.security.cert.X509Certificate> {
+                val file=File(dir,"$name.p12")
+                val keytool=File(System.getProperty("java.home"),"bin/keytool").absolutePath
+                val p=ProcessBuilder(keytool,"-genkeypair","-alias",name,"-keyalg","EC","-groupname","secp256r1",
+                    "-dname","CN=$name","-validity","30","-storetype","PKCS12","-keystore",file.absolutePath,
+                    "-storepass","testpass","-keypass","testpass","-noprompt").redirectErrorStream(true).start()
+                val log=p.inputStream.bufferedReader().readText()
+                assertEquals(log,0,p.waitFor())
+                val ks=java.security.KeyStore.getInstance("PKCS12")
+                file.inputStream().use{ks.load(it,"testpass".toCharArray())}
+                return (ks.getKey(name,"testpass".toCharArray()) as java.security.PrivateKey) to
+                    (ks.getCertificate(name) as java.security.cert.X509Certificate)
+            }
+            val a=identity("left")
+            val b=identity("right")
+            val ap=BridgeWire.digest(a.second.encoded)
+            val bp=BridgeWire.digest(b.second.encoded)
+            for(relay in listOf(false,true))for(tls12 in listOf(false,true)) {
+                java.net.ServerSocket(0,1,java.net.InetAddress.getLoopbackAddress()).use { listener ->
+                    val left=java.net.Socket(listener.inetAddress,listener.localPort)
+                    val incoming=listener.accept()
+                    val right=if(relay)BridgeWire.adapt(incoming.getInputStream(),incoming.getOutputStream(),incoming) else incoming
+                    left.use { l -> right.use { r ->
+                        val client=pool.submit<javax.net.ssl.SSLSocket>{
+                            assertEquals(BridgePairing.format(bp),BridgeWire.hello(l,BridgePairing.format(ap)))
+                            BridgeWire.secure(l,true,bridgeTls("left",a.first,arrayOf(a.second),bp),bp,tls12)
+                        }
+                        val server=pool.submit<javax.net.ssl.SSLSocket>{
+                            assertEquals(BridgePairing.format(ap),BridgeWire.hello(r,BridgePairing.format(bp)))
+                            BridgeWire.secure(r,false,bridgeTls("right",b.first,arrayOf(b.second),ap),ap,tls12)
+                        }
+                        client.get(20,java.util.concurrent.TimeUnit.SECONDS).use { c ->
+                            server.get(20,java.util.concurrent.TimeUnit.SECONDS).use { s ->
+                                Duplex(c){it.reversedArray()}.use { dc ->
+                                    Duplex(s){it}.use { ds ->
+                                        assertArrayEquals("phone".toByteArray(),dc.call("phone".toByteArray()))
+                                        assertArrayEquals("telbat".toByteArray(),ds.call("tablet".toByteArray()))
+                                    }
+                                }
+                            }
+                        }
+                    }}
+                }
+            }
+            // A certificate not matching the approved pin must never authenticate.
+            val trust=BridgePairing.trust(bp)
+            assertThrows(java.security.cert.CertificateException::class.java){
+                trust.checkServerTrusted(arrayOf(a.second),"EC")
+            }
+        } finally {pool.shutdownNow();dir.deleteRecursively()}
+    }
+
     @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {
         val approval=BridgeApproval()
         val peer="ab".repeat(32)
