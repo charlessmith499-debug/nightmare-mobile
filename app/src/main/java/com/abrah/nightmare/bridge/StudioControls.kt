@@ -62,8 +62,14 @@ internal fun StudioControls(bridge:StudioBridge) {
                     for(i in 0..1) {
                         val d=devices?.optJSONObject(i) ?: continue
                         val name=if(i==bridge.actor)"This device" else "Paired device"
-                        val role=if(i==worker && bridge.active)"Inference" else if(d.optBoolean("eligible"))"Ready" else "Idle"
+                        val helper=d.optInt("assist")==StudioAssist.VERSION
+                        val role=if(i==worker && bridge.active)"H3 inference" else if(d.optBoolean("eligible"))"H3 ready"
+                            else if(helper)"Android media helper" else "Idle"
                         Text("$name · $role",style=MaterialTheme.typography.titleSmall)
+                        val soc=d.optString("soc")
+                        if(soc.isNotBlank())Text(soc,style=MaterialTheme.typography.bodySmall)
+                        if(helper && bridge.active && d.optString("assistStage").isNotBlank())
+                            Text("Media stage: "+d.optString("assistStage"),style=MaterialTheme.typography.bodySmall)
                         Text("${d.optLong("ram")} MiB available · Thermal ${d.optInt("heat")} · ${d.optInt("battery")}% battery",
                             style=MaterialTheme.typography.bodySmall)
                     }
