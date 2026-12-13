@@ -43,6 +43,32 @@ class H3SoundtrackTest {
         finally { file.delete() }
     }
 
+    @Test fun decodedWavHeaderIsReadableBySoundtrackReader() {
+        val file = File.createTempFile("h3-decoded", ".wav")
+        try {
+            val samples = ByteArray(8000 * 2 * 2)
+            file.writeBytes(H3SoundtrackInput.wavHeader(8000, 2, 8000) + samples)
+            H3Soundtrack(file).use { sound ->
+                assertEquals(8000, sound.rate)
+                assertEquals(2, sound.channels)
+                assertEquals(8000L, sound.sampleFrames)
+                assertEquals(8000, sound.window(0, 6, 24).pcmS16le.size)
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun validPcmWavDoesNotNeedTemporaryConversion() {
+        val source = wav(16000)
+        val cache = java.nio.file.Files.createTempDirectory("h3-audio-cache").toFile()
+        try {
+            H3SoundtrackInput.prepare(source, cache, 1, 22, 24).use { prepared ->
+                assertEquals(source, prepared.file)
+                assertEquals(0, cache.listFiles()!!.size)
+            }
+            assertEquals(true, source.exists())
+        } finally { source.delete(); cache.deleteRecursively() }
+    }
+
     @Test fun differentPcmChangesFingerprint() {
         val a = wav(1000)
         val b = wav(1000, true)
