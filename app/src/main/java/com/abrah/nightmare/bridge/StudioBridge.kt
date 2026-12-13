@@ -123,8 +123,14 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     }
     fun run() {
         if(connected && !direct.live) { vm.toast("Reconnect before starting a shared job");return }
-        if(!connected)vm.runCanvasOrBatch()
-        else command("start")
+        if(!connected) {
+            // A controller-only device must never attempt local Snapdragon H3 inference.
+            if(!DeviceProbe.caps().qualcomm && vm.canvas.workflow.graph.nodes.any{it.type==H3Node.name}) {
+                vm.toast("Connect a compatible Studio worker before starting H3 generation")
+                return
+            }
+            vm.runCanvasOrBatch()
+        } else command("start")
     }
     fun cancel() {
         if(connected && active)command("cancel") else vm.requestCancelRun()
