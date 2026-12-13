@@ -191,7 +191,7 @@ class H3NodeTest {
     @Test
     fun theNodeHasOnePromptBoxAndAnOptionalPicture() {
         // ⭐ A wired picture is the first frame (H3's keyframe); nothing wired is text to video.
-        assertEquals(listOf("prompt", "image", H3Node.REFERENCE), H3Node.inputs.map { it.name })
+        assertEquals(listOf("prompt", "image") + H3ReferenceSheet.ports, H3Node.inputs.map { it.name })
         // ⭐ A wired reference (GitHub #82) runs the Ref2VA weights, everywhere a node's model is asked.
         val ref = Node("v", H3Node.name, inputs = mapOf(H3Node.REFERENCE to com.abrah.nightmare.Source("img")))
         assertEquals("Reference to video with sound", H3Node.titleFor(ref))
@@ -216,6 +216,43 @@ class H3NodeTest {
         assertTrue(H3Node.name in com.abrah.nightmare.WAN_TYPES)
         assertTrue(H3Node.name in com.abrah.nightmare.VIDEO_MODEL_TYPES)
         assertTrue(com.abrah.nightmare.NODE_TYPES.containsKey(H3Node.name))
+    }
+
+    @Test
+    fun studioRoutesEachRoleAndPreservesOriginalPromptSections() {
+        val graph = com.abrah.nightmare.canvas.h3StudioWorkflow().graph
+        val video = graph.byId.getValue("video")
+        assertEquals("character_1", video.inputs[H3ReferenceSheet.CHARACTER_1]?.node)
+        assertEquals("character_2", video.inputs[H3ReferenceSheet.CHARACTER_2]?.node)
+        assertEquals("pose_reference", video.inputs[H3ReferenceSheet.POSE]?.node)
+        assertNull(video.inputs["image"])
+        assertEquals(ModelCatalog.MINIMAX_H3_REF, H3Node.specFor(video))
+        assertEquals(VideoPrompts.H3_STUDIO, VideoPrompts.forNode(video, graph))
+        val roles = setOf(H3ReferenceSheet.POSE, H3ReferenceSheet.CHARACTER_2, H3ReferenceSheet.CHARACTER_1)
+        val panels = H3ReferenceSheet.panels(roles)
+        assertEquals(listOf("upper left panel", "upper right panel", "bottom panel"), panels.map { it.position })
+        assertEquals(H3ReferenceSheet.POSE, panels.last().role)
+        val original = H3Prompt.build(VideoPrompts.H3_STUDIO, 39)
+        val prompt = H3ReferenceSheet.applyGuidance(original, roles)
+        assertTrue("Character 1 (S1)" in prompt)
+        assertTrue("Character 2 (S2)" in prompt)
+        assertTrue("Pose and anatomy guide only" in prompt)
+        assertTrue("Never show the panel layout" in prompt)
+        assertEquals(original.substringAfter("detailed_description:"), prompt.substringAfter("detailed_description:"))
+    }
+
+    @Test
+    fun poseOnlyAndFourPanelLayoutsAreDeterministic() {
+        val pose = H3ReferenceSheet.panels(setOf(H3ReferenceSheet.POSE)).single()
+        assertEquals("whole picture", pose.position)
+        assertEquals(1f, pose.right)
+        assertEquals(1f, pose.bottom)
+        val all = H3ReferenceSheet.panels(H3ReferenceSheet.ports.toSet())
+        assertEquals(H3ReferenceSheet.ports, all.map { it.role })
+        assertEquals("lower right panel", all.last().position)
+        val node = Node("v", H3Node.name, inputs = mapOf(H3ReferenceSheet.POSE to com.abrah.nightmare.Source("pose")))
+        assertEquals(ModelCatalog.MINIMAX_H3_REF, H3Node.specFor(node))
+        assertTrue(H3Node.isStudio(node))
     }
 
     @Test
