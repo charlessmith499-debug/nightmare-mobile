@@ -21,6 +21,8 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     @Volatile private var channel:Duplex?=null
     @Volatile var bytesPerSecond=0L
         private set
+    @Volatile var lastVaeMeasurement:StudioVaePolicy.Sample?=null
+        private set
     val live get()=channel?.live==true
     fun attach(socket:SSLSocket) {
         channel?.close()
@@ -97,6 +99,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     fun decodeRemote(job:String,latent:File,out:File,shape:H3VideoLatent.Shape,
                      contract:H3VideoLatent.Contract,cancelled:()->Boolean):Boolean {
         require(!out.exists() && !cancelled())
+        lastVaeMeasurement=null
         val id=java.util.UUID.randomUUID().toString()
         val ref=media.transient(latent)
         val temp=File(out.parentFile,out.name+".remote-$id")
@@ -123,14 +126,24 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             require(dir.mkdir())
             try {
                 val received=File(dir,fields[1])
+                val downloadStart=System.nanoTime()
                 receive(received,size){offset->
                     check(!cancelled() && System.nanoTime()<deadline)
                     fetch(fields[1],offset)
                 }
+                val downloadMs=((System.nanoTime()-downloadStart)/1_000_000).coerceAtLeast(1)
                 check(StudioEncodeAssist.inspect(received)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
                 check(!cancelled())
                 received.copyTo(temp)
                 check(!cancelled() && !out.exists() && temp.renameTo(out))
+                val uploadMs=response.optLong("receiveMs")
+                val decodeMs=response.optLong("decodeMs")
+                val ram=response.optLong("minimumRam")
+                val heat=response.optInt("peakThermal",-1)
+                if(uploadMs in 1..3_600_000 && decodeMs in 1..3_600_000 && ram in 1..1_048_576 && heat in 0..6) {
+                    val rate=(shape.bytes+size)*1000/(uploadMs+downloadMs)
+                    lastVaeMeasurement=StudioVaePolicy.Sample(decodeMs,ram,heat,rate=rate)
+                }
                 complete=true
                 return true
             } finally { dir.deleteRecursively() }
