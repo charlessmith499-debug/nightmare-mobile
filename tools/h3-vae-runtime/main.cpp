@@ -95,26 +95,8 @@ int main(int argc,char** argv) {
     sd_vid_gen_params_t p;
     sd_vid_gen_params_init(&p);
     p.width=int(m[0]); p.height=int(m[1]); p.video_frames=int(m[2]); p.fps=int(m[3]);
-    sd_image_t* frames=nullptr;
-    int count=0;
-    if (!studio_h3_vae_decode(ctx.get(),&p,argv[2],&frames,&count)) return 5;
-    bool ok=frames && count==p.video_frames;
-    FILE* out=ok?std::fopen(argv[3],"wbx"):nullptr;
-    ok=out!=nullptr;
-    if (ok) {
-        int32_t header[4]={p.width,p.height,count,p.fps};
-        ok=std::fwrite("NMV1",1,4,out)==4 && std::fwrite(header,sizeof(int32_t),4,out)==4;
-        const size_t bytes=size_t(p.width)*p.height*3;
-        for (int i=0; ok && i<count; ++i) {
-            const auto& frame=frames[i];
-            ok=frame.data && frame.width==uint32_t(p.width) && frame.height==uint32_t(p.height) &&
-                frame.channel==3 && std::fwrite(frame.data,1,bytes,out)==bytes;
-        }
-        if (std::fclose(out)!=0) ok=false;
-        if (!ok) std::remove(argv[3]);
-    }
-    free_sd_images(frames,count);
-    if (!ok) return 6;
+    if (!studio_h3_vae_decode_nmv(ctx.get(),&p,argv[2],argv[3])) return 5;
+    const int count=p.video_frames;
     const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now()-start).count();
     std::fprintf(stderr,"H3 VAE-only decoded %d frames in %lld ms (including initialization)\n",
