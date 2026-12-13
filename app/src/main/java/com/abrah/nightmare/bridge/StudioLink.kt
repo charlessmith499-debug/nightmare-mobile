@@ -26,7 +26,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             val request=JSONObject(data.decodeToString())
             when(request.getString("op")) {
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"))
-                "assist_board" -> StudioAssist.board(context, request, assistJob)
+                "assist_references" -> StudioAssist.references(context, request, assistJob)
                 "assist_encode_start", "assist_encode_status", "assist_encode_cancel" -> encoder.request(request).toString().toByteArray()
                 else -> requireNotNull(journal).exchange(1,request).toString().toByteArray()
             }
@@ -36,11 +36,8 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val pipe=channel?.takeIf{it.live} ?: throw IOException("Peer disconnected")
         return pipe.call(msg.toString().toByteArray())
     }
-    fun referenceBoard(job:String,width:Int,height:Int,images:Map<String,ByteArray>):ByteArray {
-        val bytes=remote(StudioAssist.request(job,width,height,images))
-        check(StudioAssist.validBoard(bytes,width,height)) { "Invalid remote H3 reference board" }
-        return bytes
-    }
+    fun referenceImages(job:String,width:Int,height:Int,images:Map<String,ByteArray>):ByteArray =
+        remote(StudioAssist.request(job,width,height,images))
     fun exchange(msg:JSONObject)=journal?.exchange(0,msg) ?: JSONObject(remote(msg).decodeToString())
     fun fetch(hash:String,offset:Long):ByteArray {
         val start=System.nanoTime()
