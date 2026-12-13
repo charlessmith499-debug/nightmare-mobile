@@ -773,12 +773,16 @@ object WanVideoNode : NodeType {
         }
 
         // ⭐⭐ Parts ([WanParts]): not Motion transfer (its own parts), not a one-frame still.
-        val partCount = if (driving == null && frames > 1) WanParts.countOf(p) else 1
+        // H3 AV: numbered shots in the master prompt take precedence over manual part lines.
+        // The existing reference/continuation guard remains until native guide support is proven.
+        val shotPlan = if (node.type == H3Node.name && driving == null && frames > 1)
+            H3ShotPlan.compile(pos.text, frames, H3.fps) else null
+        val partCount = shotPlan?.count ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
         // ⚠ A later part starts on the last frame of the one before: a first frame, which sd.cpp refuses beside a reference.
         if (partCount > 1 && h3Ref != null) throw IllegalArgumentException(
             "node \"${node.id}\": a reference clip is one part. Set Parts to 1, or continue it from its last frame without the reference"
         )
-        val partPrompts = WanParts.promptsFor(
+        val partPrompts = shotPlan?.prompts ?: WanParts.promptsFor(
             pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
         ).let { ps ->
             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
