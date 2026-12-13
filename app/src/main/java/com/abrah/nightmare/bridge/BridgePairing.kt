@@ -46,3 +46,28 @@ internal class BridgeApproval {
         if(saved!=null) saved==peer else accepted==peer to code
     fun clear(){accepted=null}
 }
+
+/** Shared production TLS context, also exercised using real certificates in host tests. */
+internal fun bridgeTls(alias:String,key:java.security.PrivateKey,chain:Array<X509Certificate>,pin:ByteArray):javax.net.ssl.SSLContext {
+    require(pin.size==32 && chain.isNotEmpty())
+        val manager=object : javax.net.ssl.X509ExtendedKeyManager() {
+            private fun compatible(type:String?)=type?.startsWith("EC")==true
+            override fun getClientAliases(keyType:String?,issuers:Array<out java.security.Principal>?):Array<String>? =
+                if(compatible(keyType)) arrayOf(alias) else null
+            override fun getServerAliases(keyType:String?,issuers:Array<out java.security.Principal>?):Array<String>? =
+                getClientAliases(keyType,issuers)
+            override fun chooseClientAlias(keyType:Array<out String>?,issuers:Array<out java.security.Principal>?,socket:java.net.Socket?):String? =
+                if(keyType?.any(::compatible)==true) alias else null
+            override fun chooseServerAlias(keyType:String?,issuers:Array<out java.security.Principal>?,socket:java.net.Socket?):String? =
+                if(compatible(keyType)) alias else null
+            override fun chooseEngineClientAlias(keyType:Array<out String>?,issuers:Array<out java.security.Principal>?,engine:javax.net.ssl.SSLEngine?):String? =
+                chooseClientAlias(keyType,issuers,null)
+            override fun chooseEngineServerAlias(keyType:String?,issuers:Array<out java.security.Principal>?,engine:javax.net.ssl.SSLEngine?):String? =
+                chooseServerAlias(keyType,issuers,null)
+            override fun getPrivateKey(requested:String?):PrivateKey?=if(requested==alias) key else null
+            override fun getCertificateChain(requested:String?):Array<X509Certificate>?=if(requested==alias) chain.copyOf() else null
+        }
+        return javax.net.ssl.SSLContext.getInstance("TLS").apply {
+            init(arrayOf(manager),arrayOf(BridgePairing.trust(pin)),java.security.SecureRandom())
+        }
+}
