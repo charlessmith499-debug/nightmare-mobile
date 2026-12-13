@@ -144,7 +144,7 @@ internal class DirectConnections(
                         message="$phase: $detail"
                         // Preserve the exact approved fingerprint across transient retries.
                         // Never retry a mismatched protocol or failed certificate check.
-                        val certificateFailure=generateSequence<Throwable>(e){it.cause}.any{it is java.security.cert.CertificateException}
+                        val certificateFailure=generateSequence<Throwable>(e){it.cause}.any{it is java.security.cert.CertificateException || it is javax.net.ssl.SSLPeerUnverifiedException}
                         if(e is BridgeWire.ProtocolException || certificateFailure || e !is IOException)break
                         if(phase=="TLS authentication")tls12=true
                         failures++
@@ -162,7 +162,8 @@ internal class DirectConnections(
                         }
                         withContext(NonCancellable+Dispatchers.IO){res.close()}
                     }
-                    message="Reconnecting over "+kind.label
+                    if(attempt!==res || !isActive)break
+                    message="Reconnecting over "+kind.label+" (${failures}/3 retries)"
                     delay(1800)
                 }
             } catch(e:CancellationException){throw e}
@@ -278,6 +279,7 @@ internal class DirectConnections(
         group=null
         var count=0
         var invitationPending=false
+        var invitationStarted=0L
         message="Looking for a Wi-Fi Direct group"
         while(group==null) {
             manager.requestConnectionInfo(channel) { info ->
@@ -287,7 +289,11 @@ internal class DirectConnections(
             }
             delay(450)
             if(group!=null)break
-            if(count++%20==0) {
+            if(invitationPending && android.os.SystemClock.elapsedRealtime()-invitationStarted>45000L) {
+                manager.cancelConnect(channel,null)
+                error("Wi-Fi invitation did not form a group. Stop on both devices and select the other device on one screen only.")
+            }
+            if(count++%20==0 && !invitationPending) {
                 manager.discoverPeers(channel,action("Select Wi-Fi Direct on both. Tap the other device on one screen and accept the Android invitation."))
             }
             manager.requestPeers(channel) { peers ->
@@ -296,6 +302,7 @@ internal class DirectConnections(
                     d.deviceName.ifBlank{d.deviceAddress} to {
                         if(!invitationPending && group==null && attempt===res) {
                             invitationPending=true
+                            invitationStarted=android.os.SystemClock.elapsedRealtime()
                             options=emptyList()
                             val config=WifiP2pConfig().apply{deviceAddress=d.deviceAddress}
                             createdGroup=true
