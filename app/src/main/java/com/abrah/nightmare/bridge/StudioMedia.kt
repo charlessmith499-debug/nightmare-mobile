@@ -74,6 +74,8 @@ internal fun receiveVerified(target:File,expectedHash:String,size:Long,
 internal class StudioMedia(private val context:Context,private val root:File) {
     private val registry=File(root,"sources.json")
     private val sources=if(registry.exists())JSONObject(registry.readText()) else JSONObject()
+    // Short-lived stage files are never part of the durable workspace registry.
+    private val transientSources=java.util.concurrent.ConcurrentHashMap<String,String>()
     private val references=java.util.concurrent.ConcurrentHashMap<String,String>()
     private val keys=setOf("uri","drawing","soundtrack_wav")
     private fun open(path:String):InputStream = if(path.startsWith("content://"))
@@ -93,21 +95,13 @@ internal class StudioMedia(private val context:Context,private val root:File) {
     /** Raw stage input lives only until the requesting render finishes or falls back. */
     fun transient(file:File):String {
         val (hash,size)=fingerprint(file.inputStream())
-        synchronized(sources) {
-            require(!sources.has(hash) || sources.optString(hash)==file.path)
-            sources.put(hash,file.path)
-            atomicWrite(registry,sources.toString())
-        }
+        val previous=transientSources.putIfAbsent(hash,file.path)
+        require(previous==null || previous==file.path){"Duplicate active stage hash"}
         return "studio:$hash:$size"
     }
     fun releaseTransient(ref:String,file:File) {
         val (hash,_)=parse(ref)
-        synchronized(sources) {
-            if(sources.optString(hash)==file.path) {
-                sources.remove(hash)
-                atomicWrite(registry,sources.toString())
-            }
-        }
+        transientSources.remove(hash,file.path)
     }
     /** Keep the rendered MP4 available if Studio evicts its cache entry. */
     fun keep(file:File):String {
@@ -130,7 +124,7 @@ internal class StudioMedia(private val context:Context,private val root:File) {
     fun chunk(hash:String,offset:Long):ByteArray {
         BridgePairing.parse(hash)
         require(offset in 0 until MAX_FILE)
-        val path=synchronized(sources){sources.getString(hash)}
+        val path=transientSources[hash] ?: synchronized(sources){sources.getString(hash)}
         // Stage files are ordinary local files. Seek straight to the offset
         // and allocate only the requested bytes, rather than copying 1 MiB.
         val file=when {
