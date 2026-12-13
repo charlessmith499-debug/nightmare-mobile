@@ -41,9 +41,22 @@ jobs:
           bash tools/fetch_quickjs.sh
           bash tools/build_foxlet.sh
           bash tools/fetch_prebuilt_assets.sh
+      - name: Apply staged ABI 112 core and Android patches for development
+        if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
+        run: |
+          set -euo pipefail
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          git diff --check
       - name: Run focused H3 unit tests
         run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest'
-      - name: Build unchanged native backend
+      - name: Compile staged native core without packaging
+        if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
+        run: bash backend/build.sh --no-stage
+      - name: Build baseline native backend for explicitly requested legacy APK
+        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
         run: bash backend/build.sh
       - name: Assemble debug APK
         if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
