@@ -51,25 +51,6 @@ internal class AndroidBridgeIdentity(context: Context) {
         val ks=store()
         val key=ks.getKey(alias,null) as PrivateKey
         val chain=ks.getCertificateChain(alias).map { it as X509Certificate }.toTypedArray()
-        val manager=object : X509ExtendedKeyManager() {
-            private fun compatible(type:String?)=type?.startsWith("EC")==true
-            override fun getClientAliases(keyType:String?,issuers:Array<out Principal>?):Array<String>? =
-                if(compatible(keyType)) arrayOf(alias) else null
-            override fun getServerAliases(keyType:String?,issuers:Array<out Principal>?):Array<String>? =
-                getClientAliases(keyType,issuers)
-            override fun chooseClientAlias(keyType:Array<out String>?,issuers:Array<out Principal>?,socket:Socket?):String? =
-                if(keyType?.any(::compatible)==true) alias else null
-            override fun chooseServerAlias(keyType:String?,issuers:Array<out Principal>?,socket:Socket?):String? =
-                if(compatible(keyType)) alias else null
-            override fun chooseEngineClientAlias(keyType:Array<out String>?,issuers:Array<out Principal>?,engine:SSLEngine?):String? =
-                chooseClientAlias(keyType,issuers,null)
-            override fun chooseEngineServerAlias(keyType:String?,issuers:Array<out Principal>?,engine:SSLEngine?):String? =
-                chooseServerAlias(keyType,issuers,null)
-            override fun getPrivateKey(requested:String?):PrivateKey?=if(requested==alias) key else null
-            override fun getCertificateChain(requested:String?):Array<X509Certificate>?=if(requested==alias) chain.copyOf() else null
-        }
-        return SSLContext.getInstance("TLS").apply {
-            init(arrayOf(manager),arrayOf(BridgePairing.trust(pin)),SecureRandom())
-        }
+        return bridgeTls(alias,key,chain,pin)
     }
 }
