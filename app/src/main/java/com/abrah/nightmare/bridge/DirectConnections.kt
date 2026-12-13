@@ -37,6 +37,17 @@ internal class DirectConnections(
     var host by mutableStateOf("")
     var live by mutableStateOf(false)
         private set
+    // Bounded local report, retained after Stop. Never include keys or pairing codes.
+    var connectionReport by mutableStateOf("")
+        private set
+    private fun record(detail:String) {
+        val line=java.text.SimpleDateFormat("HH:mm:ss.SSS",java.util.Locale.US).format(java.util.Date())+" "+detail.take(1400)
+        connectionReport=(connectionReport.lineSequence().filter{it.isNotBlank()}.toList()+line)
+            .takeLast(48).joinToString("\n")
+        android.util.Log.i("StudioBridge",line)
+    }
+    private fun errorChain(error:Throwable):String =
+        generateSequence(error){it.cause}.take(6).joinToString(" / "){it.javaClass.simpleName+": "+(it.message ?: "")}
     private val approvals=BridgeApproval()
     private var pendingPeer:String?=null
     private var pendingCode=""
@@ -72,15 +83,21 @@ internal class DirectConnections(
         if(job!=null)return
         route=kind
         message="Starting "+kind.label
+        connectionReport=""
+        val version=runCatching{app.packageManager.getPackageInfo(app.packageName,0).versionName}.getOrNull()
+        record("App $version | ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} | Android API ${android.os.Build.VERSION.SDK_INT} | ${kind.label}")
         job=scope.launch(start=CoroutineStart.LAZY) {
             try {
                 val self=withContext(Dispatchers.IO){identity.fingerprint()}
+                record("Local Keystore identity loaded")
                 var failures=0
                 var tls12=false
                 while(isActive) {
                     val res=Resources()
                     attempt=res
                     var phase="transport"
+                    var role="unknown"
+                    record("Connection attempt ${failures+1}; TLS preference ${if(tls12) "1.2 only" else "1.3 or 1.2"}")
                     try {
                         val (raw,client)=when(kind) {
                             Route.WIFI -> wifi(res)
@@ -103,10 +120,13 @@ internal class DirectConnections(
                             Route.NETWORK -> network(res)
                         }
                         res.track(raw)
+                        role=if(client)"client" else "server"
+                        record("Transport established; TLS role $role")
                         options=emptyList()
                         message="Checking the other Studio device"
                         phase="protocol hello"
                         val peer=withContext(Dispatchers.IO){BridgeWire.hello(raw,self)}
+                        record("Protocol hello accepted")
                         val existing=session
                         val saved=identity.pairedPin()?.let(BridgePairing::format)
                         check(saved==null || saved==peer){"Different device. Stop and forget the previous pairing first."}
@@ -123,12 +143,19 @@ internal class DirectConnections(
                         comparison=""
                         pendingPeer=null
                         pendingCode=""
-                        phase="TLS authentication"
+                        record("Peer approved locally; saved pairing=${saved!=null}")
+                        phase="TLS context"
                         message=if(tls12)"Authenticating approved device (TLS 1.2 retry)" else "Authenticating approved device"
+                        val pin=BridgePairing.parse(peer)
+                        val tls=withContext(Dispatchers.IO){identity.tls(pin)}
+                        record("TLS context ready; provider=${tls.provider.name}")
+                        phase="TLS authentication"
+                        val secure=withContext(Dispatchers.IO){
+                            BridgeWire.secure(raw,client,tls,pin,tls12).also(res::track)
+                        }
+                        record("Mutual TLS verified; protocol=${secure.session.protocol}; cipher=${secure.session.cipherSuite}")
+                        phase="paired session setup"
                         val current=withContext(Dispatchers.IO) {
-                            val pin=BridgePairing.parse(peer)
-                            val secure=BridgeWire.secure(raw,client,identity.tls(pin),pin,tls12)
-                            res.track(secure)
                             if(existing==null && saved==null)identity.confirmPeer(peer,code)
                             (existing ?: StudioLink(app,self,peer)).also { it.attach(secure) }
                         }
@@ -136,11 +163,14 @@ internal class DirectConnections(
                         live=true
                         failures=0
                         message=kind.label+" connected"
+                        record("Studio session attached")
                         if(existing==null)ready(current)
                         while(current.live)delay(500)
+                        record("Studio session disconnected")
                     } catch(e:CancellationException) { throw e }
                     catch(e:Exception) {
                         val detail=e.message ?: e.javaClass.simpleName
+                        record("$phase [$role]: "+errorChain(e))
                         message="$phase: $detail"
                         // Preserve the exact approved fingerprint across transient retries.
                         // Never retry a mismatched protocol or failed certificate check.
@@ -167,11 +197,12 @@ internal class DirectConnections(
                     delay(1800)
                 }
             } catch(e:CancellationException){throw e}
-            catch(e:Exception){ message=e.message ?: "Connection failed" }
+            catch(e:Exception){ message=e.message ?: "Connection failed";record("Connection setup: "+errorChain(e)) }
         }.also{it.start()}
     }
 
     fun stop() {
+        if(route!=null)record("Stopped locally")
         job?.cancel()
         job=null
         approvals.clear()
