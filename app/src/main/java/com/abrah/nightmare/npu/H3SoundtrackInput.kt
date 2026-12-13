@@ -1,5 +1,7 @@
 package com.abrah.nightmare.npu
 
+import android.content.Context
+import android.net.Uri
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -32,11 +34,31 @@ object H3SoundtrackInput {
         // Validate existing PCM WAV first; otherwise let Android inspect the container.
         val direct = runCatching { H3Soundtrack(source).use { it.requireCoverage(parts, frames, fps) } }
         if (direct.isSuccess) return Prepared(source, false)
+        return prepareDecoded(cacheDir, targetFrames, fps, cancelled) { it.setDataSource(source.absolutePath) }
+    }
+
+    /** A document-picker URI is opened through its persisted read grant, not converted to a filesystem path. */
+    fun prepare(context: Context, source: String, cacheDir: File, parts: Int, frames: Int, fps: Int,
+                cancelled: () -> Boolean = { false }): Prepared {
+        val uri = Uri.parse(source)
+        if (uri.scheme != "content") {
+            require(uri.scheme == null || uri.scheme == "file") { "Unsupported soundtrack URI" }
+            return prepare(File(if (uri.scheme == "file") requireNotNull(uri.path) else source), cacheDir, parts, frames, fps, cancelled)
+        }
+        require(parts in 1..120 && frames > 0 && fps in 1..120)
+        val targetFrames = (parts - 1L) * (frames - 1L) + frames
+        return prepareDecoded(cacheDir, targetFrames, fps, cancelled) {
+            it.setDataSource(context, uri, null)
+        }
+    }
+
+    private fun prepareDecoded(cacheDir: File, targetFrames: Long, fps: Int,
+                                cancelled: () -> Boolean, open: (MediaExtractor) -> Unit): Prepared {
         check(!cancelled()) { "Soundtrack import cancelled" }
         require(cacheDir.isDirectory || cacheDir.mkdirs()) { "Cannot create soundtrack cache" }
         val temp = File.createTempFile("h3-source-", ".wav", cacheDir)
         try {
-            decode(source, temp, targetFrames, fps, cancelled)
+            decode(temp, targetFrames, fps, cancelled, open)
             return Prepared(temp, true)
         } catch (e: Throwable) {
             temp.delete()
@@ -44,12 +66,12 @@ object H3SoundtrackInput {
         }
     }
 
-    private fun decode(source: File, dest: File, targetFrames: Long, fps: Int,
-                       cancelled: () -> Boolean) {
+    private fun decode(dest: File, targetFrames: Long, fps: Int,
+                       cancelled: () -> Boolean, open: (MediaExtractor) -> Unit) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
-            extractor.setDataSource(source.absolutePath)
+            open(extractor)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: error("No audio track found")
