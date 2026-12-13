@@ -45,7 +45,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
         run: |
           set -euo pipefail
-          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch; do
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch; do
             git apply --check "$p"
             git apply "$p"
           done
