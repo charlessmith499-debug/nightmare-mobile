@@ -250,6 +250,51 @@ class StudioBridgeTest {
         assertFalse(StudioVaePolicy.remote(local,failed,bytes,rate,0,3500))
     }
 
+    @Test fun directVerifiedTransferSupportsResumeAndRejectsCorruption() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val bytes=ByteArray(CHUNK+8193){(it*31).toByte()}
+            val hash=BridgePairing.format(BridgeWire.digest(bytes))
+            val target=File(dir,"frames.nmv")
+            val partial=File(dir,"frames.nmv.part")
+            fun chunk(offset:Long)=bytes.copyOfRange(offset.toInt(),minOf(bytes.size,offset.toInt()+CHUNK))
+            // A failed transfer retains only its partial, not a usable output.
+            assertThrows(java.io.IOException::class.java){
+                receiveVerified(target,hash,bytes.size.toLong()){offset->
+                    if(offset>0)throw java.io.IOException("link lost")
+                    chunk(offset)
+                }
+            }
+            assertFalse(target.exists())
+            assertEquals(CHUNK.toLong(),partial.length())
+            val offsets=mutableListOf<Long>()
+            receiveVerified(target,hash,bytes.size.toLong()){offset->
+                offsets.add(offset)
+                chunk(offset)
+            }
+            assertEquals(listOf(CHUNK.toLong()),offsets)
+            assertArrayEquals(bytes,target.readBytes())
+            assertFalse(partial.exists())
+            assertTrue(target.delete())
+            assertThrows(IllegalStateException::class.java){
+                receiveVerified(target,hash,bytes.size.toLong()){offset->
+                    chunk(offset).apply{this[0]=(this[0].toInt() xor 1).toByte()}
+                }
+            }
+            assertFalse(target.exists())
+            assertFalse(partial.exists())
+            var cancelled=false
+            assertThrows(IllegalStateException::class.java){
+                receiveVerified(target,hash,bytes.size.toLong(),{cancelled}){offset->
+                    cancelled=true
+                    chunk(offset)
+                }
+            }
+            assertFalse(target.exists())
+            assertEquals(0L,partial.length())
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun measuredVaePolicyAvoidsSlowOrHotWorkers() {
         val cpu=StudioVaePolicy.Sample(100000,900,1)
         val gpu=StudioVaePolicy.Sample(60000,800,1)
