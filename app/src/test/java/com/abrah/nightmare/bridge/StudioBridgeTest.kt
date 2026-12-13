@@ -7,6 +7,15 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun bridgeHeaderDistinguishesVersionFromTransportCorruption() {
+        BridgeWire.checkHelloMagic(BridgeWire.PROTOCOL_MAGIC)
+        val mismatch=assertThrows(java.io.IOException::class.java){BridgeWire.checkHelloMagic(0x48334102)}
+        assertTrue(mismatch.message!!.contains("local 3, peer 2"))
+        val corrupt=assertThrows(java.io.IOException::class.java){BridgeWire.checkHelloMagic(0x16030300)}
+        assertTrue(corrupt.message!!.contains("Unexpected bridge stream"))
+        assertFalse(corrupt.message!!.contains("protocol mismatch"))
+    }
+
     @Test fun directPairingIsIndependentOfCableAndRadioRoles() {
         val a="01".repeat(32)
         val b="ab".repeat(32)
