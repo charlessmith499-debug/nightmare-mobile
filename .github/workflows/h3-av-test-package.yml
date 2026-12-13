@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/h3-av-test-package.yml'
       - 'backend-patches/dit/spike-h3-av-bundled-test-engine.patch'
+      - 'backend-patches/dit/spike-h3-av-soundtrack-android.patch'
   workflow_dispatch:
 permissions:
   contents: read
