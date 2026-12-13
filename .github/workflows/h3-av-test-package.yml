@@ -105,7 +105,7 @@ jobs:
           APK=app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='682' versionName='1.6.372-h3studioav.4'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='682' versionName='1.6.373-h3studioav.5'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -133,13 +133,13 @@ jobs:
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.372-h3studioav.4.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.373-h3studioav.5.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
           echo "Verified matching ABI113 H3 Studio AV test APK. Device inference not yet tested." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload verified test package (GitHub downloads as ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.372-h3studioav.4
+          name: H3-Studio-AV-1.6.373-h3studioav.5
           path: verified-package/
           if-no-files-found: error
       - name: Upload test results
