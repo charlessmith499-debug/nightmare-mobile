@@ -19,10 +19,14 @@ internal class StudioVaeAssist(
         @Volatile var phase="Receiving H3 latent"
         @Volatile var result=""
         @Volatile var millis=0L
+        @Volatile var measurement:StudioVaePolicy.Sample?=null
+        @Volatile var backend=""
         @Volatile var thread:Thread?=null
     }
     @Volatile private var work:Work?=null
-    val status get()=work?.phase.orEmpty()
+    val status get()=work?.let{w->
+        if(w.phase=="Completed" && w.measurement!=null)"H3 VAE ${w.backend}: ${w.measurement!!.millis/1000}s" else w.phase
+    }.orEmpty()
     val active get()=work?.thread?.isAlive==true
     fun capability():JSONObject? {
         if(!runtime.hasHeadroom() || !canStart() || work!=null)return null
@@ -66,6 +70,8 @@ internal class StudioVaeAssist(
                     check(!stopped())
                     next.phase="Decoding H3 video VAE"
                     runtime.decode(installed,latent,raw,shape,::stopped)
+                    next.measurement=runtime.lastMeasurement
+                    next.backend=runtime.lastBackend
                     check(!stopped())
                     next.result=media.transient(raw)
                     next.millis=(System.nanoTime()-start)/1_000_000
@@ -108,6 +114,8 @@ internal class StudioVaeAssist(
         if(work===w)work=null
     }
     private fun response(w:Work)=JSONObject().put("phase",w.phase).put("result",w.result).put("millis",w.millis)
+        .put("backend",w.backend).put("decodeMs",w.measurement?.millis ?: 0L)
+        .put("minimumRam",w.measurement?.minimumRamMiB ?: 0L).put("peakThermal",w.measurement?.peakThermal ?: 0)
     companion object {
         fun contractJson(c:H3VideoLatent.Contract)=JSONObject().put("engine",c.engineSha256).put("vae",c.vaeSha256)
         fun parseContract(j:JSONObject)=H3VideoLatent.Contract(j.getString("engine"),j.getString("vae"))
