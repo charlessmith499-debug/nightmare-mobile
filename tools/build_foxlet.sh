@@ -89,7 +89,21 @@ fi
 
 # ⚠ PYTHONUTF8: Windows' cp1252 default chokes on the licence files the AAR
 # packages (package_notices.py).
-(cd "$SRC" && PYTHONUTF8=1 ./gradlew :foxlet:assembleRelease)
+# Maven Central occasionally throttles shared CI IPs (HTTP 429). Retry only
+# transient network failures, not compiler or dependency configuration errors.
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+for attempt in 1 2 3 4; do
+    if (cd "$SRC" && PYTHONUTF8=1 ./gradlew :foxlet:assembleRelease) 2>&1 | tee "$log"; then
+        break
+    fi
+    if [ "$attempt" -eq 4 ] || ! grep -Eiq 'status code (429|502|503|504)|Too Many Requests|Connection reset|Read timed out' "$log"; then
+        exit 1
+    fi
+    delay=$((attempt * 30))
+    echo "Transient dependency download failure; retry $((attempt + 1))/4 after ${delay}s"
+    sleep "$delay"
+done
 
 mkdir -p "$HERE/app/libs"
 cp "$SRC/foxlet/build/outputs/aar/foxlet-release.aar" "$HERE/app/libs/"

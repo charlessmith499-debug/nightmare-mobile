@@ -47,11 +47,17 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
           rustup target add aarch64-linux-android
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Restore pinned Foxlet AAR
+        id: foxlet-cache
+        uses: actions/cache@v4
+        with:
+          path: app/libs/foxlet-release.aar
+          key: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
       - name: Prepare native prerequisites
         run: |
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
-          bash tools/build_foxlet.sh
+          if [ ! -s app/libs/foxlet-release.aar ]; then bash tools/build_foxlet.sh; fi
           bash tools/fetch_prebuilt_assets.sh
       - name: Run focused H3 unit tests
         run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest'
