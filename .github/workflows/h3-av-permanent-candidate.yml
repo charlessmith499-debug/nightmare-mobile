@@ -104,7 +104,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 683').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.374-h3studioav.6"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 684').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.375-h3studioav.7"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -124,7 +124,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='683' versionName='1.6.374-h3studioav.6'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='684' versionName='1.6.375-h3studioav.7'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -152,14 +152,14 @@ jobs:
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.374-h3studioav.6.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.375-h3studioav.7.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
           printf '%s\n' "Candidate uses the permanent project signing certificate, not the earlier ephemeral debug key. Do not uninstall or clear data without exporting existing projects. No store publication. Device inference untested." > verified-package/INSTALL-NOTES.txt
           echo "Verified permanent-signing candidate; different signer requires a one-time migration after backup." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.374-h3studioav.6
+          name: H3-Studio-AV-1.6.375-h3studioav.7
           path: verified-package/
           retention-days: 7
           if-no-files-found: error
