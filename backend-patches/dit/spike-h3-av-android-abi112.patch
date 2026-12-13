@@ -115,17 +115,19 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt b/app
          val marker = "retention_analysis:"
          return if (marker in prompt) {
              // Replace the old generic single-subject retention section, preserving all
-@@ -75,7 +87,36 @@
+@@ -75,7 +87,39 @@
          } else prompt + "\n" + guide
      }
  
-+    /** Independently pack each reference in stable role order, with at most 512px per side. */
-+    fun encodeIndependent(active: Set<String>, image: (String) -> Bitmap): List<com.abrah.nightmare.Ops.AvReference> =
-+        ports.filter { it in active }.map { role ->
-+            val src = image(role)
-+            val scale = min(1.0, 512.0 / maxOf(src.width, src.height))
-+            val w = (src.width * scale).toInt().coerceAtLeast(32)
-+            val h = (src.height * scale).toInt().coerceAtLeast(32)
++    /** Independently pack references using a shared, grid-aligned spatial budget. */
++    fun encodeIndependent(width: Int, height: Int, active: Set<String>, image: (String) -> Bitmap): List<com.abrah.nightmare.Ops.AvReference> {
++        val roles = ports.filter { it in active }
++        val sources = roles.map(image)
++        val shapes = H3ReferenceBudget.allocate(width, height,
++            roles.map { it == CHARACTER_1 || it == CHARACTER_2 },
++            sources.map { H3ReferenceBudget.Shape(it.width, it.height) })
++        return sources.mapIndexed { index, src ->
++            val (w, h) = shapes[index]
 +            val scaled = Bitmap.createScaledBitmap(src, w, h, true)
 +            val bmp = if (scaled.config == Bitmap.Config.HARDWARE) scaled.copy(Bitmap.Config.ARGB_8888, false)
 +                ?: error("Cannot read reference bitmap") else scaled
@@ -147,6 +149,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt b/app
 +                if (scaled !== src) scaled.recycle()
 +            }
 +        }
++    }
 +
      /** Only this bounded bitmap is allocated; the caller owns the source bitmaps. */
      fun encode(width: Int, height: Int, active: Set<String>, image: (String) -> Bitmap): ByteArray {
@@ -193,7 +196,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
 -        )
 -        val refPng = h3Ref ?: framedPng.takeIf { motion != null }
 +        // ABI 112: preserve independent references on every generated part.
-+        val avReferences = if (studio) H3ReferenceSheet.encodeIndependent(studioRoles) { role ->
++        val avReferences = if (studio) H3ReferenceSheet.encodeIndependent(w, h, studioRoles) { role ->
 +            val img = inputs[role] as? Value.Image ?: error("H3 studio: $role is not an image")
 +            ctx.images.get(img.id) ?: error("H3 studio: reference $role is missing")
 +        } else emptyList()
