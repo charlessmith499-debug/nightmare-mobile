@@ -1,0 +1,44 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt b/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
+--- a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
+@@ -98,7 +98,7 @@
+         Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
+         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
+         Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
+-        Widget(SOUNDTRACK_WAV, "string", "", hint = "Experimental: readable PCM16 WAV file path; continuous soundtrack conditioning."),
++        Widget(SOUNDTRACK_WAV, "string", "", hint = "Soundtrack file path (MP3, WAV, M4A, AAC); decoded for continuous audio conditioning."),
+         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a
+         // wired picture works as H3's first frame; the soundtracks join with the frames. Then the framing of a wired picture.
+         // ⭐ LoRAs since 1.6.269 (a tester's ask): CivitAI's H3 LoRAs bind ([WanVideoNode.runClip]).
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+--- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+@@ -774,8 +774,14 @@
+         // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
+         // Keep this independent of the native reference + continuation capability guard above.
+         val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+-        val soundtrackFile = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() }?.let(::File) else null
++        val soundtrackSource = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() }?.let(::File) else null
++        val preparedSoundtrack = soundtrackSource?.let { source ->
++            ctx.say("  preparing soundtrack: ${source.name}")
++            H3SoundtrackInput.prepare(source, File(android.cacheDir, "h3-soundtrack"), partCount, frames, fps, cancelled)
++        }
++        try {
++        val soundtrackFile = preparedSoundtrack?.file
+         val soundtrackFingerprint = soundtrackFile?.let { file ->
+             H3Soundtrack(file).use { audio ->
+                 audio.requireCoverage(partCount, frames, fps)
+                 audio.window(0, frames, fps) // preflight native duration bound
+@@ -1087,11 +1093,12 @@
+                 LAST_FRAME to Value.Image(ctx.images.put(last), last.width, last.height, film = filmFile.absolutePath),
+             )
+         } finally {
+             session?.close()
+             raw.delete()
+             clip.audioPath?.let { File(it).delete() }
+         }
++        } finally { preparedSoundtrack?.close() }
+     }
+ 
+     /**
+      * ⭐⭐ A clip in [n] parts ([WanParts]): part k on [prompts]'s k-th line, seed [used] + k, starting on the last frame
