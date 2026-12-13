@@ -1,0 +1,301 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/Backend.kt b/app/src/main/java/com/abrah/nightmare/Backend.kt
+--- a/app/src/main/java/com/abrah/nightmare/Backend.kt
++++ b/app/src/main/java/com/abrah/nightmare/Backend.kt
+@@ -1019,8 +1019,10 @@
+      *
+      * @param startPng image to video: the start frame, already at exactly [width]x[height].
+      */
++    data class AvReference(val width: Int, val height: Int, val rgb: ByteArray)
++
+     suspend fun video(
+         prompt: String,
+         negative: String,
+         width: Int,
+         height: Int,
+@@ -1038,8 +1040,16 @@
+         vaeTileSize: Int = 0,
+         /** ⭐ Backend 033: an NMV1 control video's PATH (too big for base64) and the reference picture. */
+         controlVideo: String? = null,
+         refPng: ByteArray? = null,
+-    ): Result<Clip> {
++        avReferences: List<AvReference> = emptyList(),
++    ): Result<Clip> {
++        require(avReferences.size <= 4)
++        require(avReferences.isEmpty() || (controlVideo == null && refPng == null))
++        require(avReferences.sumOf { it.width.toLong() * it.height } <= 1024L * 1024)
++        for (ref in avReferences) {
++            require(ref.width in 32..1024 && ref.height in 32..1024)
++            require(ref.rgb.size == ref.width * ref.height * 3)
++        }
+         val body = JSONObject()
+             .put("prompt", prompt)
+             .put("negative_prompt", negative)
+@@ -1064,9 +1074,14 @@
+                     put("image", android.util.Base64.encodeToString(startPng, android.util.Base64.NO_WRAP))
+                 }
+                 if (controlVideo != null) put("control_video", controlVideo)
+                 if (refPng != null) {
+                     put("ref_image", android.util.Base64.encodeToString(refPng, android.util.Base64.NO_WRAP))
+                 }
++                if (avReferences.isNotEmpty()) put("av_references", org.json.JSONArray().apply {
++                    for (ref in avReferences) put(JSONObject()
++                        .put("width", ref.width).put("height", ref.height)
++                        .put("rgb8", android.util.Base64.encodeToString(ref.rgb, android.util.Base64.NO_WRAP)))
++                })
+                 if (loras.isNotEmpty()) {
+                     put(
+                         "loras",
+diff --git a/app/src/main/java/com/abrah/nightmare/Executor.kt b/app/src/main/java/com/abrah/nightmare/Executor.kt
+--- a/app/src/main/java/com/abrah/nightmare/Executor.kt
++++ b/app/src/main/java/com/abrah/nightmare/Executor.kt
+@@ -201,7 +201,19 @@
+         onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int = 0,
+         /** ⭐ Wan Fun Control: an NMV1 control video's path, and the reference picture (backend 033). */
+         controlVideo: String? = null, refPng: ByteArray? = null,
+     ): Ops.Result<Ops.Clip> = Ops.Result.Err(501, "this host cannot run a video model")
+ 
++    /** Separate ABI 112 path; never silently drop references on an older host. */
++    suspend fun videoAv(
++        prompt: String, negative: String, width: Int, height: Int, frames: Int, fps: Int,
++        seed: Long, steps: Int, sampleMethod: String, sigmas: List<Double>, tilingArgs: String,
++        out: String, startPng: ByteArray?, loras: List<Pair<String, Double>>,
++        onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int = 0,
++        avReferences: List<Ops.AvReference>,
++    ): Ops.Result<Ops.Clip> = if (avReferences.isEmpty()) video(
++        prompt, negative, width, height, frames, fps, seed, steps, sampleMethod, sigmas,
++        tilingArgs, out, startPng, loras, onProgress, vaeTileSize,
++    ) else Ops.Result.Err(501, "this host cannot run independent H3 AV references")
++
+     /**
+      * ⚠ **mask = 1 takes [b]**, matching `/generate`'s own per-step blend where
+@@ -248,7 +260,20 @@
+         onProgress = onProgress, vaeTileSize = vaeTileSize, controlVideo = controlVideo, refPng = refPng,
+     )
+ 
++    override suspend fun videoAv(
++        prompt: String, negative: String, width: Int, height: Int, frames: Int, fps: Int,
++        seed: Long, steps: Int, sampleMethod: String, sigmas: List<Double>, tilingArgs: String,
++        out: String, startPng: ByteArray?, loras: List<Pair<String, Double>>,
++        onProgress: (Ops.Progress) -> Unit, vaeTileSize: Int,
++        avReferences: List<Ops.AvReference>,
++    ) = Ops.video(
++        prompt = prompt, negative = negative, width = width, height = height, frames = frames,
++        fps = fps, seed = seed, steps = steps, sampleMethod = sampleMethod, sigmas = sigmas,
++        tilingArgs = tilingArgs, out = out, startPng = startPng, loras = loras,
++        onProgress = onProgress, vaeTileSize = vaeTileSize, avReferences = avReferences,
++    )
++
+     override suspend fun upscale(rgb: ByteArray, width: Int, height: Int, upscalerPath: String) =
+         Ops.upscale(rgb, width, height, upscalerPath)
+ 
+     override suspend fun sample(
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt b/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt
+--- a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt
+@@ -62,8 +62,20 @@
+         "${panel.position}: $description"
+     }
+ 
+-    fun applyGuidance(prompt: String, active: Set<String>): String {
+-        val guide = guidance(active)
++    fun independentGuidance(active: Set<String>): String = ports.filter { it in active }
++        .mapIndexed { i, role ->
++            val description = when (role) {
++                CHARACTER_1 -> "Character 1 (S1): preserve identity, face, hair, proportions and clothing."
++                CHARACTER_2 -> "Character 2 (S2): preserve identity, face, hair, proportions and clothing; distinct from S1."
++                POSE -> "Pose guide only; use body orientation, joints and contact, not identity or clothing."
++                ENVIRONMENT -> "Environment guide only; use setting and lighting, not people."
++                else -> error("Unknown H3 reference role")
++            }
++            "Picture ${i + 1}: $description"
++        }.joinToString("\n")
++
++    fun applyGuidance(prompt: String, active: Set<String>, independent: Boolean = false): String {
++        val guide = if (independent) independentGuidance(active) else guidance(active)
+         val marker = "retention_analysis:"
+         return if (marker in prompt) {
+             // Replace the old generic single-subject retention section, preserving all
+@@ -75,7 +87,36 @@
+         } else prompt + "\n" + guide
+     }
+ 
++    /** Independently pack each reference in stable role order, with at most 512px per side. */
++    fun encodeIndependent(active: Set<String>, image: (String) -> Bitmap): List<com.abrah.nightmare.Ops.AvReference> =
++        ports.filter { it in active }.map { role ->
++            val src = image(role)
++            val scale = min(1.0, 512.0 / maxOf(src.width, src.height))
++            val w = (src.width * scale).toInt().coerceAtLeast(32)
++            val h = (src.height * scale).toInt().coerceAtLeast(32)
++            val scaled = Bitmap.createScaledBitmap(src, w, h, true)
++            val bmp = if (scaled.config == Bitmap.Config.HARDWARE) scaled.copy(Bitmap.Config.ARGB_8888, false)
++                ?: error("Cannot read reference bitmap") else scaled
++            try {
++                val rgb = ByteArray(w * h * 3)
++                val row = IntArray(w)
++                var offset = 0
++                for (y in 0 until h) {
++                    bmp.getPixels(row, 0, w, 0, y, w, 1)
++                    for (pixel in row) {
++                        rgb[offset++] = (pixel shr 16).toByte()
++                        rgb[offset++] = (pixel shr 8).toByte()
++                        rgb[offset++] = pixel.toByte()
++                    }
++                }
++                com.abrah.nightmare.Ops.AvReference(w, h, rgb)
++            } finally {
++                if (bmp !== scaled) bmp.recycle()
++                if (scaled !== src) scaled.recycle()
++            }
++        }
++
+     /** Only this bounded bitmap is allocated; the caller owns the source bitmaps. */
+     fun encode(width: Int, height: Int, active: Set<String>, image: (String) -> Bitmap): ByteArray {
+         require(width > 0 && height > 0)
+         val scale = min(1.0, 1024.0 / maxOf(width, height))
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+--- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+@@ -658,9 +658,9 @@
+         val frames = framesOf(node, p)
+         // ⭐ MiniMax H3 reads a STRUCTURED prompt: its stated length set to the clip's, a plain one wrapped ([H3Prompt]).
+         val studioRoles = if (node.type == H3Node.name) H3ReferenceSheet.ports.filter { inputs[it] != null }.toSet() else emptySet()
+-        val studio = studioRoles.any { it in H3ReferenceSheet.extraPorts }
+-        val basePrompt = if (!sound) pos.text else H3Prompt.build(pos.text, frames, H3.fps, reference = studioRoles.isNotEmpty())
+-        val promptText = if (studio) H3ReferenceSheet.applyGuidance(basePrompt, studioRoles) else basePrompt
++        val studio = studioRoles.isNotEmpty()
++        val basePrompt = if (!sound) pos.text else H3Prompt.build(pos.text, frames, H3.fps, reference = studioRoles.isNotEmpty())
++        val promptText = if (studio) H3ReferenceSheet.applyGuidance(basePrompt, studioRoles, independent = true) else basePrompt
+         val seed = p["seed"]?.toLongOrNull() ?: 0L
+         // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
+         // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
+@@ -727,28 +727,14 @@
+         // ⭐⭐ The picture starts the clip. On Motion transfer it is ALSO the reference (identity, the model's `ref_conv`):
+         // as the first frame too it kept the strap and brooch the reference alone lost (the user's "A", 2026-10-27).
+         val startPng = framedPng
+-        // ⭐ MiniMax H3's reference (Ref2VA, GitHub #82): the picture as it is; sd.cpp sizes it to the clip's area itself
+-        // and reads it through the encoder's vision tower as Picture 1. ⚠ Never with a first frame (sd.cpp refuses the mix).
+-        val h3Ref: ByteArray? = if (studio) {
+-            if (source != null) throw IllegalArgumentException("MiniMax H3 studio takes references OR a first frame, not both.")
+-            ctx.say("  H3 studio reference board: " + H3ReferenceSheet.panels(studioRoles).joinToString { it.role + " = " + it.position })
+-            H3ReferenceSheet.encode(w, h, studioRoles) { role ->
+-                val img = inputs[role] as? Value.Image
+-                    ?: throw IllegalArgumentException("H3 studio: $role is not an image")
+-                ctx.images.get(img.id)
+-                    ?: throw IllegalStateException("H3 studio: image for $role is no longer in the store")
+-            }
+-        } else (inputs[H3Node.REFERENCE] as? Value.Image)?.let { img ->
+-            val bmp = ctx.images.get(img.id)
+-                ?: throw IllegalStateException("node \"${node.id}\": image ${img.id} is no longer in the store")
+-            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+-        }
+-        if (h3Ref != null && source != null) throw IllegalArgumentException(
+-            "node \"${node.id}\": MiniMax H3 takes a first frame OR a reference picture, not both. Unwire one"
+-        )
+-        val refPng = h3Ref ?: framedPng.takeIf { motion != null }
++        // ABI 112: preserve independent references on every generated part.
++        val avReferences = if (studio) H3ReferenceSheet.encodeIndependent(studioRoles) { role ->
++            val img = inputs[role] as? Value.Image ?: error("H3 studio: $role is not an image")
++            ctx.images.get(img.id) ?: error("H3 studio: reference $role is missing")
++        } else emptyList()
++        val refPng = framedPng.takeIf { motion != null }
+ 
+         // ⭐⭐ Smooth motion ([SMOOTH]). ⚠ A clip CONTINUING a film takes the film's rate, whatever its switch says:
+         // [FilmJoin] times both pieces at one fps, so a 32 fps part on a 16 fps film played the film at double speed.
+         val prevFilm = source?.film?.let { File(it) }?.takeIf { it.isFile && motion == null }
+         val asked = p[SMOOTH] == "true"
+@@ -778,11 +764,8 @@
+         val shotPlan = if (node.type == H3Node.name && driving == null && frames > 1)
+             H3ShotPlan.compile(pos.text, frames, H3.fps) else null
+         val partCount = shotPlan?.count ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
+-        // ⚠ A later part starts on the last frame of the one before: a first frame, which sd.cpp refuses beside a reference.
+-        if (partCount > 1 && h3Ref != null) throw IllegalArgumentException(
+-            "node \"${node.id}\": a reference clip is one part. Set Parts to 1, or continue it from its last frame without the reference"
+-        )
++        // Experimental mixed-conditioning ABI 112 is required for referenced continuations.
+         val basePartPrompts = shotPlan?.prompts ?: WanParts.promptsFor(
+             pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
+         ).let { ps ->
+             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
+@@ -790,7 +773,7 @@
+         }
+         // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
+         // Keep this independent of the native reference + continuation capability guard above.
+-        val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles) } else basePartPrompts
++        val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+         val keepColours = p[WanParts.KEEP_COLOURS] != "false"
+         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
+         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
+@@ -806,9 +789,9 @@
+                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
+                 // The actual reference pixels affect the result even with identical prompts and seed.
+                 // Key the cache and resume files by content, not just the presence of a reference.
+-                h3Ref?.let { bytes ->
+-                    "h3_ref=" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
++                avReferences.takeIf { it.isNotEmpty() }?.joinToString(";") { ref ->
++                    "h3_av112=${ref.width}x${ref.height}:" + MessageDigest.getInstance("SHA-256").digest(ref.rgb).joinToString("") { "%02x".format(it) }
+                 },
+                 "smooth=2x".takeIf { smooth },
+                 // ⭐ Parts: their count, prompts and colour lock make different frames.
+                 partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
+@@ -873,16 +856,16 @@
+         val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
+         if ((motion == null || plan == null) && partCount > 1) runParts(
+             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
+-            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap,
+-        ) else if (motion == null || plan == null) unwrap(
+-            ctx.host.video(
+-                prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
+-                // ⚠ No tiling args = no temporal tiling: H3's VAE decodes in its own chunks ([WanProfile.sound]).
+-                seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = if (sound) "" else TILING,
+-                out = raw.absolutePath, startPng = startPng, loras = clipLoras,
+-                onProgress = { pr -> ctx.onProgress(pr) },
+-                vaeTileSize = vaeTile,
+-                refPng = h3Ref,
++            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap, avReferences,
++        ) else if (motion == null || plan == null) unwrap(
++            ctx.host.videoAv(
++                prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
++                // ⚠ No tiling args = no temporal tiling: H3's VAE decodes in its own chunks ([WanProfile.sound]).
++                seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = if (sound) "" else TILING,
++                out = raw.absolutePath, startPng = startPng, loras = clipLoras,
++                onProgress = { pr -> ctx.onProgress(pr) },
++                vaeTileSize = vaeTile,
++                avReferences = avReferences,
+             ),
+             raw,
+         ) else {
+@@ -1091,9 +1074,10 @@
+         ctx: NodeCtx, node: Node, spec: com.abrah.nightmare.ModelSpec, arch: Int, n: Int, prompts: List<String>,
+         keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
+         startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
+         unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
++        avReferences: List<Ops.AvReference>,
+     ): Ops.Clip {
+         val bytes = w * h * 3
+         val marker = File(dir, "wan_$key.parts")
+         val resume = WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)
+         // ⭐ MiniMax H3's parts each have a soundtrack: joined beside the frames ([AudioMux.appendPart]).
+@@ -1141,16 +1125,17 @@
+                 val partRaw = File(dir, "wan_${key}_p$pi.nmv")
+                 try {
+                     val c = unwrap(
+-                        ctx.host.video(
+-                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
+-                            seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+-                            tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
+-                            onProgress = { pr -> ctx.onProgress(pr) },
+-                            vaeTileSize = vaeTile,
++                        ctx.host.videoAv(
++                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
++                            seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
++                            tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
++                            onProgress = { pr -> ctx.onProgress(pr) },
++                            vaeTileSize = vaeTile,
++                            avReferences = avReferences,
+                         ),
+                         partRaw,
+                     )
+                     ms += c.serverMs
+                     check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
+                     // ⭐ No smoothing across the join ([WanParts.Lock.restart]).
+                     if (pi > 0) lock?.restart()
