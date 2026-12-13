@@ -58,6 +58,34 @@ elif mode=="app":
             !S_ISDIR(info.st_mode) || info.st_uid != ::getuid())
           throw std::invalid_argument("H3 handoff must be an owned directory");
       }""")
+    # Record the exact VAE file resolved by the native launch, including borrowed parts.
+    edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",
+         "    private var appContext: Context? = null",
+         """    private var appContext: Context? = null
+    @Volatile private var studioVaeLaunch: com.abrah.nightmare.bridge.StudioHandoffEntry.Launch? = null
+    internal fun studioVaeLaunch(): com.abrah.nightmare.bridge.StudioHandoffEntry.Launch? =
+        studioVaeLaunch.takeIf { launchedKey != null && process?.isAlive == true }""")
+    edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",
+         "                val cmd = buildList {\n                    add(exe.absolutePath)",
+         """                val studioParts = if (!upscalerOnly) spec?.partsDirs(context, model).orEmpty() else emptyList()
+                val cmd = buildList {
+                    add(exe.absolutePath)""")
+    edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",
+         '                    if (!upscalerOnly) spec?.partsDirs(context, model)?.takeIf { it.isNotEmpty() }?.let { d -> add("--wan_parts"); add(d.joinToString(":") { it.absolutePath }) }',
+         '                    studioParts.takeIf { it.isNotEmpty() }?.let { d -> add("--wan_parts"); add(d.joinToString(":") { it.absolutePath }) }')
+    edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",
+         "                appContext = context.applicationContext",
+         """                appContext = context.applicationContext
+                studioVaeLaunch = if (!upscalerOnly && (modelId == ModelCatalog.MINIMAX_H3.id || modelId == ModelCatalog.MINIMAX_H3_REF.id)) {
+                    val own = spec?.launchDir(model) ?: model
+                    val chosen = (listOf(own) + studioParts).map { File(it, "vae.gguf") }
+                        .firstOrNull { it.exists() }
+                    chosen?.takeIf { it.isFile }?.let {
+                        com.abrah.nightmare.bridge.StudioHandoffEntry.Launch(context.applicationContext,it,DitEngine.file(context))
+                    }
+                } else null""")
+    edit("app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt",
+         'words[0] == "112"', 'words[0] == "113"')
     # Wrap the existing SSE call, not the whole graph or sampling loop.
     edit("app/src/main/java/com/abrah/nightmare/Backend.kt",
          '        val r = Backend.postSse("/video", body, readTimeoutMs = Backend.DIT_SSE_READ_TIMEOUT_MS) { ev ->',
@@ -72,7 +100,7 @@ elif mode=="app":
         return Result.Ok(
             Clip(""",
          """        }
-        val r = com.abrah.nightmare.bridge.StudioHandoffEntry.run(width,height,frames,fps,out,::renderWithHandoff)
+        val r = com.abrah.nightmare.bridge.StudioHandoffEntry.run(width,height,frames,fps,out,BackendProcess.studioVaeLaunch(),::renderWithHandoff)
         if (r.code != 200) return Result.Err(r.code, r.body)
         streamError?.let { return Result.Err(200, it) }
         val j = complete ?: return Result.Err(200, "stream ended with no complete event")
