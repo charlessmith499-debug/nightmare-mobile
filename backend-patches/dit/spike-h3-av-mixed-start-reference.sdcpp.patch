@@ -31,7 +31,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -910,8 +910,35 @@
+@@ -1104,11 +1104,38 @@
                                      ? std::max(block_end, cursor + 1.f)
                                      : std::max(block_end, video_end);
                  }
@@ -72,3 +72,6 @@ diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3
 +        }
 +
 +        if (audio_t > 0) {
+             int64_t audio_start = row;
+             append_audio_positions(audio_t, cursor, w_axis.front(), w_axis.back());
+             layout.audio_segment = {audio_start, row + audio_t * 2, audio_time_row};
