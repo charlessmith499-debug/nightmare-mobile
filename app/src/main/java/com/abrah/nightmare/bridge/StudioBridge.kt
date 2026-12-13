@@ -23,9 +23,12 @@ import org.json.JSONObject
 internal class StudioGate(
     val referenceBoard: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
     val videoEncoder: (suspend (File, File, () -> Boolean) -> Boolean)? = null,
+    val canEncode: ((Long) -> Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
     @Volatile var paused=false
+    var previewJob:Job?=null
+    suspend fun finishPreview() { previewJob?.cancelAndJoin();previewJob=null }
     suspend fun checkpoint() { while(paused)delay(200) }
 }
 
@@ -353,6 +356,13 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         outputs=emptyList()
         preview=""
         lastPreview=""
+        fun suitableEncode(size:Long):Boolean {
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            val rate=s.bytesPerSecond
+            return s.live && peerReport?.optInt("assist")==StudioAssist.VERSION &&
+                direct.route!=Route.BT && size in 21..StudioEncodeAssist.MAX_RAW &&
+                (rate>=8L*1024*1024 || size<=64L*1024*1024)
+        }
         gate=StudioGate(referenceBoard={width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
@@ -360,16 +370,12 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 withContext(Dispatchers.IO){s.referenceBoard(id,width,height,images)}
             } catch(e:CancellationException){throw e} catch(_:Exception){null}
         }, videoEncoder={raw,out,cancelled ->
-            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
-            val rate=s.bytesPerSecond
-            // Raw frames are large: do not route them over Bluetooth or an unmeasured slow link.
-            val suitable=direct.route!=Route.BT && raw.length()<=StudioEncodeAssist.MAX_RAW &&
-                (rate>=8L*1024*1024 || raw.length()<=64L*1024*1024)
-            if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION || !suitable)false
+            // Raw frames are large: avoid Bluetooth and unmeasured slow links.
+            if(!suitableEncode(raw.length()))false
             else try {
                 withContext(Dispatchers.IO){s.encodeRemote(id,raw,out,cancelled)}
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
-        })
+        },canEncode=::suitableEncode)
         render=scope.launch {
             val start=android.os.SystemClock.elapsedRealtime()
             try {
