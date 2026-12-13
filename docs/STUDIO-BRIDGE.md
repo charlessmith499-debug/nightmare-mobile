@@ -16,13 +16,24 @@ The bridge lives inside the existing `com.abrah.nightmare.h3studioav` app. Follo
 
 ## Execution and recovery
 
-The lower certificate fingerprint coordinates the pair. Either device can control the job or run the entire graph. Every command compares a revision at the sole writer. Taking control changes the owner and revision without redispatching work. A durable receipt precedes inference. Repeated completion messages do not duplicate history.
+The lower certificate fingerprint coordinates the pair. Either device can control the job; only an eligible device can run the entire graph. Every command compares a revision at the sole writer. Taking control changes the owner and revision without redispatching work. A durable receipt precedes inference. Repeated completion messages do not duplicate history.
 
 The executor must have a supported H3 graph, model, engine, chipset, available memory, thermal headroom, battery and space. The scheduler compares local measurements for the H3 shape and estimated transfer time. Before measurements exist, CPU cores, accelerator support, memory and a conservative transfer estimate provide a heuristic. This does not split a denoising pass across devices.
 
 The two devices share a bidirectional stream. Wi-Fi Direct uses the negotiated group owner address on TCP 41372. Bluetooth and USB carry the same encrypted protocol. Before sharing, Studio exchanges public key fingerprints, displays a comparison code and waits for confirmation. Every workspace request requires mutual TLS and pinned certificates. File requests use hashes and offsets. Input and output bytes stay on their source until requested, with SHA-256 validation before the receiver publishes a completed transfer. An interrupted export can resume by selecting Save again.
 
 Keep both processes alive during testing. A connection outage never promotes a second coordinator. A running executor can finish independently, with completion reconciled when the link returns. The current app process owns the session. If Android kills it, reconnect explicitly. A receipt without a completion record is reported as interrupted and cannot trigger automatic re-execution. An IP address change may require reconnecting. The bridge has no mid-step native checkpoint, automatic model migration, general plugin execution or historical import of offline gallery items.
+
+## Heterogeneous phone + tablet assistance (experimental)
+
+A non-Snapdragon device can open the two H3 recipes as a controller before pairing. It is never considered eligible for full H3 inference. With an active paired job and adequate available RAM and thermal headroom, it can offer the following Android-side stages:
+
+- Independent H3 references: the helper scales each reference and packs RGB pixels under the same grid-aligned spatial budget as the ABI112 local path. The sender checks the response dimensions, ordering and byte count. Requests are bounded to four references, 4 MiB compressed data and 8 megapixels decoded. The phone falls back to local preparation if the helper is unavailable or rejects the request.
+- H.264 video encoding: a helper receives a hash-verified NMV1 frame file, uses Android's existing MediaCodec encoder path, and returns a verified silent MP4. The phone checks dimensions, frame count and timestamps, then retains the existing soundtrack and final assembly path. This does not claim hardware codec acceleration until the codec is measured on the tablet. Motion interpolation stays local.
+- Intermediate previews: when the link and storage meet the bounds, an immutable snapshot of the accumulated frames is sent to the helper while the phone continues the next generation part. Only one preview is in flight; the next preview is skipped if the previous one is busy. Final generation cancels any remaining preview before encoding.
+- Raw media transfer is capped at 512 MiB per stage; more than 64 MiB requires a measured link of at least 8 MiB/s, and Bluetooth is excluded. If the transfer or encoding fails, final encoding remains on the phone.
+
+The bridge UI reports the actual SoC, the Android media helper role, and the current helper stage. The run log identifies successful remote operations. These are code-level capabilities, not benchmark results. Pairing, output integrity, memory and thermals must be tested on both physical devices. The H3 denoiser and video/audio VAE still execute through the original complete native generation call on the Snapdragon device. The older experimental Wan TI2V-only sample/decode split cannot be used as an H3 decoder; no H3 latent offload, Exynos NPU backend or shared-memory pooling is claimed.
 
 ## Two-device acceptance checks
 
