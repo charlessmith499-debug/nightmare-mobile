@@ -181,6 +181,75 @@ class StudioBridgeTest {
         assertEquals(2_936_962_688L,StudioVaeWeights.BYTES)
     }
 
+    @Test(timeout=15000) fun segmentedDecodeSurvivesDisconnectAndRecovers() {
+        val root=createTempDirectory().toFile()
+        try {
+            val shape=H3VideoLatent.Shape(32,32,22)
+            val contract=H3VideoLatent.Contract("a".repeat(64),"b".repeat(64))
+            val header=java.nio.ByteBuffer.allocate(20).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put("NMV1".toByteArray()).putInt(32).putInt(32).putInt(22).putInt(24).array()
+            var segment=0
+            var samplingCalls=0
+            var remoteCalls=0
+            var peerReady=true
+            val results=mutableListOf<String>()
+            val measurements=mutableListOf<String>()
+            val gate=StudioGate(peerVaeContract={if(peerReady)contract else null},
+                chooseVae={_,_->segment!=0},
+                recordVae={_,_,mode,_,_->measurements.add(mode)},
+                decodeVae={latent,out,_,_,_ ->
+                    remoteCalls++
+                    assertTrue(latent.isFile)
+                    if(segment==1) {
+                        peerReady=false
+                        throw java.io.IOException("simulated link loss")
+                    }
+                    out.writeBytes(header+ByteArray(32*32*3*22))
+                    true
+                })
+            kotlinx.coroutines.runBlocking(gate) {
+                repeat(4){i->
+                    segment=i
+                    if(i==3)peerReady=true
+                    val choice=StudioNativeVaeHandoff.run(root,shape,contract){path->
+                        samplingCalls++
+                        if(path==null)"local" else {
+                            val dir=File(path)
+                            val mode=if(File(dir,"prefer-local").exists())"local" else {
+                                File(dir,"latent.part").writeText("sampled once")
+                                check(File(dir,"latent.part").renameTo(File(dir,"latent.h3")))
+                                kotlinx.coroutines.withTimeout(4000){
+                                    val decision=File(dir,"decision")
+                                    while(!decision.isFile)kotlinx.coroutines.delay(25)
+                                    decision.readText()
+                                }
+                            }
+                            File(dir,"timing").writeText("$mode 100")
+                            mode
+                        }
+                    }
+                    results.add(choice)
+                    assertEquals(0,root.listFiles()?.size)
+                }
+            }
+            assertEquals(listOf("local","local","local","remote"),results)
+            assertEquals(4,samplingCalls)
+            assertEquals(2,remoteCalls)
+            assertEquals(listOf("local","local","remote"),measurements)
+        } finally {root.deleteRecursively()}
+    }
+
+    @Test fun schedulerRetriesOneFailedTrialButNotRepeatedFailure() {
+        val local=StudioVaePolicy.Sample(120000,1200,1)
+        val failed=StudioVaePolicy.Sample(3600000,failures=1)
+        val bytes=20L*1024*1024
+        val rate=10L*1024*1024
+        assertTrue(StudioVaePolicy.remote(local,failed,bytes,rate,0,6000))
+        assertFalse(StudioVaePolicy.remote(local,failed.copy(failures=2),bytes,rate,0,6000))
+        assertFalse(StudioVaePolicy.remote(local,failed,bytes,rate,3,6000))
+        assertFalse(StudioVaePolicy.remote(local,failed,bytes,rate,0,3500))
+    }
+
     @Test fun measuredVaePolicyAvoidsSlowOrHotWorkers() {
         val cpu=StudioVaePolicy.Sample(100000,900,1)
         val gpu=StudioVaePolicy.Sample(60000,800,1)
