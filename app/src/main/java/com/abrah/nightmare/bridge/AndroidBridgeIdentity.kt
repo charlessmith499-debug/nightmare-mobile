@@ -20,8 +20,10 @@ import javax.security.auth.x500.X500Principal
  * Never provision a peer pin from an unauthenticated network advertisement. */
 internal class AndroidBridgeIdentity(
     context: Context,
-    private val alias: String = "studio.bridge.ec.v1",
-    preferenceName: String = "studio_bridge_pair_v1"
+    // Existing AndroidKeyStore authorizations cannot be changed in place.
+    // Preserve v1 keys/pairing and require explicit comparison with the v2 identity.
+    private val alias: String = "studio.bridge.ec.v2",
+    preferenceName: String = "studio_bridge_pair_v2"
 ) {
     private val prefs=context.applicationContext.getSharedPreferences(preferenceName,Context.MODE_PRIVATE)
     @Synchronized private fun store(): KeyStore {
@@ -31,7 +33,9 @@ internal class AndroidBridgeIdentity(
             generator.initialize(KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512)
+                // Conscrypt can sign an already-computed ECDSA digest during TLS.
+                .setDigests(KeyProperties.DIGEST_NONE,KeyProperties.DIGEST_SHA256,
+                    KeyProperties.DIGEST_SHA384,KeyProperties.DIGEST_SHA512)
                 .setCertificateSubject(X500Principal("CN=H3 Studio device"))
                 .build())
             generator.generateKeyPair()
