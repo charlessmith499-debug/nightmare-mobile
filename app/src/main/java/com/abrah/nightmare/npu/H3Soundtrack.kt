@@ -107,6 +107,17 @@ class H3Soundtrack(file: File) : Closeable {
         return Window(rate, channels, bytes)
     }
 
+    /** Read into a caller-owned, frame-aligned buffer for final AAC encoding. */
+    fun readFrames(first: Long, count: Int, into: ByteArray): Int {
+        require(first >= 0 && count >= 0 && first <= sampleFrames)
+        require(count.toLong() <= sampleFrames - first)
+        val bytes = Math.multiplyExact(count, channels * 2)
+        require(bytes <= into.size)
+        input.seek(dataOffset + first * channels * 2)
+        input.readFully(into, 0, bytes)
+        return bytes
+    }
+
     override fun close() = input.close()
 
     companion object {
