@@ -3,6 +3,11 @@ on:
   push:
     branches: [h3-studio-av]
   workflow_dispatch:
+    inputs:
+      package_apk:
+        description: 'Explicitly package a test APK after development validation'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -41,8 +46,10 @@ jobs:
       - name: Build unchanged native backend
         run: bash backend/build.sh
       - name: Assemble debug APK
+        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
         run: bash gradlew :app:assembleDebug
       - name: Verify standalone H3 Studio package and signature
+        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           test -s "$APK"
@@ -52,6 +59,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
           mv "$APK" app/build/outputs/apk/debug/H3-Studio-AV-1.6.370-h3studioav.1.apk
       - name: Upload APK
+        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
         uses: actions/upload-artifact@v4
         with:
           name: h3-studio-av-debug-apk
