@@ -64,6 +64,37 @@ class StudioBridgeTest {
             repeat(2){assertEquals(1,request(0,"finish",extra=done).getJSONArray("history").length())}
         } finally {dir.deleteRecursively()}
     }
+    @Test fun boundedAssistantReferenceRoles() {
+        StudioAssist.validateShape(640,384,setOf("reference","reference_character_2"))
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioAssist.validateShape(640,384,setOf("reference","unknown"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioAssist.validateShape(3000,384,setOf("reference","reference_pose"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioAssist.validateShape(640,384,setOf("reference"))
+        }
+    }
+
+    @Test fun rawEncodeShapeAndExactLength() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val file=File(dir,"frames.nmv")
+            fun header(w:Int,h:Int,frames:Int,fps:Int)=java.nio.ByteBuffer.allocate(20)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).put("NMV1".toByteArray())
+                .putInt(w).putInt(h).putInt(frames).putInt(fps).array()
+            file.writeBytes(header(4,2,3,24)+ByteArray(4*2*3*3))
+            assertEquals(StudioEncodeAssist.Shape(4,2,3,24),StudioEncodeAssist.inspect(file))
+            file.appendBytes(byteArrayOf(1))
+            assertThrows(IllegalArgumentException::class.java){StudioEncodeAssist.inspect(file)}
+            file.writeBytes(header(2048,2048,2400,24)+ByteArray(1))
+            assertThrows(IllegalArgumentException::class.java){StudioEncodeAssist.inspect(file)}
+            file.writeBytes(header(3,2,1,24)+ByteArray(18))
+            assertThrows(IllegalArgumentException::class.java){StudioEncodeAssist.inspect(file)}
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun verifiedResume() {
         val dir=createTempDirectory().toFile()
         try {
