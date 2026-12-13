@@ -37,7 +37,9 @@ internal class DirectConnections(
     var host by mutableStateOf("")
     var live by mutableStateOf(false)
         private set
-    private var confirmedCode=""
+    private val approvals=BridgeApproval()
+    private var pendingPeer:String?=null
+    private var pendingCode=""
     private var job:Job?=null
     private var p2p:WifiP2pManager.Channel?=null
     private var group:Pair<InetAddress,Boolean>?=null
@@ -61,7 +63,10 @@ internal class DirectConnections(
     }
     private var attempt:Resources?=null
     private var session:StudioLink?=null
-    fun approve(){if(comparison.isNotEmpty())confirmedCode=comparison}
+    fun approve(){
+        val peer=pendingPeer ?: return
+        if(comparison.isNotEmpty() && comparison==pendingCode)approvals.approve(peer,pendingCode)
+    }
 
     fun start(kind:Route) {
         if(job!=null)return
@@ -70,9 +75,12 @@ internal class DirectConnections(
         job=scope.launch(start=CoroutineStart.LAZY) {
             try {
                 val self=withContext(Dispatchers.IO){identity.fingerprint()}
+                var failures=0
+                var tls12=false
                 while(isActive) {
                     val res=Resources()
                     attempt=res
+                    var phase="transport"
                     try {
                         val (raw,client)=when(kind) {
                             Route.WIFI -> wifi(res)
@@ -97,38 +105,61 @@ internal class DirectConnections(
                         res.track(raw)
                         options=emptyList()
                         message="Checking the other Studio device"
+                        phase="protocol hello"
                         val peer=withContext(Dispatchers.IO){BridgeWire.hello(raw,self)}
                         val existing=session
-                        if(existing==null) {
-                            val saved=identity.pairedPin()?.let(BridgePairing::format)
-                            check(saved==null || saved==peer){"Different device. Stop and forget the previous pairing first."}
-                            confirmedCode=""
-                            comparison=BridgeWire.code(self,peer)
+                        val saved=identity.pairedPin()?.let(BridgePairing::format)
+                        check(saved==null || saved==peer){"Different device. Stop and forget the previous pairing first."}
+                        check(existing==null || existing.peer==peer){"Reconnect the original device"}
+                        val code=BridgeWire.code(self,peer)
+                        phase="approval"
+                        if(!approvals.allowed(peer,code,saved)) {
+                            pendingPeer=peer
+                            pendingCode=code
+                            comparison=code
                             message="Compare this code on both screens"
-                            while(confirmedCode!=comparison)delay(150)
-                            comparison=""
-                        } else check(existing.peer==peer){"Reconnect the original device"}
-                        message="Waiting for the other device to confirm"
+                            while(!approvals.allowed(peer,code,saved))delay(150)
+                        }
+                        comparison=""
+                        pendingPeer=null
+                        pendingCode=""
+                        phase="TLS authentication"
+                        message=if(tls12)"Authenticating approved device (TLS 1.2 retry)" else "Authenticating approved device"
                         val current=withContext(Dispatchers.IO) {
                             val pin=BridgePairing.parse(peer)
-                            val secure=BridgeWire.secure(raw,client,identity.tls(pin),pin)
+                            val secure=BridgeWire.secure(raw,client,identity.tls(pin),pin,tls12)
                             res.track(secure)
-                            if(existing==null)identity.confirmPeer(peer,confirmedCode)
+                            if(existing==null && saved==null)identity.confirmPeer(peer,code)
                             (existing ?: StudioLink(app,self,peer)).also { it.attach(secure) }
                         }
                         session=current
                         live=true
+                        failures=0
                         message=kind.label+" connected"
                         if(existing==null)ready(current)
                         while(current.live)delay(500)
                     } catch(e:CancellationException) { throw e }
                     catch(e:Exception) {
-                        message=e.message ?: "Connection failed"
-                        if(session==null && (kind!=Route.WIFI || e !is IOException))break
+                        val detail=e.message ?: e.javaClass.simpleName
+                        message="$phase: $detail"
+                        // Preserve the exact approved fingerprint across transient retries.
+                        // Never retry a mismatched protocol or failed certificate check.
+                        val certificateFailure=generateSequence<Throwable>(e){it.cause}.any{it is java.security.cert.CertificateException}
+                        if(e is BridgeWire.ProtocolException || certificateFailure || e !is IOException)break
+                        if(phase=="TLS authentication")tls12=true
+                        failures++
+                        if(failures>=3) {
+                            message="$phase failed after $failures attempts: $detail. Stop and choose another connection."
+                            break
+                        }
                     } finally {
-                        live=false
-                        comparison=""
-                        options=emptyList()
+                        if(attempt===res) {
+                            live=false
+                            comparison=""
+                            pendingPeer=null
+                            pendingCode=""
+                            options=emptyList()
+                        }
                         withContext(NonCancellable+Dispatchers.IO){res.close()}
                     }
                     message="Reconnecting over "+kind.label
@@ -142,6 +173,9 @@ internal class DirectConnections(
     fun stop() {
         job?.cancel()
         job=null
+        approvals.clear()
+        pendingPeer=null
+        pendingCode=""
         val old=attempt
         attempt=null
         val oldLink=session
@@ -243,6 +277,7 @@ internal class DirectConnections(
         }
         group=null
         var count=0
+        var invitationPending=false
         message="Looking for a Wi-Fi Direct group"
         while(group==null) {
             manager.requestConnectionInfo(channel) { info ->
@@ -256,12 +291,19 @@ internal class DirectConnections(
                 manager.discoverPeers(channel,action("Select Wi-Fi Direct on both. Tap the other device on one screen and accept the Android invitation."))
             }
             manager.requestPeers(channel) { peers ->
-                if(attempt!==res || group!=null)return@requestPeers
+                if(attempt!==res || group!=null || invitationPending)return@requestPeers
                 options=peers.deviceList.map { d ->
                     d.deviceName.ifBlank{d.deviceAddress} to {
-                        val config=WifiP2pConfig().apply{deviceAddress=d.deviceAddress}
-                        createdGroup=true
-                        manager.connect(channel,config,action("Accept the invitation on the other device"))
+                        if(!invitationPending && group==null && attempt===res) {
+                            invitationPending=true
+                            options=emptyList()
+                            val config=WifiP2pConfig().apply{deviceAddress=d.deviceAddress}
+                            createdGroup=true
+                            manager.connect(channel,config,object:WifiP2pManager.ActionListener {
+                                override fun onSuccess(){if(attempt===res)message="Accept the Android invitation on the other device"}
+                                override fun onFailure(reason:Int){if(attempt===res){invitationPending=false;message="Invitation failed ($reason); select the device again"}}
+                            })
+                        }
                     }
                 }
             }
