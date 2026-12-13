@@ -7,6 +7,7 @@ on:
       - 'tools/h3_native_split.py'
       - 'tools/h3_vae_only.py'
       - 'tools/h3_native_handoff.py'
+      - 'tools/h3_handoff_abi113.py'
       - 'tools/h3-vae-runtime/**'
   workflow_dispatch:
 permissions:
@@ -95,6 +96,7 @@ jobs:
           python3 tools/h3_native_split.py "$sub"
           python3 tools/h3_vae_only.py "$sub"
           python3 tools/h3_native_handoff.py "$sub"
+          python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
           grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
           git -C "$sub" diff --check
           grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
@@ -164,11 +166,11 @@ jobs:
           ls -ld "$ROOT" "$ROOT/build" 2>&1 | head -4
           du -sh "$ROOT" || true
 
-      - name: Compile experimental H3 split with ABI 112 engine
+      - name: Compile experimental ABI 113 H3 engine
         run: |
           set -euo pipefail
           cd local-dream/app/src/main/cpp
-          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' include/DitEngine.h
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 113' include/DitEngine.h
           bash dit/build.sh
           cd ..
           test -s jniLibs/arm64-v8a/libdit_engine.so
