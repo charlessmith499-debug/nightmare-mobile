@@ -1,0 +1,77 @@
+diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
+--- a/src/pipeline/video.cpp
++++ b/src/pipeline/video.cpp
+@@ -454,8 +454,10 @@
+             bool has_references = sd_vid_gen_params->ref_images_count > 0 ||
+                                   sd_vid_gen_params->ref_videos_count > 0 ||
+                                   sd_vid_gen_params->ref_audios_count > 0;
+-            if (has_references && (!start_image.empty() || !end_image.empty())) {
++            // Experimental H3 AV: only a start keyframe may coexist with reference blocks.
++            // Keep end-keyframe combinations disabled until separately validated.
++            if (has_references && !end_image.empty()) {
+-                LOG_ERROR("MiniMax-H3 keyframes and Ref2VA references cannot be used together");
++                LOG_ERROR("MiniMax-H3 end keyframes and Ref2VA references cannot be used together");
+                 return std::nullopt;
+             }
+ 
+@@ -672,9 +674,10 @@
+                 LOG_INFO(!start_image.empty() && !end_image.empty() ? "MiniMax-H3 FL2VA" : !start_image.empty() ? "MiniMax-H3 I2VA"
+                                                                                                                 : "MiniMax-H3 end-frame conditioning");
+             }
+-            if (!has_references &&
+-                (!add_keyframe(start_image, 0, "start") ||
+-                 !add_keyframe(end_image, request->frames - 1, "end"))) {
++            // Keyframes are appended after all reference latents. Their indices
++            // describe only this suffix, not the independent reference blocks.
++            if (!add_keyframe(start_image, 0, "start") ||
++                !add_keyframe(end_image, request->frames - 1, "end")) {
+                 return std::nullopt;
+             }
+         }
+diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
+--- a/src/model/diffusion/minimax_h3.hpp
++++ b/src/model/diffusion/minimax_h3.hpp
+@@ -910,11 +910,38 @@
+                                     ? std::max(block_end, cursor + 1.f)
+                                     : std::max(block_end, video_end);
+                 }
+-                cursor = block_end;
+-            }
+-        }
+-
+-        int64_t audio_start = row;
++                cursor = block_end;
++            }
++            // Experimental mixed mode: the pipeline appends start-keyframe
++            // latents after the independent references. Anchor them to the
++            // target's first temporal position, not a new reference block.
++            if (!keyframe_indices.empty()) {
++                const auto count_keys = static_cast<size_t>(keyframe_indices.shape()[0]);
++                GGML_ASSERT(count_keys == 1 && count_keys <= condition_videos.size());
++                const size_t index = condition_videos.size() - count_keys;
++                GGML_ASSERT(keyframe_indices[0] == 0);
++                for (const auto& block : reference_blocks) {
++                    GGML_ASSERT(block.video_index < 0 || static_cast<size_t>(block.video_index) < index);
++                }
++                const auto& condition = condition_videos[index];
++                auto axes = condition_spatial_axes(condition);
++                const int64_t count = condition.shape()[2] *
++                    static_cast<int64_t>(axes.first.size() * axes.second.size());
++                for (int64_t t = 0; t < condition.shape()[2]; ++t) {
++                    for (float h : axes.first) {
++                        for (float w : axes.second) {
++                            append_position(cursor, h, w);
++                        }
++                    }
++                }
++                layout.sequence_segments.push_back({row, row + count,
++                    SequenceKind::CONDITION_VIDEO, static_cast<int32_t>(index)});
++                layout.segments.push_back({row, row + count, condition_time_row * 3});
++                row += count;
++            }
++        }
++
++        int64_t audio_start = row;
+         append_audio_positions(audio_t, cursor, w_axis.front(), w_axis.back());
+         layout.audio_segment = {audio_start, row + audio_t * 2, audio_time_row};
+         layout.sequence_segments.push_back({audio_start,
