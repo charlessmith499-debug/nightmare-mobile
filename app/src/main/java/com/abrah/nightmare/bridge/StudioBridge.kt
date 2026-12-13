@@ -21,7 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class StudioGate(
-    val referenceBoard: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
+    val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
     val videoEncoder: (suspend (File, File, () -> Boolean) -> Boolean)? = null,
     val canEncode: ((Long) -> Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
@@ -363,11 +363,11 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 direct.route!=Route.BT && size in 21..StudioEncodeAssist.MAX_RAW &&
                 (rate>=8L*1024*1024 || size<=64L*1024*1024)
         }
-        gate=StudioGate(referenceBoard={width,height,images ->
+        gate=StudioGate(referenceImages={width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
             else try {
-                withContext(Dispatchers.IO){s.referenceBoard(id,width,height,images)}
+                withContext(Dispatchers.IO){s.referenceImages(id,width,height,images)}
             } catch(e:CancellationException){throw e} catch(_:Exception){null}
         }, videoEncoder={raw,out,cancelled ->
             // Raw frames are large: avoid Bluetooth and unmeasured slow links.
