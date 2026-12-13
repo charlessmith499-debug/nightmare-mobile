@@ -21,6 +21,8 @@ internal object StudioVaePolicy {
         if(gpu?.failures?.let{it>=2}==true)return Backend.CPU
         if(gpu==null)return Backend.VULKAN
         if(cpu==null)return Backend.CPU
+        // One failed GPU trial must not be mistaken for a measured 1-hour decode.
+        if(gpu.failures>0)return Backend.CPU
         // Avoid repeatedly exploring an already measured slow or hot GPU.
         return if(gpu.peakThermal<3 && gpu.minimumRamMiB>=512 &&
             gpu.millis*100<=cpu.millis*90)Backend.VULKAN else Backend.CPU
@@ -39,6 +41,9 @@ internal object StudioVaePolicy {
         val transfer=transferMillis(bytes,rate)
         if(transfer!=null && transfer>=local.millis*9/10)return false
         if(remote==null)return true
+        // A failed trial uses a placeholder duration, not a benchmark.
+        // Permit one new attempt after the link/resources recover.
+        if(remote.failures==1)return true
         // Historical wall time already includes transfer. Adjust only for a
         // measured slowdown; never subtract speculative speed improvements.
         val previous=transferMillis(bytes,remote.rate)
