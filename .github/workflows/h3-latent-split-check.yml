@@ -128,6 +128,35 @@ jobs:
           "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$decoder"
           echo "Standalone ARM64 CPU decoder compiled; real VAE weights and physical device decode remain untested" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Install host shader compiler and SPIR-V headers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y glslc spirv-headers libvulkan-dev
+          glslc --version
+      - name: Compile optional ARM64 Vulkan H3 VAE decoder
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          sysroot="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          spirv="$(find /usr/share /usr/lib -iname 'SPIRV-HeadersConfig.cmake' -o -iname 'spirv-headers-config.cmake' | head -1)"
+          test -n "$spirv"
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-vae-vulkan" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static -DSTUDIO_H3_VULKAN=ON \
+            -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" \
+            -DVulkan_INCLUDE_DIR="$sysroot/usr/include" \
+            -DVulkan_LIBRARY="$sysroot/usr/lib/aarch64-linux-android/28/libvulkan.so" \
+            -DSPIRV-Headers_DIR="$(dirname "$spirv")"
+          cmake --build "$RUNNER_TEMP/h3-vae-vulkan" --target studio_h3_vae -j 2
+          decoder="$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
+          test -s "$decoder"
+          file "$decoder"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$decoder"
+          echo "Vulkan decoder cross-compiled; GPU smoke test and actual H3 output comparison require a physical device" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Extract the Hexagon SDK
         run: |
           set -euo pipefail
