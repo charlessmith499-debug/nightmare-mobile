@@ -1,5 +1,5 @@
 name: H3 video latent split experimental native compile
-# Candidate 683: bridge approval and handshake recovery regression.
+# Candidate 684: explicit LAN listener and Wi-Fi rendezvous repair.
 on:
   push:
     branches: [h3-studio-av]
