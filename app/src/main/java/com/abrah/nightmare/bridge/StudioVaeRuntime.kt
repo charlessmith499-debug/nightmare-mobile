@@ -3,7 +3,6 @@ package com.abrah.nightmare.bridge
 import android.app.ActivityManager
 import android.content.Context
 import android.os.PowerManager
-import com.abrah.nightmare.ModelCatalog
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -32,6 +31,19 @@ internal class StudioVaeRuntime(private val context:Context) {
         private const val MANIFEST="h3-vae-runtime/manifest.txt"
     }
 
+    /** Cheap readiness for the local setup panel; the bridge still verifies
+     * full executable and weight hashes before advertising capability. */
+    fun setupState():String {
+        val m=runCatching {
+            context.assets.open(MANIFEST).bufferedReader().use{it.readText()}.trim().split(Regex("\\s+"))
+        }.getOrNull()
+        if(m==null || m.size!=3 || m[0]!="v1" || !File(context.applicationInfo.nativeLibraryDir,"libstudio_h3_vae.so").canExecute())
+            return "Decoder runtime not included in this build"
+        if(StudioVaeWeights.existing(context)==null)return "H3 video VAE weights missing"
+        if(!hasHeadroom())return "Weights installed; waiting for available RAM and cooling"
+        return "Weights installed; bridge will verify model and decoder hashes"
+    }
+
     fun hasHeadroom():Boolean {
         val info=ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
@@ -45,10 +57,8 @@ internal class StudioVaeRuntime(private val context:Context) {
         require(m.size==3 && m[0]=="v1" && m.drop(1).all{it.matches(Regex("[0-9a-f]{64}"))})
         val executable=File(context.applicationInfo.nativeLibraryDir,"libstudio_h3_vae.so")
         require(executable.isFile && executable.canExecute())
-        val specs=listOf(ModelCatalog.MINIMAX_H3,ModelCatalog.MINIMAX_H3_REF)
-        val weights=requiredWeights ?: specs.flatMap{listOf(File(it.ownDir(context),"vae.gguf"),File(it.dir(context),"vae.gguf"))}
-            .firstOrNull{it.isFile && it.length()==WEIGHT_BYTES} ?: error("Matching H3 video VAE not installed")
-        require(weights.isFile && weights.length()==WEIGHT_BYTES)
+        val weights=requiredWeights ?: StudioVaeWeights.existing(context) ?: error("Matching H3 video VAE not installed")
+        require(StudioVaeWeights.valid(weights))
         // Optional GPU binary must have its own signed manifest with the same source contract.
         val vk=runCatching {
             val words=context.assets.open("h3-vae-runtime/vulkan-manifest.txt").bufferedReader().use{it.readText()}.trim().split(Regex("\\s+"))
