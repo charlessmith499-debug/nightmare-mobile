@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/h3-latent-split-check.yml'
       - 'tools/h3_native_split.py'
+      - 'tools/h3_vae_only.py'
+      - 'tools/h3-vae-runtime/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -90,9 +92,11 @@ jobs:
           set -euo pipefail
           sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
           python3 tools/h3_native_split.py "$sub"
+          python3 tools/h3_vae_only.py "$sub"
           git -C "$sub" diff --check
           grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
           grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_vae_new' "$sub/include/stable-diffusion.h"
           echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
       - name: Install pinned Android NDK
         run: |
