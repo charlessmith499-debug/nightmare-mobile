@@ -7,6 +7,33 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun directPairingIsIndependentOfCableAndRadioRoles() {
+        val a="01".repeat(32)
+        val b="ab".repeat(32)
+        assertEquals(BridgeWire.code(a,b),BridgeWire.code(b,a))
+        assertNotEquals(BridgeWire.code(a,b),BridgeWire.code(a,"02".repeat(32)))
+    }
+
+    @Test(timeout=15000) fun concurrentMediaAndControl() {
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            java.net.ServerSocket(0,1,java.net.InetAddress.getLoopbackAddress()).use { server ->
+                val client=java.net.Socket(server.inetAddress,server.localPort)
+                val device=server.accept()
+                val relay=BridgeWire.adapt(device.getInputStream(),device.getOutputStream(),device)
+                Duplex(client){it.reversedArray()}.use { left ->
+                    Duplex(relay){it}.use { right ->
+                        val data=ByteArray(CHUNK){it.toByte()}
+                        val download=pool.submit<ByteArray>{left.call(data)}
+                        val control=pool.submit<ByteArray>{right.call("pause".toByteArray())}
+                        assertArrayEquals(data,download.get())
+                        assertEquals("esuap",control.get().decodeToString())
+                    }
+                }
+            }
+        } finally { pool.shutdownNow() }
+    }
+
     @Test fun handoffAndRecovery() {
         val dir=createTempDirectory().toFile()
         try {

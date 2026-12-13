@@ -32,10 +32,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private val identity=AndroidBridgeIdentity(app)
     var status by mutableStateOf("Standalone")
         private set
-    var key by mutableStateOf("")
-    var local by mutableStateOf("")
-    var peer by mutableStateOf("")
-    var host by mutableStateOf("")
+    val direct=DirectConnections(app,scope,identity,::startSession)
     var connected by mutableStateOf(false)
         private set
     var conflict by mutableStateOf(false)
@@ -68,25 +65,11 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private var lastPreview=""
     private val times=app.getSharedPreferences("studio-times",Context.MODE_PRIVATE)
 
-    fun identify() {
-        scope.launch {
-            runCatching { withContext(Dispatchers.IO) {
-                Triple(identity.fingerprint(),identity.pairedPin()?.let(BridgePairing::format),StudioLink.localAddress().hostAddress)
-            }}.onSuccess { key=it.first;peer=it.second.orEmpty();local=it.third.orEmpty() }
-                .onFailure { status="Connect to local Wi-Fi first" }
-        }
-    }
-    fun connect() {
-        if(loop!=null || vm.busy)return
-        val pin=peer.trim()
-        val address=host.trim()
+    private fun startSession(session:StudioLink) {
+        check(loop==null)
         loop=scope.launch {
             try {
                 status="Connecting"
-                val session=withContext(Dispatchers.IO) {
-                    identity.confirmPeer(pin,pin)
-                    StudioLink(app,identity,address)
-                }
                 link=session
                 actor=session.actor
                 state=JSONObject()
@@ -121,8 +104,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     fun forget() {
         if(loop==null) {
             identity.forgetPeer()
-            peer=""
-            host=""
+            direct.message=""
             status="Pairing removed"
         }
     }
@@ -130,15 +112,17 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         if(active || render!=null)return
         preparing?.cancel()
         transfer?.cancel()
+        direct.stop()
         loop?.cancel()
         status="Standalone"
     }
-    fun close() { link?.close() }
+    fun close() { direct.stop() }
     fun command(op:String) {
         if(!connected)return
         if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow)).isSuccess)status="Command queue busy"
     }
     fun run() {
+        if(connected && !direct.live) { vm.toast("Reconnect before starting a shared job");return }
         if(!connected)vm.runCanvasOrBatch()
         else command("start")
     }

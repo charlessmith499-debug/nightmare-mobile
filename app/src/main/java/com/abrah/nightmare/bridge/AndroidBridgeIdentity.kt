@@ -37,15 +37,17 @@ internal class AndroidBridgeIdentity(context: Context) {
     }
     fun fingerprint(): String=BridgePairing.format(BridgeWire.digest(store().getCertificate(alias).encoded))
     fun pairedPin(): ByteArray?=prefs.getString("peer",null)?.let(BridgePairing::parse)
-    fun confirmPeer(observed: String, independentlyVerified: String) {
-        val pin=BridgePairing.confirm(observed,independentlyVerified)
+    /** Persist only after the user compares both screens and mutual TLS proves key possession. */
+    fun confirmPeer(observed:String,confirmedCode:String) {
+        require(confirmedCode==BridgeWire.code(fingerprint(),observed))
+        val pin=BridgePairing.parse(observed)
         require(BridgePairing.format(pin)!=fingerprint()) { "Cannot pair this device with itself" }
         check(prefs.edit().putString("peer",BridgePairing.format(pin)).commit())
     }
     /** Owner must close active worker/controller sessions before forgetting a peer. */
     fun forgetPeer() { check(prefs.edit().remove("peer").commit()) }
-    fun tls(): SSLContext {
-        val pin=requireNotNull(pairedPin()) { "No confirmed peer" }
+    fun tls(pin:ByteArray): SSLContext {
+        require(pin.size==32)
         val ks=store()
         val key=ks.getKey(alias,null) as PrivateKey
         val chain=ks.getCertificateChain(alias).map { it as X509Certificate }.toTypedArray()

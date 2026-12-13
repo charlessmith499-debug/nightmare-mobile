@@ -1,67 +1,144 @@
 package com.abrah.nightmare.bridge
 
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.net.InetSocketAddress
+import java.io.*
+import java.net.*
 import java.security.MessageDigest
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
+import kotlin.concurrent.thread
 
-/** The pairing layer must provision a mutually trusted TLS context and store the peer's
- * certificate SHA-256 fingerprint after explicit user verification. Never trust on first use.
- * This transport has no unauthenticated fallback and does not implement discovery/pairing UI. */
+/** The only data sent before manual verification is the protocol ID and public certificate hash. */
 internal object BridgeWire {
-    fun digest(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
-    fun listen(context: SSLContext, bind: InetSocketAddress): SSLServerSocket {
-        require(bind.address != null && !bind.address.isAnyLocalAddress)
-        return (context.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
-            try {
-                needClientAuth = true
-                enabledProtocols = enabledProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
-                soTimeout = 30_000
-                bind(bind)
-            } catch (e: Exception) { close(); throw e }
-        }
-    }
-    private fun verify(socket: SSLSocket, pin: ByteArray): SSLSocket {
-        try {
-            require(pin.size == 32)
-            socket.soTimeout = 30_000
-            socket.enabledProtocols = socket.enabledProtocols.filter {
-                it == "TLSv1.3" || it == "TLSv1.2"
-            }.toTypedArray()
-            socket.startHandshake()
-            require(MessageDigest.isEqual(pin, digest(socket.session.peerCertificates.first().encoded))) {
-                "Unpaired peer certificate"
-            }
-            return socket
-        } catch (e: Exception) { socket.close(); throw e }
-    }
-    fun connect(context: SSLContext, address: InetSocketAddress, peerPin: ByteArray): SSLSocket {
-        val socket = context.socketFactory.createSocket() as SSLSocket
-        try {
-            socket.useClientMode = true
-            socket.connect(address, 10_000)
-            return verify(socket, peerPin)
-        } catch (e: Exception) { socket.close(); throw e }
-    }
-    fun accept(server: SSLServerSocket, peerPin: ByteArray): SSLSocket =
-        verify(server.accept() as SSLSocket, peerPin)
+    fun digest(bytes:ByteArray):ByteArray=MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    fun write(socket:SSLSocket, bytes:ByteArray) {
-        require(bytes.size in 1..MAX)
-        DataOutputStream(socket.outputStream.buffered()).apply {
-            writeInt(bytes.size)
-            write(bytes)
+    fun hello(socket:Socket,self:String):String {
+        socket.soTimeout=15000
+        val magic=0x48334103
+        DataOutputStream(socket.getOutputStream()).apply {
+            writeInt(magic)
+            write(BridgePairing.parse(self))
             flush()
         }
+        val input=DataInputStream(socket.getInputStream())
+        require(input.readInt()==magic){"Incompatible Studio version"}
+        val peer=BridgePairing.format(ByteArray(32).also(input::readFully))
+        require(peer!=self)
+        return peer
     }
-    fun read(socket:SSLSocket):ByteArray {
-        val input=DataInputStream(socket.inputStream.buffered())
-        val size=input.readInt()
-        require(size in 1..MAX)
-        return ByteArray(size).also(input::readFully)
+
+    fun code(self:String,peer:String):String {
+        val pair=listOf(self,peer).sorted().joinToString("")
+        return BridgePairing.format(digest(pair.toByteArray())).take(20).chunked(4).joinToString(" ")
     }
-    private const val MAX=8*1024*1024
+
+    fun secure(raw:Socket,client:Boolean,tls:SSLContext,pin:ByteArray):SSLSocket {
+        raw.soTimeout=120000
+        // Wait for both screens to confirm before initiating the TLS handshake.
+        raw.getOutputStream().apply{write(1);flush()}
+        require(raw.getInputStream().read()==1)
+        val socket=tls.socketFactory.createSocket(raw,raw.inetAddress.hostAddress,raw.port,true) as SSLSocket
+        socket.useClientMode=client
+        if(!client)socket.needClientAuth=true
+        socket.soTimeout=30000
+        socket.enabledProtocols=socket.enabledProtocols.filter{it=="TLSv1.3" || it=="TLSv1.2"}.toTypedArray()
+        socket.startHandshake()
+        require(MessageDigest.isEqual(pin,digest(socket.session.peerCertificates.first().encoded)))
+        socket.soTimeout=120000
+        return socket
+    }
+
+    /** Android SSLSocket requires a TCP descriptor. Carry the same TLS byte stream over
+     * USB and secure RFCOMM via an ephemeral, process-local loopback pair. */
+    fun adapt(input:InputStream,output:OutputStream,device:Closeable):Socket {
+        val address=InetAddress.getLoopbackAddress()
+        val local=Socket()
+        val pipe=ServerSocket(0,1,address).use { server ->
+            local.connect(InetSocketAddress(address,server.localPort),3000)
+            server.accept().also {
+                if(it.port!=local.localPort) {
+                    it.close();local.close();error("Unexpected local connection")
+                }
+            }
+        }
+        local.tcpNoDelay=true
+        pipe.tcpNoDelay=true
+        val closed=AtomicBoolean()
+        fun pump(source:InputStream,sink:OutputStream) {
+            thread(isDaemon=true,name="Studio stream") {
+                try { source.copyTo(sink,16384) }
+                catch(_:IOException) { /* unplug or disconnect */ }
+                finally {
+                    if(closed.compareAndSet(false,true)) {
+                        runCatching{pipe.close()}
+                        runCatching{device.close()}
+                    }
+                }
+            }
+        }
+        pump(input,pipe.getOutputStream())
+        pump(pipe.getInputStream(),output)
+        return local
+    }
+}
+
+/** One outstanding call per direction. A separate reader allows a device that's
+ * downloading a reference to continue answering the other device's polls. */
+internal class Duplex(private val socket:Socket,private val respond:(ByteArray)->ByteArray):Closeable {
+    private val input=DataInputStream(socket.getInputStream().buffered())
+    private val output=DataOutputStream(socket.getOutputStream().buffered())
+    private val replies=ArrayBlockingQueue<ByteArray>(1)
+    private val busy=AtomicBoolean()
+    private val closed=AtomicBoolean()
+    private val error=byteArrayOf()
+    val live get()=!closed.get()
+    private val reader=thread(isDaemon=true,name="Studio receive") {
+        try {
+            while(live) {
+                val kind=input.readUnsignedByte()
+                val n=input.readInt()
+                require(n in 0..MAX)
+                val bytes=ByteArray(n).also(input::readFully)
+                when(kind) {
+                    0 -> {
+                        check(busy.compareAndSet(false,true))
+                        thread(isDaemon=true,name="Studio response") {
+                            val result=try { respond(bytes) } catch(_:Exception) { error }
+                            busy.set(false)
+                            try { send(1,result) } catch(_:Exception) { close() }
+                        }
+                    }
+                    1 -> check(replies.offer(bytes))
+                    else -> error("Unknown frame")
+                }
+            }
+        } catch(_:Exception) { /* The connection manager reopens the stream. */ }
+        finally { close() }
+    }
+    private fun send(kind:Int,bytes:ByteArray)=synchronized(output) {
+        require(bytes.size<=MAX && live)
+        output.writeByte(kind)
+        output.writeInt(bytes.size)
+        output.write(bytes)
+        output.flush()
+    }
+    @Synchronized fun call(bytes:ByteArray):ByteArray {
+        check(live)
+        val reply=try {
+            send(0,bytes)
+            replies.poll(90,TimeUnit.SECONDS) ?: throw SocketTimeoutException()
+        } catch(e:Exception) { close();throw e }
+        if(reply===error)throw EOFException("Disconnected")
+        check(reply.isNotEmpty()){"Peer rejected request"}
+        return reply
+    }
+    override fun close() {
+        if(closed.compareAndSet(false,true)) {
+            replies.offer(error)
+            runCatching{socket.close()}
+        }
+    }
+    private companion object { const val MAX=8*1024*1024 }
 }

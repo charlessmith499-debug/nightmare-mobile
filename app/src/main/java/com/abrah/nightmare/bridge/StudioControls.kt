@@ -5,7 +5,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import android.Manifest
+import android.os.Build
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,15 +18,20 @@ import androidx.compose.ui.window.Dialog
 
 @Composable
 internal fun StudioControls(bridge:StudioBridge) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val direct=bridge.direct
     val state=bridge.state
     val devices=state.optJSONArray("devices")
     val worker=state.optInt("executor",-1)
     val device=devices?.optJSONObject(worker)
     val progress=if(bridge.active)" · ${state.optString("phase")} ${device?.optInt("percent") ?: 0}%" else ""
-    TextButton(onClick={open=true;if(!bridge.connected)bridge.identify()},
+    TextButton(onClick={open=true},
         modifier=Modifier.fillMaxWidth().heightIn(min=36.dp)) {
-        Text(if(bridge.connected)"Bridge · ${bridge.status}$progress" else "Connect Studio devices",maxLines=2)
+        Text(when {
+            bridge.connected && direct.live -> "${direct.route?.label} · ${bridge.status}$progress"
+            direct.route!=null -> direct.message
+            else -> "Connect Studio devices"
+        },maxLines=2)
     }
     var export by remember { mutableStateOf("") }
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
@@ -36,20 +43,16 @@ internal fun StudioControls(bridge:StudioBridge) {
             Column(Modifier.widthIn(max=560.dp).verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Studio bridge",style=MaterialTheme.typography.titleLarge)
-                Text(bridge.status)
+                if(direct.route!=null)Text(direct.message)
                 if(!bridge.connected) {
-                    var verified by remember { mutableStateOf(false) }
-                    Text("On both devices, verify the full fingerprint against the other screen. Pair only your own devices.")
-                    SelectionContainer { Text("${bridge.local}\n${bridge.key}",style=MaterialTheme.typography.bodySmall) }
-                    OutlinedTextField(bridge.host,{bridge.host=it.trim();verified=false},label={Text("Peer Wi-Fi IPv4")})
-                    OutlinedTextField(bridge.peer,{bridge.peer=it.trim();verified=false},label={Text("Peer fingerprint")})
-                    Row {
-                        Checkbox(verified,{verified=it})
-                        Text("I verified the fingerprint and allow this peer to edit this canvas, read its media and start H3 jobs.")
-                    }
-                    Button(onClick=bridge::connect,enabled=verified && bridge.key.isNotBlank()){Text("Share canvas")}
-                    TextButton(onClick={verified=false;bridge.forget()}){Text("Forget peer")}
+                    ConnectionSetup(bridge)
                 } else {
+                    if(!direct.live) {
+                        for((name,choose) in direct.options) {
+                            OutlinedButton(onClick=choose,modifier=Modifier.fillMaxWidth()){Text(name)}
+                        }
+                    }
+                    Text(bridge.status)
                     Text("Workspace · "+state.optString("phase","Connecting")+" · "+state.optString("rev").take(8))
                     if(bridge.conflict) {
                         Text("The canvases differ. Studio saves a private backup before replacing this canvas.")
@@ -93,7 +96,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                             OutlinedButton({bridge.command("cancel")}){Text("Cancel job")}
                         }
                     } else {
-                        Button({bridge.run()},enabled=!bridge.conflict && state.optBoolean("online")){Text("Start H3 generation")}
+                        Button({bridge.run()},enabled=direct.live && !bridge.conflict && state.optBoolean("online")){Text("Start H3 generation")}
                         OutlinedButton(bridge::disconnect){Text("Disconnect")}
                     }
                     state.optJSONArray("history")?.let { history ->
@@ -112,5 +115,53 @@ internal fun StudioControls(bridge:StudioBridge) {
                 TextButton({open=false}){Text("Back to canvas")}
             }
         }
+    }
+}
+
+@Composable
+private fun ConnectionSetup(bridge:StudioBridge) {
+    val direct=bridge.direct
+    var pending by rememberSaveable { mutableStateOf("") }
+    val permit=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        if(pending.isNotEmpty() && grants.isNotEmpty() && grants.values.all{it}) {
+            direct.start(Route.valueOf(pending))
+        } else direct.message="Allow nearby device access to connect, or use a USB cable."
+        pending=""
+    }
+    if(direct.route==null) {
+        Text("No router or internet needed. Choose the same connection on both devices.")
+        if(direct.message.isNotBlank())Text(direct.message)
+        for(mode in Route.entries) {
+            OutlinedButton(onClick={
+                val permissions=when(mode) {
+                    Route.WIFI -> if(Build.VERSION.SDK_INT>=33)arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+                        else arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION)
+                    Route.BT -> arrayOf(Manifest.permission.BLUETOOTH_CONNECT)
+                    else -> emptyArray()
+                }
+                if(permissions.isEmpty())direct.start(mode)
+                else {
+                    pending=mode.name
+                    permit.launch(permissions)
+                }
+            },modifier=Modifier.fillMaxWidth(),enabled=pending.isEmpty()) {Text(mode.label)}
+        }
+        Text("Wi-Fi Direct needs Wi-Fi enabled. Android may require Location for discovery. Bluetooth is slower for large media.",
+            style=MaterialTheme.typography.bodySmall)
+        TextButton(onClick=bridge::forget){Text("Forget paired device")}
+        if(bridge.status=="Pairing removed")Text(bridge.status)
+    } else {
+        if(direct.route==Route.NETWORK && direct.options.isNotEmpty()) {
+            OutlinedTextField(direct.host,{direct.host=it.trim()},label={Text("Listening IPv4 address")})
+        }
+        for((name,choose) in direct.options) {
+            OutlinedButton(onClick=choose,modifier=Modifier.fillMaxWidth()){Text(name)}
+        }
+        if(direct.comparison.isNotEmpty()) {
+            Text(direct.comparison,style=MaterialTheme.typography.titleLarge)
+            Text("Confirm only if both codes match. The other device can edit your canvas, read shared media and run H3 jobs.")
+            Button(onClick=direct::approve){Text("Codes match · Share canvas")}
+        }
+        OutlinedButton(onClick=direct::stop){Text("Stop and choose another connection")}
     }
 }

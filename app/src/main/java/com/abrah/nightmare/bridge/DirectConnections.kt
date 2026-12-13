@@ -1,0 +1,274 @@
+package com.abrah.nightmare.bridge
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pManager
+import android.os.Looper
+import androidx.compose.runtime.*
+import java.io.Closeable
+import java.io.IOException
+import java.net.*
+import java.util.UUID
+import kotlinx.coroutines.*
+
+internal enum class Route(val label:String) {
+    WIFI("Wi-Fi Direct"), BT("Bluetooth"), USB("USB-C cable"), NETWORK("USB networking or LAN")
+}
+
+/** Owned by the ViewModel. Discovery and connection setup are opt-in. Neither the radio
+ * host nor the USB host acquires any workspace authority from that transport role. */
+@SuppressLint("MissingPermission")
+internal class DirectConnections(
+    private val app:Context,
+    private val scope:CoroutineScope,
+    private val identity:AndroidBridgeIdentity,
+    private val ready:(StudioLink)->Unit
+) {
+    var route by mutableStateOf<Route?>(null)
+        private set
+    var message by mutableStateOf("")
+    var options by mutableStateOf(listOf<Pair<String,()->Unit>>())
+        private set
+    var comparison by mutableStateOf("")
+        private set
+    var host by mutableStateOf("")
+    var live by mutableStateOf(false)
+        private set
+    private var confirmedCode=""
+    private var job:Job?=null
+    private var p2p:WifiP2pManager.Channel?=null
+    private var group:Pair<InetAddress,Boolean>?=null
+    private var createdGroup=false
+    private var bluetooth:BluetoothDevice?=null
+    private var selected=false
+    private var lan:Pair<InetAddress,Boolean>?=null
+    private val service=UUID.fromString("a736f564-e91f-4afd-88c3-851aa23d99d6")
+    private class Resources:Closeable {
+        private val items=mutableListOf<Closeable>()
+        private var closed=false
+        @Synchronized fun track(item:Closeable) {
+            if(closed){item.close();throw IOException("Stopped")}
+            items.add(item)
+        }
+        @Synchronized override fun close() {
+            closed=true
+            items.asReversed().forEach{runCatching{it.close()}}
+            items.clear()
+        }
+    }
+    private var attempt:Resources?=null
+    private var session:StudioLink?=null
+    fun approve(){if(comparison.isNotEmpty())confirmedCode=comparison}
+
+    fun start(kind:Route) {
+        if(job!=null)return
+        route=kind
+        message="Starting "+kind.label
+        job=scope.launch(start=CoroutineStart.LAZY) {
+            try {
+                val self=withContext(Dispatchers.IO){identity.fingerprint()}
+                while(isActive) {
+                    val res=Resources()
+                    attempt=res
+                    try {
+                        val (raw,client)=when(kind) {
+                            Route.WIFI -> wifi(res)
+                            Route.BT -> bluetooth(res)
+                            Route.USB -> {
+                                message="Connect both unlocked devices with a USB-C data cable. Select USB-C cable on both."
+                                withContext(Dispatchers.IO) {
+                                    StudioUsb(app).open({ devices ->
+                                        withContext(Dispatchers.Main) {
+                                            message="Select the other Android device to start accessory mode"
+                                            val choice=CompletableDeferred<Int>()
+                                            options=devices.mapIndexed { i,d ->
+                                                (d.productName ?: "USB device "+d.deviceId) to {choice.complete(i);Unit}
+                                            }
+                                            devices[choice.await()].also{options=emptyList()}
+                                        }
+                                    },{text->scope.launch { if(attempt===res)message=text }},res::track)
+                                }
+                            }
+                            Route.NETWORK -> network(res)
+                        }
+                        res.track(raw)
+                        options=emptyList()
+                        message="Checking the other Studio device"
+                        val peer=withContext(Dispatchers.IO){BridgeWire.hello(raw,self)}
+                        val existing=session
+                        if(existing==null) {
+                            val saved=identity.pairedPin()?.let(BridgePairing::format)
+                            check(saved==null || saved==peer){"Different device. Stop and forget the previous pairing first."}
+                            confirmedCode=""
+                            comparison=BridgeWire.code(self,peer)
+                            message="Compare this code on both screens"
+                            while(confirmedCode!=comparison)delay(150)
+                            comparison=""
+                        } else check(existing.peer==peer){"Reconnect the original device"}
+                        message="Waiting for the other device to confirm"
+                        val current=withContext(Dispatchers.IO) {
+                            val pin=BridgePairing.parse(peer)
+                            val secure=BridgeWire.secure(raw,client,identity.tls(pin),pin)
+                            res.track(secure)
+                            if(existing==null)identity.confirmPeer(peer,confirmedCode)
+                            (existing ?: StudioLink(app,self,peer)).also { it.attach(secure) }
+                        }
+                        session=current
+                        live=true
+                        message=kind.label+" connected"
+                        if(existing==null)ready(current)
+                        while(current.live)delay(500)
+                    } catch(e:CancellationException) { throw e }
+                    catch(e:Exception) {
+                        message=e.message ?: "Connection failed"
+                        if(session==null && (kind!=Route.WIFI || e !is IOException))break
+                    } finally {
+                        live=false
+                        comparison=""
+                        options=emptyList()
+                        withContext(NonCancellable+Dispatchers.IO){res.close()}
+                    }
+                    message="Reconnecting over "+kind.label
+                    delay(1800)
+                }
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){ message=e.message ?: "Connection failed" }
+        }.also{it.start()}
+    }
+
+    fun stop() {
+        job?.cancel()
+        job=null
+        val old=attempt
+        attempt=null
+        val oldLink=session
+        session=null
+        kotlin.concurrent.thread(isDaemon=true){old?.close();oldLink?.close()}
+        p2p?.let { channel ->
+            runCatching {
+                val manager=app.getSystemService(WifiP2pManager::class.java)
+                manager.stopPeerDiscovery(channel,null)
+                if(createdGroup)manager.removeGroup(channel,null)
+            }
+            channel.close()
+        }
+        p2p=null
+        group=null
+        createdGroup=false
+        selected=false
+        lan=null
+        bluetooth=null
+        options=emptyList()
+        comparison=""
+        message=""
+        route=null
+        live=false
+    }
+
+    private suspend fun tcp(endpoint:Pair<InetAddress,Boolean>,res:Resources):Pair<Socket,Boolean> {
+        val (address,client)=endpoint
+        val to=InetSocketAddress(address,41372)
+        message=if(client)"Connecting to Studio" else "Waiting for the other Studio device"
+        return withContext(Dispatchers.IO) {
+            val socket=if(client)Socket().apply {
+                res.track(this)
+                connect(to,7000)
+            } else ServerSocket().use {
+                res.track(it)
+                it.reuseAddress=true
+                it.bind(to)
+                it.soTimeout=if(route==Route.WIFI)10000 else 90000
+                it.accept().also(res::track)
+            }
+            socket.tcpNoDelay=true
+            socket to client
+        }
+    }
+    private suspend fun network(res:Resources):Pair<Socket,Boolean> {
+        if(lan==null) {
+            val addresses=withContext(Dispatchers.IO) {
+                NetworkInterface.getNetworkInterfaces().toList().flatMap { n ->
+                    n.inetAddresses.toList().filter{it.isSiteLocalAddress && it is Inet4Address}.map{n.name to it}
+                }
+            }
+            message="Enable USB tethering on one device. Listen on its USB address, then enter that address on the other device."
+            options=addresses.map { (name,address) ->
+                "Listen · $name ${address.hostAddress}" to {lan=address to false}
+            } + listOf("Join address" to {
+                if(host.matches(Regex("[0-9]{1,3}([.][0-9]{1,3}){3}"))) {
+                    val ip=runCatching{InetAddress.getByName(host)}.getOrNull()
+                    if(ip?.isSiteLocalAddress==true)lan=ip to true else message="Use a private IPv4 address"
+                } else message="Enter the listening device’s IPv4 address"
+            })
+            while(lan==null)delay(200)
+            options=emptyList()
+        }
+        return tcp(requireNotNull(lan),res)
+    }
+    private suspend fun bluetooth(res:Resources):Pair<Socket,Boolean> {
+        val adapter=checkNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter){"Bluetooth unavailable"}
+        check(adapter.isEnabled){"Turn on Bluetooth and try again"}
+        if(!selected) {
+            message="Pair in Android Bluetooth settings first. Tap Wait on one device and choose its name on the other."
+            options=listOf("Wait for paired device" to {selected=true})+
+                adapter.bondedDevices.map { d -> (d.name ?: d.address) to {bluetooth=d;selected=true} }
+            while(!selected)delay(200)
+            options=emptyList()
+        }
+        val peer=bluetooth
+        message=if(peer==null)"Waiting for Bluetooth connection" else "Connecting over Bluetooth"
+        return withContext(Dispatchers.IO) {
+            val bt=if(peer==null)adapter.listenUsingRfcommWithServiceRecord("H3 Studio",service).use {
+                res.track(it)
+                it.accept().also(res::track)
+            } else peer.createRfcommSocketToServiceRecord(service).apply {
+                res.track(this)
+                connect()
+            }
+            check(bt.remoteDevice.bondState==BluetoothDevice.BOND_BONDED)
+            BridgeWire.adapt(bt.inputStream,bt.outputStream,bt) to (peer!=null)
+        }
+    }
+    private suspend fun wifi(res:Resources):Pair<Socket,Boolean> {
+        val manager=checkNotNull(app.getSystemService(WifiP2pManager::class.java)){"Wi-Fi Direct unavailable"}
+        val channel=p2p ?: checkNotNull(manager.initialize(app,Looper.getMainLooper(),null)).also{p2p=it}
+        fun action(success:String)=object:WifiP2pManager.ActionListener {
+            override fun onSuccess(){if(attempt===res)message=success}
+            override fun onFailure(reason:Int) {
+                if(attempt===res)message="Wi-Fi Direct unavailable ($reason). Check Wi-Fi, Nearby devices and Location."
+            }
+        }
+        group=null
+        var count=0
+        message="Looking for a Wi-Fi Direct group"
+        while(group==null) {
+            manager.requestConnectionInfo(channel) { info ->
+                if(attempt!==res)return@requestConnectionInfo
+                val address=info.groupOwnerAddress
+                if(info.groupFormed && address!=null)group=address to !info.isGroupOwner
+            }
+            delay(450)
+            if(group!=null)break
+            if(count++%20==0) {
+                manager.discoverPeers(channel,action("Select Wi-Fi Direct on both. Tap the other device on one screen and accept the Android invitation."))
+            }
+            manager.requestPeers(channel) { peers ->
+                if(attempt!==res || group!=null)return@requestPeers
+                options=peers.deviceList.map { d ->
+                    d.deviceName.ifBlank{d.deviceAddress} to {
+                        val config=WifiP2pConfig().apply{deviceAddress=d.deviceAddress}
+                        createdGroup=true
+                        manager.connect(channel,config,action("Accept the invitation on the other device"))
+                    }
+                }
+            }
+            delay(1250)
+        }
+        if(count>0)createdGroup=true
+        options=emptyList()
+        return tcp(requireNotNull(group),res)
+    }
+}

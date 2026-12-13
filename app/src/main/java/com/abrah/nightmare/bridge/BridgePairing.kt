@@ -5,8 +5,8 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.X509TrustManager
 
-/** Discovery is never authentication. Both devices must independently verify the
- * other device's full SHA-256 certificate fingerprint through a trusted channel. */
+/** Discovery is never authentication. Pairing requires comparing a code derived from both
+ * certificate fingerprints and validating the complete pins at the TLS handshake. */
 internal object BridgePairing {
     fun format(pin: ByteArray): String {
         require(pin.size == 32)
@@ -15,11 +15,6 @@ internal object BridgePairing {
     fun parse(value: String): ByteArray {
         require(value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
         return ByteArray(32) { i -> value.substring(i*2,i*2+2).toInt(16).toByte() }
-    }
-    fun confirm(observed: String, independentlyVerified: String): ByteArray {
-        val candidate=parse(observed)
-        require(MessageDigest.isEqual(candidate,parse(independentlyVerified))) { "Pairing fingerprint mismatch" }
-        return candidate
     }
     fun trust(pin: ByteArray): X509TrustManager {
         require(pin.size==32)
