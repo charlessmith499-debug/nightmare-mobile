@@ -153,6 +153,8 @@ jobs:
           test -f /usr/include/vulkan/vulkan.hpp
           mkdir -p "$RUNNER_TEMP/studio-vulkan-headers"
           cp -a /usr/include/vulkan "$RUNNER_TEMP/studio-vulkan-headers/"
+          test -f /usr/include/spirv/unified1/spirv.hpp
+          cp -a /usr/include/spirv "$RUNNER_TEMP/studio-vulkan-headers/"
           if [ -d /usr/include/vk_video ]; then cp -a /usr/include/vk_video "$RUNNER_TEMP/studio-vulkan-headers/"; fi
           cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-vae-vulkan" -G Ninja \
             -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release \
