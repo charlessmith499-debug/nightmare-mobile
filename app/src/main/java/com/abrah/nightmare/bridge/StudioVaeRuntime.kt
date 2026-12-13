@@ -40,7 +40,14 @@ internal class StudioVaeRuntime(private val context:Context) {
         if(m==null || m.size!=3 || m[0]!="v1" || !File(context.applicationInfo.nativeLibraryDir,"libstudio_h3_vae.so").canExecute())
             return "Decoder runtime not included in this build"
         if(StudioVaeWeights.existing(context)==null)return "H3 video VAE weights missing"
-        if(!hasHeadroom())return "Weights installed; waiting for available RAM and cooling"
+        val info=ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        val thermal=context.getSystemService(PowerManager::class.java).currentThermalStatus
+        if(info.lowMemory || info.availMem<MIN_AVAILABLE || thermal>=3) {
+            val ram="${info.availMem/(1024*1024)} / ${MIN_AVAILABLE/(1024*1024)} MiB free"
+            val reason=if(thermal>=3) "cooling required (thermal $thermal)" else if(info.lowMemory) "Android reports low memory" else "not enough free RAM"
+            return "Weights installed; $ram; $reason"
+        }
         return "Weights installed; bridge will verify model and decoder hashes"
     }
 
