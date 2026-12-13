@@ -31,11 +31,14 @@ object H3Node : NodeType {
      */
     const val REFERENCE = "reference"
 
-    override val inputs = listOf(Port("prompt", "PROMPT"), Port("image", "IMAGE"), Port(REFERENCE, "IMAGE"))
+    override val inputs = listOf(Port("prompt", "PROMPT"), Port("image", "IMAGE")) + H3ReferenceSheet.ports.map { Port(it, "IMAGE") }
+
+    fun hasReference(node: Node): Boolean = H3ReferenceSheet.ports.any { node.inputs[it] != null }
+    fun isStudio(node: Node): Boolean = H3ReferenceSheet.extraPorts.any { node.inputs[it] != null }
 
     /** ⭐ The weights a node runs: the Ref2VA set with a reference wired, FastH3 otherwise. */
     fun specFor(node: Node): com.abrah.nightmare.ModelSpec =
-        if (node.inputs[REFERENCE] != null || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
+        if (hasReference(node) || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
 
     /** ⚠ Harness only (`h3_video_refw`, `h3_i2v_refw`): the Ref2VA weights with no reference, for the one-model A/B. */
     @Volatile internal var probeRefWeights = false
@@ -47,7 +50,8 @@ object H3Node : NodeType {
     override val paletteName = "MiniMax H3"
     override fun titleFor(node: Node): String =
         when {
-            node.inputs[REFERENCE] != null -> "Reference to video with sound"
+            isStudio(node) -> "Character and pose studio"
+            hasReference(node) -> "Reference to video with sound"
             node.inputs["image"] != null -> "Image to video with sound"
             else -> "Text to video with sound"
         }
@@ -108,7 +112,7 @@ object H3Node : NodeType {
         runPorts(ctx, node, inputs).getValue("video")
 
     override suspend fun runPorts(ctx: NodeCtx, node: Node, inputs: Map<String, Value>): Map<String, Value> =
-        WanVideoNode.runClip(ctx, node, inputs, if (inputs[REFERENCE] != null || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3, null)
+        WanVideoNode.runClip(ctx, node, inputs, if (H3ReferenceSheet.ports.any { inputs[it] != null } || probeRefWeights) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3, null)
 
     /**
      * ⚠ Pure: H3's frames for [seconds] at 24 fps, on its 17k+5 grid (5 frames, then 17 a latent step), the nearest
