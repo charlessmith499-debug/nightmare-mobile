@@ -114,9 +114,9 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val ref=media.transient(latent)
         val temp=File(out.parentFile,out.name+".remote-$id")
         fun stopped()=cancelled() || channel!==connection || !connection.live
-        fun call(op:String)=JSONObject(remote(JSONObject().put("op",op).put("job",job)
+        fun call(op:String)=JSONObject(connection.call(JSONObject().put("op",op).put("job",job)
             .put("id",id).put("latent",ref).put("contract",StudioVaeAssist.contractJson(contract))
-            .put("shape",StudioVaeAssist.shapeJson(shape))).decodeToString())
+            .put("shape",StudioVaeAssist.shapeJson(shape)).toString().toByteArray()).decodeToString())
         var complete=false
         try {
             H3VideoLatent.verify(latent,shape,ref.split(':')[1],contract,contract,::stopped)
@@ -133,34 +133,35 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             require(fields.size==3 && fields[0]=="studio" && fields[2].toLong()==size &&
                 size<=StudioVaeRuntime.MAX_RAW)
             BridgePairing.parse(fields[1])
-            val dir=File(root,"vae-return-$id")
-            require(dir.mkdir())
-            try {
-                val received=File(dir,fields[1])
-                val downloadStart=System.nanoTime()
-                receive(received,size){offset->
-                    check(!stopped() && System.nanoTime()<deadline)
-                    fetch(fields[1],offset)
-                }
-                val downloadMs=((System.nanoTime()-downloadStart)/1_000_000).coerceAtLeast(1)
-                check(StudioEncodeAssist.inspect(received)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
-                check(!cancelled())
-                received.copyTo(temp)
-                check(!stopped() && !out.exists() && temp.renameTo(out))
-                val uploadMs=response.optLong("receiveMs")
-                val decodeMs=response.optLong("decodeMs")
-                val ram=response.optLong("minimumRam")
-                val heat=response.optInt("peakThermal",-1)
-                if(uploadMs in 1..3_600_000 && decodeMs in 1..3_600_000 && ram in 1..1_048_576 && heat in 0..6) {
-                    val rate=(shape.bytes+size)*1000/(uploadMs+downloadMs)
-                    lastVaeMeasurement=StudioVaePolicy.Sample(decodeMs,ram,heat,rate=rate)
-                }
-                complete=true
-                return true
-            } finally { dir.deleteRecursively() }
+            // Receive directly beside the final native rendezvous file.
+            // Hash and shape verification precede publication; no cross-directory
+            // copy or second full-size temporary file is required.
+            val downloadStart=System.nanoTime()
+            receiveVerified(temp,fields[1],size,::stopped){offset->
+                check(!stopped() && System.nanoTime()<deadline)
+                val start=System.nanoTime()
+                val bytes=connection.call(JSONObject().put("op","chunk").put("hash",fields[1])
+                    .put("offset",offset).toString().toByteArray())
+                bytesPerSecond=bytes.size*1000000000L/(System.nanoTime()-start).coerceAtLeast(1)
+                bytes
+            }
+            val downloadMs=((System.nanoTime()-downloadStart)/1_000_000).coerceAtLeast(1)
+            check(StudioEncodeAssist.inspect(temp)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
+            check(!stopped() && !out.exists() && temp.renameTo(out))
+            val uploadMs=response.optLong("receiveMs")
+            val decodeMs=response.optLong("decodeMs")
+            val ram=response.optLong("minimumRam")
+            val heat=response.optInt("peakThermal",-1)
+            if(uploadMs in 1..3_600_000 && decodeMs in 1..3_600_000 && ram in 1..1_048_576 && heat in 0..6) {
+                val rate=(shape.bytes+size)*1000/(uploadMs+downloadMs)
+                lastVaeMeasurement=StudioVaePolicy.Sample(decodeMs,ram,heat,rate=rate)
+            }
+            complete=true
+            return true
         } finally {
             if(channel===connection && connection.live)runCatching{call(if(complete)"assist_vae_ack" else "assist_vae_cancel")}
             temp.delete()
+            File(temp.path+".part").delete()
             media.releaseTransient(ref,latent)
         }
     }
