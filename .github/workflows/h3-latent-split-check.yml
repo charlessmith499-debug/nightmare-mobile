@@ -8,6 +8,7 @@ on:
       - 'tools/h3_vae_only.py'
       - 'tools/h3_native_handoff.py'
       - 'tools/h3_vae_stream_output.py'
+      - 'tools/h3_phone_stream_frames.py'
       - 'tools/h3_handoff_abi113.py'
       - 'tools/h3-vae-runtime/**'
       - 'tools/stage_h3_bridge_inputs.py'
@@ -105,6 +106,7 @@ jobs:
           python3 tools/h3_native_handoff.py "$sub"
           python3 tools/h3_vae_stream_output.py "$sub"
           python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
+          python3 tools/h3_phone_stream_frames.py local-dream/app/src/main/cpp
           grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
           git -C "$sub" diff --check
           grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
