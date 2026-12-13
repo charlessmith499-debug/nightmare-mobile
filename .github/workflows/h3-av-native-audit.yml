@@ -4,6 +4,7 @@ on:
     branches: [h3-studio-av]
     paths:
       - '.github/workflows/h3-av-native-audit.yml'
+      - 'backend-patches/dit/spike-h3-av-*.patch'
   workflow_dispatch:
 permissions:
   contents: read
