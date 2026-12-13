@@ -1,7 +1,27 @@
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 --- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 +++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
-@@ -806,7 +806,7 @@
+@@ -788,7 +788,19 @@
+                 audio.fingerprint
+             }
+         }
++        if (node.type == H3Node.name && (avReferences.isNotEmpty() || soundtrackFile != null)) {
++            val targetVisual = tokens(w, h, pass, prof)
++            // Reference inputs are grid-aligned and no larger than target area; each adds at least one spatial latent.
++            val referenceVisual = avReferences.sumOf { (it.width.toLong() / 32) * (it.height / 32) }
++            val continuationVisual = if (partCount > 1 || startPng != null) (w.toLong() / 32) * (h / 32) else 0L
++            val visualFloor = targetVisual + referenceVisual + continuationVisual
++            val measuredCeiling = if (arch in 1..78) prof.lowArchMaxTokens else prof.maxTokens
++            ctx.say("  H3 AV visual tokens (estimate): target=$targetVisual, references=$referenceVisual, continuation=$continuationVisual, total=$visualFloor; audio/text not included")
++            if (measuredCeiling > 0 && visualFloor > measuredCeiling) {
++                ctx.warn("H3 AV conditioning exceeds the measured baseline visual-token ceiling ($measuredCeiling). Reduce per-shot duration or resolution before retrying a memory failure.")
++            }
++        }
+         val keepColours = p[WanParts.KEEP_COLOURS] != "false"
+         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
+         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
+         // ⚠ A content address of everything the clip is made from, as [VideoSampleNode] does.
+@@ -806,7 +818,7 @@
                  avReferences.takeIf { it.isNotEmpty() }?.joinToString(";") { ref ->
                      "h3_av112=${ref.width}x${ref.height}:" + MessageDigest.getInstance("SHA-256").digest(ref.rgb).joinToString("") { "%02x".format(it) }
                  },
@@ -10,7 +30,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
                  "smooth=2x".takeIf { smooth },
                  // ⭐ Parts: their count, prompts and colour lock make different frames.
                  partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
-@@ -877,7 +877,7 @@
+@@ -877,7 +889,7 @@
              startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap, avReferences, soundtrack,
          ) else if (motion == null || plan == null) unwrap(
              ctx.host.videoAv(
@@ -19,7 +39,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
                  // ⚠ No tiling args = no temporal tiling: H3's VAE decodes in its own chunks ([WanProfile.sound]).
                  seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = if (sound) "" else TILING,
                  out = raw.absolutePath, startPng = startPng, loras = clipLoras,
-@@ -1163,7 +1163,7 @@
+@@ -1163,7 +1175,7 @@
                  try {
                      val c = unwrap(
                          ctx.host.videoAv(
