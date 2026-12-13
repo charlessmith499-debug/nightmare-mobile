@@ -31,7 +31,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -910,11 +910,38 @@
+@@ -910,8 +910,35 @@
                                      ? std::max(block_end, cursor + 1.f)
                                      : std::max(block_end, video_end);
                  }
@@ -39,7 +39,7 @@ diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3
 -            }
 -        }
 -
--        int64_t audio_start = row;
+-        if (audio_t > 0) {
 +                cursor = block_end;
 +            }
 +            // Experimental mixed mode: the pipeline appends start-keyframe
@@ -71,7 +71,4 @@ diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3
 +            }
 +        }
 +
-+        int64_t audio_start = row;
-         append_audio_positions(audio_t, cursor, w_axis.front(), w_axis.back());
-         layout.audio_segment = {audio_start, row + audio_t * 2, audio_time_row};
-         layout.sequence_segments.push_back({audio_start,
++        if (audio_t > 0) {
