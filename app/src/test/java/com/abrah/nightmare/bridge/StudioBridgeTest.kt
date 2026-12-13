@@ -94,6 +94,41 @@ class StudioBridgeTest {
         }
     }
 
+    @Test fun h3LatentPreflight() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val shape=H3VideoLatent.Shape(32,32,22)
+            assertArrayEquals(longArrayOf(2,2,7,24,1),shape.dimensions)
+            val data=java.nio.ByteBuffer.allocate(shape.bytes.toInt())
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put("H3VLAT01".toByteArray()).putLong(32).putLong(32).putLong(22).putLong(24)
+            for(d in shape.dimensions)data.putLong(d)
+            val file=File(dir,"video.h3latent")
+            val contract=H3VideoLatent.Contract("a".repeat(64),"b".repeat(64))
+            fun hash()=fingerprint(file.inputStream()).first
+            file.writeBytes(data.array())
+            val goodHash=hash()
+            H3VideoLatent.verify(file,shape,goodHash,contract,contract)
+            assertThrows(IllegalArgumentException::class.java) {
+                H3VideoLatent.verify(file,shape,goodHash,contract,contract.copy(vaeSha256="c".repeat(64)))
+            }
+            data.putFloat(H3VideoLatent.HEADER_BYTES,Float.NaN)
+            file.writeBytes(data.array())
+            assertThrows(IllegalArgumentException::class.java) {
+                H3VideoLatent.verify(file,shape,hash(),contract,contract)
+            }
+            data.putFloat(H3VideoLatent.HEADER_BYTES,1f)
+            file.writeBytes(data.array())
+            assertThrows(IllegalArgumentException::class.java) {
+                H3VideoLatent.verify(file,shape,goodHash,contract,contract)
+            }
+            file.writeBytes(data.array().copyOf(data.capacity()-4))
+            assertThrows(IllegalArgumentException::class.java) {
+                H3VideoLatent.verify(file,shape,hash(),contract,contract)
+            }
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun rawEncodeShapeAndExactLength() {
         val dir=createTempDirectory().toFile()
         try {
