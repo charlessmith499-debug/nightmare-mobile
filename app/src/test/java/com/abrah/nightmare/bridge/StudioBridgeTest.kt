@@ -171,6 +171,16 @@ class StudioBridgeTest {
         } finally {root.deleteRecursively()}
     }
 
+    @Test fun vaeOnlyInstallRejectsWrongFileHeaders() {
+        val v3=byteArrayOf(71,71,85,70,3,0,0,0)
+        assertTrue(StudioVaeWeights.validHeader(v3))
+        assertTrue(StudioVaeWeights.validHeader(v3.copyOf().apply{this[4]=2}))
+        assertFalse(StudioVaeWeights.validHeader(v3.copyOf().apply{this[0]=0}))
+        assertFalse(StudioVaeWeights.validHeader(v3.copyOf().apply{this[4]=99}))
+        assertFalse(StudioVaeWeights.validHeader(v3.copyOf(7)))
+        assertEquals(2_936_962_688L,StudioVaeWeights.BYTES)
+    }
+
     @Test fun measuredVaePolicyAvoidsSlowOrHotWorkers() {
         val cpu=StudioVaePolicy.Sample(100000,900,1)
         val gpu=StudioVaePolicy.Sample(60000,800,1)
