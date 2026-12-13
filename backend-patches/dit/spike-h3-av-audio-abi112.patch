@@ -1,31 +1,76 @@
 diff --git a/include/DitEngine.h b/include/DitEngine.h
 --- a/include/DitEngine.h
 +++ b/include/DitEngine.h
-@@ -40,1 +40,1 @@
+@@ -40,7 +40,7 @@
+ // 110: MiniMax-H3 video with audio -- dit_ctx_params.audio_vae_path and
+ // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
+ // is skipped: the shelved FlashVSR branch used it.
 -#define DIT_ENGINE_ABI_VERSION 111
 +#define DIT_ENGINE_ABI_VERSION 112
-@@ -210,2 +210,8 @@
+ 
+ // Name of the single symbol the core resolves after dlopen.
+ #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
+@@ -202,7 +202,17 @@
+   // --- ABI 110 ---
+   // Receives the soundtrack of a model that makes one (MiniMax-H3); NULL drops
+   // it. Gets generate_video's user_data.
    dit_audio_cb on_audio;
-+  // ABI 112: borrowed interleaved float PCM, sample_count per channel.
-+  // Zero count and NULL pointer mean no reference audio.
++  // ABI 112: borrowed, independent RGB8 reference buffers; at most four.
++  const uint8_t *const *av_reference_rgb;
++  const int *av_reference_width;
++  const int *av_reference_height;
++  int av_reference_count;
++  // Borrowed interleaved float PCM, sample count per channel.
 +  const float *reference_audio_pcm;
 +  uint64_t reference_audio_samples;
 +  uint32_t reference_audio_channels;
 +  uint32_t reference_audio_rate;
  } dit_video_params;
+ 
+ // One decoded frame, RGB8, valid only during the call. Frames arrive in order
 diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
 --- a/dit/DitEngine.cpp
 +++ b/dit/DitEngine.cpp
-@@ -490,1 +490,20 @@
-+  // Ref2VA audio: upstream resamples and encodes the borrowed PCM.
+@@ -490,6 +490,52 @@
+     gen.ref_images_count = 1;
+   }
+ 
++  // ABI 112: separate reference images instead of a composite board.
++  std::vector<sd_image_t> av_refs;
++  if (params->av_reference_count != 0) {
++    if (params->av_reference_count < 1 || params->av_reference_count > 4 ||
++        !params->av_reference_rgb || !params->av_reference_width ||
++        !params->av_reference_height || params->ref_image_rgb || params->control_count > 0) {
++      ctx->last_error = "invalid or conflicting AV reference arrays";
++      return false;
++    }
++    uint64_t pixels = 0;
++    av_refs.reserve(static_cast<size_t>(params->av_reference_count));
++    for (int i = 0; i < params->av_reference_count; ++i) {
++      const int w = params->av_reference_width[i], h = params->av_reference_height[i];
++      if (!params->av_reference_rgb[i] || w < 32 || h < 32 || w > 1024 || h > 1024 ||
++          (pixels += uint64_t(w) * uint64_t(h)) > 1024u * 1024u) {
++        ctx->last_error = "AV reference exceeds bounded pixel budget";
++        return false;
++      }
++      sd_image_t image{};
++      image.width = static_cast<uint32_t>(w);
++      image.height = static_cast<uint32_t>(h);
++      image.channel = 3;
++      image.data = const_cast<uint8_t *>(params->av_reference_rgb[i]);
++      av_refs.push_back(image);
++    }
++    gen.ref_images = av_refs.data();
++    gen.ref_images_count = static_cast<int>(av_refs.size());
++  }
 +  sd_audio_t reference_audio{};
 +  if (params->reference_audio_pcm || params->reference_audio_samples) {
 +    if (!params->reference_audio_pcm || !params->reference_audio_samples ||
 +        params->reference_audio_channels < 1 || params->reference_audio_channels > 2 ||
 +        params->reference_audio_rate < 8000 || params->reference_audio_rate > 96000 ||
 +        params->reference_audio_samples > uint64_t(params->reference_audio_rate) * 10 ||
-+        params->start_image_rgb || params->control_count > 0) {
-+      ctx->last_error = "invalid Ref2VA audio or incompatible keyframe/control input";
++        params->control_count > 0) {
++      ctx->last_error = "invalid or incompatible Ref2VA audio";
 +      return false;
 +    }
 +    reference_audio.sample_rate = params->reference_audio_rate;
@@ -37,3 +82,5 @@ diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
 +  }
 +
    gen.vae_tiling_params.temporal_tiling = params->temporal_tiling;
+   if (params->tiling_args && params->tiling_args[0])
+     gen.vae_tiling_params.extra_tiling_args = params->tiling_args;
