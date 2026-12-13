@@ -33,7 +33,8 @@ jobs:
             git apply --check "$p"
             git apply "$p"
           done
-          git diff --check
+          # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check
       - name: Install pinned Android build prerequisites
         run: |
           : "${ANDROID_HOME:?GitHub runner Android SDK missing}"
