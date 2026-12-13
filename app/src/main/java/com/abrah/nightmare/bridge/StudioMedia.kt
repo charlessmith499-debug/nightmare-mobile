@@ -67,6 +67,25 @@ internal class StudioMedia(private val context:Context,private val root:File) {
         }
         return "studio:$hash:$size".also { references[path]=it }
     }
+    /** Raw stage input lives only until the requesting render finishes or falls back. */
+    fun transient(file:File):String {
+        val (hash,size)=fingerprint(file.inputStream())
+        synchronized(sources) {
+            require(!sources.has(hash) || sources.optString(hash)==file.path)
+            sources.put(hash,file.path)
+            atomicWrite(registry,sources.toString())
+        }
+        return "studio:$hash:$size"
+    }
+    fun releaseTransient(ref:String,file:File) {
+        val (hash,_)=parse(ref)
+        synchronized(sources) {
+            if(sources.optString(hash)==file.path) {
+                sources.remove(hash)
+                atomicWrite(registry,sources.toString())
+            }
+        }
+    }
     /** Keep the rendered MP4 available if Studio evicts its cache entry. */
     fun keep(file:File):String {
         val (hash,size)=fingerprint(file.inputStream())
