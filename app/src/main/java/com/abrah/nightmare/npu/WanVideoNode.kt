@@ -782,12 +782,15 @@ object WanVideoNode : NodeType {
         if (partCount > 1 && h3Ref != null) throw IllegalArgumentException(
             "node \"${node.id}\": a reference clip is one part. Set Parts to 1, or continue it from its last frame without the reference"
         )
-        val partPrompts = shotPlan?.prompts ?: WanParts.promptsFor(
+        val basePartPrompts = shotPlan?.prompts ?: WanParts.promptsFor(
             pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
         ).let { ps ->
             // ⭐ MiniMax H3: part 1 is the structured prompt; a later part's plain line takes its scene ([H3Prompt.forPart]).
             if (!sound) ps else ps.mapIndexed { k, pr -> if (k == 0) promptText else H3Prompt.forPart(pos.text, pr, frames, H3.fps) }
         }
+        // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
+        // Keep this independent of the native reference + continuation capability guard above.
+        val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles) } else basePartPrompts
         val keepColours = p[WanParts.KEEP_COLOURS] != "false"
         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
@@ -801,6 +804,11 @@ object WanVideoNode : NodeType {
                 // seed and size named one file. Turbo's and Fun's keys stay as they were (their cached clips).
                 spec.id.takeIf { profileOf(node.type) != TURBO }?.let { "model=$it" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
+                // The actual reference pixels affect the result even with identical prompts and seed.
+                // Key the cache and resume files by content, not just the presence of a reference.
+                h3Ref?.let { bytes ->
+                    "h3_ref=" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                },
                 "smooth=2x".takeIf { smooth },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
                 partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
