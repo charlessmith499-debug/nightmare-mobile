@@ -171,6 +171,27 @@ class StudioBridgeTest {
         } finally {root.deleteRecursively()}
     }
 
+    @Test fun measuredVaePolicyAvoidsSlowOrHotWorkers() {
+        val cpu=StudioVaePolicy.Sample(100000,900,1)
+        val gpu=StudioVaePolicy.Sample(60000,800,1)
+        val bytes=100L*1024*1024
+        val fast=10L*1024*1024
+        val slow=100L*1024
+        assertEquals(StudioVaePolicy.Backend.VULKAN,StudioVaePolicy.backend(null,null,true,6000,0))
+        assertEquals(StudioVaePolicy.Backend.CPU,StudioVaePolicy.backend(null,gpu,true,6000,0))
+        assertEquals(StudioVaePolicy.Backend.VULKAN,StudioVaePolicy.backend(cpu,gpu,true,6000,0))
+        assertEquals(StudioVaePolicy.Backend.CPU,StudioVaePolicy.backend(cpu,gpu,true,6000,2))
+        assertEquals(StudioVaePolicy.Backend.CPU,StudioVaePolicy.backend(cpu,gpu.copy(minimumRamMiB=400),true,6000,0))
+        assertEquals(StudioVaePolicy.Backend.CPU,StudioVaePolicy.backend(cpu,gpu.copy(millis=99000),true,6000,0))
+        assertFalse(StudioVaePolicy.remote(null,null,bytes,fast,0,6000))
+        assertTrue(StudioVaePolicy.remote(cpu,null,bytes,fast,0,6000))
+        assertFalse(StudioVaePolicy.remote(cpu,null,bytes,slow,0,6000))
+        assertTrue(StudioVaePolicy.remote(cpu,gpu.copy(rate=fast),bytes,fast,0,6000))
+        assertFalse(StudioVaePolicy.remote(cpu,gpu.copy(rate=fast),bytes,slow,0,6000))
+        assertFalse(StudioVaePolicy.remote(cpu,gpu.copy(rate=fast),bytes,fast,3,6000))
+        assertFalse(StudioVaePolicy.remote(cpu,gpu.copy(rate=fast,failures=2),bytes,fast,0,6000))
+    }
+
     @Test fun rawEncodeShapeAndExactLength() {
         val dir=createTempDirectory().toFile()
         try {
