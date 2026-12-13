@@ -28,6 +28,21 @@ class AndroidBridgeTlsTest {
         val pool = Executors.newFixedThreadPool(2)
         try {
             val pins = identities.map { it.fingerprint() }
+            // Exercise the exact signing operation Conscrypt uses before any socket work.
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            for (alias in aliases) {
+                val key = store.getKey(alias, null) as java.security.PrivateKey
+                val publicKey = store.getCertificate(alias).publicKey
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest("studio TLS test".toByteArray())
+                val signature = java.security.Signature.getInstance("NONEwithECDSA")
+                signature.initSign(key)
+                signature.update(digest)
+                val signed = signature.sign()
+                val verifier = java.security.Signature.getInstance("NONEwithECDSA")
+                verifier.initVerify(publicKey)
+                verifier.update(digest)
+                org.junit.Assert.assertTrue("Raw ECDSA signature must verify", verifier.verify(signed))
+            }
             for (tls12 in listOf(false, true)) for (reverse in listOf(false, true)) {
                 val leftIndex = if (reverse) 1 else 0
                 val rightIndex = 1 - leftIndex
