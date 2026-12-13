@@ -22,7 +22,7 @@ import java.nio.ByteOrder
 object AudioMux {
 
     /** ⚠ Pure: whether an audio sample at [sampleUs] belongs to a span starting at [startUs] and [lengthUs] long. */
-    fun inSpan(sampleUs: Long, startUs: Long, lengthUs: Long): Boolean = sampleUs >= startUs && sampleUs < startUs + lengthUs
+    fun inSpan(sampleUs: Long, startUs: Long, lengthUs: Long): Boolean = startUs >= 0 && lengthUs > 0 && sampleUs >= startUs && sampleUs - startUs < lengthUs
 
     /**
      * ⭐ [clip] with [source]'s audio over [startUs] for the clip's length, written over [clip]. False (and
@@ -68,7 +68,7 @@ object AudioMux {
                     val len = audio.readSampleData(buf, 0)
                     if (len < 0) break
                     val t = audio.sampleTime
-                    if (t >= startUs + lengthUs) break
+                    if (t >= startUs && t - startUs >= lengthUs) break
                     if (inSpan(t, startUs, lengthUs)) {
                         info.set(0, len, t - startUs, MediaCodec.BUFFER_FLAG_KEY_FRAME)
                         muxer.writeSampleData(a, buf, info)
@@ -110,7 +110,9 @@ object AudioMux {
         val channels = b.int
         val frames = b.long
         if (rate <= 0 || channels !in 1..8 || frames < 0) return null
-        val n = minOf(frames * channels, ((bytes.size - 20) / 4).toLong()).toInt()
+        val available = (bytes.size - 20) / 4 / channels
+        if (frames > available.toLong()) return null
+        val n = (frames * channels).toInt()
         val out = ShortArray(n)
         for (i in 0 until n) out[i] = (b.float.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
         return Pcm(rate, channels, out)
@@ -220,7 +222,7 @@ object AudioMux {
             } finally {
                 runCatching { muxer.release() }
             }
-            check(tmp.renameTo(clip) || (tmp.copyTo(clip, overwrite = true).exists() && tmp.delete())) { "could not write ${clip.name}" }
+            check(tmp.renameTo(clip)) { "could not write ${clip.name}" }
             log("  sound: ${"%.1f".format(sound.seconds)} s at ${sound.rate / 1000} kHz, ${if (sound.channels == 2) "stereo" else "${sound.channels} channels"}")
             true
         } catch (e: Exception) {
