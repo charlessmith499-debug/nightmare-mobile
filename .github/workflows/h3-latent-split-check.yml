@@ -9,7 +9,13 @@ on:
       - 'tools/h3_native_handoff.py'
       - 'tools/h3_handoff_abi113.py'
       - 'tools/h3-vae-runtime/**'
+      - 'tools/stage_h3_bridge_inputs.py'
   workflow_dispatch:
+    inputs:
+      stage_package_inputs:
+        description: 'Retain matching native inputs only (no APK)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -214,4 +220,17 @@ jobs:
           file jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
           sha256sum jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
           echo "Experimental split compiled into test engine; decoder-only initialization and device inference not tested" >> "$GITHUB_STEP_SUMMARY"
-          # No APK, release, archive, or native binary upload.
+      - name: Stage matching ABI113 native inputs only when explicitly requested
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs
+        run: |
+          set -euo pipefail
+          python3 tools/stage_h3_bridge_inputs.py collect . bridge-native-inputs \
+            local-dream/app/src/main \
+            "$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_vae.so" \
+            "$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs
+        with:
+          name: h3-abi113-native-inputs
+          path: bridge-native-inputs/
+          if-no-files-found: error
