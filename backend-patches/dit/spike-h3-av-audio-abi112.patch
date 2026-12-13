@@ -1,0 +1,39 @@
+diff --git a/include/DitEngine.h b/include/DitEngine.h
+--- a/include/DitEngine.h
++++ b/include/DitEngine.h
+@@ -40,1 +40,1 @@
+-#define DIT_ENGINE_ABI_VERSION 111
++#define DIT_ENGINE_ABI_VERSION 112
+@@ -210,2 +210,8 @@
+   dit_audio_cb on_audio;
++  // ABI 112: borrowed interleaved float PCM, sample_count per channel.
++  // Zero count and NULL pointer mean no reference audio.
++  const float *reference_audio_pcm;
++  uint64_t reference_audio_samples;
++  uint32_t reference_audio_channels;
++  uint32_t reference_audio_rate;
+ } dit_video_params;
+diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
+--- a/dit/DitEngine.cpp
++++ b/dit/DitEngine.cpp
+@@ -490,1 +490,20 @@
++  // Ref2VA audio: upstream resamples and encodes the borrowed PCM.
++  sd_audio_t reference_audio{};
++  if (params->reference_audio_pcm || params->reference_audio_samples) {
++    if (!params->reference_audio_pcm || !params->reference_audio_samples ||
++        params->reference_audio_channels < 1 || params->reference_audio_channels > 2 ||
++        params->reference_audio_rate < 8000 || params->reference_audio_rate > 96000 ||
++        params->reference_audio_samples > uint64_t(params->reference_audio_rate) * 10 ||
++        params->start_image_rgb || params->control_count > 0) {
++      ctx->last_error = "invalid Ref2VA audio or incompatible keyframe/control input";
++      return false;
++    }
++    reference_audio.sample_rate = params->reference_audio_rate;
++    reference_audio.channels = params->reference_audio_channels;
++    reference_audio.sample_count = params->reference_audio_samples;
++    reference_audio.data = const_cast<float *>(params->reference_audio_pcm);
++    gen.ref_audios = &reference_audio;
++    gen.ref_audios_count = 1;
++  }
++
+   gen.vae_tiling_params.temporal_tiling = params->temporal_tiling;
