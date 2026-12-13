@@ -188,3 +188,15 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
                          partRaw,
                      )
                      ms += c.serverMs
+diff --git a/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt b/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt
+--- a/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt
++++ b/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt
+@@ -207,7 +207,7 @@
+         // ⚠ ONE prompt box, the Prompt node's (the user, 2026-10-30): no sentence fields on this node; the framing as Wan's.
+         // ⭐ LoRAs since 1.6.269 (a tester's ask): CivitAI's H3 LoRAs bind (`docs/MINIMAX-H3.md` §5g).
+         assertEquals(
+-            setOf("width", "height", "seed", "seconds", WanVideoNode.SMOOTH, "x", "y", "w", "h", com.abrah.nightmare.SdSampler.LORAS) + WanParts.KNOBS,
++            setOf("width", "height", "seed", "seconds", WanVideoNode.SMOOTH, "x", "y", "w", "h", com.abrah.nightmare.SdSampler.LORAS, H3Node.SOUNDTRACK_WAV) + WanParts.KNOBS,
+             knobs.keys,
+         )
+         assertEquals(VideoPrompts.H3_I2V, VideoPrompts.forType(H3Node.name, i2v = true))
