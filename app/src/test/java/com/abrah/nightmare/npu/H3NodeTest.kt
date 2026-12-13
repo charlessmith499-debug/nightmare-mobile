@@ -245,8 +245,8 @@ class H3NodeTest {
     fun poseOnlyAndFourPanelLayoutsAreDeterministic() {
         val pose = H3ReferenceSheet.panels(setOf(H3ReferenceSheet.POSE)).single()
         assertEquals("whole picture", pose.position)
-        assertEquals(1f, pose.right)
-        assertEquals(1f, pose.bottom)
+        assertEquals(1f, pose.right, 0f)
+        assertEquals(1f, pose.bottom, 0f)
         val all = H3ReferenceSheet.panels(H3ReferenceSheet.ports.toSet())
         assertEquals(H3ReferenceSheet.ports, all.map { it.role })
         assertEquals("lower right panel", all.last().position)
