@@ -657,7 +657,10 @@ object WanVideoNode : NodeType {
         }
         val frames = framesOf(node, p)
         // ⭐ MiniMax H3 reads a STRUCTURED prompt: its stated length set to the clip's, a plain one wrapped ([H3Prompt]).
-        val promptText = if (!sound) pos.text else H3Prompt.build(pos.text, frames, H3.fps, reference = inputs[H3Node.REFERENCE] != null)
+        val studioRoles = if (node.type == H3Node.name) H3ReferenceSheet.ports.filter { inputs[it] != null }.toSet() else emptySet()
+        val studio = studioRoles.any { it in H3ReferenceSheet.extraPorts }
+        val basePrompt = if (!sound) pos.text else H3Prompt.build(pos.text, frames, H3.fps, reference = studioRoles.isNotEmpty())
+        val promptText = if (studio) H3ReferenceSheet.applyGuidance(basePrompt, studioRoles) else basePrompt
         val seed = p["seed"]?.toLongOrNull() ?: 0L
         // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
         // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
@@ -726,7 +729,16 @@ object WanVideoNode : NodeType {
         val startPng = framedPng
         // ⭐ MiniMax H3's reference (Ref2VA, GitHub #82): the picture as it is; sd.cpp sizes it to the clip's area itself
         // and reads it through the encoder's vision tower as Picture 1. ⚠ Never with a first frame (sd.cpp refuses the mix).
-        val h3Ref: ByteArray? = (inputs[H3Node.REFERENCE] as? Value.Image)?.let { img ->
+        val h3Ref: ByteArray? = if (studio) {
+            if (source != null) throw IllegalArgumentException("MiniMax H3 studio takes references OR a first frame, not both.")
+            ctx.say("  H3 studio reference board: " + H3ReferenceSheet.panels(studioRoles).joinToString { it.role + " = " + it.position })
+            H3ReferenceSheet.encode(w, h, studioRoles) { role ->
+                val img = inputs[role] as? Value.Image
+                    ?: throw IllegalArgumentException("H3 studio: $role is not an image")
+                ctx.images.get(img.id)
+                    ?: throw IllegalStateException("H3 studio: image for $role is no longer in the store")
+            }
+        } else (inputs[H3Node.REFERENCE] as? Value.Image)?.let { img ->
             val bmp = ctx.images.get(img.id)
                 ?: throw IllegalStateException("node \"${node.id}\": image ${img.id} is no longer in the store")
             ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
