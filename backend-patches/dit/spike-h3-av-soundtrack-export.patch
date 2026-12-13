@@ -1,0 +1,58 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+--- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+@@ -1033,13 +1033,28 @@
+             }
+             // ⭐ MiniMax H3's own soundtrack (backend 050's `<out>.pcm`), encoded to AAC beside the frames ([AudioMux.muxPcm]).
+             // ⚠ Smooth motion doubles the frames at double the rate: the same length, so the sound stays in sync.
+-            clip.audioPath?.let { File(it) }?.let { pcm ->
++            if (soundtrackFile != null) {
++                // Ref2VA conditions on the input audio but may generate different music.
++                // Export the selected source, continuously, instead of generated audio.
++                try {
++                    H3Soundtrack(soundtrackFile).use { audio ->
++                        check(audio.fingerprint == soundtrackFingerprint) { "Soundtrack changed during rendering" }
++                        H3SoundtrackMux.replace(out, audio, clip.frames, fps,
++                            VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]))
++                    }
++                    ctx.say("  original soundtrack exported over the continuous video timeline")
++                } catch (e: Throwable) {
++                    out.delete() // never cache an incorrectly scored result
++                    throw e
++                }
++                clip.audioPath?.let { File(it).delete() }
++            } else clip.audioPath?.let { File(it) }?.let { pcm ->
+                 AudioMux.muxPcm(out, pcm) {
+                     Log.i(TAG, it)
+                     ctx.say(it.trim())
+                 }
+                 pcm.delete()
+             }
+             val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))
+             // ⭐⭐ A CHAIN (GitHub #29, the user's call 2026-10-15): started from a video node's last
+             // frame, this clip CONTINUES that node's film, so `video` is the film so far and the last
+@@ -1171,8 +1186,10 @@
+                     }
+                     all.fd.sync()
+                     c.audioPath?.let { File(it) }?.let { pcm ->
+-                        AudioMux.appendPart(pcm, audioRaw, audioFmt, dropFrames = if (pi == 0) 0 else 1, fps = fps)
++                        // The source WAV is exported once at the end; discard generated score.
++                        if (soundtrack == null)
++                            AudioMux.appendPart(pcm, audioRaw, audioFmt, dropFrames = if (pi == 0) 0 else 1, fps = fps)
+                         pcm.delete()
+                     }
+                     marker.writeText("${pi + 1} $total")
+                     showSoFar(ctx, all, raw, w, h, total, fps, key, pi, n)
+@@ -1185,7 +1202,11 @@
+             all.write(nmvHeader(w, h, total, fps))
+         }
+         marker.delete()
+-        val sound = AudioMux.finishParts(audioRaw, audioFmt, File(raw.path + ".pcm"))
++        val sound = if (soundtrack == null) AudioMux.finishParts(audioRaw, audioFmt, File(raw.path + ".pcm")) else {
++            audioRaw.delete()
++            audioFmt.delete()
++            null
++        }
+         return Ops.Clip(raw.absolutePath, total, w, h, fps, ms, audioPath = sound?.absolutePath)
+     }
+ 
