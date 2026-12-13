@@ -26,6 +26,7 @@ internal class StudioEncodeAssist(
     }
     @Volatile private var work:Work?=null
     val status get()=work?.phase.orEmpty()
+    val active get()=work?.phase?.let{it !in setOf("Completed","Failed","Cancelled")}==true
 
     @Synchronized fun request(msg:JSONObject):JSONObject {
         val job=msg.getString("job")
