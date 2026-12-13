@@ -39,6 +39,12 @@ jobs:
           sudo apt-get clean
           df -h /
 
+      - name: Test bounded NMV1 reader on host
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_nmv_reader.cpp -o "$RUNNER_TEMP/test-nmv-reader"
+          "$RUNNER_TEMP/test-nmv-reader"
+
       - name: Resolve exact shipping source
         shell: bash
         run: |
