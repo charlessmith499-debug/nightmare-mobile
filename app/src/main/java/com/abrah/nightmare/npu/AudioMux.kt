@@ -46,6 +46,7 @@ object AudioMux {
             val vf = video.getTrackFormat(vt)
             val af = audio.getTrackFormat(at)
             val lengthUs = if (vf.containsKey(MediaFormat.KEY_DURATION)) vf.getLong(MediaFormat.KEY_DURATION) else 0L
+            require(startUs >= 0 && lengthUs > 0) { "invalid soundtrack span" }
             val muxer = MediaMuxer(tmp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var copied = 0
             try {
@@ -79,12 +80,13 @@ object AudioMux {
             } finally {
                 runCatching { muxer.release() }
             }
-            check(tmp.renameTo(clip) || (tmp.copyTo(clip, overwrite = true).exists() && tmp.delete())) { "could not write ${clip.name}" }
+            check(copied > 0) { "no soundtrack samples in requested span" }
+            check(tmp.renameTo(clip)) { "could not atomically replace ${clip.name}" }
             log("  keep audio: $copied sound frames over ${"%.1f".format(lengthUs / 1e6)} s")
             true
         } catch (e: Exception) {
             tmp.delete()
-            log("  keep audio failed (${e.message ?: e.javaClass.simpleName}); the clip has no sound")
+            log("  keep audio failed (${e.message ?: e.javaClass.simpleName}); original clip retained")
             false
         } finally {
             audio.release()
