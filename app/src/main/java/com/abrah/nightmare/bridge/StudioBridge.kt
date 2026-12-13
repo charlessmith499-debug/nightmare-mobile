@@ -405,10 +405,11 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 vaeHistory.record(localKey(shape,contract),StudioVaePolicy.Sample(ms))
                 if(attempted)vaeHistory.fail(remoteKey(shape,contract))
             } else if(mode=="remote") {
-                vaeHistory.record(remoteKey(shape,contract),StudioVaePolicy.Sample(ms,
+                val measured=s.lastVaeMeasurement
+                if(measured!=null)vaeHistory.record(remoteKey(shape,contract),measured.copy(millis=ms))
+                else vaeHistory.record(remoteKey(shape,contract),StudioVaePolicy.Sample(ms,
                     peerReport?.optLong("ram") ?: 0L,
-                    (peerReport?.optInt("heat") ?: 0).coerceIn(0,6),
-                    rate=s.bytesPerSecond))
+                    (peerReport?.optInt("heat") ?: 0).coerceIn(0,6),rate=s.bytesPerSecond))
             }
         },decodeVae={latent,out,shape,contract,cancelled ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
