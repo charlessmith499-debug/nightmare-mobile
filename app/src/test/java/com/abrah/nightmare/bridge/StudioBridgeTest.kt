@@ -72,8 +72,25 @@ class StudioBridgeTest {
         assertThrows(IllegalArgumentException::class.java) {
             StudioAssist.validateShape(3000,384,setOf("reference","reference_pose"))
         }
+        StudioAssist.validateShape(640,384,setOf("reference"))
         assertThrows(IllegalArgumentException::class.java) {
-            StudioAssist.validateShape(640,384,setOf("reference"))
+            StudioAssist.validateShape(640,384,emptySet())
+        }
+        val roles=listOf("reference","reference_character_2")
+        val sources=listOf(com.abrah.nightmare.npu.H3ReferenceBudget.Shape(128,128),
+            com.abrah.nightmare.npu.H3ReferenceBudget.Shape(256,128))
+        val expected=com.abrah.nightmare.npu.H3ReferenceBudget.allocate(640,384,listOf(true,true),sources)
+        val data=java.nio.ByteBuffer.allocate(4+expected.sumOf{8+it.width*it.height*3})
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(2)
+        for(shape in expected)data.putInt(shape.width).putInt(shape.height).put(ByteArray(shape.width*shape.height*3))
+        val result=StudioAssist.decodeReferences(data.array(),640,384,roles,sources)
+        assertEquals(expected.map{it.width to it.height},result.map{it.width to it.height})
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioAssist.decodeReferences(data.array().copyOf(data.capacity()-1),640,384,roles,sources)
+        }
+        data.putInt(4,999)
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioAssist.decodeReferences(data.array(),640,384,roles,sources)
         }
     }
 
