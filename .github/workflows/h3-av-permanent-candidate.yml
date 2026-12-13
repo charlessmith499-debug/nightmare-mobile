@@ -1,0 +1,175 @@
+name: H3 Studio AV permanent-signing candidate
+on:
+  workflow_call:
+    secrets:
+      DUO_SIGNING_KEY_B64:
+        required: true
+    inputs:
+      native_run_id:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: h3-av-permanent-candidate
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    # Only called after an explicit candidate request on the owned branch.
+    if: github.ref == 'refs/heads/h3-studio-av'
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Apply staged ABI 113 core and Android patches
+        run: |
+          set -euo pipefail
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          python3 tools/h3_handoff_abi113.py app .
+          # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
+      - name: Install pinned Android build prerequisites
+        run: |
+          : "${ANDROID_HOME:?GitHub runner Android SDK missing}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" | sort -V | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
+          rustup target add aarch64-linux-android
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Check previously provisioned permanent signing identity
+        env:
+          DUO_SIGNING_KEY_B64: ${{ secrets.DUO_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          : "${DUO_SIGNING_KEY_B64:?Previously provisioned permanent signing key unavailable}"
+          umask 077
+          export STUDIO_KEYSTORE="$RUNNER_TEMP/studio-permanent.p12"
+          printf '%s' "$DUO_SIGNING_KEY_B64" | base64 --decode > "$STUDIO_KEYSTORE"
+          export STUDIO_KEY_ALIAS=duo
+          export STUDIO_STORE_PASSWORD=duo-keystore-v1 STUDIO_KEY_PASSWORD=duo-keystore-v1
+          export STUDIO_EXPECTED_CERT_SHA256=fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+          bash tools/sign_studio_update.sh --check
+      - name: Restore pinned Foxlet AAR
+        id: foxlet-cache
+        uses: actions/cache@v4
+        with:
+          path: app/libs/foxlet-release.aar
+          key: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+      - name: Prepare native prerequisites
+        run: |
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          if [ ! -s app/libs/foxlet-release.aar ]; then bash tools/build_foxlet.sh; fi
+          bash tools/fetch_prebuilt_assets.sh
+      - name: Run focused H3 unit tests
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
+      - name: Build matching ABI 113 Android core and stage
+        run: |
+          set -euo pipefail
+          grep -F 'DIT_ENGINE_ABI_VERSION 113' backend/src/DitEngine.h
+          bash backend/build.sh
+          test -s app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+      - name: Verify same-run native build origin
+        env:
+          RUN_ID: ${{ inputs.native_run_id }}
+        run: |
+          set -euo pipefail
+          test "$RUN_ID" = "$GITHUB_RUN_ID"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-abi113-native-inputs
+          path: av-engine
+      - name: Embed matching native inputs and manifests
+        run: |
+          set -euo pipefail
+          python3 tools/stage_h3_bridge_inputs.py embed . av-engine
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle.kts')
+          s=p.read_text(encoding='utf-8-sig')
+          assert s.count('versionCode = 678') == 1
+          assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 682').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.373-h3studioav.5"'), encoding='utf-8-sig')
+          PY
+      - name: Assemble standalone test APK
+        run: bash gradlew :app:assembleDebug
+      - name: Sign candidate using the persistent project key
+        run: |
+          set -euo pipefail
+          export STUDIO_KEYSTORE="$RUNNER_TEMP/studio-permanent.p12"
+          export STUDIO_KEY_ALIAS=duo
+          export STUDIO_STORE_PASSWORD=duo-keystore-v1 STUDIO_KEY_PASSWORD=duo-keystore-v1
+          export STUDIO_EXPECTED_CERT_SHA256=fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+          bash tools/sign_studio_update.sh app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/studio-signed.apk"
+      - name: Verify signed APK and embedded engine
+        env:
+          EXPECTED_SIGNER: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+        run: |
+          set -euo pipefail
+          APK="$RUNNER_TEMP/studio-signed.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='682' versionName='1.6.373-h3studioav.5'" /tmp/h3-av-badging.txt
+          grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
+          expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/studio-cert.txt)"
+          test "$actual" = "$expected" || { echo "::error::Signing certificate mismatch; refusing to publish replacement"; exit 1; }
+          for entry in libdit_engine.so manifest.txt; do
+            unzip -p "$APK" "assets/h3-av-engine/$entry" | cmp - "app/src/main/assets/h3-av-engine/$entry"
+          done
+          for entry in manifest.txt vulkan-manifest.txt; do
+            unzip -p "$APK" "assets/h3-vae-runtime/$entry" | cmp - "app/src/main/assets/h3-vae-runtime/$entry"
+          done
+          for entry in libstudio_h3_vae.so libstudio_h3_vae_vk.so; do
+            unzip -p "$APK" "lib/arm64-v8a/$entry" | cmp - "av-engine/$entry"
+          done
+          for arch in 79 81; do
+            unzip -p "$APK" "assets/ditlibs/libggml-htp-v$arch.so" | cmp - "av-engine/libggml-htp-v$arch.so"
+          done
+          unzip -p "$APK" lib/arm64-v8a/libstable_diffusion_core.so | cmp - app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              dex=b''.join(apk.read(f) for f in apk.namelist() if f.endswith('.dex'))
+              for name in ('StudioBridge', 'StudioUsb', 'DirectConnections', 'Duplex'):
+                  assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
+          PY
+          mkdir -p verified-package
+          cp "$APK" verified-package/H3-Studio-AV-1.6.373-h3studioav.5.apk
+          (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
+          printf '%s\n' "Candidate uses the permanent project signing certificate, not the earlier ephemeral debug key. Do not uninstall or clear data without exporting existing projects. No store publication. Device inference untested." > verified-package/INSTALL-NOTES.txt
+          echo "Verified permanent-signing candidate; different signer requires a one-time migration after backup." >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
+        uses: actions/upload-artifact@v4
+        with:
+          name: H3-Studio-AV-1.6.373-h3studioav.5
+          path: verified-package/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove private signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/studio-permanent.p12" "$RUNNER_TEMP/studio-signed.apk"
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-av-package-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
