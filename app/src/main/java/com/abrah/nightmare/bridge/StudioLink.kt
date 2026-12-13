@@ -66,7 +66,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val shape=StudioEncodeAssist.inspect(raw)
         val id=java.util.UUID.randomUUID().toString()
         val ref=media.transient(raw)
-        val temp=File(out.parentFile,out.name+".remote.tmp")
+        val temp=File(out.parentFile,out.name+".remote-$id")
         fun call(op:String):JSONObject=JSONObject(remote(JSONObject().put("op",op)
             .put("job",job).put("id",id).put("raw",ref)).decodeToString())
         var complete=false
@@ -82,24 +82,19 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             val result=response.getString("result")
             val fields=result.split(':')
             require(fields.size==3 && fields[0]=="studio" && fields[2].toLong() in 1..StudioEncodeAssist.MAX_RAW)
-            val dir=File(root,"return-$id").apply{mkdirs()}
-            try {
-                val received=File(dir,fields[1])
-                // receive checks the hash before opening the file.
-                BridgePairing.parse(fields[1])
-                receive(received,fields[2].toLong()){offset->
-                    check(!cancelled() && System.nanoTime()<deadline)
-                    fetch(fields[1],offset)
-                }
-                check(StudioEncodeAssist.verify(received,shape) && !cancelled())
-                received.copyTo(temp,true)
-                check(temp.renameTo(out))
-                complete=true
-                return true
-            } finally { dir.deleteRecursively() }
+            BridgePairing.parse(fields[1])
+            receiveVerified(temp,fields[1],fields[2].toLong(),cancelled){offset->
+                check(!cancelled() && System.nanoTime()<deadline)
+                fetch(fields[1],offset)
+            }
+            check(StudioEncodeAssist.verify(temp,shape) && !cancelled())
+            check(temp.renameTo(out))
+            complete=true
+            return true
         } finally {
             if(!complete)runCatching{call("assist_encode_cancel")}
             temp.delete()
+            File(temp.path+".part").delete()
             media.releaseTransient(ref,raw)
         }
     }
