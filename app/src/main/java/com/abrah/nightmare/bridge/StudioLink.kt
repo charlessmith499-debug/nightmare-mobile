@@ -14,7 +14,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
     private val encoder=StudioEncodeAssist(context,root,media,::fetch){assistJob}
-    private val vae=StudioVaeAssist(context,root,media,::fetch,{assistJob}){!encoder.active}
+    private val vae=StudioVaeAssist(context,root,media,::fetch,{if(live)assistJob else ""}){!encoder.active && live}
     val assistStatus get()=if(vae.status.isNotEmpty())vae.status else encoder.status
     fun vaeCapability():JSONObject? { vae.reap();return vae.capability() }
     private val journal=if(actor==0) StudioJournal(File(root,"journal.json")) else null
@@ -25,6 +25,12 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         private set
     val live get()=channel?.live==true
     fun attach(socket:SSLSocket) {
+        // A new transport must obtain a fresh job authorization from the journal.
+        // Never allow a disconnected worker to keep the preceding connection's lease.
+        assistJob=""
+        vae.cancel()
+        encoder.cancel()
+        bytesPerSecond=0L
         channel?.close()
         channel=Duplex(socket) { data ->
             val request=JSONObject(data.decodeToString())
@@ -35,7 +41,10 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
                     check(request.getString("op")!="assist_encode_start" || !vae.active)
                     encoder.request(request).toString().toByteArray()
                 }
-                "assist_vae_start","assist_vae_status","assist_vae_cancel","assist_vae_ack" -> vae.request(request).toString().toByteArray()
+                "assist_vae_start","assist_vae_status","assist_vae_cancel","assist_vae_ack" -> {
+                    vae.reap()
+                    vae.request(request).toString().toByteArray()
+                }
                 else -> requireNotNull(journal).exchange(1,request).toString().toByteArray()
             }
         }
@@ -101,22 +110,24 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         require(!out.exists() && !cancelled())
         lastVaeMeasurement=null
         val id=java.util.UUID.randomUUID().toString()
+        val connection=channel?.takeIf{it.live} ?: return false
         val ref=media.transient(latent)
         val temp=File(out.parentFile,out.name+".remote-$id")
+        fun stopped()=cancelled() || channel!==connection || !connection.live
         fun call(op:String)=JSONObject(remote(JSONObject().put("op",op).put("job",job)
             .put("id",id).put("latent",ref).put("contract",StudioVaeAssist.contractJson(contract))
             .put("shape",StudioVaeAssist.shapeJson(shape))).decodeToString())
         var complete=false
         try {
-            H3VideoLatent.verify(latent,shape,ref.split(':')[1],contract,contract,cancelled)
+            H3VideoLatent.verify(latent,shape,ref.split(':')[1],contract,contract,::stopped)
             val deadline=System.nanoTime()+16L*60*1_000_000_000
             var response=call("assist_vae_start")
             while(response.optString("phase") !in setOf("Completed","Failed","Cancelled")) {
-                check(!cancelled() && System.nanoTime()<deadline)
+                check(!stopped() && System.nanoTime()<deadline)
                 Thread.sleep(750)
                 response=call("assist_vae_status")
             }
-            if(response.optString("phase")!="Completed" || cancelled())return false
+            if(response.optString("phase")!="Completed" || stopped())return false
             val fields=response.getString("result").split(':')
             val size=20L+shape.width.toLong()*shape.height*3*shape.frames
             require(fields.size==3 && fields[0]=="studio" && fields[2].toLong()==size &&
@@ -128,14 +139,14 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
                 val received=File(dir,fields[1])
                 val downloadStart=System.nanoTime()
                 receive(received,size){offset->
-                    check(!cancelled() && System.nanoTime()<deadline)
+                    check(!stopped() && System.nanoTime()<deadline)
                     fetch(fields[1],offset)
                 }
                 val downloadMs=((System.nanoTime()-downloadStart)/1_000_000).coerceAtLeast(1)
                 check(StudioEncodeAssist.inspect(received)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
                 check(!cancelled())
                 received.copyTo(temp)
-                check(!cancelled() && !out.exists() && temp.renameTo(out))
+                check(!stopped() && !out.exists() && temp.renameTo(out))
                 val uploadMs=response.optLong("receiveMs")
                 val decodeMs=response.optLong("decodeMs")
                 val ram=response.optLong("minimumRam")
@@ -148,7 +159,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
                 return true
             } finally { dir.deleteRecursively() }
         } finally {
-            runCatching{call(if(complete)"assist_vae_ack" else "assist_vae_cancel")}
+            if(channel===connection && connection.live)runCatching{call(if(complete)"assist_vae_ack" else "assist_vae_cancel")}
             temp.delete()
             media.releaseTransient(ref,latent)
         }
