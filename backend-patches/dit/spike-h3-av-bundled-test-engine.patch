@@ -1,0 +1,69 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/DitEngine.kt b/app/src/main/java/com/abrah/nightmare/DitEngine.kt
+--- a/app/src/main/java/com/abrah/nightmare/DitEngine.kt
++++ b/app/src/main/java/com/abrah/nightmare/DitEngine.kt
+@@ -296,13 +296,7 @@
+      * renames, nothing downloaded). ⚠ The switch flipped anywhere but Settings (the API's `dit_gpu`, a restored backup)
+      * left the other variant live, and `POST /run` refused "needs the DiT engine" with it on the phone (2026-11-15).
+      */
+-    fun isInstalled(context: Context): Boolean {
+-        if (liveIsWanted(context)) return true
+-        if (!synchronized(this) { liveIsWanted(context) || restoreSpare(context) }) return false
+-        Log.i(TAG, "switched to the kept ${variantOf(URL)} engine, nothing downloaded")
+-        installed = true
+-        return liveIsWanted(context)
+-    }
++    fun isInstalled(context: Context): Boolean = H3BundledEngine.available(context)
+ 
+     private fun liveIsWanted(context: Context): Boolean =
+         file(context).length() == FILE_BYTES && installedUrl(context) == URL && (!gpu || DitGpu.taesPresent(context))
+@@ -334,10 +328,10 @@
+         onProgress: (ModelInstaller.Progress) -> Unit,
+         isCancelled: () -> Boolean = { false },
+     ) = synchronized(installLock) {
+-        if (isInstalled(context)) {
+-            refresh(context)
+-            return@synchronized
+-        }
++        check(H3BundledEngine.available(context)) { "Test APK is missing its bundled ABI 112 engine" }
++        H3BundledEngine.ensure(context, dir(context))
++        refresh(context)
++        return@synchronized
+         pruneSpares(context)
+         // ⭐ The GPU switch flipped back: the wanted variant is a spare beside the live one, two renames away.
+         if (restoreSpare(context)) {
+@@ -403,8 +397,10 @@
+      * the same bytes under [URL] afterwards changes nothing on a phone that sideloaded them.
+      */
+     fun installFrom(context: Context, archive: File) = synchronized(installLock) {
++        throw IOException("H3 AV uses its signed bundled ABI 112 engine; external engine archives are not accepted")
++        @Suppress("UNREACHABLE_CODE")
+         val zip = File(dir(context).apply { mkdirs() }, "dit-engine.zip.part")
+         archive.copyTo(zip, overwrite = true)
+         if (zip.length() != BYTES || sha256(zip) != SHA256) {
+             zip.delete()
+             throw IOException("$LABEL: ${archive.name} is not this build's engine (${archive.length()} bytes)")
+diff --git a/app/src/main/java/com/abrah/nightmare/BackendProcess.kt b/app/src/main/java/com/abrah/nightmare/BackendProcess.kt
+--- a/app/src/main/java/com/abrah/nightmare/BackendProcess.kt
++++ b/app/src/main/java/com/abrah/nightmare/BackendProcess.kt
+@@ -923,7 +923,8 @@
+                 // file lived there. ⭐ The callers ask `DitEngine.isInstalled`
+                 // first and offer the download (`modelsPresentOrAsk`); this is
+                 // the backstop for a path that did not, and it names the fix.
++                if (dit && DitEngine.isInstalled(context)) H3BundledEngine.ensure(context, runtime)
+                 if (dit && !DitEngine.isInstalled(context)) {
+                     return@withContext Start.Failed(
+                         "the DiT engine ($DIT_ENGINE) is not installed. " +
+                             "download it from the model this flow names"
+diff --git a/app/src/main/java/com/abrah/nightmare/DitGpu.kt b/app/src/main/java/com/abrah/nightmare/DitGpu.kt
+--- a/app/src/main/java/com/abrah/nightmare/DitGpu.kt
++++ b/app/src/main/java/com/abrah/nightmare/DitGpu.kt
+@@ -26,8 +26,7 @@
+     val hasOpenCl: Boolean get() = openClForTest ?: detected
+ 
+     /** ⭐ Whether this phone's DiT renders may use the GPU at all; the engine variant follows it ([DitEngine]). */
+-    fun wanted(caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean =
+-        hasOpenCl && (Prefs.ditGpu || BackendProcess.ditOnCpu(caps))
++    fun wanted(caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean = false // ABI 112 test package is NPU-only.
+ 
+     /** ⭐ Whether [spec] renders on the GPU: [wanted] and a model measured there ([ModelSpec.gpu]). */
+     fun runs(spec: ModelSpec?, caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean =
