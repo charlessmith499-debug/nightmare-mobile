@@ -35,6 +35,19 @@ A non-Snapdragon device can open the two H3 recipes as a controller before pairi
 
 The bridge UI reports the actual SoC, the Android media helper role, and the current helper stage. The run log identifies successful remote operations. These are code-level capabilities, not benchmark results. Pairing, output integrity, memory and thermals must be tested on both physical devices. The H3 denoiser and video/audio VAE still execute through the original complete native generation call on the Snapdragon device. The older experimental Wan TI2V-only sample/decode split cannot be used as an H3 decoder; no H3 latent offload, Exynos NPU backend or shared-memory pooling is claimed.
 
+## Experimental H3 VAE-only runtime (not shipped)
+
+The isolated native build now stages `tools/h3_native_split.py` followed by `tools/h3_vae_only.py`. The latter exposes a dedicated opaque decoder handle instead of a general generation context. Its constructor supplies only the local VAE path, registers only VAE tensors, validates required weights, and rejects any initialized diffusion/conditioner parameters. The CLI uses a one-shot decoder process; its initial CPU build does not require Qualcomm hardware. A Vulkan build option exists but is not a verified tablet backend.
+
+The local CLI (`tools/h3-vae-runtime`) accepts an H3VLAT01 file and emits an NMV1 frame file with exact frame count and dimensions. It checks latent geometry, file length and bounded output size before model initialization. The phone's audio path is unchanged. No user media, model files or APKs are uploaded by the experiment.
+
+Acceptance gates before connecting this decoder to Studio:
+1. Compile the isolated native split and standalone Android ARM64 CPU executable against the pinned source.
+2. Confirm the standalone process actually initializes with only the exact H3 video VAE weights and reports its memory use; reject a wrong VAE file. Test Vulkan separately, only if supported.
+3. Decode the same real latent on the phone and tablet. Compare frame count, RGB differences, temporal continuity, time, memory and heat. Keep all generated audio on the original path.
+4. Integrate the validated stage with the authenticated bridge, using local model fingerprints, bounded streaming, cancellation and a tested local decode fallback from the same latent. Do not resample on routine peer failure.
+5. Only after these pass, build a signed in-place Studio update. The experiment is excluded from the production patch series and package.
+
 ## Two-device acceptance checks
 
 - Exercise each connection without a router. Test a mismatched pairing code, denial of USB and radio permissions, unplugging a cable and reconnecting.
