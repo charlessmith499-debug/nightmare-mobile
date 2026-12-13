@@ -5,11 +5,6 @@ on:
     paths-ignore:
       - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
-    inputs:
-      package_apk:
-        description: 'Explicitly package a test APK after development validation'
-        type: boolean
-        default: false
 permissions:
   contents: read
 concurrency:
@@ -25,11 +20,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Apply staged ABI 112 core and Android patches for development
-        if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
+      - name: Apply exact ABI 113 candidate core and Android patches
         run: |
           set -euo pipefail
-          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch; do
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
             git apply --check "$p"
             git apply "$p"
           done
@@ -71,31 +65,7 @@ jobs:
           done
           bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
       - name: Compile staged native core without packaging
-        if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
         run: bash backend/build.sh --no-stage
-      - name: Build baseline native backend for explicitly requested legacy APK
-        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
-        run: bash backend/build.sh
-      - name: Assemble debug APK
-        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
-        run: bash gradlew :app:assembleDebug
-      - name: Verify standalone H3 Studio package and signature
-        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
-        run: |
-          APK=app/build/outputs/apk/debug/app-debug.apk
-          test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-studio-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='678' versionName='1.6.370-h3studioav.1'" /tmp/h3-studio-badging.txt
-          grep -F "application-label:'H3 Studio AV'" /tmp/h3-studio-badging.txt
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
-          mv "$APK" app/build/outputs/apk/debug/H3-Studio-AV-1.6.370-h3studioav.1.apk
-      - name: Upload APK
-        if: github.event_name == 'workflow_dispatch' && inputs.package_apk == true
-        uses: actions/upload-artifact@v4
-        with:
-          name: h3-studio-av-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
