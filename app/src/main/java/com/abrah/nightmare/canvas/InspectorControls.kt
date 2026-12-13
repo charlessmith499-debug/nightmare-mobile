@@ -528,7 +528,7 @@ internal val PAINTS = com.abrah.nightmare.PAINTS_PICTURE_TYPES
  */
 @Composable
 internal fun H3ReferenceNote(node: com.abrah.nightmare.Node) {
-    if (node.type != com.abrah.nightmare.npu.H3Node.name || node.inputs[com.abrah.nightmare.npu.H3Node.REFERENCE] == null) return
+    if (node.type != com.abrah.nightmare.npu.H3Node.name || !com.abrah.nightmare.npu.H3Node.hasReference(node)) return
     Text(
         stringResource(R.string.h3_ref_slower),
         style = NoteTextStyle,
