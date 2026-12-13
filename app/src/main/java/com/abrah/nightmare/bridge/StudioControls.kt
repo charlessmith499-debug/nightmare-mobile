@@ -43,6 +43,7 @@ internal fun StudioControls(bridge:StudioBridge) {
             Column(Modifier.widthIn(max=560.dp).verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Studio bridge",style=MaterialTheme.typography.titleLarge)
+                VaeSetupPanel(bridge)
                 if(direct.route!=null)Text(direct.message)
                 if(!bridge.connected) {
                     ConnectionSetup(bridge)
@@ -169,5 +170,46 @@ private fun ConnectionSetup(bridge:StudioBridge) {
             Button(onClick=direct::approve){Text("Codes match · Share canvas")}
         }
         OutlinedButton(onClick=direct::stop){Text("Stop and choose another connection")}
+    }
+}
+
+@Composable
+private fun VaeSetupPanel(bridge:StudioBridge) {
+    if(com.abrah.nightmare.DeviceProbe.caps().qualcomm)return
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var terms by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(bridge) {
+        while(true) {
+            bridge.refreshVaeSetup()
+            kotlinx.coroutines.delay(5000)
+        }
+    }
+    Text("H3 video decoder",style=MaterialTheme.typography.titleSmall)
+    Text(bridge.vaeSetupStatus.ifEmpty{"Checking decoder readiness"},style=MaterialTheme.typography.bodySmall)
+    if(bridge.vaeInstalling) {
+        LinearProgressIndicator(progress={bridge.vaeInstallProgress},modifier=Modifier.fillMaxWidth())
+        Text("${(bridge.vaeInstallProgress*100).toInt()}% · VAE weights only")
+        OutlinedButton(bridge::pauseVaeInstall){Text("Pause download")}
+    } else if(bridge.vaeCanInstall) {
+        Text("Download 2.94 GB of video VAE weights. No full diffusion model or Qualcomm runtime is needed.",
+            style=MaterialTheme.typography.bodySmall)
+        Button(onClick={
+            if(bridge.vaeLicenceAccepted())bridge.installVae() else terms=true
+        },enabled=!bridge.active){Text("Install video decoder weights")}
+    }
+    if(terms) {
+        val licence=bridge.vaeLicence
+        AlertDialog(onDismissRequest={terms=false},
+            title={Text(licence?.let{context.getString(it.titleRes)} ?: "MiniMax H3 licence")},
+            text={
+                Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())) {
+                    licence?.let{
+                        Text(context.getString(it.termsRes))
+                        Text(it.url,style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton={TextButton(onClick={terms=false;bridge.installVae(true)}){Text("Accept and download")}},
+            dismissButton={TextButton(onClick={terms=false}){Text("Cancel")}})
     }
 }
