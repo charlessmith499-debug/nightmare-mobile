@@ -19,6 +19,8 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
+    # Never place the private installation key on a public-repository runner.
+    if: github.event.repository.private == true
     environment: studio-signing
     timeout-minutes: 90
     steps:
