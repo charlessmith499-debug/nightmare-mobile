@@ -7,6 +7,51 @@
 #include <memory>
 #include <string>
 #include <chrono>
+#ifdef STUDIO_H3_HAS_VULKAN
+#include "ggml.h"
+#include "ggml-backend.h"
+#include "ggml-alloc.h"
+#include "ggml-vulkan.h"
+#include <cmath>
+#endif
+
+static int probe_vulkan() {
+#ifdef STUDIO_H3_HAS_VULKAN
+    if (ggml_backend_vk_get_device_count() < 1) return 10;
+    auto backend = ggml_backend_vk_init(0);
+    if (!backend) return 11;
+    ggml_init_params ip{};
+    ip.mem_size = 4 * ggml_tensor_overhead() + ggml_graph_overhead() + 4096;
+    ip.no_alloc = true;
+    auto ctx = ggml_init(ip);
+    if (!ctx) { ggml_backend_free(backend); return 12; }
+    auto a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 32);
+    auto b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 32);
+    auto c = ggml_add(ctx, a, b);
+    auto graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, c);
+    auto buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    bool ok = false;
+    if (buffer) {
+        float av[32], bv[32], cv[32] = {};
+        for (int i=0;i<32;++i) { av[i]=float(i); bv[i]=float(2*i); }
+        ggml_backend_tensor_set(a,av,0,sizeof(av));
+        ggml_backend_tensor_set(b,bv,0,sizeof(bv));
+        ok = ggml_backend_graph_compute(backend,graph)==GGML_STATUS_SUCCESS;
+        if (ok) {
+            ggml_backend_tensor_get(c,cv,0,sizeof(cv));
+            for(int i=0;i<32;++i) if(!std::isfinite(cv[i]) || std::abs(cv[i]-3.f*i)>1e-4f) ok=false;
+        }
+        ggml_backend_buffer_free(buffer);
+    }
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    if(ok) std::puts("STUDIO_VULKAN_SMOKE_OK");
+    return ok?0:13;
+#else
+    return 14;
+#endif
+}
 
 static bool read_shape(const char* path, int64_t (&m)[4]) {
     std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path,"rb"), &std::fclose);
@@ -27,6 +72,7 @@ static bool read_shape(const char* path, int64_t (&m)[4]) {
 }
 
 int main(int argc,char** argv) {
+    if (argc==2 && std::string(argv[1])=="--probe-vulkan") return probe_vulkan();
     if (argc==2 && std::string(argv[1])=="--version") {
         std::puts("studio-h3-vae-only-v1");
         return 0;
