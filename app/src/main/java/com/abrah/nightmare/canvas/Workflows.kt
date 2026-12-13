@@ -625,6 +625,14 @@ val RECIPES: List<Recipe> = listOf(
         labelRes = R.string.flow_h3ref_name,
         aboutRes = R.string.flow_h3ref_about,
     ),
+    Recipe(
+        H3STUDIO, "H3 character and pose studio",
+        "Two character sheets and a pose photograph or diagram, combined into one mobile reference board. Visual guidance, not exact joint locking.",
+        ::h3StudioWorkflow,
+        usesCheckpoint = false,
+        minArch = com.abrah.nightmare.ModelCatalog.MINIMAX_H3_REF.builds.minOf { it.minArch },
+        section = VIDEO,
+    ),
     // ⭐⭐ Text to video on Wan 2.2 14B: the picture model in the top bar makes the first frame, the 14B animates it
     // (the user's call, 2026-10-25: one 14B download, its image to video experts, not two 17 GB pairs). After the
     // 5B's two flows: an 8 Elite and the 12 GB class.
@@ -673,6 +681,7 @@ const val ANIMATE = "animate_portrait"
 const val I2V = "i2v"
 const val T2V14 = "t2v14"
 const val H3REF = "h3_ref"
+const val H3STUDIO = "h3_character_pose"
 const val MOTION = "motion"
 const val REMOVE_BG = "remove_bg"
 
@@ -1154,4 +1163,28 @@ fun textToVideoWorkflow(): Workflow = Workflow(
         )
     ),
     flowLayout("prompt", "video", "output"),
+)
+
+/** Three independent image inputs; save the workflow to reuse the character sheets. */
+fun h3StudioWorkflow(): Workflow = Workflow(
+    Graph(
+        listOf(
+            Node("prompt", "core.prompt", params = mapOf("prompt" to com.abrah.nightmare.npu.VideoPrompts.H3_STUDIO, "negative" to "")),
+            Node("character_1", "core.image", params = mapOf("uri" to "")),
+            Node("character_2", "core.image", params = mapOf("uri" to "")),
+            Node("pose_reference", "core.image", params = mapOf("uri" to "")),
+            Node(
+                "video", com.abrah.nightmare.npu.H3Node.name,
+                params = mapOf("seed" to "0", "seconds" to "1.6", "width" to "640", "height" to "384"),
+                inputs = sources(
+                    "prompt" to "prompt",
+                    com.abrah.nightmare.npu.H3ReferenceSheet.CHARACTER_1 to "character_1",
+                    com.abrah.nightmare.npu.H3ReferenceSheet.CHARACTER_2 to "character_2",
+                    com.abrah.nightmare.npu.H3ReferenceSheet.POSE to "pose_reference",
+                ),
+            ),
+            Node("output", "core.output", inputs = sources("media" to "video:video")),
+        ),
+    ),
+    flowLayout("prompt", "character_1", "character_2", "pose_reference", "video", "output"),
 )
