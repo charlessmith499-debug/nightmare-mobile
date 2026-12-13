@@ -33,6 +33,7 @@ jobs:
             git apply --check "$p"
             git apply "$p"
           done
+          python3 tools/h3_handoff_abi113.py app .
           # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
       - name: Install pinned Android build prerequisites
