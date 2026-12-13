@@ -1042,7 +1042,11 @@ object WanVideoNode : NodeType {
         try {
             // ⭐ The encoder's lines go to the run log too: GitHub #26 sat at "Encoding" with nothing
             // saying how far it got.
-            val (poster, last) = encodeClip(raw, out, VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]), smooth = session) {
+            val peerEncoder = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.videoEncoder
+            val remoteEncoded = node.type == H3Node.name && session == null &&
+                peerEncoder?.invoke(raw, out, cancelled) == true
+            if (remoteEncoded) ctx.say("  Studio bridge: paired device encoded H.264 video")
+            val (poster, last) = encodeClip(raw, out, VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]), smooth = session, preencoded = remoteEncoded) {
                 Log.i(TAG, it)
                 ctx.say(it.trim())
             }
@@ -1366,6 +1370,7 @@ object WanVideoNode : NodeType {
         out: File,
         isCancelled: () -> Boolean = { false },
         smooth: FrameInterp.Session? = null,
+        preencoded: Boolean = false,
         log: (String) -> Unit = { Log.i(TAG, it) },
     ): Pair<Bitmap, Bitmap> {
         RandomAccessFile(raw, "r").use { f ->
@@ -1390,7 +1395,7 @@ object WanVideoNode : NodeType {
             val outCount = if (doubling) FrameInterp.doubled(count) else count
             val mid = if (doubling) ByteArray(rgb.size) else rgb
             var midMs = 0L
-            VideoWriter.encode(outCount, w, h, if (doubling) fps * 2 else fps, out, log, isCancelled) { i ->
+            val frameAt: (Int) -> Bitmap = { i ->
                 // ⚠ Frame 0 again = [VideoWriter.encode] retrying on the software encoder: start over.
                 if (i == 0) thumbs.clear()
                 val (k, between) = if (doubling) FrameInterp.sourceOf(i) else i to false
@@ -1418,6 +1423,14 @@ object WanVideoNode : NodeType {
                 if (!between && k % com.abrah.nightmare.ClipStore.EVERY == 0) thumbs.add(com.abrah.nightmare.ClipStore.thumb(frame))
                 frame
             }
+            if (preencoded) {
+                check(!doubling && out.isFile)
+                // Keep the same poster, last-frame and thumbnail data without re-encoding.
+                for (i in 0 until outCount) {
+                    check(!isCancelled())
+                    if (i == outCount - 1 || i % com.abrah.nightmare.ClipStore.EVERY == 0) frameAt(i)
+                }
+            } else VideoWriter.encode(outCount, w, h, if (doubling) fps * 2 else fps, out, log, isCancelled, frameAt)
             if (doubling) log("  smooth motion: ${count - 1} frames in ${"%.1f".format(midMs / 1000.0)} s")
             com.abrah.nightmare.ClipStore.putThinned(out.absolutePath, thumbs)
             return (poster ?: error("no frames in ${raw.name}")) to (last ?: error("no last frame in ${raw.name}"))
