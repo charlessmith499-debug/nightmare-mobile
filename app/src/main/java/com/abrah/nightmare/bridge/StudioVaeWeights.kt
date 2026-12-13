@@ -22,13 +22,15 @@ internal object StudioVaeWeights {
     fun accepted(context:Context)=Prefs.licenceAccepted(context,ID) ||
         Prefs.licenceAccepted(context,spec.id) || Prefs.licenceAccepted(context,ref.id)
     fun accept(context:Context)=Prefs.acceptLicence(context,ID)
+    internal fun validHeader(b:ByteArray):Boolean =
+        b.size==8 && String(b,0,4,Charsets.US_ASCII)=="GGUF" &&
+            java.nio.ByteBuffer.wrap(b,4,4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int in 2..3
     fun valid(f:File):Boolean=runCatching {
         require(f.isFile && f.length()==BYTES)
         RandomAccessFile(f,"r").use {
             val b=ByteArray(8)
             it.readFully(b)
-            require(String(b,0,4,Charsets.US_ASCII)=="GGUF")
-            require(java.nio.ByteBuffer.wrap(b,4,4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int in 2..3)
+            require(validHeader(b))
         }
         true
     }.getOrDefault(false)
