@@ -34,18 +34,7 @@ jobs:
           # The upstream tag is ABI 5, not the shipping ABI 111 engine.
           # Replay the ordered repository series plus the current NPU release's 106-108 additions.
           root="$GITHUB_WORKSPACE"
-          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch
-          cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
-          cp app/src/main/cpp/include/DitEngine.h "$out/"
-          cat "$out/"*.sha "$out/sdcpp.remote" "$out/ggml.pin"
-          cat "$out/conditioning-symbols.txt"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: h3-av-pinned-native-audit
-          path: audit/
-          if-no-files-found: error
- "$root/backend-patches/dit/series")
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch$' "$root/backend-patches/dit/series")
           test "${#patches[@]}" -gt 0
           for n in 106 107 108; do
             if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
@@ -67,17 +56,7 @@ jobs:
             after=$(git -C "$target" diff | sha256sum)
             test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
           done
-          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111
-          cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
-          cp app/src/main/cpp/include/DitEngine.h "$out/"
-          cat "$out/"*.sha "$out/sdcpp.remote" "$out/ggml.pin"
-          cat "$out/conditioning-symbols.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: h3-av-pinned-native-audit
-          path: audit/
-          if-no-files-found: error
- app/src/main/cpp/include/DitEngine.h
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111$' app/src/main/cpp/include/DitEngine.h
           git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
           # Do not activate the staged ABI change; collect the exact patch-application diagnostic.
           if git apply --check --directory=app/src/main/cpp "$root/backend-patches/dit/spike-h3-av-audio-abi112.patch" > "$out/audio-bridge-apply-check.txt" 2>&1; then
@@ -92,6 +71,7 @@ jobs:
           cat "$out/"*.sha "$out/sdcpp.remote" "$out/ggml.pin"
           cat "$out/conditioning-symbols.txt"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: h3-av-pinned-native-audit
           path: audit/
