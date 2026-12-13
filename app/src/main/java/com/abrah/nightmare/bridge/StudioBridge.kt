@@ -25,6 +25,8 @@ internal class StudioGate(
     val videoEncoder: (suspend (File, File, () -> Boolean) -> Boolean)? = null,
     val canEncode: ((Long) -> Boolean)? = null,
     val peerVaeContract: (() -> H3VideoLatent.Contract?)? = null,
+    val chooseVae: ((H3VideoLatent.Shape,H3VideoLatent.Contract)->Boolean)? = null,
+    val recordVae: ((H3VideoLatent.Shape,H3VideoLatent.Contract,String,Long,Boolean)->Unit)? = null,
     val decodeVae: (suspend (File,File,H3VideoLatent.Shape,H3VideoLatent.Contract,()->Boolean)->Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
@@ -38,6 +40,7 @@ internal class StudioGate(
 internal class StudioBridge(private val vm:HarnessViewModel,private val scope:CoroutineScope) {
     private val app=vm.getApplication<android.app.Application>()
     private val identity=AndroidBridgeIdentity(app)
+    private val vaeHistory=StudioVaeHistory(app)
     var status by mutableStateOf("Standalone")
         private set
     val direct=DirectConnections(app,scope,identity,::startSession)
@@ -366,6 +369,11 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 direct.route!=Route.BT && size in 21..StudioEncodeAssist.MAX_RAW &&
                 (rate>=8L*1024*1024 || size<=64L*1024*1024)
         }
+        // Keep local and remote histories separate. Remote cost depends on
+        // peer and link type; exact geometry avoids optimistic extrapolation.
+        fun localKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=vaeHistory.key("phone",c,shape,"local")
+        fun remoteKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=
+            vaeHistory.key("peer-"+s.peer+"-"+direct.route,c,shape,"remote")
         gate=StudioGate(referenceImages={width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
@@ -383,6 +391,25 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             if(!s.live || direct.route==Route.BT) null else runCatching {
                 StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))
             }.getOrNull()
+        },chooseVae={shape,contract ->
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            val rate=s.bytesPerSecond.takeIf{it>0} ?: peerReport?.optLong("rate") ?: 0L
+            val bytes=shape.bytes+20L+shape.width.toLong()*shape.height*3*shape.frames
+            val remote=vaeHistory.get(remoteKey(shape,contract))
+            s.live && direct.route!=Route.BT && StudioVaePolicy.remote(
+                vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,
+                peerReport?.optInt("heat",6) ?: 6,peerReport?.optLong("ram") ?: 0L)
+        },recordVae={shape,contract,mode,ms,attempted ->
+            val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            if(mode=="local") {
+                vaeHistory.record(localKey(shape,contract),StudioVaePolicy.Sample(ms))
+                if(attempted)vaeHistory.fail(remoteKey(shape,contract))
+            } else if(mode=="remote") {
+                vaeHistory.record(remoteKey(shape,contract),StudioVaePolicy.Sample(ms,
+                    peerReport?.optLong("ram") ?: 0L,
+                    (peerReport?.optInt("heat") ?: 0).coerceIn(0,6),
+                    rate=s.bytesPerSecond))
+            }
         },decodeVae={latent,out,shape,contract,cancelled ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             val peerContract=runCatching {
