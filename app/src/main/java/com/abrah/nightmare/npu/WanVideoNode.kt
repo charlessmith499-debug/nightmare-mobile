@@ -21,6 +21,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 /**
  * ⭐⭐ **Wan 2.2 video** — a prompt, or a prompt and a photo, into a clip, on the DiT engine
@@ -1042,7 +1043,9 @@ object WanVideoNode : NodeType {
         try {
             // ⭐ The encoder's lines go to the run log too: GitHub #26 sat at "Encoding" with nothing
             // saying how far it got.
-            val peerEncoder = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.videoEncoder
+            val bridgeGate = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+            bridgeGate?.finishPreview()
+            val peerEncoder = bridgeGate?.videoEncoder
             val remoteEncoded = node.type == H3Node.name && session == null &&
                 peerEncoder?.invoke(raw, out, cancelled) == true
             if (remoteEncoded) ctx.say("  Studio bridge: paired device encoded H.264 video")
@@ -1329,9 +1332,73 @@ object WanVideoNode : NodeType {
      * the frame file being written, [total] frames long. Silent: the parts' sound is joined at the end. ⚠ Never fails
      * the run: a preview that cannot be made is a line in the log.
      */
-    private fun showSoFar(ctx: NodeCtx, all: RandomAccessFile, raw: File, w: Int, h: Int, total: Int, fps: Int, key: String, part: Int, parts: Int) {
+    private suspend fun showSoFar(ctx: NodeCtx, all: RandomAccessFile, raw: File, w: Int, h: Int, total: Int, fps: Int, key: String, part: Int, parts: Int) {
         if (part >= parts - 1 || total < 2) return
         val cache = ctx.android?.cacheDir ?: return
+        val gate = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+        val encoder = gate?.videoEncoder
+        val size = HEADER_BYTES + w.toLong() * h * 3 * total
+        if (gate != null && encoder != null && gate.canEncode?.invoke(size) == true) {
+            // Never queue a backlog of previews or read the live frame file while the next part writes it.
+            if (gate.previewJob?.isActive == true) {
+                ctx.say("  Studio bridge: previous preview still processing; continuing generation")
+                return
+            }
+            if (cache.usableSpace > size + 64L * 1024 * 1024) {
+                val snapshot = File.createTempFile("studio-preview-", ".nmv", cache)
+                try {
+                    all.seek(0)
+                    all.write(nmvHeader(w, h, total, fps))
+                    all.fd.sync()
+                    raw.inputStream().use { input ->
+                        snapshot.outputStream().use { output ->
+                            val buffer = ByteArray(1024 * 1024)
+                            var remaining = size
+                            while (remaining > 0) {
+                                kotlin.coroutines.coroutineContext.ensureActive()
+                                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                                check(count > 0)
+                                output.write(buffer, 0, count)
+                                remaining -= count
+                            }
+                        }
+                    }
+                    val out = File(cache, "parts_${key}_$part.mp4")
+                    gate.previewJob = kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).launch {
+                        val cancelled = VideoWriter.cancelledWith(kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job])
+                        var shown = false
+                        try {
+                            if (encoder(snapshot, out, cancelled)) {
+                                val (poster, last) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    encodeClip(snapshot, out, isCancelled = cancelled, preencoded = true)
+                                }
+                                last.recycle()
+                                kotlin.coroutines.coroutineContext.ensureActive()
+                                ctx.onClipSoFar(Value.Video(out.absolutePath, total, w, h, ctx.images.put(poster, id = VideoWriter.posterIdFor(out))))
+                                shown = true
+                                if (part > 0) File(cache, "parts_${key}_${part - 1}.mp4").delete()
+                                ctx.say("  Studio bridge: tablet encoded preview through part ${part + 1}")
+                            } else ctx.say("  Studio bridge: preview unavailable; generation continued")
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ctx.say("  Studio bridge: preview failed; generation continued")
+                        } finally {
+                            snapshot.delete()
+                            if (!shown) out.delete()
+                        }
+                    }
+                    ctx.say("  Studio bridge: preview queued; phone can continue the next part")
+                    return
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    snapshot.delete()
+                    throw e
+                } catch (e: Exception) {
+                    snapshot.delete()
+                    ctx.say("  Studio bridge: could not snapshot preview; using local encoding")
+                }
+            }
+        }
         runCatching {
             val t0 = System.currentTimeMillis()
             all.seek(0)
