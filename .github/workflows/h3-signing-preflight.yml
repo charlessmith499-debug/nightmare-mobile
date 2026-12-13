@@ -1,0 +1,29 @@
+name: H3 Studio AV permanent signing preflight
+on:
+  push:
+    branches: [h3-studio-av]
+    paths: ['.github/workflows/h3-signing-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/h3-studio-av'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify existing project signing certificate without building or exposing key
+        env:
+          DUO_SIGNING_KEY_B64: ${{ secrets.DUO_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          : "${DUO_SIGNING_KEY_B64:?Permanent project signing secret is missing}"
+          umask 077
+          keyfile="$(mktemp "$RUNNER_TEMP/studio-signing-XXXXXX")"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$DUO_SIGNING_KEY_B64" | base64 --decode > "$keyfile"
+          unset DUO_SIGNING_KEY_B64
+          fingerprint="$(keytool -exportcert -alias duo -keystore "$keyfile" -storepass duo-keystore-v1 | sha256sum | cut -d' ' -f1)"
+          test "$fingerprint" = fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+          keytool -list -alias duo -keystore "$keyfile" -storepass duo-keystore-v1 | grep -q 'PrivateKeyEntry'
+          echo "Permanent signing certificate and private-key entry verified; no APK built." >> "$GITHUB_STEP_SUMMARY"
