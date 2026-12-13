@@ -186,7 +186,7 @@ internal class DirectConnections(
             runCatching {
                 val manager=app.getSystemService(WifiP2pManager::class.java)
                 manager.stopPeerDiscovery(channel,null)
-                if(createdGroup)manager.removeGroup(channel,null)
+                if(createdGroup || group!=null)manager.removeGroup(channel,null)
             }
             channel.close()
         }
@@ -206,17 +206,50 @@ internal class DirectConnections(
     private suspend fun tcp(endpoint:Pair<InetAddress,Boolean>,res:Resources):Pair<Socket,Boolean> {
         val (address,client)=endpoint
         val to=InetSocketAddress(address,41372)
-        message=if(client)"Connecting to Studio" else "Waiting for the other Studio device"
+        val wifi=route==Route.WIFI
+        message=if(client)"Joining Studio at ${address.hostAddress}:41372" else "Preparing Studio listener at ${address.hostAddress}:41372"
         return withContext(Dispatchers.IO) {
-            val socket=if(client)Socket().apply {
-                res.track(this)
-                connect(to,7000)
-            } else ServerSocket().use {
-                res.track(it)
-                it.reuseAddress=true
-                it.bind(to)
-                it.soTimeout=if(route==Route.WIFI)10000 else 90000
-                it.accept().also(res::track)
+            val socket=if(client) {
+                // The Android group is often reported before the group owner has
+                // bound its socket. Refusal is not a failed pairing. Keep this
+                // rendezvous in the same group instead of restarting discovery.
+                val deadline=android.os.SystemClock.elapsedRealtime()+if(wifi)45000L else 25000L
+                var result:Socket?=null
+                var last:IOException?=null
+                while(result==null && android.os.SystemClock.elapsedRealtime()<deadline) {
+                    ensureActive()
+                    val candidate=Socket()
+                    res.track(candidate)
+                    try {
+                        candidate.connect(to,2000)
+                        result=candidate
+                    } catch(e:IOException) {
+                        last=e
+                        candidate.close()
+                        delay(750)
+                    }
+                }
+                result ?: throw IOException("No Studio listener at ${address.hostAddress}:41372. Check that the other device displays Listening on that address.",last)
+            } else {
+                // On the owner Android may report the address before it is
+                // assigned to an interface. Never bind to a different network.
+                val deadline=android.os.SystemClock.elapsedRealtime()+20000L
+                while(NetworkInterface.getByInetAddress(address)==null) {
+                    ensureActive()
+                    if(android.os.SystemClock.elapsedRealtime()>=deadline)
+                        throw IOException("Group owner address ${address.hostAddress} is not assigned locally")
+                    delay(250)
+                }
+                ServerSocket().use {
+                    res.track(it)
+                    it.reuseAddress=true
+                    it.bind(to)
+                    it.soTimeout=60000
+                    withContext(Dispatchers.Main) {
+                        if(attempt===res)message="Listening on ${address.hostAddress}:41372; waiting for joining device"
+                    }
+                    it.accept().also(res::track)
+                }
             }
             socket.tcpNoDelay=true
             socket to client
