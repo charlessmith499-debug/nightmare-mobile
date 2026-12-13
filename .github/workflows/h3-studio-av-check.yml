@@ -2,6 +2,8 @@ name: H3 Studio AV validation
 on:
   push:
     branches: [h3-studio-av]
+    paths-ignore:
+      - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
     inputs:
       package_apk:
@@ -12,7 +14,7 @@ permissions:
   contents: read
 concurrency:
   group: h3-studio-av-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -23,6 +25,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Apply staged ABI 112 core and Android patches for development
+        if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
+        run: |
+          set -euo pipefail
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          git diff --check
       - name: Install pinned Android build prerequisites
         run: |
           : "${ANDROID_HOME:?GitHub runner Android SDK missing}"
@@ -41,17 +52,8 @@ jobs:
           bash tools/fetch_quickjs.sh
           bash tools/build_foxlet.sh
           bash tools/fetch_prebuilt_assets.sh
-      - name: Apply staged ABI 112 core and Android patches for development
-        if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
-        run: |
-          set -euo pipefail
-          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch; do
-            git apply --check "$p"
-            git apply "$p"
-          done
-          git diff --check
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest'
       - name: Compile staged native core without packaging
         if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
         run: bash backend/build.sh --no-stage
