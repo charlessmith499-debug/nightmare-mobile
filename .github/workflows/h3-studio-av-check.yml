@@ -1,0 +1,66 @@
+name: H3 Studio AV validation
+on:
+  push:
+    branches: [h3-studio-av]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: h3-studio-av-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Android build prerequisites
+        run: |
+          : "${ANDROID_HOME:?GitHub runner Android SDK missing}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" | sort -V | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
+          rustup target add aarch64-linux-android
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Prepare native prerequisites
+        run: |
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          bash tools/build_foxlet.sh
+          bash tools/fetch_prebuilt_assets.sh
+      - name: Run focused H3 unit tests
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest'
+      - name: Build unchanged native backend
+        run: bash backend/build.sh
+      - name: Assemble debug APK
+        run: bash gradlew :app:assembleDebug
+      - name: Verify standalone H3 Studio package and signature
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-studio-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='678' versionName='1.6.370-h3studioav.1'" /tmp/h3-studio-badging.txt
+          grep -F "application-label:'H3 Studio AV'" /tmp/h3-studio-badging.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          mv "$APK" app/build/outputs/apk/debug/H3-Studio-AV-1.6.370-h3studioav.1.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-studio-av-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-studio-av-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
