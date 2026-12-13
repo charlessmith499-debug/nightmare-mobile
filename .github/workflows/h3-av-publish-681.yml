@@ -1,0 +1,39 @@
+name: Publish verified H3 Studio AV build 681
+on:
+  push:
+    branches: [h3-studio-av]
+    paths: ['.github/workflows/h3-av-publish-681.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify the original package and publish both download formats
+        run: |
+          set -euo pipefail
+          sha=734a2f4fc86f4c92a0831d3a58aba0116c07d9a1
+          gh api "repos/$GH_REPO/actions/runs/49144481841" | jq -e --arg sha "$sha" '.head_sha==$sha and .head_branch=="h3-studio-av" and .conclusion=="success"'
+          gh api "repos/$GH_REPO/actions/artifacts/16690020205/zip" > build.zip
+          echo 'a07dfc96c79cc79bc9b0dd4da74c4d48a427eda2587df94592c8c442bf385352  build.zip' | sha256sum -c -
+          base=H3-Studio-AV-Direct-681
+          unzip -p build.zip 'H3-Studio-AV-1.6.372-h3studioav.4.apk' > "$base.apk"
+          echo "277465c3a535772d3e96fc5be3a2b14a03530a569aa39c31ae1224426561408b  $base.apk" | sha256sum -c -
+          zip -q "$base.zip" "$base.apk"
+          unzip -p "$base.zip" "$base.apk" | cmp - "$base.apk"
+          cat > notes.md <<'NOTES'
+          For Android 12 or newer on arm64-v8a. Download the APK directly or extract the identical APK from the ZIP. Install the same build on both devices.
+
+          This test build includes Wi-Fi Direct, Bluetooth and USB accessory connections. Physical device testing is pending.
+
+          **Before replacing an earlier build** — The debug signing key differs from builds 679 and 680. Export projects and results and move private models to Download/Nightmare before uninstalling.
+
+          APK SHA-256
+          `277465c3a535772d3e96fc5be3a2b14a03530a569aa39c31ae1224426561408b`
+          NOTES
+          gh release create h3-studio-av-681 "$base.apk" "$base.zip" --target "$sha" --prerelease --title "H3 Studio AV • Direct Bridge • Build 681" --notes-file notes.md
