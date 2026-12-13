@@ -32,3 +32,17 @@ internal object BridgePairing {
         }
     }
 }
+
+/** An explicit comparison is retained only in this connection attempt series.
+ * Approval never substitutes for mutual TLS or authorizes another fingerprint. */
+internal class BridgeApproval {
+    private var accepted:Pair<String,String>?=null
+    fun approve(peer:String,code:String) {
+        BridgePairing.parse(peer)
+        require(code.isNotBlank())
+        accepted=peer to code
+    }
+    fun allowed(peer:String,code:String,saved:String?):Boolean =
+        if(saved!=null) saved==peer else accepted==peer to code
+    fun clear(){accepted=null}
+}
