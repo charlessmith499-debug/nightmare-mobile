@@ -6,10 +6,12 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#include <utility>
 
 namespace studio_nmv {
+struct FileCloser { void operator()(FILE* f) const noexcept { if(f) std::fclose(f); } };
 class Reader {
-    std::unique_ptr<FILE, decltype(&std::fclose)> file_{nullptr,&std::fclose};
+    std::unique_ptr<FILE, FileCloser> file_;
     size_t stride_=0;
     int frames_=0, next_=0;
 public:
@@ -20,7 +22,7 @@ public:
         const int64_t stride=int64_t(width)*height*3;
         const int64_t bytes=20+stride*frames;
         if(bytes>512LL*1024*1024) return false;
-        std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path,"rb"),&std::fclose);
+        std::unique_ptr<FILE,FileCloser> f(std::fopen(path,"rb"));
         char magic[4];
         int32_t meta[4]={};
         if(!f || std::fread(magic,1,4,f.get())!=4 || std::memcmp(magic,"NMV1",4) ||
