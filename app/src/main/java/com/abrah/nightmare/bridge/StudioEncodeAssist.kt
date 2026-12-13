@@ -18,7 +18,8 @@ internal class StudioEncodeAssist(
     private val context:Context, private val root:File, private val media:StudioMedia,
     private val fetch:(String,Long)->ByteArray, private val authorizedJob:()->String,
 ) {
-    private class Work(val id:String,val job:String) {
+    private class Work(val id:String,val job:String,val dir:File) {
+        @Volatile var thread:Thread?=null
         @Volatile var cancelled=false
         @Volatile var phase="Receiving frames"
         @Volatile var result=""
@@ -26,7 +27,7 @@ internal class StudioEncodeAssist(
     }
     @Volatile private var work:Work?=null
     val status get()=work?.phase.orEmpty()
-    val active get()=work?.phase?.let{it !in setOf("Completed","Failed","Cancelled")}==true
+    val active get()=work?.thread?.isAlive==true
 
     @Synchronized fun request(msg:JSONObject):JSONObject {
         val job=msg.getString("job")
@@ -36,18 +37,22 @@ internal class StudioEncodeAssist(
         if(op=="assist_encode_start") {
             val current=work
             if(current?.id==id && current.job==job)return response(current)
-            require(current==null || current.phase in setOf("Completed","Failed","Cancelled"))
+            if(current!=null) {
+                require(current.thread?.isAlive!=true)
+                cleanup(current)
+            }
             require(StudioAssist.ready(context))
             val ref=msg.getString("raw").split(':')
             require(ref.size==3 && ref[0]=="studio")
             BridgePairing.parse(ref[1])
             val size=ref[2].toLong()
             require(size in 21..MAX_RAW && root.usableSpace > size*2+64L*1024*1024)
-            val next=Work(id,job)
+            val dir=File(root,"assist-$id")
+            require(dir.mkdir())
+            val next=Work(id,job,dir)
             work=next
-            thread(isDaemon=true,name="Studio media worker") {
+            next.thread=thread(start=false,isDaemon=true,name="Studio media worker") {
                 val start=android.os.SystemClock.elapsedRealtime()
-                val dir=File(root,"assist-$id").apply{mkdirs()}
                 val raw=File(dir,ref[1])
                 val out=File(dir,"encoded.mp4")
                 fun stopped()=next.cancelled || authorizedJob()!=job ||
@@ -64,23 +69,45 @@ internal class StudioEncodeAssist(
                     frames.first.recycle()
                     frames.second.recycle()
                     check(!stopped() && verify(out,shape))
-                    next.result=media.keep(out)
+                    next.result=media.transient(out)
                     next.millis=android.os.SystemClock.elapsedRealtime()-start
                     next.phase="Completed"
                 } catch(_:Exception) {
                     next.phase=if(next.cancelled || authorizedJob()!=job)"Cancelled" else "Failed"
-                } finally { dir.deleteRecursively() }
+                } finally {
+                    raw.delete()
+                    synchronized(this@StudioEncodeAssist) {
+                        if(next.cancelled || authorizedJob()!=job || next.phase!="Completed")cleanup(next)
+                    }
+                }
             }
+            next.thread?.start()
             return response(next)
         }
         val current=requireNotNull(work)
         require(current.id==id && current.job==job)
-        if(op=="assist_encode_cancel")current.cancelled=true
-        else require(op=="assist_encode_status")
+        if(op in setOf("assist_encode_cancel","assist_encode_ack")) {
+            current.cancelled=true
+            if(current.thread?.isAlive!=true)cleanup(current)
+        } else require(op=="assist_encode_status")
         return response(current)
     }
 
-    fun cancel() { work?.cancelled=true }
+    @Synchronized fun cancel() {
+        val w=work ?: return
+        w.cancelled=true
+        if(w.thread?.isAlive!=true)cleanup(w)
+    }
+    @Synchronized fun reap() {
+        val w=work ?: return
+        if(w.job!=authorizedJob())w.cancelled=true
+        if(w.cancelled && w.thread?.isAlive!=true)cleanup(w)
+    }
+    private fun cleanup(w:Work) {
+        if(w.result.isNotEmpty())media.releaseTransient(w.result,File(w.dir,"encoded.mp4"))
+        w.dir.deleteRecursively()
+        if(work===w)work=null
+    }
     private fun response(w:Work)=JSONObject().put("phase",w.phase).put("result",w.result).put("millis",w.millis)
 
     data class Shape(val width:Int,val height:Int,val frames:Int,val fps:Int)
