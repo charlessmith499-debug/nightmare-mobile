@@ -1,0 +1,53 @@
+package com.abrah.nightmare.npu
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class H3SoundtrackTest {
+    private fun wav(frames: Int, change: Boolean = false): File {
+        val b = ByteBuffer.allocate(44 + frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36 + frames * 2).put("WAVEfmt ".toByteArray())
+        b.putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
+        b.put("data".toByteArray()).putInt(frames * 2)
+        repeat(frames) { b.putShort((it + if (change) 1 else 0).toShort()) }
+        return File.createTempFile("h3-audio", ".wav").apply { writeBytes(b.array()) }
+    }
+
+    @Test fun overlappingShotsUseAbsoluteSampleBoundaries() {
+        val file = wav(20000)
+        try {
+            H3Soundtrack(file).use { s ->
+                val fps = 24
+                val frames = 22
+                s.requireCoverage(2, frames, fps)
+                val a = s.window(0, frames, fps).pcmS16le
+                val b = s.window(1, frames, fps).pcmS16le
+                val boundary = H3Soundtrack.sampleAt(21, fps, 8000).toInt() * 2
+                assertEquals(8000, s.rate)
+                assertEquals(1, s.channels)
+                assertArrayEquals(a.copyOfRange(boundary, a.size), b.copyOfRange(0, a.size - boundary))
+                assertEquals((H3Soundtrack.sampleAt(43, fps, 8000) - H3Soundtrack.sampleAt(21, fps, 8000)).toInt() * 2, b.size)
+            }
+        } finally { file.delete() }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun shortSoundtrackFailsBeforeRendering() {
+        val file = wav(1000)
+        try { H3Soundtrack(file).use { it.requireCoverage(2, 22, 24) } }
+        finally { file.delete() }
+    }
+
+    @Test fun differentPcmChangesFingerprint() {
+        val a = wav(1000)
+        val b = wav(1000, true)
+        try {
+            H3Soundtrack(a).use { x -> H3Soundtrack(b).use { y -> assertNotEquals(x.fingerprint, y.fingerprint) } }
+        } finally { a.delete(); b.delete() }
+    }
+}
