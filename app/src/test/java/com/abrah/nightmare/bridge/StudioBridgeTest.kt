@@ -7,6 +7,23 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {
+        val approval=BridgeApproval()
+        val peer="ab".repeat(32)
+        val other="cd".repeat(32)
+        val code=BridgeWire.code("01".repeat(32),peer)
+        assertFalse(approval.allowed(peer,code,null))
+        approval.approve(peer,code)
+        repeat(3){assertTrue(approval.allowed(peer,code,null))}
+        assertFalse(approval.allowed(other,code,null))
+        assertFalse(approval.allowed(peer,"different",null))
+        assertFalse(approval.allowed(peer,code,other))
+        approval.clear()
+        assertFalse(approval.allowed(peer,code,null))
+        assertTrue(approval.allowed(peer,code,peer))
+        assertFalse(approval.allowed(other,code,peer))
+    }
+
     @Test fun bridgeHeaderDistinguishesVersionFromTransportCorruption() {
         BridgeWire.checkHelloMagic(BridgeWire.PROTOCOL_MAGIC)
         val mismatch=assertThrows(java.io.IOException::class.java){BridgeWire.checkHelloMagic(0x48334102)}
