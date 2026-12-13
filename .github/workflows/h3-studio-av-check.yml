@@ -45,13 +45,13 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
         run: |
           set -euo pipefail
-          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch; do
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch; do
             git apply --check "$p"
             git apply "$p"
           done
           git diff --check
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest'
       - name: Compile staged native core without packaging
         if: github.event_name != 'workflow_dispatch' || inputs.package_apk != true
         run: bash backend/build.sh --no-stage
