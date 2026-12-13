@@ -14,7 +14,9 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
     private val encoder=StudioEncodeAssist(context,root,media,::fetch){assistJob}
-    val assistStatus get()=encoder.status
+    private val vae=StudioVaeAssist(context,root,media,::fetch,{assistJob}){!encoder.active}
+    val assistStatus get()=if(vae.status.isNotEmpty())vae.status else encoder.status
+    fun vaeCapability():JSONObject? { vae.reap();return vae.capability() }
     private val journal=if(actor==0) StudioJournal(File(root,"journal.json")) else null
     @Volatile private var channel:Duplex?=null
     @Volatile var bytesPerSecond=0L
@@ -27,7 +29,11 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             when(request.getString("op")) {
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"))
                 "assist_references" -> StudioAssist.references(context, request, assistJob)
-                "assist_encode_start", "assist_encode_status", "assist_encode_cancel" -> encoder.request(request).toString().toByteArray()
+                "assist_encode_start", "assist_encode_status", "assist_encode_cancel" -> {
+                    check(request.getString("op")!="assist_encode_start" || !vae.active)
+                    encoder.request(request).toString().toByteArray()
+                }
+                "assist_vae_start","assist_vae_status","assist_vae_cancel","assist_vae_ack" -> vae.request(request).toString().toByteArray()
                 else -> requireNotNull(journal).exchange(1,request).toString().toByteArray()
             }
         }
@@ -86,5 +92,53 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             media.releaseTransient(ref,raw)
         }
     }
-    override fun close() { encoder.cancel();channel?.close() }
+    /** Returns false on peer failure, leaving the original latent untouched.
+     * Only the native sampling integration may invoke this after capability matching. */
+    fun decodeRemote(job:String,latent:File,out:File,shape:H3VideoLatent.Shape,
+                     contract:H3VideoLatent.Contract,cancelled:()->Boolean):Boolean {
+        require(!out.exists() && !cancelled())
+        val id=java.util.UUID.randomUUID().toString()
+        val ref=media.transient(latent)
+        val temp=File(out.parentFile,out.name+".remote-$id")
+        fun call(op:String)=JSONObject(remote(JSONObject().put("op",op).put("job",job)
+            .put("id",id).put("latent",ref).put("contract",StudioVaeAssist.contractJson(contract))
+            .put("shape",StudioVaeAssist.shapeJson(shape))).decodeToString())
+        var complete=false
+        try {
+            H3VideoLatent.verify(latent,shape,ref.split(':')[1],contract,contract,cancelled)
+            val deadline=System.nanoTime()+16L*60*1_000_000_000
+            var response=call("assist_vae_start")
+            while(response.optString("phase") !in setOf("Completed","Failed","Cancelled")) {
+                check(!cancelled() && System.nanoTime()<deadline)
+                Thread.sleep(750)
+                response=call("assist_vae_status")
+            }
+            if(response.optString("phase")!="Completed" || cancelled())return false
+            val fields=response.getString("result").split(':')
+            val size=20L+shape.width.toLong()*shape.height*3*shape.frames
+            require(fields.size==3 && fields[0]=="studio" && fields[2].toLong()==size &&
+                size<=StudioVaeRuntime.MAX_RAW)
+            BridgePairing.parse(fields[1])
+            val dir=File(root,"vae-return-$id")
+            require(dir.mkdir())
+            try {
+                val received=File(dir,fields[1])
+                receive(received,size){offset->
+                    check(!cancelled() && System.nanoTime()<deadline)
+                    fetch(fields[1],offset)
+                }
+                check(StudioEncodeAssist.inspect(received)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
+                check(!cancelled())
+                received.copyTo(temp)
+                check(!cancelled() && !out.exists() && temp.renameTo(out))
+                complete=true
+                return true
+            } finally { dir.deleteRecursively() }
+        } finally {
+            runCatching{call(if(complete)"assist_vae_ack" else "assist_vae_cancel")}
+            temp.delete()
+            media.releaseTransient(ref,latent)
+        }
+    }
+    override fun close() { encoder.cancel();vae.cancel();channel?.close() }
 }
