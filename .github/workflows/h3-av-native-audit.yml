@@ -1,0 +1,42 @@
+name: H3 AV pinned native source audit
+on:
+  push:
+    branches: [h3-studio-av]
+    paths:
+      - '.github/workflows/h3-av-native-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/h3-studio-av'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve exact shipping source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          cd local-dream
+          sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          git ls-tree HEAD "$sub"
+          git submodule update --init --depth 1 -- "$sub"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+          out="$GITHUB_WORKSPACE/audit"
+          git rev-parse HEAD > "$out/local-dream.sha"
+          git -C "$sub" rev-parse HEAD > "$out/sdcpp.sha"
+          git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
+          git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
+          git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          cp "$sub/include/stable-diffusion.h" "$out/"
+          cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
+          cp app/src/main/cpp/include/DitEngine.h "$out/"
+          cat "$out/"*.sha "$out/sdcpp.remote" "$out/ggml.pin"
+          cat "$out/conditioning-symbols.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h3-av-pinned-native-audit
+          path: audit/
+          if-no-files-found: error
