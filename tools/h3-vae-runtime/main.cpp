@@ -11,11 +11,19 @@
 static bool read_shape(const char* path, int64_t (&m)[4]) {
     std::unique_ptr<FILE, decltype(&std::fclose)> f(std::fopen(path,"rb"), &std::fclose);
     char magic[8];
-    return f && std::fread(magic,1,8,f.get())==8 && !std::memcmp(magic,"H3VLAT01",8) &&
-        std::fread(m,sizeof(int64_t),4,f.get())==4 &&
-        m[0]>=32 && m[0]<=2048 && m[1]>=32 && m[1]<=2048 &&
-        m[0]%16==0 && m[1]%16==0 && m[2]>=22 && m[2]<=243 &&
-        (m[2]-5)%17==0 && m[3]==24;
+    if (!f || std::fread(magic,1,8,f.get())!=8 || std::memcmp(magic,"H3VLAT01",8) ||
+        std::fread(m,sizeof(int64_t),4,f.get())!=4 ||
+        m[0]<32 || m[0]>2048 || m[1]<32 || m[1]>2048 ||
+        m[0]%16 || m[1]%16 || m[2]<22 || m[2]>243 ||
+        (m[2]-5)%17 || m[3]!=24) return false;
+    const int64_t expected[5]={m[0]/16,m[1]/16,5*((m[2]-5)/17)+2,24,1};
+    int64_t dims[5]={};
+    if (std::fread(dims,sizeof(int64_t),5,f.get())!=5 ||
+        std::memcmp(dims,expected,sizeof(dims))) return false;
+    const int64_t bytes=80+4*expected[0]*expected[1]*expected[2]*24;
+    if (bytes>128LL*1024*1024 || 20+3*m[0]*m[1]*m[2]>512LL*1024*1024)
+        return false;
+    return std::fseek(f.get(),0,SEEK_END)==0 && std::ftell(f.get())==bytes;
 }
 
 int main(int argc,char** argv) {
