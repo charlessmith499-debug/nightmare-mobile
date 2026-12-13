@@ -32,15 +32,16 @@ internal class StudioVaeRuntime(private val context:Context) {
             context.getSystemService(PowerManager::class.java).currentThermalStatus<3
     }
 
-    @Synchronized fun installed():Installed? = runCatching {
+    @Synchronized fun installed(requiredWeights:File?=null):Installed? = runCatching {
         // v1 <shared-source SHA256> <ARM64 executable SHA256>
         val m=context.assets.open(MANIFEST).bufferedReader().use{it.readText()}.trim().split(Regex("\\s+"))
         require(m.size==3 && m[0]=="v1" && m.drop(1).all{it.matches(Regex("[0-9a-f]{64}"))})
         val executable=File(context.applicationInfo.nativeLibraryDir,"libstudio_h3_vae.so")
         require(executable.isFile && executable.canExecute())
         val specs=listOf(ModelCatalog.MINIMAX_H3,ModelCatalog.MINIMAX_H3_REF)
-        val weights=specs.flatMap{listOf(File(it.ownDir(context),"vae.gguf"),File(it.dir(context),"vae.gguf"))}
+        val weights=requiredWeights ?: specs.flatMap{listOf(File(it.ownDir(context),"vae.gguf"),File(it.dir(context),"vae.gguf"))}
             .firstOrNull{it.isFile && it.length()==WEIGHT_BYTES} ?: error("Matching H3 video VAE not installed")
+        require(weights.isFile && weights.length()==WEIGHT_BYTES)
         val key=listOf(stamp(executable),stamp(weights))
         cached?.takeIf{it.first==key}?.let{return it.second}
         require(fingerprint(executable.inputStream()).first==m[2])
