@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - name: Resolve exact shipping source
         shell: bash
         run: |
@@ -21,7 +22,7 @@ jobs:
           cd local-dream
           sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
           git ls-tree HEAD "$sub"
-          git submodule update --init --depth 1 -- "$sub"
+          git submodule update --init --recursive --depth 1 -- "$sub"
           test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
           mkdir -p "$GITHUB_WORKSPACE/audit"
           out="$GITHUB_WORKSPACE/audit"
@@ -30,6 +31,61 @@ jobs:
           git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
           git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
           git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          # The upstream tag is ABI 5, not the shipping ABI 111 engine.
+          # Replay the ordered repository series plus the current NPU release's 106-108 additions.
+          root="$GITHUB_WORKSPACE"
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch
+          cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
+          cp app/src/main/cpp/include/DitEngine.h "$out/"
+          cat "$out/"*.sha "$out/sdcpp.remote" "$out/ggml.pin"
+          cat "$out/conditioning-symbols.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-av-pinned-native-audit
+          path: audit/
+          if-no-files-found: error
+ "$root/backend-patches/dit/series")
+          test "${#patches[@]}" -gt 0
+          for n in 106 107 108; do
+            if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
+            mapfile -t matches < <(find "$root/backend-patches/dit" -maxdepth 1 -name "$n-*.patch" -printf '%P\n' | sort)
+            test "${#matches[@]}" -eq 1
+            patches+=("backend-patches/dit/${matches[0]}")
+          done
+          printf '%s\n' "${patches[@]}" > "$out/patch-series.txt"
+          for rel in "${patches[@]}"; do
+            case "$rel" in
+              *.ggml.patch) target="$sub/ggml"; args=() ;;
+              *.sdcpp.patch) target="$sub"; args=() ;;
+              *) target="."; args=(--directory=app/src/main/cpp) ;;
+            esac
+            git -C "$target" add -A -N
+            before=$(git -C "$target" diff | sha256sum)
+            git -C "$target" apply "${args[@]}" "$root/$rel"
+            git -C "$target" add -A -N
+            after=$(git -C "$target" diff | sha256sum)
+            test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
+          done
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111
+          cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
+          cp app/src/main/cpp/include/DitEngine.h "$out/"
+          cat "$out/"*.sha "$out/sdcpp.remote" "$out/ggml.pin"
+          cat "$out/conditioning-symbols.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h3-av-pinned-native-audit
+          path: audit/
+          if-no-files-found: error
+ app/src/main/cpp/include/DitEngine.h
+          git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
+          # Do not activate the staged ABI change; collect the exact patch-application diagnostic.
+          if git apply --check --directory=app/src/main/cpp "$root/backend-patches/dit/spike-h3-av-audio-abi112.patch" > "$out/audio-bridge-apply-check.txt" 2>&1; then
+            echo "Staged audio patch applies to reconstructed source" >> "$out/audio-bridge-apply-check.txt"
+          else
+            echo "Staged audio patch does not apply; repair required" >> "$out/audio-bridge-apply-check.txt"
+          fi
+          cat "$out/audio-bridge-apply-check.txt"
           cp "$sub/include/stable-diffusion.h" "$out/"
           cp app/src/main/cpp/dit/DitEngine.cpp "$out/"
           cp app/src/main/cpp/include/DitEngine.h "$out/"
