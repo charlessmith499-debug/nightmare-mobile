@@ -1,5 +1,5 @@
 name: H3 video latent split experimental native compile
-# Candidate 684: explicit LAN listener and Wi-Fi rendezvous repair.
+# Candidate 685: Android Keystore raw ECDSA authorization and copyable bridge diagnostics; emulator validated.
 on:
   push:
     branches: [h3-studio-av]
