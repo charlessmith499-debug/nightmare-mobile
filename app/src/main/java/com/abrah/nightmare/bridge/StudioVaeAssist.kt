@@ -32,7 +32,7 @@ internal class StudioVaeAssist(
     fun capability():JSONObject? {
         if(!runtime.hasHeadroom() || !canStart() || work!=null)return null
         val local=runtime.installed() ?: return null
-        return contractJson(local.contract)
+        return contractJson(local.contract).put("lowMemoryTrial",runtime.trialEnabled())
     }
 
     @Synchronized fun request(msg:JSONObject):JSONObject {
@@ -48,6 +48,7 @@ internal class StudioVaeAssist(
             val contract=parseContract(msg.getJSONObject("contract"))
             require(contract==installed.contract){"H3 VAE contract mismatch"}
             val shape=parseShape(msg.getJSONObject("shape"))
+            require(runtime.accepts(shape)){"Decoder memory or shape limit"}
             val ref=msg.getString("latent").split(':')
             require(ref.size==3 && ref[0]=="studio" && ref[2].toLong()==shape.bytes)
             BridgePairing.parse(ref[1])
