@@ -617,5 +617,77 @@ edit(engine,
      '  if (max_vram && max_vram[0]) sd_params.max_vram = max_vram;',
      '  if (studio_budget.empty() && max_vram && max_vram[0]) sd_params.max_vram = max_vram;')
 edit(engine, '#include "stable-diffusion.h"\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"', '#include "stable-diffusion.h"\n#include <cstring>\n#include <algorithm>\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"')
+# Experimental RPC layer split must not require the entire 11.6 GB DiT
+# to be resident. Preserve a contiguous remote suffix, then execute one
+# graph cut at a time with the existing per-device capacity checks.
+partition=sd/"src/core/layer_split_partition.cpp"
+split_header=sd/"src/core/studio_h3_split_budget.hpp"
+if split_header.exists(): raise RuntimeError("split budget header already staged")
+pending[split_header]=(Path(__file__).parent/"h3-vae-runtime/studio_h3_split_budget.hpp").read_text()
+edit(partition,'#include "core/layer_split_partition.h"',
+     '#include "core/layer_split_partition.h"\n#include "core/studio_h3_split_budget.hpp"')
+edit(partition,
+     """        std::vector<ggml_backend_t> backend_by_segment(plan.segments.size(), split_backends[0]);""",
+     """        const bool studio_streaming = split_backends.size()==2 &&
+            std::getenv("NM_STUDIO_H3_RPC") != nullptr &&
+            std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
+        if (studio_streaming && !reuse_assignments) {
+            constexpr int64_t headroom = 2ll*1024*1024*1024;
+            const auto remote_limit = graph_cut_layer_split_backend_vram_limit(
+                backend_vram_limits,1,primary_backend_vram_limit);
+            const int64_t remote_capacity = remote_limit > size_t(headroom)
+                ? std::min<int64_t>(backend_capacities[1],int64_t(remote_limit)-headroom) : 0;
+            const auto remote_bytes = studio_h3::bounded_suffix(segment_param_bytes,remote_capacity);
+            if (remote_bytes <= 0 || remote_bytes >= total_param_bytes) {
+                LOG_ERROR("%s Studio RPC: no bounded remote suffix fits; use local generation",desc);
+                return false;
+            }
+            // This is assignment accounting only: it is NOT a larger physical
+            // phone memory limit. Per-cut memory_requests still enforce the
+            // original device budget when allocating weights and activations.
+            backend_capacities[0]=total_param_bytes-remote_bytes;
+            backend_capacities[1]=remote_capacity;
+            LOG_INFO("%s Studio streamed split: phone %.1f MiB logical weights, remote %.1f MiB",
+                desc,backend_capacities[0]/1048576.0,remote_bytes/1048576.0);
+        }
+        std::vector<ggml_backend_t> backend_by_segment(plan.segments.size(), split_backends[0]);""")
+edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>")
+edit(runner,
+     """    const auto full_measurement = measure(graph, plan.compute_buffer_size);
+    if (full_measurement.buffers.empty()) {
+        return std::nullopt;
+    }
+    auto manager         = residency_manager.lock();
+    const bool segmented = !is_multi_device() && !sd_backend_is_cpu(runtime_backend) &&
+                           manager != nullptr && manager->segmented_compute_enabled() &&
+                           plan.valid && plan.has_cuts && plan.segments.size() > 1 &&
+                           !fits(memory_requests(full_measurement.buffers, cache_.pending_bytes(graph)), params);""",
+     """    auto manager = residency_manager.lock();
+    const bool studio_segmented = is_multi_device() && graph_cut_layer_split_enabled &&
+        std::getenv("NM_STUDIO_H3_RPC") != nullptr && manager != nullptr &&
+        manager->segmented_compute_enabled() && plan.valid && plan.has_cuts &&
+        plan.segments.size()>1;
+    // Do not allocate/measure a monolithic multi-device workspace for an
+    // explicitly streamed RPC run. Each segment is measured separately.
+    const auto full_measurement = studio_segmented
+        ? decltype(measure(graph,plan.compute_buffer_size)){}
+        : measure(graph, plan.compute_buffer_size);
+    if (!studio_segmented && full_measurement.buffers.empty()) return std::nullopt;
+    const bool segmented = studio_segmented ||
+                           (!is_multi_device() && !sd_backend_is_cpu(runtime_backend) &&
+                           manager != nullptr && manager->segmented_compute_enabled() &&
+                           plan.valid && plan.has_cuts && plan.segments.size() > 1 &&
+                           !fits(memory_requests(full_measurement.buffers, cache_.pending_bytes(graph)), params));""")
+edit(runner,
+     """        if (!prefetch_requests.empty()) {
+            weights.enqueue_next(index, prefetch_requests.front());
+        }""",
+     """        // Existing preload requests assume one compute backend.
+        if (!studio_segmented && !prefetch_requests.empty()) {
+            weights.enqueue_next(index, prefetch_requests.front());
+        }""")
+edit(runner,
+     """        if (!last && !prefetch_requests.empty() && weights.can_preload_next(index)) {""",
+     """        if (!studio_segmented && !last && !prefetch_requests.empty() && weights.can_preload_next(index)) {""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
