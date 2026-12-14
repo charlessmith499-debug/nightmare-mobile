@@ -2,7 +2,7 @@ name: H3 video latent split experimental native compile
 # Candidate 685: Android Keystore raw ECDSA authorization and copyable bridge diagnostics; emulator validated.
 on:
   push:
-    branches: [h3-studio-av]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts]
     paths:
       - '.github/workflows/h3-latent-split-check.yml'
       - 'tools/h3_native_split.py'
@@ -23,11 +23,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: h3-latent-split-experiment
+  group: h3-latent-split-experiment-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/h3-studio-av'
+    if: github.ref == 'refs/heads/h3-studio-av' || github.ref == 'refs/heads/h3-studio-av-low-memory-cuts'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -305,13 +305,13 @@ jobs:
           rm -rf "$broken"
           echo "RPC worker staging, signed manifest contract, missing and corrupted input rejection verified before APK assembly." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: (github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]'))
+        if: github.ref == 'refs/heads/h3-studio-av' && ((github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]')))
         with:
           name: h3-abi113-native-inputs
           path: bridge-native-inputs/
           if-no-files-found: error
   package_permanent_candidate:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]')
+    if: github.ref == 'refs/heads/h3-studio-av' && github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]')
     needs: compile
     uses: ./.github/workflows/h3-av-permanent-candidate.yml
     with:

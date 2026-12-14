@@ -2,6 +2,13 @@ name: H3 experimental smaller graph cuts (host only)
 on:
   push:
     branches: [h3-studio-av-low-memory-cuts]
+    paths:
+      - '.github/workflows/h3-low-memory-cuts-host.yml'
+      - 'tools/h3_phone_stream_frames.py'
+      - 'tools/h3-vae-runtime/test_h3_attention_cuts.cpp'
+      - 'tools/h3-vae-runtime/stage_h3_attention_test.py'
+      - 'tools/h3-vae-runtime/studio_h3_split_budget.hpp'
+      - 'tools/h3-vae-runtime/test_split_budget.cpp'
 permissions:
   contents: read
 concurrency:
@@ -41,5 +48,4 @@ jobs:
           EOF
           cmake -S sdcpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DSD_BUILD_SHARED_LIBS=OFF -DSD_BUILD_SHARED_GGML_LIB=OFF
           cmake --build build --target test_h3_attention_cuts -j 2
-          ctest --test-dir build --output-on-failure -V -R '^h3_attention_cuts
-
+          ctest --test-dir build --output-on-failure --no-tests=error -V -R h3_attention_cuts
