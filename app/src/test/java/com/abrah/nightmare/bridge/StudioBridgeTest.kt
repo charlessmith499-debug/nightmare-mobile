@@ -41,6 +41,38 @@ class StudioBridgeTest {
         assertNull(agree(2500,1400,1024))
     }
 
+    @Test fun matchedTrialComparisonRequiresRealComputeAndMatchingConditions() {
+        val now=1000000000L
+        fun trial(mode:String,render:Long=10000,temp:Double=34.0)=JSONObject()
+            .put("compute",mode).put("scope","same").put("executor",0).put("status","Completed")
+            .put("interrupted",false).put("time",now).put("renderMs",render)
+            .put("generationMs",render-1000).put("executorPeakKiB",2000000).put("coolingMs",0)
+            .put("splitConfirmed",mode=="SPLIT").put("workerGraphs",8).put("workerComputeUs",2000000)
+            .put("workerPeakKiB",1000000).put("workerCoolingUs",0)
+            .put("resources",org.json.JSONArray().apply {
+                repeat(2){put(JSONObject().put("startC",temp).put("samples",3).put("peakHeat",1).put("minRam",1000))}
+            })
+        val a=trial("EXECUTOR")
+        fun compare(c:JSONObject)=StudioTrialComparison.report(org.json.JSONArray().put(a).put(c),now)
+        val c=trial("SPLIT",8000)
+        assertTrue(compare(c)!!.contains("render -20.0%"))
+        assertTrue(compare(c)!!.contains("8 GGML graphs"))
+        assertNull(compare(trial("SPLIT").put("workerGraphs",0)))
+        assertNull(compare(trial("SPLIT").put("scope","different")))
+        assertNull(compare(trial("SPLIT").put("executor",1)))
+        assertNull(compare(trial("SPLIT",temp=37.0)))
+        assertNull(compare(trial("SPLIT").put("workerCoolingUs",200000)))
+        assertNull(compare(trial("SPLIT").put("interrupted",true)))
+        assertNull(compare(trial("SPLIT").put("splitConfirmed",false)))
+        for (flag in listOf("helperRefs", "helperEncode", "helperVae")) {
+            assertNull(compare(trial("SPLIT").put(flag,true)))
+            val mixedA=trial("EXECUTOR").put(flag,true)
+            assertNull(StudioTrialComparison.report(org.json.JSONArray().put(mixedA).put(c),now))
+        }
+        assertNull(compare(trial("MEDIA")))
+        assertNull(compare(trial("SPLIT").put("time",now-8L*86400000)))
+    }
+
     @Test(timeout=90000) fun actualMutualTlsOverTcpAndRelayedTransport() {
         val dir=createTempDirectory().toFile()
         val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
@@ -283,7 +315,7 @@ class StudioBridgeTest {
         fun trial(mode:String,ms:Long)=JSONObject().put("time",now).put("scope","same")
             .put("status","Completed").put("executor",0).put("interrupted",false)
             .put("renderMs",ms).put("compute",mode).put("resources",resources)
-            .put("generationMs",ms-100).put("executorPeakKiB",2500000)
+            .put("generationMs",ms-100).put("executorPeakKiB",2500000).put("coolingMs",0)
             .put("splitConfirmed",mode=="SPLIT")
             .put("workerGraphs",12).put("workerComputeUs",750000).put("workerCoolingUs",1000).put("workerPeakKiB",1800000)
         fun avoid()=StudioSplitChoice.avoidSlowSplit(history,"same",0,devices,now)
@@ -302,9 +334,22 @@ class StudioBridgeTest {
         history.put(trial("SPLIT",13000).put("workerCoolingUs",-1))
         history.put(trial("SPLIT",13000).put("workerCoolingUs",200000))
         history.put(trial("SPLIT",13000).put("workerPeakKiB",0))
+        history.put(trial("SPLIT",13000).apply { remove("coolingMs") })
+        for(flag in listOf("helperRefs","helperEncode","helperVae")) {
+            history.put(trial("SPLIT",13000).put(flag,true))
+            val mixed=org.json.JSONArray().put(trial("EXECUTOR",10000))
+                .put(trial("EXECUTOR",10000).put(flag,true))
+                .put(trial("SPLIT",13000)).put(trial("SPLIT",13000))
+            assertFalse(StudioSplitChoice.avoidSlowSplit(mixed,"same",0,devices,now))
+        }
         assertFalse(avoid())
         history.put(trial("SPLIT",12000))
         assertTrue(avoid())
+        devices.getJSONObject(0).put("batteryC",150.0)
+        resources.getJSONObject(0).put("startC",150.0)
+        assertFalse(avoid())
+        devices.getJSONObject(0).put("batteryC",34.0)
+        resources.getJSONObject(0).put("startC",34.0)
         devices.getJSONObject(1).put("batteryC",37.0)
         assertFalse(avoid())
         devices.getJSONObject(1).put("batteryC",34.0)
