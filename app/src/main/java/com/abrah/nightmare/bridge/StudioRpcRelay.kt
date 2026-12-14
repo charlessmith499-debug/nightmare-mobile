@@ -25,6 +25,7 @@ internal class StudioRpcListener(cache:File):Closeable {
             require(name.toByteArray().size<100) {"RPC socket path too long"}
             owner.bind(LocalSocketAddress(name,LocalSocketAddress.Namespace.FILESYSTEM))
             server=LocalServerSocket(owner.fileDescriptor)
+            check(File(name).exists()) { "RPC filesystem socket was not created" }
         } catch(e:Exception) {
             runCatching{owner.close()}
             dir.deleteRecursively()
@@ -60,7 +61,8 @@ internal class StudioRpcRelay(cache:File,private val client:StudioRpcClient,
                     continue
                 }
                 native=candidate
-                local.close()
+                // Keep the private rendezvous alive until job teardown. Native
+                // discovery and initialization share one retained dispatcher.
                 if(closed.get() || cancelled()) {
                     candidate.close()
                     break
@@ -105,6 +107,7 @@ internal class StudioRpcRelay(cache:File,private val client:StudioRpcClient,
     }
     @Synchronized override fun close() {
         if(!closed.compareAndSet(false,true))return
+        android.util.Log.i("StudioRPC","Closing relay $name; native attached=${native!=null}")
         runCatching{local.close()}
         runCatching{native?.close()}
         runCatching{client.close()}
