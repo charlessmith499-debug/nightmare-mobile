@@ -22,8 +22,8 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     @Volatile var bytesPerSecond=0L
         private set
     @Volatile var lastVaeMeasurement:StudioVaePolicy.Sample?=null
-    @Volatile var lastVaeReport=""
         private set
+    @Volatile var lastVaeReport=""
         private set
     val live get()=channel?.live==true
     fun attach(socket:SSLSocket) {
