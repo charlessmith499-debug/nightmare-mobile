@@ -28,6 +28,34 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+      - name: Use existing Google-hosted Maven Central mirror in CI
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/studio-central-mirror.gradle" <<'GRADLE'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          gradle.settingsEvaluated { settings ->
+              [settings.pluginManagement.repositories,
+               settings.dependencyResolutionManagement.repositories].each { repositories ->
+                  repositories.withType(MavenArtifactRepository).each { repo ->
+                      def endpoint = repo.url.toString()
+                      if (endpoint == 'https://repo.maven.apache.org/maven2' ||
+                          endpoint == 'https://repo.maven.apache.org/maven2/') {
+                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                          println("H3 CI: Maven Central mirror configured for " + repo.name)
+                      }
+                  }
+              }
+          }
+          // Robolectric downloads Android SDK jars itself, outside Gradle repositories.
+          gradle.beforeProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/'
+              }
+          }
+          GRADLE
       - name: Apply staged ABI 113 core and Android patches
         run: |
           set -euo pipefail
@@ -104,7 +132,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 685').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.376-h3studioav.8"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 686').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.377-h3studioav.9"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -124,7 +152,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='685' versionName='1.6.376-h3studioav.8'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='686' versionName='1.6.377-h3studioav.9'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -153,14 +181,14 @@ jobs:
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.376-h3studioav.8.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.377-h3studioav.9.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
           printf '%s\n' "Candidate uses the permanent project signing certificate, not the earlier ephemeral debug key. Do not uninstall or clear data without exporting existing projects. No store publication. Device inference untested." > verified-package/INSTALL-NOTES.txt
           echo "Verified permanent-signing candidate; different signer requires a one-time migration after backup." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.376-h3studioav.8
+          name: H3-Studio-AV-1.6.377-h3studioav.9
           path: verified-package/
           retention-days: 7
           if-no-files-found: error

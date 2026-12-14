@@ -1,5 +1,5 @@
 name: H3 video latent split experimental native compile
-# Candidate 685: Android Keystore raw ECDSA authorization and copyable bridge diagnostics; emulator validated.
+# Candidate 686: validated integrated H3 memory, transfer, performance and rendering changes.
 on:
   push:
     branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-transfer-efficiency]
