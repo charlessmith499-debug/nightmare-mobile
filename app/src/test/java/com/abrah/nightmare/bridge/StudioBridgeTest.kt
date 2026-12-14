@@ -93,6 +93,38 @@ class StudioBridgeTest {
         } finally {pool.shutdownNow();dir.deleteRecursively()}
     }
 
+    @Test(timeout=30000) fun duplexReusesOneResponderAndServesConcurrentCallers() {
+        val pool=java.util.concurrent.Executors.newFixedThreadPool(4)
+        val threads=java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+        try {
+            java.net.ServerSocket(0,1,java.net.InetAddress.getLoopbackAddress()).use { listener ->
+                java.net.Socket(listener.inetAddress,listener.localPort).use { local ->
+                    listener.accept().use { remote ->
+                        Duplex(local){it.reversedArray()}.use { left ->
+                            Duplex(remote){bytes->
+                                threads.add(Thread.currentThread())
+                                bytes.reversedArray()
+                            }.use { right ->
+                                val jobs=(0 until 4).map { worker ->
+                                    pool.submit {
+                                        repeat(32) { part ->
+                                            val input=ByteArray(4096){(it+worker+part).toByte()}
+                                            val endpoint=if(worker==3)right else left
+                                            assertArrayEquals(input.reversedArray(),endpoint.call(input))
+                                        }
+                                    }
+                                }
+                                jobs.forEach{it.get(20,java.util.concurrent.TimeUnit.SECONDS)}
+                                assertEquals(1,threads.size)
+                                assertTrue(left.live && right.live)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {pool.shutdownNow()}
+    }
+
     @Test fun rpcBinaryFragmentsAreBoundedAndFenced() {
         val id=java.util.UUID.randomUUID()
         val data=ByteArray(StudioRpcWire.LIMIT){(it%251).toByte()}

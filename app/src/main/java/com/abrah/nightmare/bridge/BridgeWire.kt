@@ -6,6 +6,8 @@ import java.security.MessageDigest
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
@@ -126,10 +128,28 @@ internal class Duplex(private val socket:Socket,private val auth:LocalFrameAuth?
     private val input=DataInputStream(socket.getInputStream().buffered())
     private val output=DataOutputStream(socket.getOutputStream().buffered())
     private val replies=ArrayBlockingQueue<ByteArray>(1)
+    private val requests=ArrayBlockingQueue<ByteArray>(1)
+    // Preserve one in-flight call per direction while allowing queued status,
+    // cancellation and native read/write callers to take turns.
+    private val callLock=ReentrantLock(true)
     private val busy=AtomicBoolean()
     private val closed=AtomicBoolean()
     private val error=byteArrayOf()
     val live get()=!closed.get()
+    // Reuse one bounded responder per link instead of creating a Java thread
+    // for every RPC fragment. The separate reader still receives replies while
+    // a response handler is working.
+    private val responder=thread(isDaemon=true,name="Studio response") {
+        try {
+            while(live) {
+                val bytes=requests.take()
+                val result=try { respond(bytes) } catch(_:Exception) { error }
+                busy.set(false)
+                send(1,result)
+            }
+        } catch(_:Exception) {
+        } finally { close() }
+    }
     private val reader=thread(isDaemon=true,name="Studio receive") {
         try {
             while(live) {
@@ -141,11 +161,7 @@ internal class Duplex(private val socket:Socket,private val auth:LocalFrameAuth?
                 when(kind) {
                     0 -> {
                         check(busy.compareAndSet(false,true))
-                        thread(isDaemon=true,name="Studio response") {
-                            val result=try { respond(bytes) } catch(_:Exception) { error }
-                            busy.set(false)
-                            try { send(1,result) } catch(_:Exception) { close() }
-                        }
+                        check(requests.offer(bytes))
                     }
                     1 -> check(replies.offer(bytes))
                     else -> error("Unknown frame")
@@ -162,7 +178,7 @@ internal class Duplex(private val socket:Socket,private val auth:LocalFrameAuth?
         auth?.let{output.write(it.tag(kind,bytes))}
         output.flush()
     }
-    @Synchronized fun call(bytes:ByteArray):ByteArray {
+    fun call(bytes:ByteArray):ByteArray=callLock.withLock {
         check(live)
         val reply=try {
             send(0,bytes)
@@ -170,12 +186,14 @@ internal class Duplex(private val socket:Socket,private val auth:LocalFrameAuth?
         } catch(e:Exception) { close();throw e }
         if(reply===error)throw EOFException("Disconnected")
         check(reply.isNotEmpty()){"Peer rejected request"}
-        return reply
+        reply
     }
     override fun close() {
         if(closed.compareAndSet(false,true)) {
             replies.offer(error)
+            requests.clear()
             runCatching{socket.close()}
+            if(Thread.currentThread()!==responder)responder.interrupt()
         }
     }
     private companion object { const val MAX=8*1024*1024 }
