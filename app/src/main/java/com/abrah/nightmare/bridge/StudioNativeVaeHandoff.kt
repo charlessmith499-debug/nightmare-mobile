@@ -11,12 +11,40 @@ import kotlin.coroutines.coroutineContext
  * builds never invoke this adapter or receive an experimental directory.
  */
 internal object StudioNativeVaeHandoff {
+    internal fun diagnostic(message:String) {
+        // Android logcat on device; host unit tests use the unmocked SDK stub.
+        runCatching { android.util.Log.i("StudioH3VAE",message) }
+    }
+
+    /** A verified native engine can use bounded RGB output even offline. */
+    suspend fun <T> runLocal(
+        privateRoot:File, shape:H3VideoLatent.Shape, native:suspend(String?)->T,
+    ):T {
+        val rawBytes=20L+shape.width.toLong()*shape.height*3*shape.frames
+        if(rawBytes>StudioVaeRuntime.MAX_RAW)return native(null)
+        val dir=withContext(Dispatchers.IO) {
+            if(!privateRoot.isDirectory && !privateRoot.mkdirs())null
+            else if(privateRoot.usableSpace<rawBytes+128L*1024*1024)null
+            else File(privateRoot,"h3-handoff-"+UUID.randomUUID()).takeIf{it.mkdir()}
+        } ?: return native(null)
+        try {
+            if(!withContext(Dispatchers.IO){runCatching{File(dir,"prefer-local").createNewFile()}.getOrDefault(false)})
+                return native(null)
+            diagnostic("planned=phone; local file-backed output; frameBytes=$rawBytes")
+            return native(dir.absolutePath)
+        } finally {
+            withContext(NonCancellable+Dispatchers.IO) {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
     suspend fun <T> run(
         privateRoot:File, shape:H3VideoLatent.Shape, local:H3VideoLatent.Contract,
         native:suspend (String?)->T,
     ):T {
         suspend fun localDecode(reason:String):T {
-            android.util.Log.i("StudioH3VAE","phone decode: "+reason)
+            diagnostic("phone decode: "+reason)
             return native(null)
         }
         val gate=coroutineContext[StudioGate] ?: return localDecode("no active gate")
@@ -32,7 +60,7 @@ internal object StudioNativeVaeHandoff {
             else File(privateRoot,"h3-handoff-"+UUID.randomUUID()).takeIf{it.mkdir()}
         } ?: return localDecode("handoff directory or storage unavailable")
         val preferRemote=runCatching{gate.chooseVae?.invoke(shape,local) ?: true}.getOrDefault(false)
-        android.util.Log.i("StudioH3VAE","planned="+(if(preferRemote)"tablet" else "phone")+"; geometry=${shape.width}x${shape.height}x${shape.frames}; latentBytes=${shape.bytes}; frameBytes=$rawBytes")
+        diagnostic("planned="+(if(preferRemote)"tablet" else "phone")+"; geometry=${shape.width}x${shape.height}x${shape.frames}; latentBytes=${shape.bytes}; frameBytes=$rawBytes")
         if(!preferRemote && !withContext(Dispatchers.IO){runCatching{File(dir,"prefer-local").createNewFile()}.getOrDefault(false)}) {
             withContext(Dispatchers.IO){dir.deleteRecursively()}
             return native(null)
@@ -71,7 +99,7 @@ internal object StudioNativeVaeHandoff {
                             val ms=fields.getOrNull(1)?.toLongOrNull()
                             val mode=fields.firstOrNull()
                             if(fields.size==2 && ms!=null && ms in 1..3_600_000 && mode in setOf("local","remote")) {
-                                android.util.Log.i("StudioH3VAE","actual=$mode; decodeAndHandoffMs=$ms; remoteAttempted=$preferRemote")
+                                diagnostic("actual=$mode; decodeAndHandoffMs=$ms; remoteAttempted=$preferRemote")
                                 runCatching{gate.recordVae?.invoke(shape,local,mode!!,ms,preferRemote)}
                             }
                         }

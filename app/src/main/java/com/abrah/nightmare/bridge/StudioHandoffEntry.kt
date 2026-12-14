@@ -17,7 +17,7 @@ internal object StudioHandoffEntry {
     private data class EngineStamp(val path:String,val bytes:Long,val modified:Long,val digest:String)
     private var verifiedEngine:EngineStamp?=null
 
-    @Synchronized private fun offer(launch:Launch):H3VideoLatent.Contract?=runCatching {
+    @Synchronized private fun verifyEngine(launch:Launch):Boolean=runCatching {
         val ctx=launch.context.applicationContext
         val manifest=ctx.assets.open("h3-av-engine/manifest.txt").bufferedReader().use{it.readText()}
             .trim().split(Regex("\\s+"))
@@ -29,6 +29,11 @@ internal object StudioHandoffEntry {
             require(launch.engine.length()==stamp.bytes && launch.engine.lastModified()==stamp.modified)
             verifiedEngine=stamp
         }
+        true
+    }.getOrDefault(false)
+
+    @Synchronized private fun offer(launch:Launch):H3VideoLatent.Contract?=runCatching {
+        val ctx=launch.context.applicationContext
         if(runtimeContext!==ctx) {
             runtimeContext=ctx
             runtime=StudioVaeRuntime(ctx)
@@ -40,12 +45,10 @@ internal object StudioHandoffEntry {
                         launch:Launch?,native:suspend(String?)->T):T {
         val gate=coroutineContext[StudioGate]
         suspend fun local(reason:String):T {
-            android.util.Log.i("StudioH3VAE","phone decode: "+reason)
+            StudioNativeVaeHandoff.diagnostic("ordinary phone decode: "+reason)
             return native(null)
         }
-        if(gate==null)return local("no active Studio bridge gate")
         if(launch==null)return local("native handoff launch unavailable")
-        if(gate.peerVaeContract?.invoke()==null)return local("peer VAE contract unavailable")
         val shape=runCatching{H3VideoLatent.Shape(width,height,frames,fps)}.getOrNull() ?: return local("unsupported clip geometry")
         val parent=File(out).absoluteFile.parentFile ?: return local("output parent missing")
         val context=launch.context
@@ -57,7 +60,16 @@ internal object StudioHandoffEntry {
             }.getOrDefault(false)
         }
         if(!allowed)return local("output outside private handoff directory")
-        val contract=withContext(Dispatchers.IO){offer(launch)} ?: return local("local engine or VAE verification failed")
+        if(!withContext(Dispatchers.IO){verifyEngine(launch)})return local("native engine verification failed")
+        // Local file-backed decoding needs no peer or standalone decoder
+        // fingerprint. Avoid hashing gigabytes of weights unless offload is possible.
+        val peer=gate?.peerVaeContract?.invoke()
+        if(peer==null)return StudioNativeVaeHandoff.runLocal(parent,shape,native)
+        val contract=withContext(Dispatchers.IO){offer(launch)}
+        if(contract!=peer) {
+            StudioNativeVaeHandoff.diagnostic("peer decoder or VAE mismatch; local file-backed decode")
+            return StudioNativeVaeHandoff.runLocal(parent,shape,native)
+        }
         return StudioNativeVaeHandoff.run(parent,shape,contract,native)
     }
 }

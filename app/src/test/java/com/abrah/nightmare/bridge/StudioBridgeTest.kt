@@ -253,6 +253,35 @@ class StudioBridgeTest {
         } finally {root.deleteRecursively()}
     }
 
+    @Test fun offlineHandoffUsesLocalMarkerAndCleansUp() {
+        val root=createTempDirectory().toFile()
+        val shape=H3VideoLatent.Shape(32,32,22)
+        try {
+            kotlinx.coroutines.runBlocking {
+                var calls=0
+                val answer=StudioNativeVaeHandoff.runLocal(root,shape){path->
+                    calls++
+                    assertNotNull(path)
+                    val dir=File(requireNotNull(path))
+                    assertTrue(File(dir,"prefer-local").isFile)
+                    assertFalse(File(dir,"latent.h3").exists())
+                    "local"
+                }
+                assertEquals("local",answer)
+                assertEquals(1,calls)
+                assertEquals(0,root.listFiles()?.size)
+                val failed=runCatching {
+                    StudioNativeVaeHandoff.runLocal(root,shape){path->
+                        assertNotNull(path)
+                        throw java.io.IOException("simulated native failure")
+                    }
+                }
+                assertTrue(failed.exceptionOrNull() is java.io.IOException)
+                assertEquals(0,root.listFiles()?.size)
+            }
+        } finally {root.deleteRecursively()}
+    }
+
     @Test fun vaeOnlyInstallRejectsWrongFileHeaders() {
         val v3=byteArrayOf(71,71,85,70,3,0,0,0)
         assertTrue(StudioVaeWeights.validHeader(v3))
