@@ -1,0 +1,40 @@
+name: Export existing H3 Foxlet cache
+on:
+  push:
+    branches: [h3-studio-av-rpc-lifecycle-fix]
+    paths: ['.github/workflows/h3-foxlet-cache-export.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore only the already-built Foxlet dependency
+        uses: actions/cache/restore@v4
+        id: foxlet
+        with:
+          path: app/libs/foxlet-release.aar
+          key: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+          fail-on-cache-miss: true
+      - name: Verify and record dependency identity
+        env:
+          CACHE_KEY: ${{ steps.foxlet.outputs.cache-primary-key }}
+        run: |
+          set -euo pipefail
+          test -s app/libs/foxlet-release.aar
+          unzip -tq app/libs/foxlet-release.aar
+          mkdir retained-foxlet
+          cp app/libs/foxlet-release.aar retained-foxlet/
+          printf '%s\n' "$CACHE_KEY" > retained-foxlet/cache-key.txt
+          (cd retained-foxlet && sha256sum foxlet-release.aar cache-key.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h3-verified-foxlet-aar
+          path: retained-foxlet/
+          retention-days: 14
+          if-no-files-found: error
