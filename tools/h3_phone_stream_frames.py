@@ -229,5 +229,53 @@ edit(video,
         }
         const bool remote_decoded = published &&
             studio_h3_wait_remote(sd, request, studio_handoff_dir, decode_start, num_frames_out);""")
+# H3's temporal decoder used repeated whole-output concatenations, followed
+# by another full-tensor crop. Keep the same tile plan, padding, overlap
+# weights and final frame count, but assemble the result directly.
+vae=sd/"src/model/vae/minimax_h3_vae.hpp"
+edit(vae,
+     """            auto result = process_vae_temporal_tiles(input, plan, [&](const sd::Tensor<float>& chunk, const VAETemporalTile& tile) {
+                auto decoded = VAE::decode(n_threads,""",
+     """            const int64_t expected_frames = std::max<int64_t>(1, ((x.shape()[2] - 2) / 5) * 17 + 5);
+            sd::Tensor<float> result;
+            int64_t written = 0;
+            for (const auto& tile : plan.tiles) {
+                auto chunk = sd::ops::slice(input, 2, tile.start, tile.end);
+                auto decoded = VAE::decode(n_threads,""")
+edit(vae,
+     """                return first;
+            });
+            if (result.empty()) {
+                return {};
+            }
+
+            int64_t expected_frames = input.shape()[2] <= 1 ? 1 : ((x.shape()[2] - 2) / 5) * 17 + 5;
+            expected_frames         = std::max<int64_t>(1, expected_frames);
+            if (result.shape()[2] > expected_frames) {
+                result = sd::ops::slice(result, 2, 0, expected_frames);
+            }
+            return result;""",
+     """                if (first.empty() || first.dim() < 3) return {};
+                if (result.empty()) {
+                    auto shape = first.shape();
+                    shape[2] = expected_frames;
+                    result = sd::Tensor<float>(std::move(shape));
+                }
+                auto shape = first.shape();
+                shape[2] = expected_frames;
+                if (shape != result.shape()) return {};
+                const int64_t take = std::min<int64_t>(first.shape()[2], expected_frames - written);
+                if (take > 0) {
+                    if (take != first.shape()[2])
+                        first = sd::ops::slice(first, 2, 0, take);
+                    sd::ops::slice_assign(&result, 2, written, written + take, first);
+                    written += take;
+                }
+            }
+            // Preserve the old behavior for an unexpectedly short decode.
+            if (written == 0) return {};
+            if (written < expected_frames)
+                result = sd::ops::slice(result, 2, 0, written);
+            return result;""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
