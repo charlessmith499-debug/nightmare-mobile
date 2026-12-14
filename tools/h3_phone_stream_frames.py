@@ -488,7 +488,7 @@ rpc_header=sd/"ggml/include/ggml-rpc.h"
 # Upstream HELLO ignores patch mismatches, so bump the major as well:
 # an unmodified peer must never deserialize a Studio graph.
 edit(rpc_header, "#define RPC_PROTO_MAJOR_VERSION    6", "#define RPC_PROTO_MAJOR_VERSION    7")
-edit(rpc_header, "#define RPC_PROTO_PATCH_VERSION    0", "#define RPC_PROTO_PATCH_VERSION    1")
+edit(rpc_header, "#define RPC_PROTO_PATCH_VERSION    0", "#define RPC_PROTO_PATCH_VERSION    2")
 edit(rpc_header, "GGML_OP_COUNT == 101", "GGML_OP_COUNT == 110")
 edit(rpc,
      "response.major != RPC_PROTO_MAJOR_VERSION || response.minor > RPC_PROTO_MINOR_VERSION",
@@ -573,6 +573,59 @@ edit(rpc,
         if (port==-1) break;
     }
     rpc_transport_shutdown();""")
+# Limit native copies on both sides of the Studio Unix transport. Keep the
+# upstream TCP path and graph serialization independent of tensor chunking.
+edit(rpc, "    rpc_dispatcher() {", "    bool studio_private = false;\n    rpc_dispatcher() {")
+edit(rpc, "    sock = socket_t::connect(host.c_str(), port);",
+     "    studio_private = port == -1;\n    sock = socket_t::connect(host.c_str(), port);")
+# Keep at most two pending async tensor packets. One packet can be in
+# flight and a producer can prepare the next one while the socket drains.
+edit(rpc, """    bool push(const T &value) {
+        std::unique_lock<std::mutex> lock(mutex);""",
+     """    bool push(const T &value, bool bounded = false) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (bounded) cvar.wait(lock, [this] { return interrupted || queue.size() < 2; });""")
+edit(rpc, "        queue.pop();\n        return true;",
+     "        queue.pop();\n        if (queue.size() == 1) cvar.notify_all();\n        return true;")
+for output in ("0", "output_size"):
+    anchor = f"    msg->output_size = {output};\n    GGML_ASSERT(queue.push(msg));\n}}"
+    edit(rpc, anchor, anchor.replace("queue.push(msg)",
+         "queue.push(msg, studio_private && (cmd == RPC_CMD_SET_TENSOR || cmd == RPC_CMD_GET_TENSOR))"))
+chunks=(Path(__file__).parent/"h3-vae-runtime/studio_h3_rpc_chunks.inc").read_text()
+for async_op in (False, True):
+    for upload in (True, False):
+        name=("set" if upload else "get")+"_tensor"
+        function=(name+"_async" if async_op else "buffer_"+name)
+        start=pending[rpc].index("static void ggml_backend_rpc_"+function+"(")
+        end=pending[rpc].index("\n",pending[rpc].index("\n",start)+1)
+        anchor=pending[rpc][start:end]
+        if " * ctx = " not in anchor: raise RuntimeError("RPC context anchor changed")
+        helper="studio_upload" if upload else "studio_download"
+        edit(rpc, anchor, chunks+anchor+f"""
+    if (ctx->dispatcher->studio_private) {{
+        {helper}(*ctx->dispatcher, tensor, data, offset, size, {str(async_op).lower()});
+        return;
+    }}""")
+        chunks=""
+# Enforce the same ceiling on the worker before allocating a request or reply.
+edit(rpc, "static bool recv_msg(socket_ptr sock, std::vector<uint8_t> & input) {",
+     "static bool recv_msg(socket_ptr sock, std::vector<uint8_t> & input, size_t limit = SIZE_MAX) {")
+edit(rpc, "    try {\n        input.resize(size);",
+     "    if (size > limit) return false;\n    try {\n        input.resize(size);")
+edit(rpc, "                             socket_ptr sock) {\n    rpc_server server(backends, cache_dir);",
+     "                             socket_ptr sock, bool studio_private) {\n    rpc_server server(backends, cache_dir);")
+edit(rpc, "        rpc_serve_client(backends, cache_dir, client_socket);",
+     "        rpc_serve_client(backends, cache_dir, client_socket, port == -1);")
+edit(rpc, """            case RPC_CMD_SET_TENSOR: {
+                std::vector<uint8_t> input;
+                if (!recv_msg(sock, input)) {""",
+     """            case RPC_CMD_SET_TENSOR: {
+                std::vector<uint8_t> input;
+                const auto limit = studio_private ? studio_upload_header + studio_tensor_chunk : SIZE_MAX;
+                if (!recv_msg(sock, input, limit)) {""")
+edit(rpc, "                if (!server.get_tensor(request, response)) {",
+     """                if (studio_private && request.size > studio_tensor_chunk) return;
+                if (!server.get_tensor(request, response)) {""")
 # Native phone plugin can register the exact pinned RPC protocol. This is
 # deliberately launch-time only: remote GGML failures may abort the backend
 # process, so the ordinary local context must never be mutated in place.
