@@ -377,6 +377,23 @@ class StudioBridgeTest {
         } finally {dir.deleteRecursively()}
     }
 
+    @Test fun experimentalMemoryPlanIsExplicitAndBounded() {
+        val shape=H3VideoLatent.Shape(640,384,56)
+        val policy=StudioVaePolicy
+        assertNull(policy.memoryPlan(2535,0,false,false,shape))
+        assertNull(policy.memoryPlan(2499,0,false,true,shape))
+        val trial=requireNotNull(policy.memoryPlan(2535,0,false,true,shape))
+        assertEquals(8,trial.tile)
+        assertTrue(trial.experimental)
+        assertEquals(743L,trial.graphMiB)
+        assertEquals(12,policy.memoryPlan(3500,0,false,true,shape)?.tile)
+        assertNull(policy.memoryPlan(2535,3,false,true,shape))
+        assertNull(policy.memoryPlan(2535,0,true,true,shape))
+        assertNull(policy.memoryPlan(5000,0,false,true,H3VideoLatent.Shape(640,480,56)))
+        assertNull(policy.memoryPlan(5000,0,false,true,H3VideoLatent.Shape(640,384,73)))
+        assertEquals(StudioVaePolicy.MemoryPlan(16,3072,false),policy.memoryPlan(4608,0,false,false,shape))
+    }
+
     @Test fun measuredVaePolicyAvoidsSlowOrHotWorkers() {
         val cpu=StudioVaePolicy.Sample(100000,900,1)
         val gpu=StudioVaePolicy.Sample(60000,800,1)
