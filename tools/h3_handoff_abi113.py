@@ -614,22 +614,22 @@ elif mode=="app":
             writeCap(s.budgetBytes)
             s.observe(readyMemory.availMem)
             return JSONObject().put("ready",true).put("id",id.toString())
-                .put("availableBytes",readyMemory.availMem)""")
+                .put("availableBytes",readyMemory.availMem).put("nativeCapBytes",s.budgetBytes)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
          'private val stop:()->Unit):Closeable {',
-         'private val stop:()->Unit,val availableBytes:Long=0L):Closeable {')
+         'private val stop:()->Unit,val availableBytes:Long=0L,val nativeCapBytes:Long=0L):Closeable {')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          "        })\n        return client",
-         '        },reply.optLong("availableBytes",0L))\n        return client')
+         '        },reply.optLong("availableBytes",0L),reply.optLong("nativeCapBytes",0L))\n        return client')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
          '    val endpoint="unix:@"+name',
-         '    val endpoint="unix:@"+name\n    val availableBytes get()=client.availableBytes')
+         '    val endpoint="unix:@"+name\n    val availableBytes get()=client.availableBytes\n    val nativeCapBytes get()=client.nativeCapBytes')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          """                if(offer==null)null else
                     s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes""",
          """                if(offer==null)null else {
                     val relay=s.openRpcRelay(id,offer.contract){!s.live || runningId!=id}
-                    val budget=StudioRpcBudget.conservativeBytes(offer.availableBytes,relay.availableBytes)
+                    val budget=StudioRpcBudget.agreedBytes(offer.availableBytes,relay.availableBytes,relay.nativeCapBytes)
                     if(budget==null) {
                         relay.close()
                         null
@@ -715,6 +715,10 @@ elif mode=="app":
                 gate=null
                 render=null
                 finished=end""")
+    # The first reported memory sample must precede worker startup.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         '            val s=Session(id,job,dir,process)',
+         '            val s=Session(id,job,dir,process)\n            s.observe(launchMemory.availMem)')
     # Keep user-defined identity, costume and scene retention on every shot.
     # The ABI112 patch already provides separate reference pixels and continuation.
     edit("app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt",
