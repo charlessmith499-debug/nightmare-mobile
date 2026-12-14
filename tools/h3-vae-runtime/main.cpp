@@ -7,6 +7,17 @@
 #include <memory>
 #include <string>
 #include <chrono>
+#include <sys/resource.h>
+
+// Android/Linux reports ru_maxrss in KiB. The child process is isolated,
+// so these measurements exclude the parent app and distinguish load/decode peaks.
+static void memory_stage(const char* stage) {
+    struct rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        std::fprintf(stderr, "STUDIO_VAE_MEMORY stage=%s peak_rss_kib=%ld\n", stage, usage.ru_maxrss);
+        std::fflush(stderr);
+    }
+}
 #ifdef STUDIO_H3_HAS_VULKAN
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -89,13 +100,17 @@ int main(int argc,char** argv) {
     const double max_vram=std::strtod(argv[6],&end);
     if (!end || *end || !(max_vram>=0.25 && max_vram<=8.0)) return 2;
     auto start=std::chrono::steady_clock::now();
+    memory_stage("before_weights");
     std::unique_ptr<studio_h3_vae_ctx_t,decltype(&studio_h3_vae_free)> ctx(
         studio_h3_vae_new(argv[1],argv[4],int(threads),argv[6]), &studio_h3_vae_free);
+    memory_stage("after_weights");
     if (!ctx) return 4;
     sd_vid_gen_params_t p;
     sd_vid_gen_params_init(&p);
     p.width=int(m[0]); p.height=int(m[1]); p.video_frames=int(m[2]); p.fps=int(m[3]);
-    if (!studio_h3_vae_decode_nmv(ctx.get(),&p,argv[2],argv[3])) return 5;
+    const bool decoded = studio_h3_vae_decode_nmv(ctx.get(),&p,argv[2],argv[3]);
+    memory_stage("after_decode");
+    if (!decoded) return 5;
     const int count=p.video_frames;
     const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now()-start).count();
