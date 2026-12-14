@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cf68137f95f933150ee11fb6fee4f559e130c790
+          ref: dba5e22bf994a4a006fc17688cfdb50cba095bf5
           fetch-depth: 0
           persist-credentials: false
       - name: Require successful validation before any assembly work
@@ -27,11 +27,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "cf68137f95f933150ee11fb6fee4f559e130c790"
+          test "$(git rev-parse HEAD)" = "dba5e22bf994a4a006fc17688cfdb50cba095bf5"
           for entry in \
             49368875422:5537ad077fad5bced92c56314c8111c1c0ed96c7 \
             49368875435:5537ad077fad5bced92c56314c8111c1c0ed96c7 \
-            49372305579:b628c7b795c8599e6b4c55cff2290f02bb966b39 \
+            49376323636:dba5e22bf994a4a006fc17688cfdb50cba095bf5 \
             49373942687:cf68137f95f933150ee11fb6fee4f559e130c790; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/${entry%%:*}" | jq -e --arg sha "${entry#*:}" '.head_sha == $sha and .conclusion == "success"'
           done
