@@ -255,6 +255,43 @@ jobs:
             "$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
           (cd bridge-native-inputs && sha256sum -c SHA256SUMS)
           echo "All matching ABI113 native components staged and checksummed; no APK assembled." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify RPC worker integration before allowing any APK build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/bridge-native-inputs"
+          checkout="$RUNNER_TEMP/h3-rpc-staging-check"
+          git worktree add --detach "$checkout" HEAD
+          trap 'git worktree remove --force "$checkout"' EXIT
+          python3 tools/stage_h3_bridge_inputs.py embed "$checkout" "$bundle"
+          worker="$checkout/app/src/main/jniLibs/arm64-v8a/libstudio_h3_rpc.so"
+          manifest="$checkout/app/src/main/assets/h3-rpc-runtime/manifest.txt"
+          test -s "$worker" && test -s "$manifest"
+          cmp "$worker" "$bundle/libstudio_h3_rpc.so"
+          grep -F 'keepDebugSymbols += "**/libstudio_h3_rpc.so"' "$checkout/app/build.gradle.kts"
+          grep -F 'h3-rpc-runtime/manifest.txt' "$checkout/app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt"
+          grep -F 'libstudio_h3_rpc.so' "$checkout/app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt"
+          python3 - "$bundle" "$worker" "$manifest" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          bundle, worker, manifest = map(Path, sys.argv[1:])
+          source = (bundle / "source.txt").read_text().split()
+          assert manifest.read_text().split() == ["v1", source[1], hashlib.sha256(worker.read_bytes()).hexdigest()]
+          PY
+          # Deliberately damage a copy of the worker and require rejection.
+          broken="$RUNNER_TEMP/h3-rpc-bad-bundle"
+          cp -a "$bundle" "$broken"
+          rm "$broken/libstudio_h3_rpc.so"
+          if python3 tools/stage_h3_bridge_inputs.py embed "$checkout" "$broken"; then
+            echo "::error::Missing RPC worker accepted"; exit 1
+          fi
+          cp "$bundle/libstudio_h3_rpc.so" "$broken/libstudio_h3_rpc.so"
+          printf 'invalid' >> "$broken/libstudio_h3_rpc.so"
+          if python3 tools/stage_h3_bridge_inputs.py embed "$checkout" "$broken"; then
+            echo "::error::Corrupt RPC worker accepted"; exit 1
+          fi
+          rm -rf "$broken"
+          echo "RPC worker staging, signed manifest contract, missing and corrupted input rejection verified before APK assembly." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: (github.event_name == 'workflow_dispatch' && inputs.stage_package_inputs) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]'))
         with:
