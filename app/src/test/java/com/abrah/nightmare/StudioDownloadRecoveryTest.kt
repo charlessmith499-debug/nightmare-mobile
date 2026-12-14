@@ -1,10 +1,10 @@
 package com.abrah.nightmare
 
-import com.sun.net.httpserver.HttpServer
+import java.net.ServerSocket
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
-import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.util.concurrent.Executors
 import kotlin.io.path.createTempDirectory
 import org.junit.Assert.*
@@ -16,6 +16,56 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], manifest=Config.NONE)
 class StudioDownloadRecoveryTest {
+    // Keep the fixture on Android's standard java.net API instead of jdk.httpserver.
+    private class RangeServer(private val data:ByteArray=ByteArray(0)):java.io.Closeable {
+        private val listener=ServerSocket(0,16,InetAddress.getByName("127.0.0.1"))
+        private val pool=Executors.newFixedThreadPool(4)
+        val accept=java.util.concurrent.atomic.AtomicBoolean(false)
+        val requests=java.util.concurrent.atomic.AtomicInteger()
+        val url="http://127.0.0.1:${listener.localPort}/model"
+        private val thread=kotlin.concurrent.thread(isDaemon=true,name="test range listener") {
+            while(!listener.isClosed) {
+                val socket=try {listener.accept()} catch(e:IOException) {break}
+                try {
+                    pool.execute {
+                        socket.use { s ->
+                            s.soTimeout=5000
+                            val reader=s.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            reader.readLine() ?: return@use
+                            var range:String?=null
+                            while(true) {
+                                val line=reader.readLine() ?: break
+                                if(line.isEmpty())break
+                                if(line.startsWith("Range:",ignoreCase=true))range=line.substringAfter(':').trim()
+                            }
+                            requests.incrementAndGet()
+                            val out=s.getOutputStream()
+                            if(!accept.get()) {
+                                out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                            } else {
+                                val parts=requireNotNull(range).removePrefix("bytes=").split("-")
+                                val start=parts[0].toInt()
+                                val end=parts[1].toInt()
+                                require(start in data.indices && end in start until data.size)
+                                val length=end-start+1
+                                out.write(("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${data.size}\r\n"+
+                                    "Content-Length: $length\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                out.write(data,start,length)
+                            }
+                            out.flush()
+                        }
+                    }
+                } catch(e:java.util.concurrent.RejectedExecutionException) {socket.close()}
+            }
+        }
+        override fun close() {
+            listener.close()
+            thread.join(5000)
+            pool.shutdownNow()
+            pool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS)
+        }
+    }
+
     @Test fun completeRangeHeaderMustMatchRequestedOffsetsAndObjectSize() {
         assertTrue(ModelInstaller.matchesContentRange("bytes 512-1023/4096",512,1023,4096))
         assertFalse(ModelInstaller.matchesContentRange("bytes 513-1023/4096",512,1023,4096))
@@ -50,20 +100,16 @@ class StudioDownloadRecoveryTest {
         val part=File(dest.path+".part")
         val saved=ByteArray(512){it.toByte()}
         part.writeBytes(saved)
-        val server=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
-        server.createContext("/model") { e ->
-            e.sendResponseHeaders(200,-1)
-            e.close()
-        }
-        server.start()
+        val server=RangeServer()
         try {
             val error=runCatching {
-                ModelInstaller.fetch("http://127.0.0.1:${server.address.port}/model",dest,4096L,"test",{})
+                ModelInstaller.fetch(server.url,dest,4096L,"test",{})
             }.exceptionOrNull()
             assertTrue(error is IOException)
+            assertTrue(server.requests.get()>0)
             assertTrue(part.readBytes().contentEquals(saved))
             assertFalse(dest.exists())
-        } finally { server.stop(0);root.deleteRecursively() }
+        } finally { server.close();root.deleteRecursively() }
     }
 
     @Test fun parallelResumeSurvivesRefusalAndFinishesWithCorrectBytes() {
@@ -81,37 +127,21 @@ class StudioDownloadRecoveryTest {
         side.writeText("512 512 512 512")
         val old=ModelInstaller.parallelMinBytes
         ModelInstaller.parallelMinBytes=1L
-        val accept=java.util.concurrent.atomic.AtomicBoolean(false)
-        val executor=Executors.newFixedThreadPool(4)
-        val server=HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
-        server.executor=executor
-        server.createContext("/model") { e ->
-            try {
-                if(!accept.get()) e.sendResponseHeaders(200,-1)
-                else {
-                    val range=e.requestHeaders.getFirst("Range").removePrefix("bytes=").split("-")
-                    val start=range[0].toInt()
-                    val end=range[1].toInt()
-                    e.responseHeaders.set("Content-Range","bytes $start-$end/${data.size}")
-                    e.sendResponseHeaders(206,(end-start+1).toLong())
-                    e.responseBody.use { it.write(data,start,end-start+1) }
-                }
-            } finally {e.close()}
-        }
-        server.start()
-        val url="http://127.0.0.1:${server.address.port}/model"
+        val server=RangeServer(data)
+        val url=server.url
         try {
             val error=runCatching {ModelInstaller.fetch(url,dest,data.size.toLong(),"test",{})}.exceptionOrNull()
             assertTrue(error is IOException)
             assertTrue(mt.exists())
             assertEquals("512 512 512 512",side.readText())
             assertFalse(dest.exists())
-            accept.set(true)
+            assertTrue(server.requests.get()>0)
+            server.accept.set(true)
             ModelInstaller.fetch(url,dest,data.size.toLong(),"test",{})
             assertArrayEquals(data,dest.readBytes())
             assertFalse(side.exists())
         } finally {
-            server.stop(0);executor.shutdownNow()
+            server.close()
             ModelInstaller.parallelMinBytes=old
             root.deleteRecursively()
         }
