@@ -61,6 +61,19 @@ internal fun StudioControls(bridge:StudioBridge) {
                         }
                     }
                     Text(bridge.status)
+                    if(!bridge.active) {
+                        OutlinedButton(onClick={bridge.setRemoteVaeTest(!bridge.testRemoteVae)},modifier=Modifier.fillMaxWidth()) {
+                            Text(if(bridge.testRemoteVae)"Remote VAE test armed on this device" else "Test remote VAE on next job from this worker")
+                        }
+                        Text("Enable on the H3 inference device. Safety and matching model checks remain active.",style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(bridge.vaeDiagnostics.isNotBlank()) {
+                        Text(bridge.vaeDiagnostics,style=MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick={
+                            val clipboard=reportContext.getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("VAE allocation diagnostics",bridge.vaeDiagnostics))
+                        },modifier=Modifier.fillMaxWidth()){Text("Copy VAE allocation diagnostics")}
+                    }
                     Text("Workspace · "+state.optString("phase","Connecting")+" · "+state.optString("rev").take(8))
                     if(bridge.conflict) {
                         Text("The canvases differ. Studio saves a private backup before replacing this canvas.")
@@ -78,6 +91,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                         if(soc.isNotBlank())Text(soc,style=MaterialTheme.typography.bodySmall)
                         if(helper && bridge.active && d.optString("assistStage").isNotBlank())
                             Text("Media stage: "+d.optString("assistStage"),style=MaterialTheme.typography.bodySmall)
+                        Text(if(d.optJSONObject("vaeContract")!=null)"VAE decoder advertised" else "VAE decoder not advertised",style=MaterialTheme.typography.bodySmall)
                         Text("${d.optLong("ram")} MiB available · Thermal ${d.optInt("heat")} · ${d.optInt("battery")}% battery",
                             style=MaterialTheme.typography.bodySmall)
                     }
