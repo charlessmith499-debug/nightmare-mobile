@@ -41,6 +41,12 @@ int main(int argc,char** argv) {
     const bool budget=argc==3 && std::string(argv[2])=="--budget";
     if ((!large && !budget && argc!=2) || argv[1][0]!='/') return 2;
     const auto endpoint=std::string("unix:")+argv[1];
+    // Match the phone: discovery probes finish before backend initialization.
+    // The worker accepts one stream only; weak dispatcher ownership would
+    // close that stream and the next initialization would fail.
+    size_t free_bytes=0,total_bytes=0;
+    ggml_backend_rpc_get_device_memory(endpoint.c_str(),0,&free_bytes,&total_bytes);
+    ggml_backend_rpc_get_device_memory(endpoint.c_str(),0,&free_bytes,&total_bytes);
     auto backend=ggml_backend_rpc_init(endpoint.c_str(),0);
     if (!backend) return 3;
     if (budget) {
