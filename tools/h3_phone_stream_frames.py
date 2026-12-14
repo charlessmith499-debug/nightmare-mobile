@@ -488,7 +488,7 @@ edit(rpc,
      """    if (endpoint.compare(0,5,"unix:")==0) {
         host=endpoint.substr(5);
         port=-1;
-        return !host.empty() && host.front()=='/';
+        return !host.empty() && (host.front()=='/' || host.front()=='@');
     }
     size_t pos = endpoint.find(':');""")
 edit(transport,"#  include <sys/types.h>","#  include <sys/types.h>\n#  include <sys/un.h>\n#  include <sys/stat.h>")
@@ -533,11 +533,20 @@ edit(transport,
     if (port==-1) {
         sockaddr_un addr{};
         addr.sun_family=AF_UNIX;
-        if (!host || host[0]!='/' || std::strlen(host)>=sizeof(addr.sun_path)) return nullptr;
-        std::strcpy(addr.sun_path,host);
+        if (!host || (host[0]!='/' && host[0]!='@') ||
+            std::strlen(host)>=sizeof(addr.sun_path)) return nullptr;
+        socklen_t length=sizeof(addr);
+        if (host[0]=='@') {
+            // Android LocalServerSocket binds an abstract Unix socket.
+            // The Java relay checks SO_PEERCRED before accepting native RPC.
+            std::memcpy(addr.sun_path+1,host+1,std::strlen(host)-1);
+            length=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+std::strlen(host));
+        } else {
+            std::strcpy(addr.sun_path,host);
+        }
         auto fd=socket(AF_UNIX,SOCK_STREAM,0);
         if (!is_valid_fd(fd)) return nullptr;
-        if (::connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))!=0) {
+        if (::connect(fd,reinterpret_cast<sockaddr*>(&addr),length)!=0) {
             close(fd); return nullptr;
         }
         return socket_ptr(new socket_t(std::make_unique<impl>(fd)));

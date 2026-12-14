@@ -199,5 +199,17 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             }
         })
     }
+    /** Experimental native client endpoint; no automatic inference selection.
+     * Closing the relay releases the tablet's per-job worker. */
+    fun openRpcRelay(job:String,contract:String,cancelled:()->Boolean):StudioRpcRelay {
+        val connection=channel?.takeIf{it.live} ?: throw IOException("Peer disconnected")
+        val client=openRpc(job,contract)
+        return try {
+            StudioRpcRelay(client){cancelled() || channel!==connection || !connection.live}
+        } catch(e:Exception) {
+            client.close()
+            throw e
+        }
+    }
     override fun close() { rpc.close();encoder.cancel();vae.cancel();channel?.close() }
 }

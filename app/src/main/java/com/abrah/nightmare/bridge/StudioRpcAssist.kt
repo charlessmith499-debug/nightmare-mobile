@@ -77,8 +77,8 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
                 try {
                     val input=requireNotNull(s.socket).inputStream
                     while(!s.closed) {
-                        val bytes=ByteArray(StudioRpcWire.LIMIT+1)
-                        val count=input.read(bytes,1,StudioRpcWire.LIMIT)
+                        val bytes=ByteArray(256*1024+1)
+                        val count=input.read(bytes,1,bytes.size-1)
                         if(count<0)break
                         if(count==0)continue
                         bytes[0]=StudioRpcWire.DATA.toByte()
