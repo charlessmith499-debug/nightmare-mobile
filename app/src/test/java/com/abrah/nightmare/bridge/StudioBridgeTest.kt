@@ -562,6 +562,17 @@ class StudioBridgeTest {
         assertTrue(stopped)
     }
 
+    @Test fun disconnectedTabletDoesNotBlockStandaloneGeneration() {
+        for(mode in StudioCompute.values()) {
+            assertEquals(StudioRunRoute.LOCAL,StudioRunRoute.select(false,false,false,mode))
+            assertEquals(StudioRunRoute.SHARED,StudioRunRoute.select(true,true,true,mode))
+            val expected=if(mode==StudioCompute.SPLIT || mode==StudioCompute.MEDIA)
+                StudioRunRoute.CHOOSE_LOCAL else StudioRunRoute.LOCAL
+            assertEquals(expected,StudioRunRoute.select(true,false,true,mode))
+            assertEquals(expected,StudioRunRoute.select(true,true,false,mode))
+        }
+    }
+
     @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {
         val approval=BridgeApproval()
         val peer="ab".repeat(32)
