@@ -151,8 +151,9 @@ internal class StudioVaeRuntime(private val context:Context) {
             if(result.exceptionOrNull() is DecoderStillRunning)throw result.exceptionOrNull()!!
             if(!cancelled())history.fail(gpuKey)
         }
-        check(!cancelled() && plan(shape)==memory && System.nanoTime()<deadline)
-        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,memory,deadline)
+        check(!cancelled() && System.nanoTime()<deadline)
+        val cpuMemory=requireNotNull(plan(shape)){"Decoder memory or shape limit"}
+        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,cpuMemory,deadline)
         history.record(cpuKey,result)
         lastMeasurement=result
         lastBackend="CPU"
