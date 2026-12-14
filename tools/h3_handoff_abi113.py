@@ -36,30 +36,47 @@ if mode=="engine":
     # Only the app-owned RPC worker sets this environment variable. Pause
     # before a compute graph, not by suspending an active CPU instruction.
     rpc="3rdparty/stable-diffusion.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp"
-    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>")
+    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n#include <cstdio>")
     edit(rpc,"namespace fs = std::filesystem;",
          """namespace fs = std::filesystem;
-static void studio_rpc_wait_for_cooling() {
+static ggml_status studio_rpc_compute(ggml_backend_t backend, ggml_cgraph* graph) {
     const char* marker=std::getenv("NM_STUDIO_RPC_COOLING_FILE");
-    if (!marker || !*marker) return;
+    if (!marker || !*marker) return ggml_backend_graph_compute(backend,graph);
+    // One app-owned worker, one serial server loop. Never count cooling,
+    // deserialization or socket time as successful GGML execution.
+    using clock=std::chrono::steady_clock;
+    static long long graphs=0, compute_us=0, cooling_us=0;
+    const auto waiting=clock::now();
     while (fs::exists(marker)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+    const auto start=clock::now();
+    const auto status=ggml_backend_graph_compute(backend,graph);
+    const auto end=clock::now();
+    if (status==GGML_STATUS_SUCCESS) {
+        ++graphs;
+        compute_us+=std::chrono::duration_cast<std::chrono::microseconds>(end-start).count();
+        cooling_us+=std::chrono::duration_cast<std::chrono::microseconds>(start-waiting).count();
+        const std::string path=std::string(marker)+".times", tmp=path+".new";
+        if (auto file=std::fopen(tmp.c_str(),"w")) {
+            const bool ok=std::fprintf(file,"%lld %lld %lld",graphs,compute_us,cooling_us)>0;
+            if (std::fclose(file)==0 && ok) std::rename(tmp.c_str(),path.c_str());
+        }
+    }
+    return status;
 }""")
     edit(rpc,
          """    ggml_status status = ggml_backend_graph_compute(backends[device], graph);
     GGML_ASSERT(status == GGML_STATUS_SUCCESS && "Unsuccessful graph computations are not supported with RPC");
     stored_graphs[device].graph = graph;""",
-         """    studio_rpc_wait_for_cooling();
-    ggml_status status = ggml_backend_graph_compute(backends[device], graph);
+         """    ggml_status status = studio_rpc_compute(backends[device], graph);
     GGML_ASSERT(status == GGML_STATUS_SUCCESS && "Unsuccessful graph computations are not supported with RPC");
     stored_graphs[device].graph = graph;""")
     edit(rpc,
          """    LOG_DBG("[%s] device: %u\\n", __func__, device);
     ggml_status status = ggml_backend_graph_compute(backends[device], graph);""",
          """    LOG_DBG("[%s] device: %u\\n", __func__, device);
-    studio_rpc_wait_for_cooling();
-    ggml_status status = ggml_backend_graph_compute(backends[device], graph);""")
+    ggml_status status = studio_rpc_compute(backends[device], graph);""")
 elif mode=="app":
     abi_header("backend/src/DitEngine.h")
     edit("backend/src/PipelineDit.hpp","  std::vector<AvReference> av_references;",
@@ -190,6 +207,7 @@ elif mode=="app":
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          "    val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,",
          """    val openRpc: (() -> Pair<StudioRpcRelay,Long>?)? = null,
+    val rpcProfile:StudioRpcProfile? = null,
     val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          "    @Volatile var paused=false",
@@ -204,7 +222,7 @@ elif mode=="app":
         usedRpc=true
         val peerGiB=(pair.second/(256L*1024*1024))/4.0
         return mapOf("NM_STUDIO_H3_RPC" to pair.first.endpoint,
-            "NM_STUDIO_H3_RPC_BUDGET" to "HTP0=$phoneGiB,RPC0=$peerGiB")
+            "NM_STUDIO_H3_RPC_BUDGET" to "HTP0=$phoneGiB,RPC0=$peerGiB") + rpcProfile?.environment().orEmpty()
     }
     @Synchronized fun closeRpc() {
         rpcRelay?.close()
@@ -216,9 +234,13 @@ elif mode=="app":
          """        val remoteCandidate=s.live && direct.route!=Route.BT &&
             state.optJSONArray("devices")?.optJSONObject(1-actor)?.optJSONObject("rpcCapability")!=null &&
             w.graph.nodes.count{it.type==H3Node.name}==1
-        gate=StudioGate(openRpc=if(remoteCandidate) ({
+        val rpcContract=state.optJSONArray("devices")?.optJSONObject(1-actor)
+            ?.optJSONObject("rpcCapability")?.optString("contract")
+        val profile=if(remoteCandidate)StudioRpcProfile(app.cacheDir,
+            "${s.peer}|${direct.route}|$rpcContract|${Prefs.heatPause}|${Prefs.heatPauseAt}|${snapshot.getJSONObject("workflow")}") else null
+        gate=StudioGate(rpcProfile=profile,openRpc=if(remoteCandidate) ({
             try {
-                val offer=s.probeRpc(id)
+                val offer=s.probeRpc(id)?.takeIf{it.contract==rpcContract}
                 if(offer==null)null else
                     s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes
             } catch(_:Exception){null}
@@ -239,7 +261,7 @@ elif mode=="app":
                 val finishedGate=gate
                 if(finishedGate?.usedRpc==true)withContext(NonCancellable+Dispatchers.IO) {
                     // Stop native callers before disconnecting the relay.
-                    try { BackendProcess.stop() } finally { finishedGate.closeRpc() }
+                    try { BackendProcess.stop() } finally { finishedGate.finishRpc(end.optString("status")=="Completed") }
                 }
                 gate=null
                 render=null""")
@@ -260,6 +282,8 @@ elif mode=="app":
          """                    environment().putAll(env)
                     environment().remove("NM_STUDIO_H3_RPC")
                     environment().remove("NM_STUDIO_H3_RPC_BUDGET")
+                    environment().remove("NM_STUDIO_H3_PROFILE")
+                    environment().remove("NM_STUDIO_H3_TIMINGS")
                     environment().putAll(rpcEnv)""")
     # Reuse the tablet's scratch buffer; only queue the bytes actually read.
     # Write received payloads directly to the phone's native socket, without
@@ -422,16 +446,8 @@ elif mode=="app":
          'private val stop:()->Unit):Closeable {',
          'private val stop:()->Unit,val availableBytes:Long=0L):Closeable {')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
-         """                    .put("id",id.toString()).toString().toByteArray())
-            }
-        })
-    }
-    /** Experimental native client endpoint""",
-         """                    .put("id",id.toString()).toString().toByteArray())
-            }
-        },reply.optLong("availableBytes",0L))
-    }
-    /** Experimental native client endpoint""")
+         "        })\n        return client",
+         '        },reply.optLong("availableBytes",0L))\n        return client')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
          '    val endpoint="unix:@"+name',
          '    val endpoint="unix:@"+name\n    val availableBytes get()=client.availableBytes')
@@ -491,12 +507,18 @@ elif mode=="app":
          '    private var rpcRelay:StudioRpcRelay?=null',
          """    @Volatile private var rpcRelay:StudioRpcRelay?=null
     @Volatile private var lastRpcSummary=""
+    private var workerTimes:StudioWorkerTimes?=null
+    @Synchronized fun finishRpc(completed:Boolean) {
+        closeRpc()
+        rpcProfile?.let{lastRpcSummary+=". "+it.finish(completed,workerTimes)}
+    }
     fun rpcSummary()=rpcRelay?.metricsSummary() ?: lastRpcSummary""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          '        rpcRelay?.close()\n        rpcRelay=null',
          """        rpcRelay?.let {
             it.close()
             lastRpcSummary=it.metricsSummary()
+            workerTimes=it.workerTimes
         }
         rpcRelay=null""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",

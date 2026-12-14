@@ -189,15 +189,18 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             .put("id",id.toString()).put("contract",contract)
         val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())
         check(reply.optBoolean("ready") && reply.optString("id")==id.toString())
-        return StudioRpcClient(id,{data->
+        lateinit var client:StudioRpcClient
+        client=StudioRpcClient(id,{data->
             check(channel===connection && connection.live)
             connection.call(data)
         },{
             if(channel===connection && connection.live)runCatching {
-                connection.call(JSONObject().put("op","assist_rpc_stop").put("job",job)
+                val stopped=connection.call(JSONObject().put("op","assist_rpc_stop").put("job",job)
                     .put("id",id.toString()).toString().toByteArray())
+                client.workerTimes=StudioWorkerTimes.parse(JSONObject(stopped.decodeToString()).optString("times"))
             }
         })
+        return client
     }
     /** Experimental native client endpoint; no automatic inference selection.
      * Closing the relay releases the tablet's per-job worker. */

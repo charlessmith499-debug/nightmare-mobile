@@ -634,6 +634,21 @@ partition=sd/"src/core/layer_split_partition.cpp"
 split_header=sd/"src/core/studio_h3_split_budget.hpp"
 if split_header.exists(): raise RuntimeError("split budget header already staged")
 pending[split_header]=(Path(__file__).parent/"h3-vae-runtime/studio_h3_split_budget.hpp").read_text()
+edit(sd/"src/core/layer_split_partition.h",
+     "        size_t segment_count          = 0;",
+     """        int64_t studio_layout = 0;
+        size_t segment_count          = 0;""")
+edit(sd/"src/core/ggml_runner.h",
+     "    std::unordered_map<const ggml_tensor*, ggml_backend_t> graph_cut_layer_split_node_assignments_;",
+     """    int64_t studio_layout_ = 0, studio_remote_bytes_ = 0;
+    std::unordered_map<const ggml_tensor*, ggml_backend_t> graph_cut_layer_split_node_assignments_;""")
+edit(runner,'#include "core/layer_split_partition.h"',
+     '#include "core/layer_split_partition.h"\n#include "core/studio_h3_split_budget.hpp"')
+edit(runner,
+     "    graph_cut_layer_split_node_assignments_ = std::move(assignment.node_assignments);",
+     """    studio_layout_=assignment.studio_layout;
+    studio_remote_bytes_=assignment.bytes_by_backend.size()==2 ? assignment.bytes_by_backend[1] : 0;
+    graph_cut_layer_split_node_assignments_ = std::move(assignment.node_assignments);""")
 edit(partition,'#include "core/layer_split_partition.h"',
      '#include "core/layer_split_partition.h"\n#include "core/studio_h3_split_budget.hpp"')
 edit(partition,
@@ -641,13 +656,15 @@ edit(partition,
      """        const bool studio_streaming = split_backends.size()==2 &&
             std::getenv("NM_STUDIO_H3_RPC") != nullptr &&
             std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
+        if (studio_streaming) assignment.studio_layout=studio_h3::layout_id(segment_param_bytes);
         if (studio_streaming && !reuse_assignments) {
             constexpr int64_t headroom = 2ll*1024*1024*1024;
             const auto remote_limit = graph_cut_layer_split_backend_vram_limit(
                 backend_vram_limits,1,primary_backend_vram_limit);
             const int64_t remote_capacity = remote_limit > size_t(headroom)
                 ? std::min<int64_t>(backend_capacities[1],int64_t(remote_limit)-headroom) : 0;
-            const auto remote_bytes = studio_h3::bounded_suffix(segment_param_bytes,remote_capacity);
+            const auto remote_bytes = studio_h3::timed_suffix(segment_param_bytes,remote_capacity,
+                std::getenv("NM_STUDIO_H3_PROFILE"));
             if (remote_bytes <= 0 || remote_bytes >= total_param_bytes) {
                 LOG_ERROR("%s Studio RPC: no bounded remote suffix fits; use local generation",desc);
                 return false;
@@ -732,11 +749,11 @@ edit(runner,
     for (size_t index = 0; index < plan.segments.size(); ++index) {
         const auto& segment = plan.segments[index];""",
      """    const int64_t studio_start = ggml_time_us();
-    size_t studio_remote_cuts=0, studio_local_cuts=0;
-    int64_t studio_remote_ms=0, studio_local_ms=0;
+    studio_h3::CutTimes studio_local, studio_remote;
     for (size_t index = 0; index < plan.segments.size(); ++index) {
         const auto& segment = plan.segments[index];
-        const auto studio_cut_start=std::chrono::steady_clock::now();
+        const auto studio_cut_start=ggml_time_us();
+        const auto before_weights=studio_weight_us, before_exec=studio_exec_us, before_capture=studio_capture_us;
         bool studio_remote_cut=false;
         if (studio_segmented) {
             auto remote_node=[&](int node_index) {
@@ -751,21 +768,28 @@ edit(runner,
                 segment.output_node_indices.end(),remote_node);
         }""")
 edit(runner,
+     """        copy_data_to_backend_tensor(segment_graph, false);""",
+     """        const auto input_start=ggml_time_us();
+        copy_data_to_backend_tensor(segment_graph, false);
+        const auto input_us=ggml_time_us()-input_start;""")
+edit(runner,
      """        cut_cache_.prune(segment.future_cut_names);
     }
     if (plan.segments.size() > 1) {""",
      """        cut_cache_.prune(segment.future_cut_names);
         if (studio_segmented) {
-            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now()-studio_cut_start).count();
-            if (studio_remote_cut) { ++studio_remote_cuts; studio_remote_ms+=ms; }
-            else { ++studio_local_cuts; studio_local_ms+=ms; }
+            auto& times=studio_remote_cut ? studio_remote : studio_local;
+            times.add(ggml_time_us()-studio_cut_start,studio_weight_us-before_weights,
+                      studio_exec_us-before_exec,input_us+studio_capture_us-before_capture);
         }
     }
     if (studio_segmented) {
-        LOG_INFO("%s Studio split cuts: local-assigned=%zu (%lld ms), remote-assigned=%zu (%lld ms)",
-            get_desc().c_str(),studio_local_cuts,(long long)studio_local_ms,
-            studio_remote_cuts,(long long)studio_remote_ms);
+        studio_h3::record_graph(studio_layout_,studio_remote_bytes_,studio_local,studio_remote);
+        for (const auto* t:{&studio_local,&studio_remote}) {
+            LOG_INFO("%s Studio %s-assigned cuts=%lld wall=%.1f ms weights=%.1f ms execute+sync=%.1f ms input+capture=%.1f ms",
+                     get_desc().c_str(),t==&studio_local?"local":"remote",(long long)t->cuts,
+                     t->wall/1000.0,t->weights/1000.0,t->execution/1000.0,t->io/1000.0);
+        }
     }
     if (plan.segments.size() > 1) {""")
 # The existing residency manager already retains loaded weights until

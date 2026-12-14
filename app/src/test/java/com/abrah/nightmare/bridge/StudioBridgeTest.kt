@@ -157,6 +157,39 @@ class StudioBridgeTest {
         } finally { pool.shutdownNow() }
     }
 
+    @Test fun onlyConfirmedCompatibleGraphsTrainTheNextLaunch() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val row="42 2048 5 200000 100 100000 100 3 600000 300 400000 300"
+            val times=StudioWorkerTimes.parse("12 750000 0")
+            assertNotNull(times)
+            assertNull(StudioWorkerTimes.parse("0 750000 0"))
+            assertNull(StudioWorkerTimes.parse("10 -1 0"))
+            fun run(completed:Boolean,worker:StudioWorkerTimes?,data:String):String {
+                val profile=StudioRpcProfile(dir,"pair-usb-contract-workflow")
+                val file=File(profile.environment().getValue("NM_STUDIO_H3_TIMINGS"))
+                file.writeText(data)
+                return profile.finish(completed,worker).also{assertFalse(file.exists())}
+            }
+            fun previous(key:String="pair-usb-contract-workflow")=
+                StudioRpcProfile(dir,key).environment()["NM_STUDIO_H3_PROFILE"]
+            val data="$row\n$row\n"
+            run(false,times,data)
+            run(true,null,data)
+            run(true,times?.copy(coolingUs=2000000),data)
+            run(true,times,"$row\n"+row.replace("42 ","33 "))
+            run(true,times,"bad record")
+            assertNull(previous())
+            val summary=run(true,times,data)
+            assertTrue(summary.contains("GGML 12 graphs 0.75s"))
+            assertTrue(summary.contains("cuts 10/6"))
+            assertEquals("42 2048 400000 1200000 2",previous())
+            assertNull(previous("other-route"))
+            run(false,times,data)
+            assertEquals("42 2048 400000 1200000 2",previous())
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun rpcPollYieldsToUploadsAndBoundsIdleWait() {
         val poll=StudioRpcPoll()
         repeat(128) {

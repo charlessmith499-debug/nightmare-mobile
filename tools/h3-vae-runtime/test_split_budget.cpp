@@ -13,5 +13,24 @@ int main() {
     assert(bounded_suffix({100,200},0)==0);
     assert(bounded_suffix({100,20,-1},1000)==0);
     assert(bounded_suffix({100,1,std::numeric_limits<int64_t>::max()},std::numeric_limits<int64_t>::max())==std::numeric_limits<int64_t>::max());
+    using studio_h3::timed_suffix;
+    const std::vector<int64_t> cuts{100,100,100,100,100,0};
+    auto plan=[&](const std::string& history,int64_t cap=400) {
+        return timed_suffix(cuts,cap,(std::to_string(studio_h3::layout_id(cuts))+" "+history).c_str());
+    };
+    assert(timed_suffix(cuts,400,nullptr)==400);
+    assert(plan("200 300 500 3")==100); // slow helper
+    assert(plan("200 600 200 3")==300); // faster helper, grow once
+    assert(plan("200 600 200 3",299)==200);
+    assert(plan("200 600 200 3",150)==100);
+    assert(plan("100 100 9999 3")==100); // retain a real split
+    assert(plan("200 300 220 3")==200); // noise band
+    assert(plan("200 300 500 1")==400);
+    assert(plan("199 300 500 3")==400);
+    assert(plan("200 300 500 3 extra")==400);
+    assert(plan("200 -1 500 3")==400);
+    assert(timed_suffix(cuts,400,"42 200 300 500 3")==400);
+    assert(timed_suffix(cuts,400,"9999999999999999999999999")==400);
+    assert(studio_h3::layout_id(cuts)!=studio_h3::layout_id({100,200,100,100,0}));
     puts("H3 split budget: bounded suffix, whole cuts and overflow prevention passed");
 }

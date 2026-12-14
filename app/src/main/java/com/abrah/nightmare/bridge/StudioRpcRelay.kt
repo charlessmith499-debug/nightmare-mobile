@@ -16,6 +16,7 @@ internal class StudioRpcRelay(private val client:StudioRpcClient,
     private val name="studio-rpc-"+UUID.randomUUID().toString()
     private val listener=LocalServerSocket(name)
     val endpoint="unix:@"+name
+    val workerTimes get()=client.workerTimes
     private val closed=AtomicBoolean()
     @Volatile private var native:LocalSocket?=null
     private val accepting=thread(isDaemon=true,name="Studio native RPC relay") {
@@ -69,7 +70,7 @@ internal class StudioRpcRelay(private val client:StudioRpcClient,
             while(!closed.get() && !cancelled() && System.nanoTime()<deadline)Thread.sleep(200)
         } finally {close()}
     }
-    override fun close() {
+    @Synchronized override fun close() {
         if(!closed.compareAndSet(false,true))return
         runCatching{listener.close()}
         runCatching{native?.close()}

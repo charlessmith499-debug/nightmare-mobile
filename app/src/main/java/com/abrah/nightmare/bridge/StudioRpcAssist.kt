@@ -122,13 +122,15 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
                 ?: byteArrayOf((if(s.ended || s.closed)StudioRpcWire.EOF else StudioRpcWire.WAIT).toByte())
         }
     }
+    private var lastTimes:Triple<UUID,String,String>?=null
     @Synchronized fun stop(msg:JSONObject):JSONObject {
         val id=UUID.fromString(msg.getString("id"))
         current?.let {
             require(it.id==id && it.job==msg.getString("job"))
             terminate(it)
         }
-        return JSONObject().put("stopped",true)
+        val times=lastTimes?.takeIf{it.first==id && it.second==msg.getString("job")}?.third
+        return JSONObject().put("stopped",true).put("times",times)
     }
     private fun terminate(s:Session) {
         s.closed=true
@@ -139,6 +141,10 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
             s.process.waitFor(2,TimeUnit.SECONDS)
         }
         if(!s.process.isAlive) {
+            val file=File(s.dir,"cooling.times")
+            lastTimes=runCatching {
+                if(file.length() in 5..80)Triple(s.id,s.job,file.readText()) else null
+            }.getOrNull()
             s.dir.deleteRecursively()
             if(current===s)current=null
         }

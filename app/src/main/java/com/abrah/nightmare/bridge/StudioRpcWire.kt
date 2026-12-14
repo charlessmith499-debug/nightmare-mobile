@@ -40,6 +40,7 @@ internal object StudioRpcWire {
  * drives this stream, which is fenced to one authenticated bridge session. */
 internal class StudioRpcClient(private val id:UUID,private val call:(ByteArray)->ByteArray,
                                private val stop:()->Unit):Closeable {
+    @Volatile var workerTimes:StudioWorkerTimes?=null
     private val closed=java.util.concurrent.atomic.AtomicBoolean()
     fun write(data:ByteArray,offset:Int,count:Int) {
         check(!closed.get())

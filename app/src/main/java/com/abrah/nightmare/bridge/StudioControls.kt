@@ -126,7 +126,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                             val entry=history.getJSONObject(i)
                             Text(entry.getString("status")+" · "+java.util.Date(entry.getLong("time")))
                             entry.optString("rpcSummary").takeIf{it.isNotBlank()}?.let {
-                                Text(it.take(320),style=MaterialTheme.typography.bodySmall)
+                                Text(it.take(640),style=MaterialTheme.typography.bodySmall)
                             }
                             val media=entry.optJSONArray("media") ?: continue
                             for(j in 0 until media.length())TextButton({

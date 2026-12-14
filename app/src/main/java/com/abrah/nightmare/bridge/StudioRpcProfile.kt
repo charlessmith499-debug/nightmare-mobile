@@ -1,0 +1,75 @@
+package com.abrah.nightmare.bridge
+
+import java.io.File
+import java.util.Locale
+
+/** Measured inside the helper's synchronous GGML graph calls. A missing stop
+ * response is an unknown measurement, even if the link moved many bytes. */
+internal data class StudioWorkerTimes(val graphs:Long,val computeUs:Long,val coolingUs:Long) {
+    companion object {
+        fun parse(value:String):StudioWorkerTimes? {
+            if(value.length !in 5..80)return null
+            val fields=value.split(' ').map{it.toLongOrNull() ?: return null}
+            if(fields.size!=3 || fields[0] !in 1..10000000 || fields[1] !in 1..86400000000L ||
+                fields[2] !in 0..86400000000L)return null
+            return StudioWorkerTimes(fields[0],fields[1],fields[2])
+        }
+    }
+}
+
+/** One job-private append file and a single atomic, replaceable cache entry.
+ * The profile contains a digest and numbers only. Never pass peer paths or
+ * JSON to the engine. A cache miss keeps the bounded memory-only split. */
+internal class StudioRpcProfile(cache:File,scope:String) {
+    private val history=File(cache,"studio-split-v1")
+    private val key=BridgePairing.format(BridgeWire.digest(scope.toByteArray()))
+    private val samples=File(cache,"studio-cuts-"+java.util.UUID.randomUUID())
+    private var launches=0
+
+    fun environment():Map<String,String> {
+        launches++
+        val env=mutableMapOf("NM_STUDIO_H3_TIMINGS" to samples.absolutePath)
+        runCatching {
+            if(history.length() in 1..256) {
+                val fields=history.readText().split(' ')
+                if(fields.size==6 && fields.first()==key && fields.drop(1).all{it.toLongOrNull()!=null})
+                    env["NM_STUDIO_H3_PROFILE"]=fields.drop(1).joinToString(" ")
+            }
+        }
+        return env
+    }
+
+    fun finish(completed:Boolean,worker:StudioWorkerTimes?):String {
+        val native=worker?.let {
+            String.format(Locale.ROOT,"GGML %d graphs %.2fs, cooling %.2fs",it.graphs,it.computeUs/1e6,it.coolingUs/1e6)
+        } ?: "Helper compute unconfirmed"
+        return try {
+            if(samples.length() !in 1..132000)return native
+            val lines=samples.readLines()
+            if(lines.size !in 1..512)return native
+            val sums=LongArray(12)
+            // layout, suffix bytes, then local and remote (cuts, wall,
+            // weight preparation, execute+sync, input+capture), in us.
+            for((index,line) in lines.withIndex()) {
+                if(line.length>300)return native
+                val row=line.split(' ').map{it.toLongOrNull() ?: return native}
+                if(row.size!=12 || row[0]<0 || row[1]<=0)return native
+                if(index==0) { sums[0]=row[0]; sums[1]=row[1] }
+                if(row[0]!=sums[0] || row[1]!=sums[1])return native
+                for(i in 2..11) {
+                    if(row[i] !in 0..86400000000L)return native
+                    sums[i]+=row[i]
+                }
+                for(i in listOf(2,7))if(row[i]==0L || row[i+1]==0L || row[i+3]>row[i+1])return native
+            }
+            if(completed && launches==1 && worker!=null && worker.coolingUs<200000 && lines.size>=2) {
+                val profile=listOf(key,sums[0],sums[1],sums[3],sums[8],lines.size).joinToString(" ")
+                runCatching { atomicWrite(history,profile) }
+            }
+            String.format(Locale.ROOT,
+                "%s. Local/remote cuts %d/%d, wall %.2f/%.2fs, weights %.2f/%.2fs, exec+sync %.2f/%.2fs, I/O %.2f/%.2fs",
+                native,sums[2],sums[7],sums[3]/1e6,sums[8]/1e6,sums[4]/1e6,sums[9]/1e6,
+                sums[5]/1e6,sums[10]/1e6,sums[6]/1e6,sums[11]/1e6)
+        } catch(_:Exception) { native } finally { samples.delete() }
+    }
+}
