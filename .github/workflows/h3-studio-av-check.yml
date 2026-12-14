@@ -1,7 +1,7 @@
 name: H3 Studio AV validation
 on:
   push:
-    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix, h3-studio-av-download-recovery]
     paths-ignore:
       - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
@@ -93,6 +93,9 @@ jobs:
             sleep 15
           done
           bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
+      - name: Test model download recovery
+        if: github.ref == 'refs/heads/h3-studio-av-download-recovery'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
       - name: Compile Android instrumentation regression tests
         if: github.ref == 'refs/heads/h3-studio-av-rpc-lifecycle-fix'
         run: bash gradlew :app:compileDebugAndroidTestKotlin
