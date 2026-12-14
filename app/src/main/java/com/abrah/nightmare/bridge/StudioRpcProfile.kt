@@ -19,12 +19,41 @@ internal data class StudioWorkerTimes(val graphs:Long,val computeUs:Long,val coo
     }
 }
 
-/** One job-private append file and a single atomic, replaceable cache entry.
+/** One job-private append file and a bounded set of atomic per-scope cache entries.
  * The profile contains a digest and numbers only. Never pass peer paths or
  * JSON to the engine. A cache miss keeps the bounded memory-only split. */
 internal class StudioRpcProfile(cache:File,scope:String) {
-    private val history=File(cache,"studio-split-v1")
     val key=BridgePairing.format(BridgeWire.digest(scope.toByteArray()))
+    private val historyDir=File(cache,"studio-split-v2")
+    private val history=File(historyDir,key)
+    private val legacy=File(cache,"studio-split-v1")
+    private companion object {
+        val historyLock=Any()
+        const val MAX_PROFILES=16
+        const val MAX_AGE_MS=7L*86400000
+        val digestName=Regex("[0-9a-f]{64}")
+    }
+
+    private fun readProfile(file:File,now:Long):String? {
+        if(!file.isFile || file.length() !in 1..256 ||
+            file.lastModified() !in (now-MAX_AGE_MS)..now)return null
+        val fields=file.readText().split(' ')
+        if(fields.size!=6 || fields.first()!=key ||
+            fields.drop(1).any{it.toLongOrNull()==null})return null
+        return fields.drop(1).joinToString(" ")
+    }
+
+    private fun saveProfile(value:String) = synchronized(historyLock) {
+        check(historyDir.isDirectory || historyDir.mkdirs())
+        atomicWrite(history,value)
+        val now=System.currentTimeMillis()
+        val profiles=historyDir.listFiles()?.filter{it.isFile && digestName.matches(it.name)}.orEmpty()
+        for(file in profiles)if(file.lastModified() !in (now-MAX_AGE_MS)..now)file.delete()
+        // Always retain the just-written profile even with equal timestamps.
+        profiles.filter{it!=history && it.exists()}
+            .sortedWith(compareByDescending<File>{it.lastModified()}.thenBy{it.name})
+            .drop(MAX_PROFILES-1).forEach{it.delete()}
+    }
     private val samples=File(cache,"studio-cuts-"+java.util.UUID.randomUUID())
     @Volatile var interrupted=false
     var splitConfirmed=false
@@ -35,10 +64,12 @@ internal class StudioRpcProfile(cache:File,scope:String) {
         launches++
         val env=mutableMapOf("NM_STUDIO_H3_TIMINGS" to samples.absolutePath)
         runCatching {
-            if(history.length() in 1..256) {
-                val fields=history.readText().split(' ')
-                if(fields.size==6 && fields.first()==key && fields.drop(1).all{it.toLongOrNull()!=null})
-                    env["NM_STUDIO_H3_PROFILE"]=fields.drop(1).joinToString(" ")
+            val now=System.currentTimeMillis()
+            synchronized(historyLock) {
+                // Preserve a compatible pre-upgrade calibration only if fresh.
+                (readProfile(history,now) ?: readProfile(legacy,now))?.let {
+                    env["NM_STUDIO_H3_PROFILE"]=it
+                }
             }
         }
         return env
@@ -73,7 +104,7 @@ internal class StudioRpcProfile(cache:File,scope:String) {
             if(worker!=null && worker.coolingUs>=200000)interrupted=true
             if(completed && !interrupted && splitConfirmed && lines.size>=2) {
                 val profile=listOf(key,sums[0],sums[1],sums[3],sums[8],lines.size).joinToString(" ")
-                runCatching { atomicWrite(history,profile) }
+                runCatching { saveProfile(profile) }
             }
             String.format(Locale.ROOT,
                 "%s. Local/remote cuts %d/%d, wall %.2f/%.2fs, weights %.2f/%.2fs, exec+sync %.2f/%.2fs, I/O %.2f/%.2fs",

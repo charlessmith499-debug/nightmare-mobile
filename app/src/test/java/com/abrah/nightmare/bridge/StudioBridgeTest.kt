@@ -370,6 +370,38 @@ class StudioBridgeTest {
         assertTrue(rate.summary().contains("500.00 ms"))
     }
 
+    @Test fun splitProfilesRetainIndependentScopesWithBoundedFreshHistory() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val worker=StudioWorkerTimes(12,750000,0)
+            val row="42 2048 5 200000 100 100000 100 3 600000 300 400000 300"
+            fun train(scope:String) {
+                val profile=StudioRpcProfile(dir,scope)
+                File(profile.environment().getValue("NM_STUDIO_H3_TIMINGS")).writeText("$row\n$row\n")
+                profile.finish(true,worker)
+                assertTrue(profile.splitConfirmed)
+            }
+            fun previous(scope:String)=StudioRpcProfile(dir,scope).environment()["NM_STUDIO_H3_PROFILE"]
+            train("landscape")
+            train("portrait")
+            val expected="42 2048 400000 1200000 2"
+            assertEquals(expected,previous("landscape"))
+            assertEquals(expected,previous("portrait"))
+            assertNull(previous("different transport"))
+            val storage=File(dir,"studio-split-v2")
+            val landscape=File(storage,StudioRpcProfile(dir,"landscape").key)
+            assertTrue(landscape.setLastModified(System.currentTimeMillis()-8L*86400000))
+            assertNull(previous("landscape"))
+            repeat(20){train("scope-$it")}
+            assertTrue(storage.listFiles()!!.size<=16)
+            assertEquals(expected,previous("scope-19"))
+            assertFalse(landscape.exists())
+            val old=StudioRpcProfile(dir,"old-scope")
+            File(dir,"studio-split-v1").writeText(old.key+" "+expected)
+            assertEquals(expected,previous("old-scope"))
+        } finally {dir.deleteRecursively()}
+    }
+
     @Test fun rpcBudgetUsesLowerFreshMeasurementAndRoundsDown() {
         val gib=1024L*1024*1024
         assertEquals(3*gib,StudioRpcBudget.conservativeBytes(5*gib,3*gib))

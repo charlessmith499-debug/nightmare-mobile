@@ -99,3 +99,7 @@ python3 tools/h3_device_preflight.py --device "$PHONE_SERIAL" --device "$TABLET_
 ```
 
 The archive-only alternative `--archive /path/to/existing.apk` cannot establish which binary is installed. Use a version code higher than both verified installations for a future update. The existing candidate workflow names version 685, so recheck it before any packaging request.
+
+### Multi-workflow split calibration
+
+- [x] Store up to 16 independent, exact-scope split profiles instead of overwriting a single profile when changing workflows, peer, route or thermal policy. Ignore profiles older than seven days; retain a fresh matching legacy profile. Each native layout fingerprint remains enforced. Added regression coverage; pending CI and physical validation.
