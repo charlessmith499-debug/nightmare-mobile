@@ -36,3 +36,11 @@ if(STUDIO_H3_RPC)
   target_link_libraries(studio_h3_rpc PRIVATE ggml ggml-rpc)
   set_target_properties(studio_h3_rpc PROPERTIES OUTPUT_NAME "libstudio_h3_rpc.so" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/stage")
 endif()
+
+# Host-only, explicitly requested smoke client. Never package a test binary.
+if(STUDIO_H3_RPC AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(test_studio_rpc EXCLUDE_FROM_ALL test_rpc_worker.cpp)
+  target_include_directories(test_studio_rpc PRIVATE "${SDCPP_DIR}/ggml/include")
+  target_compile_definitions(test_studio_rpc PRIVATE GGML_MAX_NAME=160)
+  target_link_libraries(test_studio_rpc PRIVATE ggml ggml-rpc)
+endif()

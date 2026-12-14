@@ -108,7 +108,7 @@ internal class StudioVaeRuntime(private val context:Context) {
     }
 
     /** Isolated GPU attempt, then CPU on the same latent if resources permit. */
-    fun decode(installed:Installed,latent:File,raw:File,shape:H3VideoLatent.Shape,cancelled:()->Boolean) {
+    fun decode(installed:Installed,latent:File,raw:File,shape:H3VideoLatent.Shape,cancelled:()->Boolean,cooling:()->Boolean) {
         require(!raw.exists() && hasHeadroom() && !cancelled())
         require(20L+shape.width.toLong()*shape.height*3*shape.frames<=MAX_RAW)
         val deadline=System.nanoTime()+15L*60*1_000_000_000
@@ -120,12 +120,16 @@ internal class StudioVaeRuntime(private val context:Context) {
         val info=ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
         val thermal=context.getSystemService(PowerManager::class.java).currentThermalStatus
+        while(cooling()) {
+            check(!cancelled() && hasHeadroom() && System.nanoTime()<deadline)
+            Thread.sleep(250)
+        }
         val gpuReady=gpu!=null && gpuReady(gpu,requireNotNull(raw.parentFile),cancelled)
         val choice=StudioVaePolicy.backend(history.get(cpuKey),history.get(gpuKey),gpuReady,
             info.availMem/1048576,thermal)
         if(gpu!=null && choice==StudioVaePolicy.Backend.VULKAN && hasHeadroom() && !cancelled()) {
             val result=runCatching {
-                decodeAttempt(installed,gpu,"Vulkan0",latent,raw,shape,cancelled,
+                decodeAttempt(installed,gpu,"Vulkan0",latent,raw,shape,cancelled,cooling,
                     minOf(deadline,System.nanoTime()+5L*60*1_000_000_000))
             }
             val measurement=result.getOrNull()
@@ -139,7 +143,7 @@ internal class StudioVaeRuntime(private val context:Context) {
             if(!cancelled())history.fail(gpuKey)
         }
         check(!cancelled() && hasHeadroom() && System.nanoTime()<deadline)
-        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,deadline)
+        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,cooling,deadline)
         history.record(cpuKey,result)
         lastMeasurement=result
         lastBackend="CPU"
@@ -147,7 +151,7 @@ internal class StudioVaeRuntime(private val context:Context) {
 
     private class DecoderStillRunning:IllegalStateException("Decoder process did not stop")
     private fun decodeAttempt(installed:Installed,binary:File,backend:String,latent:File,raw:File,
-                              shape:H3VideoLatent.Shape,cancelled:()->Boolean,deadline:Long):StudioVaePolicy.Sample {
+                              shape:H3VideoLatent.Shape,cancelled:()->Boolean,cooling:()->Boolean,deadline:Long):StudioVaePolicy.Sample {
         val start=System.nanoTime()
         var minimumRam=Long.MAX_VALUE
         var peakHeat=0
@@ -163,8 +167,15 @@ internal class StudioVaeRuntime(private val context:Context) {
         val writing=File(raw.path+".writing")
         require(!writing.exists())
         val log=File(raw.parentFile,"decoder.log")
+        val marker=File(raw.parentFile,"vae-cooling")
+        fun updateMarker() {
+            if(cooling())require(marker.isFile || marker.createNewFile())
+            else require(!marker.exists() || marker.delete())
+        }
+        updateMarker()
         val process=ProcessBuilder(binary.absolutePath,installed.weights.absolutePath,
             latent.absolutePath,raw.absolutePath,backend,"4","3.0")
+            .apply{environment()["NM_STUDIO_VAE_COOLING_FILE"]=marker.absolutePath}
             .redirectErrorStream(true).redirectOutput(log).start()
         var ok=false
         try {
@@ -176,6 +187,7 @@ internal class StudioVaeRuntime(private val context:Context) {
                 // allocating weights: actual Android low-memory/heat signals
                 // determine whether the running stage needs to stop.
                 check(resources()){"H3 VAE resource limit"}
+                updateMarker()
             }
             check(process.exitValue()==0 && !cancelled()){"H3 VAE process failed"}
             check(StudioEncodeAssist.inspect(raw)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
@@ -191,6 +203,7 @@ internal class StudioVaeRuntime(private val context:Context) {
                 }
             }
             log.delete()
+            marker.delete()
             writing.delete()
             if(!ok)raw.delete()
         }

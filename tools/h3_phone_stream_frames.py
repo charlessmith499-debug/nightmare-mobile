@@ -716,6 +716,18 @@ edit(runner,
 edit(runner,
      """        if (!last && !prefetch_requests.empty() && weights.can_preload_next(index)) {""",
      """        if (!studio_segmented && !last && !prefetch_requests.empty() && weights.can_preload_next(index)) {""")
+# The isolated VAE helper can cool between graphs without dropping weights.
+# Cancellation, thermal emergencies and low-memory stops remain process-owned.
+edit(runner,
+     "bool GGMLRunner::execute_segment(ggml_cgraph* graph, int n_threads) {",
+     """bool GGMLRunner::execute_segment(ggml_cgraph* graph, int n_threads) {
+    const char* marker=std::getenv("NM_STUDIO_VAE_COOLING_FILE");
+    while (marker && *marker) {
+        auto file=std::fopen(marker,"r");
+        if (!file) break;
+        std::fclose(file);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }""")
 # Repeated denoising graphs reuse the established tensor placements.
 # Do not ask the remote device for another capacity report just to discard
 # it. Actual allocations still pass the live per-segment capacity checks.

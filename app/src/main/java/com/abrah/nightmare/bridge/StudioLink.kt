@@ -10,6 +10,12 @@ import org.json.JSONObject
 /** Transport roles never determine ownership of the workspace or the executing device. */
 internal class StudioLink(private val context:Context,self:String,val peer:String):Closeable {
     @Volatile var assistJob: String = ""
+    @Volatile private var currentHeat:StudioHeat?=null
+    fun selectHeat(job:String)=StudioHeat(job,com.abrah.nightmare.Prefs.heatPause,
+        com.abrah.nightmare.Prefs.heatPauseAt).also{currentHeat=it}
+    val rpcActive get()=rpc.active
+    private fun withHeat(msg:JSONObject)=requireNotNull(currentHeat).attach(msg)
+    private fun acceptHeat(msg:JSONObject)=StudioHeat.receive(msg,assistJob,currentHeat).also{currentHeat=it}
     val actor=if(self<peer)0 else 1
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
@@ -42,19 +48,22 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             when(request.getString("op")) {
                 "assist_rpc_start" -> {
                     check(!vae.active && !encoder.active)
-                    rpc.start(request).toString().toByteArray()
+                    rpc.start(request,acceptHeat(request)).toString().toByteArray()
                 }
                 "assist_rpc_stop" -> rpc.stop(request).toString().toByteArray()
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"),request.optInt("limit",CHUNK))
-                "assist_references" -> StudioAssist.references(context, request, assistJob)
+                "assist_references" -> {
+                    val heat=acceptHeat(request)
+                    StudioAssist.references(context,request,assistJob){heat.cooling(context)}
+                }
                 "assist_encode_start", "assist_encode_status", "assist_encode_cancel", "assist_encode_ack" -> {
                     encoder.reap()
                     check(request.getString("op")!="assist_encode_start" || (!vae.active && !rpc.active))
-                    encoder.request(request).toString().toByteArray()
+                    encoder.request(request,if(request.getString("op")=="assist_encode_start")acceptHeat(request) else null).toString().toByteArray()
                 }
                 "assist_vae_start","assist_vae_status","assist_vae_cancel","assist_vae_ack" -> {
                     vae.reap()
-                    vae.request(request).toString().toByteArray()
+                    vae.request(request,if(request.getString("op")=="assist_vae_start")acceptHeat(request) else null).toString().toByteArray()
                 }
                 else -> requireNotNull(journal).exchange(1,request).toString().toByteArray()
             }
@@ -65,7 +74,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         return pipe.call(msg.toString().toByteArray())
     }
     fun referenceImages(job:String,width:Int,height:Int,images:Map<String,ByteArray>):ByteArray =
-        remote(StudioAssist.request(job,width,height,images))
+        remote(withHeat(StudioAssist.request(job,width,height,images)))
     fun exchange(msg:JSONObject)=journal?.exchange(0,msg) ?: JSONObject(remote(msg).decodeToString())
     fun fetch(hash:String,offset:Long):ByteArray {
         val start=System.nanoTime()
@@ -86,8 +95,8 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val ref=media.transient(raw)
         val temp=File(out.parentFile,out.name+".remote-$id")
         fun stopped()=cancelled() || channel!==connection || !connection.live
-        fun call(op:String):JSONObject=JSONObject(connection.call(JSONObject().put("op",op)
-            .put("job",job).put("id",id).put("raw",ref).toString().toByteArray()).decodeToString())
+        fun call(op:String):JSONObject=JSONObject(connection.call(withHeat(JSONObject().put("op",op)
+            .put("job",job).put("id",id).put("raw",ref)).toString().toByteArray()).decodeToString())
         var complete=false
         try {
             val deadline=System.nanoTime()+180_000_000_000L
@@ -128,9 +137,9 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val ref=media.transient(latent)
         val temp=File(out.parentFile,out.name+".remote-$id")
         fun stopped()=cancelled() || channel!==connection || !connection.live
-        fun call(op:String)=JSONObject(connection.call(JSONObject().put("op",op).put("job",job)
+        fun call(op:String)=JSONObject(connection.call(withHeat(JSONObject().put("op",op).put("job",job)
             .put("id",id).put("latent",ref).put("contract",StudioVaeAssist.contractJson(contract))
-            .put("shape",StudioVaeAssist.shapeJson(shape)).toString().toByteArray()).decodeToString())
+            .put("shape",StudioVaeAssist.shapeJson(shape))).toString().toByteArray()).decodeToString())
         var complete=false
         try {
             H3VideoLatent.verify(latent,shape,ref.split(':')[1],contract,contract,::stopped)
@@ -187,7 +196,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val id=java.util.UUID.randomUUID()
         val start=JSONObject().put("op","assist_rpc_start").put("job",job)
             .put("id",id.toString()).put("contract",contract)
-        val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())
+        val reply=JSONObject(connection.call(withHeat(start).toString().toByteArray()).decodeToString())
         check(reply.optBoolean("ready") && reply.optString("id")==id.toString())
         lateinit var client:StudioRpcClient
         client=StudioRpcClient(id,{data->

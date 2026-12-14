@@ -72,16 +72,20 @@ internal fun StudioControls(bridge:StudioBridge) {
                         val name=if(i==bridge.actor)"This device" else "Paired device"
                         val helper=d.optInt("assist")==StudioAssist.VERSION
                         val role=if(i==worker && bridge.active)"H3 inference" else if(d.optBoolean("eligible"))"H3 ready"
+                            else if(d.optBoolean("rpcActive"))"GGML CPU worker connected"
                             else if(helper)"Android media helper" else "Idle"
                         Text("$name · $role",style=MaterialTheme.typography.titleSmall)
                         val soc=d.optString("soc")
                         if(soc.isNotBlank())Text(soc,style=MaterialTheme.typography.bodySmall)
+                        d.optString("hardware").takeIf{it.isNotBlank()}?.let{
+                            Text(it.take(220),style=MaterialTheme.typography.bodySmall)
+                        }
                         if(helper && bridge.active && d.optString("assistStage").isNotBlank())
                             Text("Media stage: "+d.optString("assistStage"),style=MaterialTheme.typography.bodySmall)
                         val batteryC=d.optDouble("batteryC",Double.NaN)
                         val temperature=if(batteryC.isFinite())
                             String.format(java.util.Locale.ROOT,"%.1f °C",batteryC) else "unavailable"
-                        Text("${d.optLong("ram")} MiB available · Android thermal ${d.optInt("heat")} · ${d.optInt("battery")}% battery",
+                        Text("${d.optLong("ram")} / ${d.optLong("totalRam")} MiB free · Android thermal ${d.optInt("heat")} · ${d.optInt("battery")}% battery",
                             style=MaterialTheme.typography.bodySmall)
                         Text("Battery temperature: $temperature",style=MaterialTheme.typography.bodySmall)
                     }

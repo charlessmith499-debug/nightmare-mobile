@@ -9,7 +9,7 @@ import org.json.JSONObject
 /** Only authenticated, current-job requests can enter this worker. The caller
  * retains the latent until the result is verified and acknowledged. */
 internal class StudioVaeAssist(
-    context:Context, private val root:File, private val media:StudioMedia,
+    private val context:Context, private val root:File, private val media:StudioMedia,
     private val fetch:(String,Long)->ByteArray, private val authorizedJob:()->String,
     private val canStart:()->Boolean,
 ) {
@@ -35,7 +35,7 @@ internal class StudioVaeAssist(
         return contractJson(local.contract)
     }
 
-    @Synchronized fun request(msg:JSONObject):JSONObject {
+    @Synchronized fun request(msg:JSONObject,policy:StudioHeat?):JSONObject {
         val job=msg.getString("job")
         val id=UUID.fromString(msg.getString("id")).toString()
         val op=msg.getString("op")
@@ -55,6 +55,7 @@ internal class StudioVaeAssist(
             require(rawBytes<=StudioVaeRuntime.MAX_RAW && root.usableSpace>shape.bytes+rawBytes+128L*1024*1024)
             val dir=File(root,"vae-$id")
             require(dir.mkdir())
+            val heat=requireNotNull(policy)
             val next=Work(id,job,dir)
             work=next
             next.thread=thread(start=false,isDaemon=true,name="Studio H3 VAE worker") {
@@ -71,7 +72,11 @@ internal class StudioVaeAssist(
                     H3VideoLatent.verify(latent,shape,ref[1],installed.contract,contract,::stopped)
                     check(!stopped())
                     next.phase="Decoding H3 video VAE"
-                    runtime.decode(installed,latent,raw,shape,::stopped)
+                    runtime.decode(installed,latent,raw,shape,::stopped) {
+                        val cooling=heat.cooling(context)
+                        next.phase=if(cooling)"Cooling before VAE graph" else "Decoding H3 video VAE"
+                        cooling
+                    }
                     next.measurement=runtime.lastMeasurement
                     next.backend=runtime.lastBackend
                     check(!stopped())

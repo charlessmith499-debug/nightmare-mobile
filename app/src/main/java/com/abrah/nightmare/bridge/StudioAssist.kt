@@ -47,7 +47,7 @@ internal object StudioAssist {
             .put("job", job).put("width", width).put("height", height).put("images", data)
     }
 
-    fun references(context: Context, request: JSONObject, authorizedJob: String): ByteArray {
+    fun references(context: Context, request: JSONObject, authorizedJob: String, cooling:()->Boolean): ByteArray {
         require(authorizedJob.isNotBlank() && request.getString("job") == authorizedJob)
         require(request.getInt("version") == VERSION && ready(context))
         val width = request.getInt("width")
@@ -56,50 +56,55 @@ internal object StudioAssist {
         val roles = data.keys().asSequence().toSet()
         validateShape(width, height, roles)
         require(roles.sumOf { data.getString(it).length.toLong() } <= 4L * MAX_INPUT / 3 + 16)
-        val bitmaps = mutableMapOf<String, Bitmap>()
-        var bytesTotal = 0L
-        var pixels = 0L
-        try {
-            for (role in roles) {
-                val bytes = Base64.decode(data.getString(role), Base64.NO_WRAP)
-                bytesTotal += bytes.size
-                require(bytesTotal <= MAX_INPUT)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                require(bounds.outWidth > 0 && bounds.outHeight > 0)
-                pixels += bounds.outWidth.toLong() * bounds.outHeight
-                require(pixels <= MAX_PIXELS)
-                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-                bitmaps[role] = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts))
-            }
-            val ordered = H3ReferenceSheet.ports.filter { it in roles }
-            val sources = ordered.map { bitmaps.getValue(it) }
-            val shapes = H3ReferenceBudget.allocate(width,height,ordered.map {
-                it == H3ReferenceSheet.CHARACTER_1 || it == H3ReferenceSheet.CHARACTER_2
-            },sources.map { H3ReferenceBudget.Shape(it.width,it.height) })
-            val result = ByteBuffer.allocate(4 + shapes.sumOf { 8 + it.width*it.height*3 })
-                .order(ByteOrder.LITTLE_ENDIAN)
-            result.putInt(shapes.size)
-            for ((i,src) in sources.withIndex()) {
+        // Plan from headers only. Keep the bounded compressed inputs, then
+        // decode and release each source before allocating the next bitmap.
+        val ordered=H3ReferenceSheet.ports.filter { it in roles }
+        val encoded=mutableMapOf<String,ByteArray>()
+        var bytesTotal=0L
+        var pixels=0L
+        val sources=ordered.map { role ->
+            check(!cooling())
+            val bytes=Base64.decode(data.getString(role),Base64.NO_WRAP)
+            bytesTotal+=bytes.size
+            require(bytesTotal<=MAX_INPUT)
+            val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+            require(bounds.outWidth>0 && bounds.outHeight>0)
+            pixels+=bounds.outWidth.toLong()*bounds.outHeight
+            require(pixels<=MAX_PIXELS)
+            encoded[role]=bytes
+            H3ReferenceBudget.Shape(bounds.outWidth,bounds.outHeight)
+        }
+        val shapes=H3ReferenceBudget.allocate(width,height,ordered.map {
+            it==H3ReferenceSheet.CHARACTER_1 || it==H3ReferenceSheet.CHARACTER_2
+        },sources)
+        val result=ByteBuffer.allocate(4+shapes.sumOf { 8+it.width*it.height*3 })
+            .order(ByteOrder.LITTLE_ENDIAN)
+        result.putInt(shapes.size)
+        for((i,role) in ordered.withIndex()) {
+            check(!cooling() && ready(context))
+            val bytes=requireNotNull(encoded.remove(role))
+            val opts=BitmapFactory.Options().apply { inPreferredConfig=Bitmap.Config.ARGB_8888 }
+            val src=requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts))
+            try {
+                require(src.width==sources[i].width && src.height==sources[i].height)
                 val (w,h)=shapes[i]
                 val scaled=Bitmap.createScaledBitmap(src,w,h,true)
-                val bmp=if(scaled.config==Bitmap.Config.HARDWARE) requireNotNull(scaled.copy(Bitmap.Config.ARGB_8888,false)) else scaled
                 try {
-                    result.putInt(w).putInt(h)
-                    val row=IntArray(w)
-                    for(y in 0 until h) {
-                        bmp.getPixels(row,0,w,0,y,w,1)
-                        for(pixel in row)result.put((pixel shr 16).toByte()).put((pixel shr 8).toByte()).put(pixel.toByte())
-                    }
-                } finally {
-                    if(bmp!==scaled)bmp.recycle()
-                    if(scaled!==src)scaled.recycle()
-                }
-            }
-            return result.array()
-        } finally {
-            bitmaps.values.forEach { it.recycle() }
+                    val bmp=if(scaled.config==Bitmap.Config.HARDWARE)
+                        requireNotNull(scaled.copy(Bitmap.Config.ARGB_8888,false)) else scaled
+                    try {
+                        result.putInt(w).putInt(h)
+                        val row=IntArray(w)
+                        for(y in 0 until h) {
+                            bmp.getPixels(row,0,w,0,y,w,1)
+                            for(pixel in row)result.put((pixel shr 16).toByte()).put((pixel shr 8).toByte()).put(pixel.toByte())
+                        }
+                    } finally { if(bmp!==scaled)bmp.recycle() }
+                } finally { if(scaled!==src)scaled.recycle() }
+            } finally { src.recycle() }
         }
+        return result.array()
     }
 
     data class Reference(val width:Int,val height:Int,val rgb:ByteArray)

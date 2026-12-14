@@ -43,7 +43,7 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
         return !info.lowMemory && info.availMem>(if(start) 2048L*1024*1024 else 512L*1024*1024)
     }
     private fun cool()=context.getSystemService(PowerManager::class.java).currentThermalStatus<3
-    @Synchronized fun start(msg:JSONObject):JSONObject {
+    @Synchronized fun start(msg:JSONObject,heat:StudioHeat):JSONObject {
         val id=UUID.fromString(msg.getString("id"))
         val job=msg.getString("job")
         require(job.isNotEmpty() && job==authorizedJob() && current==null && canStart() && resources(true) && cool())

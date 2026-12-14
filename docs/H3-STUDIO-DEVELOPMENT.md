@@ -20,3 +20,18 @@ Branch `h3-studio-av` • Android package `com.abrah.nightmare.h3studioav` • s
 The worker reports successful GGML graphs, compute time and time waiting at its cooling marker. Missing confirmation cannot train the planner. Phone-side execution includes scheduling, synchronization, possible fallback and transfers. The input and capture timers cover explicit copies only. Payload rates include queueing and handling. These intervals overlap and must not be added to wall time.
 
 A fresh engine reads one local matching profile. Its key includes engine contract, peer, route, thermal options and shared workflow. A per-cut byte fingerprint guards the native layout. After two or more matching passes in a completed render, per-byte wall times estimate the sequential cost of moving the adjacent cut. The planner requires a 15% rate difference and over 0.5% estimated total savings. The current remote memory cap always wins. The profile never changes an existing placement. It is a conservative heuristic for split jobs and retains at least one remote weight-bearing cut. No concurrent diffusion or hardware speedup has been established.
+
+## Host verification and device gates
+
+- [x] Decoded helper references one source bitmap at a time using the original role order, dimensions and RGB packing. No physical peak RAM measurement yet.
+- [x] Added Android-reported CPU extensions, SoC, RAM and Vulkan version to the bridge panel. These are capability reports. The existing Vulkan VAE smoke test and measured policy do not qualify Vulkan for diffusion RPC.
+- [x] Propagated one executor policy to authenticated helper requests. Tested both hysteresis pairs, stale jobs, policy changes and missing readings. VAE waits at graph boundaries. The reference and MediaCodec paths can decline or stop assistance when hot, allowing the existing local fallback. Existing transfer and VAE deadlines still apply.
+- [x] Ran the host CPU RPC test with two changed graph inputs and a cooling marker. Verified both output tensors, separate compute and cooling counters, and termination during cooling. This uses the private Unix socket on Linux, without Android radios or H3 weights.
+
+For a focused host check, stage the pinned native sources exactly as in the latent split workflow. Set SDCPP to the staged stable-diffusion.cpp directory and BUILD to a temporary host build directory. Use CMake 4.1.2 and Ninja.
+
+```sh
+cmake -S tools/h3-vae-runtime -B "$BUILD" -G Ninja -DSDCPP_DIR="$SDCPP" -DSTUDIO_H3_RPC=ON -DSTUDIO_H3_VULKAN=OFF
+cmake --build "$BUILD" --target studio_h3_rpc test_studio_rpc -j2
+python3 tools/h3-vae-runtime/test_rpc_cooling.py "$BUILD"
+```

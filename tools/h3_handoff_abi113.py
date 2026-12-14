@@ -237,7 +237,7 @@ elif mode=="app":
         val rpcContract=state.optJSONArray("devices")?.optJSONObject(1-actor)
             ?.optJSONObject("rpcCapability")?.optString("contract")
         val profile=if(remoteCandidate)StudioRpcProfile(app.cacheDir,
-            "${s.peer}|${direct.route}|$rpcContract|${Prefs.heatPause}|${Prefs.heatPauseAt}|${snapshot.getJSONObject("workflow")}") else null
+            "${s.peer}|${direct.route}|$rpcContract|${jobHeat.enabled}|${jobHeat.limit}|${snapshot.getJSONObject("workflow")}") else null
         gate=StudioGate(rpcProfile=profile,openRpc=if(remoteCandidate) ({
             try {
                 val offer=s.probeRpc(id)?.takeIf{it.contract==rpcContract}
@@ -371,8 +371,8 @@ elif mode=="app":
          'private val rpc=StudioRpcAssist(context,{if(live)assistJob else ""}){!encoder.active && live}',
          'private val rpc=StudioRpcAssist(context,{if(live)rpcJob else ""}){!encoder.active && live}')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
-         '                    check(!vae.active && !encoder.active)\n                    rpc.start(request)',
-         '                    check(!vae.active && !encoder.active && assistJob==request.getString("job"))\n                    rpc.start(request)')
+         '                    check(!vae.active && !encoder.active)\n                    rpc.start(request,acceptHeat(request))',
+         '                    check(!vae.active && !encoder.active && assistJob==request.getString("job"))\n                    rpc.start(request,acceptHeat(request))')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          '        assistJob=""\n        rpc.close()',
          '        assistJob=""\n        rpcJob=""\n        rpc.close()')
@@ -387,32 +387,18 @@ elif mode=="app":
             fresh.optString("phase") in setOf("Running","Paused") && !vm.busy && !conflict)
             fresh.optString("job") else ""
         val rev=fresh.getString("rev")""")
-    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
-         '            .put("id",id.toString()).put("contract",contract)\n        val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())',
-         """            .put("id",id.toString()).put("contract",contract)
-            .put("heatPause",com.abrah.nightmare.Prefs.heatPause)
-            .put("heatPauseAt",com.abrah.nightmare.Prefs.heatPauseAt)
-        val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())""")
-    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
-         '        val runtime=installed()\n        require(runtime.contract==msg.getString("contract"))',
-         """        val runtime=installed()
-        require(runtime.contract==msg.getString("contract"))
-        val heatPause=msg.getBoolean("heatPause")
-        val heatPauseAt=msg.getInt("heatPauseAt")
-        require(heatPauseAt in com.abrah.nightmare.Prefs.HEAT_PAUSE_STOPS)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
          """            val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
                 .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""",
          """            val marker=File(dir,"cooling")
             var cooling=false
             fun updateCooling() {
-                val c=com.abrah.nightmare.BatteryHeat.celsius(context) ?: return
-                val next=heatPause && com.abrah.nightmare.BatteryHeat.nextPaused(cooling,c,heatPauseAt.toDouble())
+                val next=heat.cooling(context)
                 if(next==cooling)return
                 if(next)require(marker.createNewFile() || marker.isFile)
                 else require(marker.delete() || !marker.exists())
                 cooling=next
-                android.util.Log.i("StudioRPC","Tablet battery $c C; cooling=$cooling; shared limit=$heatPauseAt C")
+                android.util.Log.i("StudioRPC","Helper cooling=$cooling, shared limit=${heat.limit} C")
             }
             updateCooling()
             val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
@@ -433,6 +419,17 @@ elif mode=="app":
          """            val deadline=System.nanoTime()+30L*60*1_000_000_000L
             while(!closed.get() && !cancelled() && System.nanoTime()<deadline)Thread.sleep(200)""",
          """            while(!closed.get() && !cancelled())Thread.sleep(200)""")
+    # Use the same immutable executor settings across all H3 parts. Await
+    # cooling before starting a hot clip, then retain the existing step watcher.
+    edit("app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt",
+         "        val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {",
+         """        val studioControl=kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+        studioControl?.checkpoint()
+        val policy=studioControl?.heat
+        val clip = com.abrah.nightmare.BatteryHeat.watch(android,
+            policy?.enabled ?: com.abrah.nightmare.Prefs.heatPause, ctx,
+            { if(it)studioControl?.rpcProfile?.interrupted=true; Ops.pauseVideo(it) },
+            (policy?.limit ?: com.abrah.nightmare.Prefs.heatPauseAt).toDouble()) {""")
     # A probe precedes process creation; the worker itself and concurrent
     # Android activity may consume RAM before the relay becomes ready.
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",

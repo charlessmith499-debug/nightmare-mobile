@@ -157,6 +157,24 @@ class StudioBridgeTest {
         } finally { pool.shutdownNow() }
     }
 
+    @Test fun helperHeatPolicyIsFencedAndPersistsAcrossStages() {
+        for(limit in listOf(40,45)) {
+            val msg=StudioHeat("render",true,limit).attach(JSONObject().put("job","render"))
+            val policy=StudioHeat.receive(msg,"render",null)
+            assertFalse(policy.sample(limit-0.1))
+            assertTrue(policy.sample(limit.toDouble()))
+            assertTrue(policy.sample(null))
+            val next=StudioHeat.receive(msg,"render",policy)
+            assertSame(policy,next)
+            assertTrue(next.sample(limit-4.9))
+            assertFalse(next.sample(limit-5.0))
+            assertThrows(IllegalArgumentException::class.java){StudioHeat.receive(msg,"other",policy)}
+            assertThrows(IllegalArgumentException::class.java){StudioHeat.receive(msg.put("heatPause",false),"render",policy)}
+        }
+        assertFalse(StudioHeat("disabled",false,40).sample(45.0))
+        assertThrows(IllegalArgumentException::class.java){StudioHeat("render",true,55)}
+    }
+
     @Test fun onlyConfirmedCompatibleGraphsTrainTheNextLaunch() {
         val dir=createTempDirectory().toFile()
         try {

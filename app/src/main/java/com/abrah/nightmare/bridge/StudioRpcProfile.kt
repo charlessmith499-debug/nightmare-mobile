@@ -24,6 +24,7 @@ internal class StudioRpcProfile(cache:File,scope:String) {
     private val history=File(cache,"studio-split-v1")
     private val key=BridgePairing.format(BridgeWire.digest(scope.toByteArray()))
     private val samples=File(cache,"studio-cuts-"+java.util.UUID.randomUUID())
+    @Volatile var interrupted=false
     private var launches=0
 
     fun environment():Map<String,String> {
@@ -62,7 +63,7 @@ internal class StudioRpcProfile(cache:File,scope:String) {
                 }
                 for(i in listOf(2,7))if(row[i]==0L || row[i+1]==0L || row[i+3]>row[i+1])return native
             }
-            if(completed && launches==1 && worker!=null && worker.coolingUs<200000 && lines.size>=2) {
+            if(completed && !interrupted && launches==1 && worker!=null && worker.coolingUs<200000 && lines.size>=2) {
                 val profile=listOf(key,sums[0],sums[1],sums[3],sums[8],lines.size).joinToString(" ")
                 runCatching { atomicWrite(history,profile) }
             }

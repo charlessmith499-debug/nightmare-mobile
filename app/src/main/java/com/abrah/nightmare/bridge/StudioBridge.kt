@@ -21,6 +21,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class StudioGate(
+    val heat:StudioHeat?=null,
+    val cooling:()->Boolean={false},
     val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
     val videoEncoder: (suspend (File, File, () -> Boolean) -> Boolean)? = null,
     val canEncode: ((Long) -> Boolean)? = null,
@@ -33,13 +35,14 @@ internal class StudioGate(
     @Volatile var paused=false
     var previewJob:Job?=null
     suspend fun finishPreview() { previewJob?.cancelAndJoin();previewJob=null }
-    suspend fun checkpoint() { while(paused)delay(200) }
+    suspend fun checkpoint() { while(paused || cooling())delay(200) }
 }
 
 /** Bound to the existing canvas ViewModel. UI rotation never owns the job. */
 internal class StudioBridge(private val vm:HarnessViewModel,private val scope:CoroutineScope) {
     private val app=vm.getApplication<android.app.Application>()
     private val identity=AndroidBridgeIdentity(app)
+    private val hardware by lazy { StudioHardware.describe(app) }
     private val vaeHistory=StudioVaeHistory(app)
     private val vaeSetup=StudioVaeRuntime(app)
     var vaeSetupStatus by mutableStateOf("")
@@ -253,7 +256,8 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             msg.put("eligible",idle && !memory.lowMemory && memory.availMem>1024L*1024*1024 &&
                 missing<s.root.usableSpace && eligible(w,memory.totalMem))
                 .put("assist",if(StudioAssist.ready(app))StudioAssist.VERSION else 0)
-                .put("soc",cap.soc)
+                .put("soc",cap.soc).put("hardware",hardware)
+                .put("totalRam",memory.totalMem/1048576).put("rpcActive",s.rpcActive)
                 .put("assistStage",s.assistStatus)
                 .put("vaeContract",if(!DeviceProbe.caps().qualcomm && !vm.busy && !vaeInstalling) s.vaeCapability() else null)
                 .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
@@ -415,6 +419,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         // A durable fence precedes the only invocation of Studio's existing run pipeline.
         withContext(Dispatchers.IO){atomicWrite(receipt,end.toString())}
         runningId=id
+        val jobHeat=s.selectHeat(id)
         finished=null
         outputs=emptyList()
         preview=""
@@ -443,7 +448,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             else try {
                 withContext(Dispatchers.IO){s.encodeRemote(id,raw,out,cancelled)}
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
-        },canEncode=::suitableEncode,peerVaeContract={
+        },heat=jobHeat,cooling={jobHeat.cooling(app)},canEncode=::suitableEncode,peerVaeContract={
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(!s.live || direct.route==Route.BT) null else runCatching {
                 StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))

@@ -29,7 +29,7 @@ internal class StudioEncodeAssist(
     val status get()=work?.phase.orEmpty()
     val active get()=work?.thread?.isAlive==true
 
-    @Synchronized fun request(msg:JSONObject):JSONObject {
+    @Synchronized fun request(msg:JSONObject,policy:StudioHeat?):JSONObject {
         val job=msg.getString("job")
         require(job.isNotEmpty() && job==authorizedJob())
         val id=UUID.fromString(msg.getString("id")).toString()
@@ -49,6 +49,7 @@ internal class StudioEncodeAssist(
             require(size in 21..MAX_RAW && root.usableSpace > size*2+64L*1024*1024)
             val dir=File(root,"assist-$id")
             require(dir.mkdir())
+            val heat=requireNotNull(policy)
             val next=Work(id,job,dir)
             work=next
             next.thread=thread(start=false,isDaemon=true,name="Studio media worker") {
@@ -56,7 +57,7 @@ internal class StudioEncodeAssist(
                 val raw=File(dir,ref[1])
                 val out=File(dir,"encoded.mp4")
                 fun stopped()=next.cancelled || authorizedJob()!=job ||
-                    !StudioAssist.ready(context)
+                    !StudioAssist.ready(context) || heat.cooling(context)
                 try {
                     receive(raw,size){offset ->
                         check(!stopped())
