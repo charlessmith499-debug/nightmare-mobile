@@ -1,6 +1,8 @@
 // Host-only actual H3 transformer math and cut-plan comparison, using tiny
 // deterministic F32 weights. This is not a full-model memory benchmark.
+#include "model/common/ggml_block.hpp"
 #include "model/diffusion/minimax_h3.hpp"
+#include "ggml-alloc.h"
 #include "ggml-cpu.h"
 #include <cmath>
 #include <cstdio>
@@ -13,7 +15,7 @@ static void require(bool value,const char* message) {
 struct Result { std::vector<float> data; size_t cuts; size_t largest; };
 
 static Result run(bool fine) {
-    auto ctx=ggml_init({64*1024*1024,nullptr,false});
+    auto ctx=ggml_init({64*1024*1024,nullptr,true});
     auto backend=ggml_backend_cpu_init();
     require(ctx && backend,"CPU setup");
     MiniMaxH3::Config config;
@@ -30,14 +32,10 @@ static Result run(bool fine) {
     for (const auto& [name,p]:params) {
         param_set.insert(p);
         require(p->type==GGML_TYPE_F32,"test parameter precision");
-        for(int i=0;i<ggml_nelements(p);++i)
-            ggml_set_f32_1d(p,i, name.find("norm")!=std::string::npos
-                ? 0.9f+0.01f*(i%7) : 0.002f*((i%17)-8));
+        (void)name;
     }
     auto x=ggml_new_tensor_2d(ctx,GGML_TYPE_F32,128,4);
     auto t=ggml_new_tensor_2d(ctx,GGML_TYPE_F32,32,1);
-    for(int i=0;i<ggml_nelements(x);++i)ggml_set_f32_1d(x,i,0.02f*((i%29)-14));
-    for(int i=0;i<ggml_nelements(t);++i)ggml_set_f32_1d(t,i,0.03f*((i%13)-6));
     GGMLRunnerContext runner;
     runner.backend=backend; runner.ggml_ctx=ctx;
     const std::vector<MiniMaxH3::TokenModulationSpan> spans{{0,2,0},{2,4,1}};
@@ -51,18 +49,30 @@ static Result run(bool fine) {
     require(plan.valid && plan.has_cuts,"invalid graph plan");
     require(plan.segments.size()==(fine?3:2),"unexpected number of graph cuts");
     size_t largest=0;
+    for(const auto& cut:plan.segments)largest=std::max(largest,cut.compute_buffer_size);
+    require(largest>0,"workspace measurement must precede allocation");
+    // Allocate all test tensors for numerical comparison only. The above
+    // estimates are planner measurements, not process or device peak RAM.
+    auto buffer=ggml_backend_alloc_ctx_tensors(ctx,backend);
+    require(buffer!=nullptr,"CPU test tensor allocation");
+    for(const auto& [name,p]:params)
+        for(int i=0;i<ggml_nelements(p);++i)
+            ggml_set_f32_1d(p,i,name.find("norm")!=std::string::npos
+                ? 0.9f+0.01f*(i%7) : 0.002f*((i%17)-8));
+    for(int i=0;i<ggml_nelements(x);++i)ggml_set_f32_1d(x,i,0.02f*((i%29)-14));
+    for(int i=0;i<ggml_nelements(t);++i)ggml_set_f32_1d(t,i,0.03f*((i%13)-6));
     for(const auto& cut:plan.segments) {
-        largest=std::max(largest,cut.compute_buffer_size);
         if(fine) {
             ggml_context* segment_ctx=nullptr;
             auto segment=sd::ggml_graph_cut::build_segment_graph(graph,cut,&segment_ctx);
-            require(ggml_graph_compute_with_ctx(ctx,segment,2)==GGML_STATUS_SUCCESS,"cut compute");
+            require(ggml_backend_graph_compute(backend,segment)==GGML_STATUS_SUCCESS,"cut compute");
             ggml_free(segment_ctx);
         }
     }
-    if(!fine)require(ggml_graph_compute_with_ctx(ctx,graph,2)==GGML_STATUS_SUCCESS,"full compute");
+    if(!fine)require(ggml_backend_graph_compute(backend,graph)==GGML_STATUS_SUCCESS,"full compute");
     Result r{{},plan.segments.size(),largest};
     for(int i=0;i<ggml_nelements(result);++i)r.data.push_back(ggml_get_f32_1d(result,i));
+    ggml_backend_buffer_free(buffer);
     ggml_free(ctx);
     ggml_backend_free(backend);
     return r;
