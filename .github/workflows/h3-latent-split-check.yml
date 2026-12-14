@@ -2,7 +2,7 @@ name: H3 video latent split experimental native compile
 # Candidate 686: validated integrated H3 memory, transfer, performance and rendering changes.
 on:
   push:
-    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-transfer-efficiency]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-transfer-efficiency, h3-studio-av-p0-repair]
     paths:
       - '.github/workflows/h3-latent-split-check.yml'
       - 'tools/h3_native_split.py'
@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/h3-studio-av' || github.ref == 'refs/heads/h3-studio-av-low-memory-cuts' || github.ref == 'refs/heads/h3-studio-av-transfer-efficiency'
+    if: github.ref == 'refs/heads/h3-studio-av' || github.ref == 'refs/heads/h3-studio-av-low-memory-cuts' || github.ref == 'refs/heads/h3-studio-av-transfer-efficiency' || github.ref == 'refs/heads/h3-studio-av-p0-repair'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
