@@ -7,8 +7,8 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /** The ABI113 validation build alone calls this entry point.
- * Matching signed source and executable manifests plus the actual launch's
- * VAE file are required; absent support always means ordinary generation.
+ * Local file-backed decode requires a verified engine. Remote decode also
+ * requires matching signed decoder and VAE weight contracts.
  */
 internal object StudioHandoffEntry {
     data class Launch(val context:Context,val weights:File,val engine:File)
@@ -66,7 +66,7 @@ internal object StudioHandoffEntry {
         val peer=gate?.peerVaeContract?.invoke()
         if(peer==null)return StudioNativeVaeHandoff.runLocal(parent,shape,native)
         val contract=withContext(Dispatchers.IO){offer(launch)}
-        if(contract!=peer) {
+        if(contract==null || contract!=peer) {
             StudioNativeVaeHandoff.diagnostic("peer decoder or VAE mismatch; local file-backed decode")
             return StudioNativeVaeHandoff.runLocal(parent,shape,native)
         }
