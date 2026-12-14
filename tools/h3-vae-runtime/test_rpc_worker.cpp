@@ -38,10 +38,28 @@ static bool transfer(ggml_backend_t backend, ggml_tensor * tensor) {
 
 int main(int argc,char** argv) {
     const bool large=argc==3 && std::string(argv[2])=="--transfer";
-    if ((!large && argc!=2) || argv[1][0]!='/') return 2;
+    const bool budget=argc==3 && std::string(argv[2])=="--budget";
+    if ((!large && !budget && argc!=2) || argv[1][0]!='/') return 2;
     const auto endpoint=std::string("unix:")+argv[1];
     auto backend=ggml_backend_rpc_init(endpoint.c_str(),0);
     if (!backend) return 3;
+    if (budget) {
+        constexpr size_t MiB=1024*1024;
+        auto buft=ggml_backend_get_default_buffer_type(backend);
+        auto a=ggml_backend_buft_alloc_buffer(buft,5*MiB);
+        if (!a) return 8;
+        auto b=ggml_backend_buft_alloc_buffer(buft,4*MiB);
+        if (b) { ggml_backend_buffer_free(b); ggml_backend_buffer_free(a); return 9; }
+        b=ggml_backend_buft_alloc_buffer(buft,2*MiB);
+        if (!b) { ggml_backend_buffer_free(a); return 10; }
+        ggml_backend_buffer_free(a);
+        a=ggml_backend_buft_alloc_buffer(buft,5*MiB);
+        if (!a) { ggml_backend_buffer_free(b); return 11; }
+        ggml_backend_buffer_free(a);
+        ggml_backend_buffer_free(b);
+        ggml_backend_synchronize(backend);
+        std::puts("Cumulative ceiling refused oversize allocation, then admitted new buffers after free");
+    }
     auto ctx=ggml_init({1024*1024,nullptr,true});
     auto a=ggml_new_tensor_1d(ctx,GGML_TYPE_F32,4);
     auto b=ggml_new_tensor_1d(ctx,GGML_TYPE_F32,4);

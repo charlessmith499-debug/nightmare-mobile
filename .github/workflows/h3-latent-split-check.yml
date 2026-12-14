@@ -125,6 +125,18 @@ jobs:
           grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
           grep -F 'studio_h3_vae_new' "$sub/include/stable-diffusion.h"
           echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Execute native RPC memory-budget and recovery tests on host
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-rpc-host" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release -DSTUDIO_H3_RPC=ON -DSTUDIO_H3_VULKAN=OFF
+          cmake --build "$RUNNER_TEMP/h3-rpc-host" --target studio_h3_rpc test_studio_rpc -j 2
+          python3 tools/h3-vae-runtime/test_rpc_budget.py "$RUNNER_TEMP/h3-rpc-host"
+          python3 tools/h3-vae-runtime/test_rpc_cooling.py "$RUNNER_TEMP/h3-rpc-host"
+          python3 tools/h3-vae-runtime/test_rpc_transfer.py "$RUNNER_TEMP/h3-rpc-host"
+          rm -rf "$RUNNER_TEMP/h3-rpc-host"
+
       - name: Install pinned Android NDK
         run: |
           set -euo pipefail

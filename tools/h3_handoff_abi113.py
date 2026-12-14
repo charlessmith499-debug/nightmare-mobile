@@ -122,7 +122,7 @@ namespace fs = std::filesystem;""")
     }
     ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backends[dev_id]);
     ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(buft, request.size);""")
-    edit(rpc,"    if (buffer != nullptr) {\\n        response.remote_ptr = reinterpret_cast<uint64_t>(buffer);",
+    edit(rpc,"    if (buffer != nullptr) {\n        response.remote_ptr = reinterpret_cast<uint64_t>(buffer);",
          """    if (buffer != nullptr && !studio_h3::fits_buffer_budget(buffer->size,studio_resident_bytes,cap)) {
         ggml_backend_buffer_free(buffer);
         return true;
@@ -130,7 +130,7 @@ namespace fs = std::filesystem;""")
     if (buffer != nullptr) {
         studio_resident_bytes+=buffer->size;
         response.remote_ptr = reinterpret_cast<uint64_t>(buffer);""")
-    edit(rpc,"    ggml_backend_buffer_free(buffer);\\n    buffers.erase(buffer);",
+    edit(rpc,"    ggml_backend_buffer_free(buffer);\n    buffers.erase(buffer);",
          """    GGML_ASSERT(studio_resident_bytes>=buffer->size);
     studio_resident_bytes-=buffer->size;
     ggml_backend_buffer_free(buffer);
