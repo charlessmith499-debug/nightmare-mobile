@@ -1038,9 +1038,10 @@ object WanVideoNode : NodeType {
             // saying how far it got.
             val bridgeGate = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
             bridgeGate?.finishPreview()
+            var framingPlan: H3FramingCheck.Plan? = null
             if (followPeople) {
                 val checkStart = System.currentTimeMillis()
-                val report = try {
+                val scan = try {
                     H3FramingCheck.scan(android, raw, if (twoPeople) 2 else 1, cancelled)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1048,6 +1049,9 @@ object WanVideoNode : NodeType {
                     ctx.warn("Follow the person: framing check unavailable: " + (e.message ?: e.javaClass.simpleName))
                     null
                 }
+                val report = scan?.report
+                framingPlan = scan?.crop
+                if (framingPlan != null) ctx.say("  Follow the person: conservative digital recentering during encoding")
                 if (report == null) ctx.warn("Follow the person: framing could not be verified")
                 else {
                     ctx.say("  Follow the person: checked ${report.samples} frames in ${System.currentTimeMillis() - checkStart} ms")
@@ -1058,10 +1062,10 @@ object WanVideoNode : NodeType {
                 }
             }
             val peerEncoder = bridgeGate?.videoEncoder
-            val remoteEncoded = node.type == H3Node.name && session == null &&
+            val remoteEncoded = node.type == H3Node.name && session == null && framingPlan == null &&
                 peerEncoder?.invoke(raw, out, cancelled) == true
             if (remoteEncoded) ctx.say("  Studio bridge: paired device encoded H.264 video")
-            val (poster, last) = encodeClip(raw, out, VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]), smooth = session, preencoded = remoteEncoded) {
+            val (poster, last) = encodeClip(raw, out, VideoWriter.cancelledWith(coroutineContext[kotlinx.coroutines.Job]), smooth = session, preencoded = remoteEncoded, framingPlan = framingPlan) {
                 Log.i(TAG, it)
                 ctx.say(it.trim())
             }
@@ -1450,6 +1454,7 @@ object WanVideoNode : NodeType {
         isCancelled: () -> Boolean = { false },
         smooth: FrameInterp.Session? = null,
         preencoded: Boolean = false,
+        framingPlan: H3FramingCheck.Plan? = null,
         log: (String) -> Unit = { Log.i(TAG, it) },
     ): Pair<Bitmap, Bitmap> {
         RandomAccessFile(raw, "r").use { f ->
@@ -1463,6 +1468,12 @@ object WanVideoNode : NodeType {
             val rgb = ByteArray(w * h * 3)
             val rgba = ByteBuffer.allocateDirect(w * h * 4)
             val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val reframed = if (framingPlan != null) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) else null
+            val cropCanvas = reframed?.let { android.graphics.Canvas(it) }
+            val cropPaint = if (reframed != null) android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) else null
+            val dest = android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat())
+            val matrix = android.graphics.Matrix()
+            val sourceRect = android.graphics.RectF()
             var poster: Bitmap? = null
             var last: Bitmap? = null
             val thumbs = ArrayList<Bitmap>()
@@ -1495,15 +1506,23 @@ object WanVideoNode : NodeType {
                 }
                 rgba.flip()
                 frame.copyPixelsFromBuffer(rgba)
-                if (i == 0) poster = frame.copy(Bitmap.Config.ARGB_8888, false)
-                if (i == outCount - 1) last = frame.copy(Bitmap.Config.ARGB_8888, false)
+                val rendered = if (framingPlan != null && reframed != null && cropCanvas != null) {
+                    val crop = framingPlan.at(k + if (between) .5f else 0f)
+                    sourceRect.set(crop.left, crop.top, crop.right, crop.bottom)
+                    matrix.setRectToRect(sourceRect, dest, android.graphics.Matrix.ScaleToFit.FILL)
+                    cropCanvas.drawBitmap(frame, matrix, cropPaint)
+                    reframed
+                } else frame
+                if (i == 0) poster = rendered.copy(Bitmap.Config.ARGB_8888, false)
+                if (i == outCount - 1) last = rendered.copy(Bitmap.Config.ARGB_8888, false)
                 // ⚠ The loop from the model's frames only: [com.abrah.nightmare.ClipStore.FPS] is paired with its
                 // thinning, so a smoothed clip's loop runs at the same speed as an unsmoothed one.
-                if (!between && k % com.abrah.nightmare.ClipStore.EVERY == 0) thumbs.add(com.abrah.nightmare.ClipStore.thumb(frame))
-                frame
+                if (!between && k % com.abrah.nightmare.ClipStore.EVERY == 0) thumbs.add(com.abrah.nightmare.ClipStore.thumb(rendered))
+                rendered
             }
+            try {
             if (preencoded) {
-                check(!doubling && out.isFile)
+                check(!doubling && framingPlan == null && out.isFile)
                 // Keep the same poster, last-frame and thumbnail data without re-encoding.
                 for (i in 0 until outCount) {
                     check(!isCancelled())
@@ -1513,6 +1532,7 @@ object WanVideoNode : NodeType {
             if (doubling) log("  smooth motion: ${count - 1} frames in ${"%.1f".format(midMs / 1000.0)} s")
             com.abrah.nightmare.ClipStore.putThinned(out.absolutePath, thumbs)
             return (poster ?: error("no frames in ${raw.name}")) to (last ?: error("no last frame in ${raw.name}"))
+            } finally { reframed?.recycle() }
         }
     }
 
