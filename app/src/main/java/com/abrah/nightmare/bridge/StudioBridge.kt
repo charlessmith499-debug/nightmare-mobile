@@ -42,6 +42,8 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private val identity=AndroidBridgeIdentity(app)
     private val vaeHistory=StudioVaeHistory(app)
     private val vaeSetup=StudioVaeRuntime(app)
+    var vaeDecision by mutableStateOf("")
+        private set
     var vaeMemoryTrial by mutableStateOf(vaeSetup.trialEnabled())
         private set
     fun setVaeMemoryTrial(enabled:Boolean) {
@@ -452,9 +454,11 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
         },canEncode=::suitableEncode,peerVaeContract={
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
-            if(!s.live || direct.route==Route.BT) null else runCatching {
+            val capability=if(!s.live || direct.route==Route.BT) null else runCatching {
                 StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))
             }.getOrNull()
+            vaeDecision=if(capability!=null)"Peer decoder advertised" else "Peer decoder unavailable: link, weights, memory, heat or worker busy"
+            capability
         },chooseVae={shape,contract ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             val rate=s.bytesPerSecond.takeIf{it>0} ?: peerReport?.optLong("rate") ?: 0L
@@ -463,17 +467,21 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val trial=peerReport?.optJSONObject("vaeContract")?.optBoolean("lowMemoryTrial")==true
             val heat=peerReport?.optInt("heat",6) ?: 6
             val ram=peerReport?.optLong("ram") ?: 0L
-            s.live && direct.route!=Route.BT && if(trial) {
+            val selected=s.live && direct.route!=Route.BT && if(trial) {
                 StudioVaePolicy.memoryPlan(ram,heat,false,true,shape)!=null &&
                     (remote?.failures ?: 0)<2
             } else StudioVaePolicy.remote(
                 vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,heat,ram)
+            vaeDecision="${if(selected) "Remote VAE selected" else "Local VAE selected"}; peer ${ram}MiB free, thermal $heat, trial=$trial"
+            selected
         },recordVae={shape,contract,mode,ms,attempted ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(mode=="local") {
                 vaeHistory.record(localKey(shape,contract),StudioVaePolicy.Sample(ms))
                 if(attempted)vaeHistory.fail(remoteKey(shape,contract))
+                vaeDecision=(if(attempted)s.lastVaeReport+"; fallback " else vaeDecision+"; ")+"local decode ${ms}ms"
             } else if(mode=="remote") {
+                vaeDecision=s.lastVaeReport+"; end-to-end ${ms}ms"
                 val measured=s.lastVaeMeasurement
                 if(measured!=null)vaeHistory.record(remoteKey(shape,contract),measured.copy(millis=ms))
                 else vaeHistory.record(remoteKey(shape,contract),StudioVaePolicy.Sample(ms,
