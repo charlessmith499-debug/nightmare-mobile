@@ -74,4 +74,54 @@ class H3ShotPlanTest {
     fun missingNumberIsRejected() {
         H3ShotPlan.compile(master.replace("[Shot 2]", "[Shot 4]"), 39)
     }
+
+    @Test fun thirteenShotTangoMasterKeepsFinalCloseupAndHatContinuity() {
+        val actions = listOf(
+            "Approach each other across the snowy pathway.",
+            "Lift her hat off her head and throw it onto the snow.",
+            "Enter the close tango embrace.",
+            "Perform controlled ochos.",
+            "Lead a complete underarm spin.",
+            "Perform a rotating giro.",
+            "Perform a controlled gancho.",
+            "Complete a supported side dip and recover.",
+            "Travel with rhythmic tango footwork.",
+            "Lead the second outward spin.",
+            "Perform crossed steps and low boleos.",
+            "Lower into the final deep supported dip.",
+            "Kiss while she remains in the dip."
+        )
+        val master = buildString {
+            append("subject_definitions:\nS1 is the leader. S2 is the follower.\n\n")
+            append("summary:\nOne continuous Argentine tango.\n\n")
+            append("retention_analysis:\nPreserve both faces and outfits. After the opening toss the hat stays on the ground. Full-body framing except the final kiss.\n\n")
+            append("detailed_description:\n\n")
+            actions.forEachIndexed { index, action ->
+                append("[Shot ").append(index + 1).append("]\n\n")
+                append(action).append("\n\n")
+                if (index == actions.lastIndex) {
+                    append("Begin a slow close-up only when their lips meet.\n\n")
+                }
+            }
+            append("overall_soundscape:\nFollow the supplied musical accents.\n\n")
+            append("non_diegetic_music:\nPreserve the supplied soundtrack without restarting.\n")
+        }
+        val plan = H3ShotPlan.compile(master, 56)!!
+        assertEquals(13, plan.count)
+        val guide = "Picture 1: S1.\\nPicture 2: S2.\\nPicture 3: pose only.".replace("\\n", "\n")
+        plan.prompts.forEachIndexed { index, prompt ->
+            val merged = H3Retention.merge(prompt, guide, true)
+            assertTrue(merged.contains("[Shot 1] " + actions[index]))
+            actions.forEachIndexed { other, action ->
+                if (other != index) assertFalse(merged.contains(action))
+            }
+            assertTrue(merged.contains("After the opening toss the hat stays on the ground."))
+            assertTrue(merged.contains("Full-body framing except the final kiss."))
+            assertTrue(merged.contains("Preserve the supplied soundtrack without restarting."))
+            assertTrue(merged.contains("Picture 3: pose only."))
+            assertEquals(index == actions.lastIndex,
+                merged.contains("Begin a slow close-up only when their lips meet."))
+            assertEquals(merged, H3Retention.merge(merged, guide, true))
+        }
+    }
 }
