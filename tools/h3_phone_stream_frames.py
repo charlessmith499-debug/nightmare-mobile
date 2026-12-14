@@ -479,5 +479,80 @@ edit(pipeline,
      """    const std::vector<std::vector<ggml_tensor*>>& SegmentWeightPipeline::preferred_eviction_order() const {
         return eviction_order_;
     }""")
+# Native RPC transport: a filesystem Unix socket in an app-private
+# directory, with one worker connection. No public TCP listener.
+rpc=sd/"ggml/src/ggml-rpc/ggml-rpc.cpp"
+transport=sd/"ggml/src/ggml-rpc/transport.cpp"
+edit(rpc,
+     """    size_t pos = endpoint.find(':');""",
+     """    if (endpoint.compare(0,5,"unix:")==0) {
+        host=endpoint.substr(5);
+        port=-1;
+        return !host.empty() && host.front()=='/';
+    }
+    size_t pos = endpoint.find(':');""")
+edit(transport,"#  include <sys/types.h>","#  include <sys/types.h>\n#  include <sys/un.h>\n#  include <sys/stat.h>")
+edit(transport,
+     """    if (!set_no_delay(client_socket_fd)) {""",
+     """    struct sockaddr_storage peer{};
+#ifdef _WIN32
+    int peer_len=sizeof(peer);
+#else
+    socklen_t peer_len=sizeof(peer);
+#endif
+    const bool tcp=getsockname(client_socket_fd,reinterpret_cast<struct sockaddr*>(&peer),&peer_len)==0 &&
+                   peer.ss_family==AF_INET;
+    if (tcp && !set_no_delay(client_socket_fd)) {""")
+edit(transport,
+     """socket_ptr socket_t::create_server(const char * host, int port) {
+    auto sockfd = socket(AF_INET, SOCK_STREAM, 0);""",
+     """socket_ptr socket_t::create_server(const char * host, int port) {
+#ifndef _WIN32
+    if (port==-1) {
+        sockaddr_un addr{};
+        addr.sun_family=AF_UNIX;
+        if (!host || host[0]!='/' || std::strlen(host)>=sizeof(addr.sun_path)) return nullptr;
+        std::strcpy(addr.sun_path,host);
+        auto fd=socket(AF_UNIX,SOCK_STREAM,0);
+        if (!is_valid_fd(fd)) return nullptr;
+        if (bind(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))!=0) {
+            close(fd); return nullptr;
+        }
+        if (chmod(host,0600)!=0 || listen(fd,1)!=0) {
+            close(fd); unlink(host); return nullptr;
+        }
+        return socket_ptr(new socket_t(std::make_unique<impl>(fd)));
+    }
+#endif
+    auto sockfd = socket(AF_INET, SOCK_STREAM, 0);""")
+edit(transport,
+     """socket_ptr socket_t::connect(const char * host, int port) {
+    auto sockfd = socket(AF_INET, SOCK_STREAM, 0);""",
+     """socket_ptr socket_t::connect(const char * host, int port) {
+#ifndef _WIN32
+    if (port==-1) {
+        sockaddr_un addr{};
+        addr.sun_family=AF_UNIX;
+        if (!host || host[0]!='/' || std::strlen(host)>=sizeof(addr.sun_path)) return nullptr;
+        std::strcpy(addr.sun_path,host);
+        auto fd=socket(AF_UNIX,SOCK_STREAM,0);
+        if (!is_valid_fd(fd)) return nullptr;
+        if (::connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))!=0) {
+            close(fd); return nullptr;
+        }
+        return socket_ptr(new socket_t(std::make_unique<impl>(fd)));
+    }
+#endif
+    auto sockfd = socket(AF_INET, SOCK_STREAM, 0);""")
+edit(rpc,
+     """        printf("Client connection closed\\n");
+        fflush(stdout);
+    }
+    rpc_transport_shutdown();""",
+     """        printf("Client connection closed\\n");
+        fflush(stdout);
+        if (port==-1) break;
+    }
+    rpc_transport_shutdown();""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
