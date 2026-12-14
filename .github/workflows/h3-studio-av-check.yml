@@ -7,9 +7,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: h3-studio-av-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/h3-studio-av-follow-person-p1' }}
 jobs:
   android:
     if: github.ref != 'refs/heads/h3-studio-av-rpc-lifecycle-fix' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpc-validation]')
@@ -71,7 +72,33 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
           rustup target add aarch64-linux-android
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Verify original Foxlet export
+        if: github.ref == 'refs/heads/h3-studio-av-follow-person-p1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49374875013" | jq -e '.head_sha == "8add7d56384f5e3a12b4b119923c497cef82f856" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        if: github.ref == 'refs/heads/h3-studio-av-follow-person-p1'
+        with:
+          name: h3-verified-foxlet-aar
+          run-id: 49374875013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-foxlet
+      - name: Reuse verified Foxlet AAR without rebuilding
+        if: github.ref == 'refs/heads/h3-studio-av-follow-person-p1'
+        env:
+          EXPECTED_CACHE_KEY: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/retained-foxlet"
+          (cd "$src" && sha256sum -c SHA256SUMS)
+          test "$(cat "$src/cache-key.txt")" = "$EXPECTED_CACHE_KEY"
+          unzip -tq "$src/foxlet-release.aar"
+          mkdir -p app/libs
+          cp "$src/foxlet-release.aar" app/libs/
       - name: Restore pinned Foxlet AAR
+        if: github.ref != 'refs/heads/h3-studio-av-follow-person-p1'
         id: foxlet-cache
         uses: actions/cache@v4
         with:
@@ -81,7 +108,10 @@ jobs:
         run: |
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
-          if [ ! -s app/libs/foxlet-release.aar ]; then bash tools/build_foxlet.sh; fi
+          if [ ! -s app/libs/foxlet-release.aar ]; then
+            if [ "$GITHUB_REF" = refs/heads/h3-studio-av-follow-person-p1 ]; then echo 'Verified Foxlet artifact missing; refusing rebuild'; exit 1; fi
+            bash tools/build_foxlet.sh
+          fi
           bash tools/fetch_prebuilt_assets.sh
       - name: Run focused H3 unit tests
         if: github.ref != 'refs/heads/h3-studio-av-download-space'
