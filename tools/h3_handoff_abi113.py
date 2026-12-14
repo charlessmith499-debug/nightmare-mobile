@@ -65,7 +65,54 @@ static long long studio_peak_kib() {
     # Only the app-owned RPC worker sets this environment variable. Pause
     # before a compute graph, not by suspending an active CPU instruction.
     rpc="3rdparty/stable-diffusion.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp"
-    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n"+peak_reader)
+    rpc_memory=root/rpc
+    pending[rpc_memory.parent/"studio_rpc_memory.hpp"]=(Path(__file__).parent/"h3-vae-runtime/studio_rpc_memory.hpp").read_text()
+    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n#include <fstream>\n#include <ctime>\n#include <sys/stat.h>\n#include \"studio_rpc_memory.hpp\"\n"+peak_reader)
+    # The pinned GGML CPU backend reports total physical RAM as free on
+    # non-Windows hosts. Only the app-owned Studio worker uses live readings.
+    edit(rpc,"namespace fs = std::filesystem;",
+         """static size_t studio_rpc_available(const char* marker) {
+    std::ifstream mem("/proc/meminfo");
+    const auto live=studio_h3::available_from_meminfo(mem);
+    if (live) return live;
+    // Android's ActivityManager sample is a fallback if procfs is restricted.
+    // Never use a stale value or substitute the device's total memory.
+    const std::string path=std::string(marker)+".memory";
+    struct stat st{};
+    const auto now=std::time(nullptr);
+    if (now<0 || stat(path.c_str(),&st)!=0 || st.st_mtime>now || now-st.st_mtime>5 ||
+        st.st_size<1 || st.st_size>24) return 0;
+    std::ifstream sample(path);
+    size_t bytes=0; char extra;
+    if (!(sample>>bytes) || sample>>extra) return 0;
+    return bytes;
+}
+namespace fs = std::filesystem;""")
+    edit(rpc,
+         """    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backends[dev_id]);
+    ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(buft, request.size);
+    response.remote_ptr = 0;
+    response.remote_size = 0;""",
+         """    response.remote_ptr = 0;
+    response.remote_size = 0;
+    const char* marker=std::getenv("NM_STUDIO_RPC_COOLING_FILE");
+    if (marker && *marker) {
+        const auto available=studio_rpc_available(marker);
+        if (!studio_h3::fits_live_allocation(request.size,available)) {
+            std::fprintf(stderr,"Studio RPC allocation refused: requested %llu bytes, available %llu bytes\\n",
+                (unsigned long long)request.size,(unsigned long long)available);
+            return true;
+        }
+    }
+    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backends[dev_id]);
+    ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(buft, request.size);""")
+    edit(rpc,
+         """    response.free_mem = free;
+    response.total_mem = total;""",
+         """    const char* marker=std::getenv("NM_STUDIO_RPC_COOLING_FILE");
+    if (marker && *marker) free=studio_rpc_available(marker);
+    response.free_mem = free;
+    response.total_mem = total;""")
     edit(rpc,"namespace fs = std::filesystem;",
          """namespace fs = std::filesystem;
 static ggml_status studio_rpc_compute(ggml_backend_t backend, ggml_cgraph* graph) {
@@ -446,7 +493,16 @@ elif mode=="app":
                 cooling=next
                 android.util.Log.i("StudioRPC","Helper cooling=$cooling, shared limit=${heat.limit} C")
             }
+            fun updateMemory() {
+                val info=ActivityManager.MemoryInfo()
+                context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+                val sample=File(dir,"cooling.memory")
+                val tmp=File(dir,"cooling.memory.new")
+                tmp.writeText(if(info.lowMemory)"0" else info.availMem.toString())
+                check(tmp.renameTo(sample))
+            }
             updateCooling()
+            updateMemory()
             val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
                 .apply{environment()["NM_STUDIO_RPC_COOLING_FILE"]=marker.absolutePath}
                 .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""")
@@ -459,6 +515,7 @@ elif mode=="app":
          """                    while(!s.closed && !s.ended && job==authorizedJob() && resources(false) && cool() &&
                         process.isAlive && File(dir,"worker.log").length()<4L*1024*1024) {
                         updateCooling()
+                        updateMemory()
                         Thread.sleep(1000)
                     }""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",

@@ -1,4 +1,5 @@
 #include "studio_h3_split_budget.hpp"
+#include "studio_rpc_memory.hpp"
 #include <cassert>
 #include <limits>
 #include <cstdio>
@@ -6,6 +7,17 @@
 int main() {
     using studio_h3::bounded_suffix;
     using studio_h3::remote_weight_budget;
+    using studio_h3::available_from_meminfo;
+    using studio_h3::fits_live_allocation;
+    std::istringstream mem("MemTotal: 8388608 kB\nMemFree: 1234 kB\nMemAvailable: 2097152 kB\n");
+    std::istringstream missing("MemTotal: 8388608 kB\n");
+    std::istringstream malformed("MemAvailable: 123 bytes\n");
+    assert(available_from_meminfo(mem)==2048ull*1024*1024);
+    assert(available_from_meminfo(missing)==0);
+    assert(available_from_meminfo(malformed)==0);
+    assert(fits_live_allocation(1024ull*1024*1024,1536ull*1024*1024));
+    assert(!fits_live_allocation(1024ull*1024*1024+1,1536ull*1024*1024));
+    assert(!fits_live_allocation(1,0));
     constexpr int64_t MiB=1024ll*1024;
     assert(remote_weight_budget(1024*MiB,2048*MiB)==512*MiB);
     assert(remote_weight_budget(1280*MiB,2048*MiB)==768*MiB);
