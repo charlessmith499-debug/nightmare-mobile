@@ -2,20 +2,51 @@ package com.abrah.nightmare.bridge
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import android.system.Os
+import java.io.File
 import android.os.Process
 import java.io.Closeable
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
+/** Filesystem rendezvous uses the same Unix address convention as the
+ * native tablet worker. Owner-only directory, no TCP or abstract namespace. */
+internal class StudioRpcListener(cache:File):Closeable {
+    private val dir=File.createTempFile("rpc-","",cache)
+    private val owner=LocalSocket()
+    private val closed=AtomicBoolean()
+    val name=File(dir,"rpc.sock").absolutePath
+    val server:LocalServerSocket
+    init {
+        try {
+            check(dir.delete() && dir.mkdir())
+            Os.chmod(dir.absolutePath,448) // 0700
+            require(name.toByteArray().size<100) {"RPC socket path too long"}
+            owner.bind(LocalSocketAddress(name,LocalSocketAddress.Namespace.FILESYSTEM))
+            server=LocalServerSocket(owner.fileDescriptor)
+        } catch(e:Exception) {
+            runCatching{owner.close()}
+            dir.deleteRecursively()
+            throw e
+        }
+    }
+    override fun close() {
+        if(!closed.compareAndSet(false,true))return
+        runCatching{owner.close()}
+        runCatching{server.close()}
+        dir.deleteRecursively()
+    }
+}
+
 /** One phone-native RPC client, routed through the authenticated Studio link.
- * No TCP listener or Internet endpoint. Android abstract sockets are not
- * filesystem-private, so reject any connecting UID other than our own. */
-internal class StudioRpcRelay(private val client:StudioRpcClient,
+ * The local rendezvous is private and still checks the peer UID. */
+internal class StudioRpcRelay(cache:File,private val client:StudioRpcClient,
                               private val cancelled:()->Boolean):Closeable {
-    private val name="studio-rpc-"+UUID.randomUUID().toString()
-    private val listener=LocalServerSocket(name)
-    val endpoint="unix:@"+name
+    private val local=StudioRpcListener(cache)
+    private val name=local.name
+    private val listener=local.server
+    val endpoint="unix:"+name
     val workerTimes get()=client.workerTimes
     val workerMemory get()=client.workerMemory
     private val closed=AtomicBoolean()
@@ -29,7 +60,7 @@ internal class StudioRpcRelay(private val client:StudioRpcClient,
                     continue
                 }
                 native=candidate
-                listener.close()
+                local.close()
                 if(closed.get() || cancelled()) {
                     candidate.close()
                     break
@@ -62,7 +93,8 @@ internal class StudioRpcRelay(private val client:StudioRpcClient,
                 }
                 break
             }
-        } catch(_:Exception) {
+        } catch(e:Exception) {
+            if(!closed.get())android.util.Log.w("StudioRPC","Native RPC relay failed",e)
         } finally {close()}
     }
     private val guard=thread(isDaemon=true,name="Studio RPC relay guard") {
@@ -73,7 +105,7 @@ internal class StudioRpcRelay(private val client:StudioRpcClient,
     }
     @Synchronized override fun close() {
         if(!closed.compareAndSet(false,true))return
-        runCatching{listener.close()}
+        runCatching{local.close()}
         runCatching{native?.close()}
         runCatching{client.close()}
     }
