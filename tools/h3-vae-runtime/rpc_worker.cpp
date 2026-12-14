@@ -1,6 +1,10 @@
 // App-private worker; never listens on a network address.
 #include "ggml-backend.h"
 #include "ggml-rpc.h"
+#include "ggml-alloc.h"
+#include <cmath>
+#include <chrono>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,7 +12,65 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// A local, bounded sanity check for the candidate backend. No session,
+// model weights, peer commands, or network listener are needed. Passing
+// this probe does not establish compatibility with the full H3 graph.
+static int probe(const char* name) {
+    auto device=ggml_backend_dev_by_name(name);
+    if (!device) { std::fprintf(stderr,"Probe device unavailable: %s\n",name); return 3; }
+    auto backend=ggml_backend_dev_init(device,nullptr);
+    if (!backend) return 4;
+    auto ctx=ggml_init({1024*1024,nullptr,true});
+    if (!ctx) { ggml_backend_free(backend); return 4; }
+    constexpr int k=128,m=64,n=32;
+    auto weights=ggml_new_tensor_2d(ctx,GGML_TYPE_F16,k,m);
+    auto input=ggml_new_tensor_2d(ctx,GGML_TYPE_F32,k,n);
+    auto output=ggml_mul_mat(ctx,weights,input);
+    auto graph=ggml_new_graph_custom(ctx,32,false);
+    ggml_build_forward_expand(graph,output);
+    auto buffer=ggml_backend_supports_op(backend,output) ? ggml_backend_alloc_ctx_tensors(ctx,backend) : nullptr;
+    int status=5;
+    if (buffer && ggml_backend_buffer_get_size(buffer)<=8*1024*1024) {
+        std::vector<ggml_fp16_t> w(k*m);
+        std::vector<float> x(k*n), y(m*n);
+        for(int i=0;i<k*m;i++)w[i]=ggml_fp32_to_fp16(float((i%17)-8)/16.0f);
+        for(int i=0;i<k*n;i++)x[i]=float((i%13)-6)/16.0f;
+        ggml_backend_tensor_set(weights,w.data(),0,w.size()*sizeof(w[0]));
+        ggml_backend_tensor_set(input,x.data(),0,x.size()*sizeof(x[0]));
+        const auto start=std::chrono::steady_clock::now();
+        if(ggml_backend_graph_compute(backend,graph)==GGML_STATUS_SUCCESS) {
+            ggml_backend_synchronize(backend);
+            const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()-start).count();
+            ggml_backend_tensor_get(output,y.data(),0,y.size()*sizeof(y[0]));
+            float error=0;
+            bool finite=true;
+            for(int j=0;j<n;j++)for(int i=0;i<m;i++) {
+                float expected=0;
+                for(int t=0;t<k;t++)expected+=ggml_fp16_to_fp32(w[i*k+t])*x[j*k+t];
+                const float actual=y[j*m+i];
+                finite=finite && std::isfinite(actual);
+                error=std::fmax(error,std::fabs(actual-expected));
+            }
+            if(finite && error<=0.01f) {
+                std::printf("PROBE_OK device=%s graph_us=%lld tensor_bytes=%zu max_error=%.6f\n",
+                    name,(long long)elapsed,ggml_backend_buffer_get_size(buffer),error);
+                status=0;
+            } else std::fprintf(stderr,"Probe matrix mismatch: %.6f\n",error);
+        }
+    }
+    if(buffer)ggml_backend_buffer_free(buffer);
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    return status;
+}
+
 int main(int argc,char** argv) {
+    if(argc==3 && std::strcmp(argv[1],"--probe")==0) {
+        // Only locally selected CPU/Vulkan0 are admitted in this experiment.
+        if(std::strcmp(argv[2],"CPU") && std::strcmp(argv[2],"Vulkan0"))return 2;
+        return probe(argv[2]);
+    }
     if (argc!=3) {
         std::fprintf(stderr,"usage: studio_h3_rpc /private/session/socket CPU-or-device-name\n");
         return 2;

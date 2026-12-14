@@ -1,0 +1,190 @@
+name: H3 experimental Vulkan RPC capability
+on:
+  push:
+    branches: [h3-studio-av-acceleration]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: h3-vulkan-rpc-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reclaim disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Test bounded NMV1 reader on host
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_nmv_reader.cpp -o "$RUNNER_TEMP/test-nmv-reader"
+          "$RUNNER_TEMP/test-nmv-reader"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_tile_output.cpp -o "$RUNNER_TEMP/test-tile-output"
+          "$RUNNER_TEMP/test-tile-output"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_split_budget.cpp -o "$RUNNER_TEMP/test-split-budget"
+          "$RUNNER_TEMP/test-split-budget"
+
+      - name: Resolve exact shipping source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          cd local-dream
+          sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          git ls-tree HEAD "$sub"
+          git submodule update --init --recursive --depth 1 -- "$sub"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+          out="$GITHUB_WORKSPACE/audit"
+          git rev-parse HEAD > "$out/local-dream.sha"
+          git -C "$sub" rev-parse HEAD > "$out/sdcpp.sha"
+          git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
+          git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
+          git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          # The upstream tag is ABI 5, not the shipping ABI 111 engine.
+          # Replay the ordered repository series plus the current NPU release's 106-108 additions.
+          root="$GITHUB_WORKSPACE"
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch$' "$root/backend-patches/dit/series")
+          test "${#patches[@]}" -gt 0
+          for n in 106 107 108; do
+            if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
+            mapfile -t matches < <(find "$root/backend-patches/dit" -maxdepth 1 -name "$n-*.patch" -printf '%P\n' | sort)
+            test "${#matches[@]}" -eq 1
+            patches+=("backend-patches/dit/${matches[0]}")
+          done
+          printf '%s\n' "${patches[@]}" > "$out/patch-series.txt"
+          for rel in "${patches[@]}"; do
+            case "$rel" in
+              *.ggml.patch) target="$sub/ggml"; args=() ;;
+              *.sdcpp.patch) target="$sub"; args=() ;;
+              *) target="."; args=(--directory=app/src/main/cpp) ;;
+            esac
+            git -C "$target" add -A -N
+            before=$(git -C "$target" diff | sha256sum)
+            git -C "$target" apply "${args[@]}" "$root/$rel"
+            git -C "$target" add -A -N
+            after=$(git -C "$target" diff | sha256sum)
+            test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
+          done
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111$' app/src/main/cpp/include/DitEngine.h
+          git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
+          # Stage ABI 112 only in this disposable audit checkout; never publish it.
+          bridge="$root/backend-patches/dit/spike-h3-av-audio-abi112.patch"
+          git apply --check --directory=app/src/main/cpp "$bridge"
+          git apply --directory=app/src/main/cpp "$bridge"
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' app/src/main/cpp/include/DitEngine.h
+          git diff --check -- app/src/main/cpp/include/DitEngine.h app/src/main/cpp/dit/DitEngine.cpp
+          echo "ABI 112 independent image/audio bridge applied; native compilation remains unverified"
+          # Test the mixed start/reference patch against the reconstructed engine.
+          mixed="$root/backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch"
+          git -C "$sub" apply --check "$mixed"
+          git -C "$sub" apply "$mixed"
+          git -C "$sub" diff --check
+          git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
+          echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
+      - name: Stage experimental H3 video-latent split
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          python3 tools/h3_native_split.py "$sub"
+          python3 tools/h3_vae_only.py "$sub"
+          python3 tools/h3_native_handoff.py "$sub"
+          python3 tools/h3_vae_stream_output.py "$sub"
+          python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
+          python3 tools/h3_phone_stream_frames.py local-dream/app/src/main/cpp
+          grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
+          git -C "$sub" diff --check
+          grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_vae_new' "$sub/include/stable-diffusion.h"
+          echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Execute native RPC memory-budget and recovery tests on host
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-rpc-host" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release -DSTUDIO_H3_RPC=ON -DSTUDIO_H3_VULKAN=OFF
+          cmake --build "$RUNNER_TEMP/h3-rpc-host" --target studio_h3_rpc test_studio_rpc -j 2
+          "$RUNNER_TEMP/h3-rpc-host/stage/libstudio_h3_rpc.so" --probe CPU
+          if "$RUNNER_TEMP/h3-rpc-host/stage/libstudio_h3_rpc.so" --probe Vulkan0; then echo "CPU-only worker unexpectedly exposed Vulkan"; exit 1; fi
+          python3 tools/h3-vae-runtime/test_rpc_budget.py "$RUNNER_TEMP/h3-rpc-host"
+          python3 tools/h3-vae-runtime/test_rpc_cooling.py "$RUNNER_TEMP/h3-rpc-host"
+          python3 tools/h3-vae-runtime/test_rpc_transfer.py "$RUNNER_TEMP/h3-rpc-host"
+          rm -rf "$RUNNER_TEMP/h3-rpc-host"
+
+      - name: Install pinned Android NDK
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK" --licenses >/dev/null 2>&1 || true
+          "$SDK" "ndk;29.0.14206865" || "$SDK" --channel=3 "ndk;29.0.14206865"
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          test -d "$NDK"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+      - name: Compile standalone ARM64 H3 VAE CPU decoder
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-vae-arm64" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static -DSTUDIO_H3_VULKAN=OFF -DSTUDIO_H3_RPC=ON
+          cmake --build "$RUNNER_TEMP/h3-vae-arm64" --target studio_h3_vae studio_h3_rpc -j 2
+          test -s "$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_rpc.so"
+          decoder="$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_vae.so"
+          test -s "$decoder"
+          file "$decoder"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$decoder"
+          echo "Standalone ARM64 CPU decoder compiled; real VAE weights and physical device decode remain untested" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install host shader compiler and SPIR-V headers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y glslc spirv-headers libvulkan-dev
+          glslc --version
+      - name: Compile experimental ARM64 Vulkan RPC worker and VAE decoder
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          sysroot="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          spirv="$(find /usr/share /usr/lib -iname 'SPIRV-HeadersConfig.cmake' -o -iname 'spirv-headers-config.cmake' | head -1)"
+          test -n "$spirv"
+          # Android's NDK provides the C headers/loader, not the Vulkan-Hpp
+          # C++ bindings used by this pinned ggml backend. Stage the complete
+          # header directory without adding host libc headers to target search.
+          test -f /usr/include/vulkan/vulkan.hpp
+          mkdir -p "$RUNNER_TEMP/studio-vulkan-headers"
+          cp -a /usr/include/vulkan "$RUNNER_TEMP/studio-vulkan-headers/"
+          test -f /usr/include/spirv/unified1/spirv.hpp
+          cp -a /usr/include/spirv "$RUNNER_TEMP/studio-vulkan-headers/"
+          if [ -d /usr/include/vk_video ]; then cp -a /usr/include/vk_video "$RUNNER_TEMP/studio-vulkan-headers/"; fi
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-vae-vulkan" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static -DSTUDIO_H3_VULKAN=ON -DSTUDIO_H3_RPC=ON \
+            -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" \
+            -DVulkan_INCLUDE_DIR="$RUNNER_TEMP/studio-vulkan-headers" \
+            -DVulkan_LIBRARY="$sysroot/usr/lib/aarch64-linux-android/28/libvulkan.so" \
+            -DSPIRV-Headers_DIR="$(dirname "$spirv")"
+          cmake --build "$RUNNER_TEMP/h3-vae-vulkan" --target studio_h3_vae studio_h3_rpc -j 2
+          worker="$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_rpc.so"
+          test -s "$worker"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$worker"
+          decoder="$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
+          test -s "$decoder"
+          file "$decoder"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$decoder"
+          echo "Vulkan decoder cross-compiled; GPU smoke test and actual H3 output comparison require a physical device" >> "$GITHUB_STEP_SUMMARY"
+

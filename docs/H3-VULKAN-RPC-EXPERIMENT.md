@@ -1,0 +1,7 @@
+# Independent acceleration experiment
+
+Base: 3469146f3106450854cda1a2f8f039d73e7f0a4c. No change to the active validation revisions or packaged worker.
+
+The existing optional Vulkan VAE decoder is not a Vulkan RPC diffusion worker. Build a distinct Vulkan-enabled RPC worker using the existing pinned GGML Vulkan backend and CPU fallback build. A locally invoked --probe CPU or --probe Vulkan0 executes a tiny F16-weight/F32-input matrix multiplication against a CPU reference, checks finite output and numerical error, reports measured graph time and tensor buffer bytes. The tensor allocation cap in this probe is 8 MiB; driver initialization and temporary allocations may consume additional memory. No production backend selection changes. CPU-only host tests check the probe and existing RPC memory-budget, recovery, transfer and thermal tests; ARM64 Vulkan RPC cross-compilation is a separate validation. Physical Vulkan probe and RPC graph compatibility, driver memory and speed on the actual tablet must be measured before enabling it. Existing CPU worker, shared thermal limit and native memory ceiling remain unchanged. No APK assembly in this workflow.
+
+Next steps: verify physical backend availability and per-op support; quantify Vulkan driver/temporary allocation overhead against the actual available system memory; verify full H3 graph correctness and end-to-end A/C performance. Do not select GPU based on Android Vulkan capability alone.
