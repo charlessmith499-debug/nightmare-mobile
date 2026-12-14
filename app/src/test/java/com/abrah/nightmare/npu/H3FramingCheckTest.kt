@@ -19,4 +19,22 @@ class H3FramingCheckTest {
         c.add(listOf(left,floatArrayOf(500f,30f,639f,340f)))
         assertEquals(H3FramingCheck.Report(4,2,1,2), c.report())
     }
+
+    @Test fun recenterKeepsEndpointsAndRefusesUncertainFrames() {
+        val left = floatArrayOf(80f,60f,280f,300f)
+        val right = floatArrayOf(150f,60f,350f,300f)
+        val samples = listOf(H3FramingCheck.Sample(0,left),
+            H3FramingCheck.Sample(6,right), H3FramingCheck.Sample(12,right))
+        val plan = requireNotNull(H3FramingCheck.plan(640,384,13,24,samples))
+        assertEquals(H3FramingCheck.Crop(0f,0f,640f,384f), plan.at(0f))
+        assertEquals(H3FramingCheck.Crop(0f,0f,640f,384f), plan.at(12f))
+        val middle = plan.at(6f)
+        assertTrue(middle.right - middle.left < 640f)
+        assertTrue(middle.left <= right[0] && middle.right >= right[2])
+        assertNull(H3FramingCheck.plan(640,384,13,24,samples.toMutableList().apply {
+            this[1] = H3FramingCheck.Sample(6,null)
+        }))
+        assertNull(H3FramingCheck.group(listOf(left),2))
+        assertNull(H3FramingCheck.group(listOf(left,right,left),2))
+    }
 }
