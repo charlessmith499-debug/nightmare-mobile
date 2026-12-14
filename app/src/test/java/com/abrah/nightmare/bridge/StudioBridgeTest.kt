@@ -30,6 +30,11 @@ class StudioBridgeTest {
         assertNull(compare(trial("SPLIT").put("workerCoolingUs",200000)))
         assertNull(compare(trial("SPLIT").put("interrupted",true)))
         assertNull(compare(trial("SPLIT").put("splitConfirmed",false)))
+        for (flag in listOf("helperRefs", "helperEncode", "helperVae")) {
+            assertNull(compare(trial("SPLIT").put(flag,true)))
+            val mixedA=trial("EXECUTOR").put(flag,true)
+            assertNull(StudioTrialComparison.report(org.json.JSONArray().put(mixedA).put(c),now))
+        }
         assertNull(compare(trial("MEDIA")))
         assertNull(compare(trial("SPLIT").put("time",now-8L*86400000)))
     }
