@@ -33,8 +33,8 @@ internal class StudioRpcListener(cache:File):Closeable {
     }
     override fun close() {
         if(!closed.compareAndSet(false,true))return
-        runCatching{owner.close()}
         runCatching{server.close()}
+        runCatching{owner.close()}
         dir.deleteRecursively()
     }
 }
