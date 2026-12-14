@@ -93,6 +93,40 @@ class StudioBridgeTest {
         } finally {pool.shutdownNow();dir.deleteRecursively()}
     }
 
+    @Test fun rpcBinaryFragmentsAreBoundedAndFenced() {
+        val id=java.util.UUID.randomUUID()
+        val data=ByteArray(StudioRpcWire.LIMIT){(it%251).toByte()}
+        val packet=StudioRpcWire.request(StudioRpcWire.WRITE,id,data)
+        val parsed=StudioRpcWire.parse(packet)
+        assertEquals(id,parsed.id)
+        assertEquals(data.size,parsed.bytes)
+        assertArrayEquals(data,packet.copyOfRange(StudioRpcWire.HEADER,packet.size))
+        assertFalse(StudioRpcWire.isFrame("{\"op\":\"poll\"}".toByteArray()))
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioRpcWire.request(StudioRpcWire.WRITE,id,ByteArray(StudioRpcWire.LIMIT+1))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioRpcWire.parse(packet.copyOf(StudioRpcWire.HEADER-1))
+        }
+        var calls=0
+        var stopped=false
+        StudioRpcClient(id,{request->
+            assertEquals(id,StudioRpcWire.parse(request).id)
+            calls++
+            when(calls) {
+                1,2 -> byteArrayOf(StudioRpcWire.WAIT.toByte())
+                3 -> byteArrayOf(StudioRpcWire.DATA.toByte(),42)
+                else -> byteArrayOf(StudioRpcWire.EOF.toByte())
+            }
+        },{stopped=true}).use { client ->
+            client.write(data,0,data.size)
+            assertArrayEquals(byteArrayOf(),client.read())
+            assertArrayEquals(byteArrayOf(42),client.read())
+            assertNull(client.read())
+        }
+        assertTrue(stopped)
+    }
+
     @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {
         val approval=BridgeApproval()
         val peer="ab".repeat(32)

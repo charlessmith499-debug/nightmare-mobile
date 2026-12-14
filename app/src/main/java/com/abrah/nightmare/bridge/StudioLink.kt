@@ -14,9 +14,12 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
     private val encoder=StudioEncodeAssist(context,root,media,::fetch){if(live)assistJob else ""}
-    private val vae=StudioVaeAssist(context,root,media,::fetchStage,{if(live)assistJob else ""}){!encoder.active && live}
+    private val rpc=StudioRpcAssist(context,{if(live)assistJob else ""}){!encoder.active && live}
+    private val vae=StudioVaeAssist(context,root,media,::fetchStage,{if(live)assistJob else ""}){!encoder.active && !rpc.active && live}
     val assistStatus get()=if(vae.status.isNotEmpty())vae.status else encoder.status
     fun vaeCapability():JSONObject? { encoder.reap();vae.reap();return vae.capability() }
+    // RPC remains opt-in at the native integration point, not auto-advertised
+    // as a production inference capability yet.
     private val journal=if(actor==0) StudioJournal(File(root,"journal.json")) else null
     @Volatile private var channel:Duplex?=null
     @Volatile var bytesPerSecond=0L
@@ -28,18 +31,25 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         // A new transport must obtain a fresh job authorization from the journal.
         // Never allow a disconnected worker to keep the preceding connection's lease.
         assistJob=""
+        rpc.close()
         vae.cancel()
         encoder.cancel()
         bytesPerSecond=0L
         channel?.close()
         channel=Duplex(socket,auth) { data ->
+            if(StudioRpcWire.isFrame(data)) return@Duplex rpc.frame(data)
             val request=JSONObject(data.decodeToString())
             when(request.getString("op")) {
+                "assist_rpc_start" -> {
+                    check(!vae.active && !encoder.active)
+                    rpc.start(request).toString().toByteArray()
+                }
+                "assist_rpc_stop" -> rpc.stop(request).toString().toByteArray()
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"),request.optInt("limit",CHUNK))
                 "assist_references" -> StudioAssist.references(context, request, assistJob)
                 "assist_encode_start", "assist_encode_status", "assist_encode_cancel", "assist_encode_ack" -> {
                     encoder.reap()
-                    check(request.getString("op")!="assist_encode_start" || !vae.active)
+                    check(request.getString("op")!="assist_encode_start" || (!vae.active && !rpc.active))
                     encoder.request(request).toString().toByteArray()
                 }
                 "assist_vae_start","assist_vae_status","assist_vae_cancel","assist_vae_ack" -> {
@@ -170,5 +180,24 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             media.releaseTransient(ref,latent)
         }
     }
-    override fun close() { encoder.cancel();vae.cancel();channel?.close() }
+    /** Client endpoint for the experimental native RPC relay. The caller
+     * must close it before allowing another render or a peer VAE stage. */
+    fun openRpc(job:String,contract:String):StudioRpcClient {
+        val connection=channel?.takeIf{it.live} ?: throw IOException("Peer disconnected")
+        val id=java.util.UUID.randomUUID()
+        val start=JSONObject().put("op","assist_rpc_start").put("job",job)
+            .put("id",id.toString()).put("contract",contract)
+        val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())
+        check(reply.optBoolean("ready") && reply.optString("id")==id.toString())
+        return StudioRpcClient(id,{data->
+            check(channel===connection && connection.live)
+            connection.call(data)
+        },{
+            if(channel===connection && connection.live)runCatching {
+                connection.call(JSONObject().put("op","assist_rpc_stop").put("job",job)
+                    .put("id",id.toString()).toString().toByteArray())
+            }
+        })
+    }
+    override fun close() { rpc.close();encoder.cancel();vae.cancel();channel?.close() }
 }
