@@ -2,7 +2,7 @@ name: H3 video latent split experimental native compile
 # Candidate 685: Android Keystore raw ECDSA authorization and copyable bridge diagnostics; emulator validated.
 on:
   push:
-    branches: [h3-studio-av]
+    branches: [h3-studio-av, h3-bridge-low-memory-vae]
     paths:
       - '.github/workflows/h3-latent-split-check.yml'
       - 'tools/h3_native_split.py'
@@ -23,11 +23,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: h3-latent-split-experiment
+  group: h3-latent-split-experiment-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/h3-studio-av'
+    if: github.ref == 'refs/heads/h3-studio-av' || github.ref == 'refs/heads/h3-bridge-low-memory-vae'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -250,7 +250,7 @@ jobs:
           path: bridge-native-inputs/
           if-no-files-found: error
   package_permanent_candidate:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]')
+    if: github.ref == 'refs/heads/h3-studio-av' && github.event_name == 'push' && contains(github.event.head_commit.message, '[studio-candidate]')
     needs: compile
     uses: ./.github/workflows/h3-av-permanent-candidate.yml
     with:
