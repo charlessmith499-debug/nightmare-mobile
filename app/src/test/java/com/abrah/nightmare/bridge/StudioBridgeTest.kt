@@ -7,6 +7,23 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun canvasSyncRequiresBothMatchingCleanRevisions() {
+        val a=JSONObject().put("rev","revision").put("canvasReady",true)
+        val b=JSONObject().put("rev","revision").put("canvasReady",true)
+        val state=JSONObject().put("rev","revision").put("online",true)
+            .put("devices",org.json.JSONArray().put(a).put(b))
+        assertTrue(bothCanvasesReady(state))
+        b.put("canvasReady",false)
+        assertFalse(bothCanvasesReady(state))
+        b.put("canvasReady",true).put("rev","old")
+        assertFalse(bothCanvasesReady(state))
+        b.put("rev","revision")
+        state.put("online",false)
+        assertFalse(bothCanvasesReady(state))
+        state.put("online",true).put("rev","")
+        assertFalse(bothCanvasesReady(state))
+    }
+
     @Test fun rpcBudgetSafetyInvariantsAcrossBoundarySamples() {
         val m=StudioRpcBudget.MIB
         val q=256*m
