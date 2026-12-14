@@ -252,19 +252,47 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         if(op in setOf("publish","accept") && active) { vm.toast("Wait until the current generation ends before sharing a canvas");return }
         if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow,nextCompute)).isSuccess)status="Command queue busy"
     }
+    val canRunLocal get()=!vm.busy && render==null && !localStarting &&
+        (DeviceProbe.caps().qualcomm || vm.canvas.workflow.graph.nodes.none{it.type==H3Node.name})
+    private var localStarting by mutableStateOf(false)
+
+    fun runLocal() {
+        if(!canRunLocal) {
+            vm.toast("Local generation requires an idle compatible device")
+            return
+        }
+        // An explicitly local run is independent of the shared journal. Stop
+        // reconciliation first so a reconnect cannot import a different canvas
+        // or start a stale shared command while the local job is being launched.
+        localStarting=true
+        scope.launch {
+            try {
+                startAfterSync=null
+                queue.cancel()
+                preparing?.cancelAndJoin()
+                transfer?.cancelAndJoin()
+                direct.stop()
+                loop?.cancelAndJoin()
+                state=JSONObject()
+                conflict=false
+                status="Standalone"
+                if(!vm.busy && render==null)vm.runCanvasOrBatch()
+            } finally { localStarting=false }
+        }
+    }
     fun run() {
-        if(connected && !direct.live) { vm.toast("Reconnect before starting a shared job");return }
-        if(!connected) {
-            // A controller-only device must never attempt local Snapdragon H3 inference.
-            if(!DeviceProbe.caps().qualcomm && vm.canvas.workflow.graph.nodes.any{it.type==H3Node.name}) {
-                vm.toast("Connect a compatible Studio worker before starting H3 generation")
+        if(localStarting)return
+        if(!connected || !direct.live || !state.optBoolean("online")) {
+            if(connected && nextCompute in setOf(StudioCompute.SPLIT,StudioCompute.MEDIA)) {
+                vm.toast("Tablet offline. Choose Run on this device for local generation.")
                 return
             }
-            vm.runCanvasOrBatch()
+            runLocal()
         } else command("start")
     }
     fun cancel() {
-        if(connected && active)command("cancel") else vm.requestCancelRun()
+        if(vm.busy && gate==null)vm.requestCancelRun()
+        else if(connected && active)command("cancel") else vm.requestCancelRun()
     }
     private fun eligible(w:Workflow,ram:Long):Boolean {
         val caps=DeviceProbe.caps()
