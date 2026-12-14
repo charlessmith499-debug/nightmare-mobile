@@ -134,5 +134,24 @@ edit(engine,
   bool delivered = true;
   std::vector<uint8_t> rgb;
   for (int i = 0; i < frame_count && delivered; ++i) {""")
+# Graph-cut caching normally uses a direct device copy (dit/051). Its
+# view/non-contiguous fallback in dit/064 instead allocates a host staging
+# buffer the size of the entire activation. Preserve the same byte ranges
+# and copy order, but bound the transient host allocation to 16 MiB.
+# This does not change graph boundaries, precision, attention or sampling.
+edit(sd/"src/core/runner_cache.cpp",
+     """            std::vector<uint8_t> data(ggml_nbytes(source));
+            ggml_backend_tensor_get(source, data.data(), 0, data.size());
+            ggml_backend_tensor_set(tensor, data.data(), 0, data.size());""",
+     """            const size_t total = ggml_nbytes(source);
+            constexpr size_t chunk_limit = 16ULL * 1024 * 1024;
+            std::vector<uint8_t> data(total < chunk_limit ? total : chunk_limit);
+            for (size_t offset = 0; offset < total;) {
+                const size_t remaining = total - offset;
+                const size_t bytes = remaining < data.size() ? remaining : data.size();
+                ggml_backend_tensor_get(source, data.data(), offset, bytes);
+                ggml_backend_tensor_set(tensor, data.data(), offset, bytes);
+                offset += bytes;
+            }""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
