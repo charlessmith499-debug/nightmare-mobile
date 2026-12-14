@@ -15,6 +15,28 @@ internal object StudioVaePolicy {
             next.minimumRamMiB,next.peakThermal,0,(count+1).coerceAtMost(1000),next.rate)
     }
 
+    const val STANDARD_RAM_MIB=4608L
+    const val TRIAL_RAM_MIB=2500L
+    const val TRIAL_RESERVE_MIB=768L
+
+    data class MemoryPlan(val tile:Int,val graphMiB:Long,val experimental:Boolean)
+    fun trialShape(shape:H3VideoLatent.Shape):Boolean =
+        shape.width.toLong()*shape.height<=640L*384 && shape.frames<=56
+
+    fun memoryPlan(availableMiB:Long,thermal:Int,lowMemory:Boolean,trial:Boolean,
+                   shape:H3VideoLatent.Shape):MemoryPlan? {
+        if(lowMemory || thermal>=3)return null
+        if(trial) {
+            if(availableMiB<TRIAL_RAM_MIB || !trialShape(shape))return null
+            // Graph allowance is not an overall memory guarantee. The isolated
+            // worker still monitors Android free memory and cancels on pressure.
+            return MemoryPlan(if(availableMiB<3200)8 else 12,
+                (availableMiB-TRIAL_RESERVE_MIB-1024).coerceIn(512,1536),true)
+        }
+        if(availableMiB<STANDARD_RAM_MIB)return null
+        return MemoryPlan(16,3072,false)
+    }
+
     enum class Backend { CPU, VULKAN }
     fun backend(cpu:Sample?,gpu:Sample?,gpuReady:Boolean,availableMiB:Long,thermal:Int):Backend {
         if(!gpuReady || thermal>=2 || availableMiB<4608)return Backend.CPU
