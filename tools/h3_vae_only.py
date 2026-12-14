@@ -119,6 +119,67 @@ SD_API void studio_h3_vae_free(studio_h3_vae_ctx_t* ctx) { delete ctx; }
 
 SD_API void free_sd_images(sd_image_t* result_images, int num_images) {""")
 
+# H3's temporal callback already blends its overlapping chunks. Avoid growing
+# concat allocations and the final full-tensor crop by writing those same
+# samples into one correctly sized output. Other VAEs retain their old path.
+edit("src/model/vae/vae_tiling.hpp",
+     "template <typename Fn>\ninline sd::Tensor<float> process_vae_temporal_tiles_blended(",
+     """template <typename Fn>
+inline sd::Tensor<float> process_h3_temporal_tiles_bounded(const sd::Tensor<float>& input,
+                                                            const VAETemporalTilePlan& plan,
+                                                            int64_t expected_frames,
+                                                            Fn&& on_processing) {
+    if (expected_frames <= 0) return {};
+    sd::Tensor<float> output;
+    int64_t written = 0;
+    for (const auto& tile : plan.tiles) {
+        auto input_tile = sd::ops::slice(input, 2, tile.start, tile.end);
+        auto chunk = on_processing(input_tile, tile);
+        if (chunk.empty() || chunk.dim() != 5 || chunk.shape()[2] <= 0) return {};
+        if (output.empty()) {
+            auto shape = chunk.shape();
+            shape[2] = expected_frames;
+            output = sd::Tensor<float>::zeros(std::move(shape));
+        }
+        for (size_t d = 0; d < 5; ++d) {
+            if (d != 2 && chunk.shape()[d] != output.shape()[d]) return {};
+        }
+        const int64_t inner = chunk.shape()[0] * chunk.shape()[1];
+        const int64_t frames = chunk.shape()[2];
+        const int64_t outer = chunk.numel() / (inner * frames);
+        const int64_t keep = std::min(frames, expected_frames - written);
+        // Tensor order is W,H,T,C,B. Copy each channel/batch plane separately.
+        // Do not skip later callbacks: their overlap and failure handling remain
+        // identical to the original decoder even when the padded tail is cropped.
+        for (int64_t o = 0; o < outer; ++o) {
+            const int64_t src = o * frames * inner;
+            const int64_t dst = (o * expected_frames + written) * inner;
+            for (int64_t i = 0; i < keep * inner; ++i)
+                output[dst + i] = chunk[src + i];
+        }
+        written += keep;
+    }
+    if (written != expected_frames) return {};
+    return output;
+}
+
+template <typename Fn>
+inline sd::Tensor<float> process_vae_temporal_tiles_blended(""")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     """            GGML_ASSERT(plan.tiles.size() == static_cast<size_t>(num_chunks));
+            auto result = process_vae_temporal_tiles(input, plan, [&](const sd::Tensor<float>& chunk, const VAETemporalTile& tile) {""",
+     """            GGML_ASSERT(plan.tiles.size() == static_cast<size_t>(num_chunks));
+            const int64_t expected_frames = std::max<int64_t>(1, ((x.shape()[2] - 2) / 5) * 17 + 5);
+            auto result = process_h3_temporal_tiles_bounded(input, plan, expected_frames, [&](const sd::Tensor<float>& chunk, const VAETemporalTile& tile) {""")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     """            int64_t expected_frames = input.shape()[2] <= 1 ? 1 : ((x.shape()[2] - 2) / 5) * 17 + 5;
+            expected_frames         = std::max<int64_t>(1, expected_frames);
+            if (result.shape()[2] > expected_frames) {
+                result = sd::ops::slice(result, 2, 0, expected_frames);
+            }
+            return result;""",
+     """            return result;""")
+
 for path, text in pending.items():
     path.write_text(text)
 print("Applied experimental H3 VAE-only context; no model/device validation claimed")
