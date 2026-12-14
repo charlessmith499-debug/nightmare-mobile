@@ -16,8 +16,11 @@ jobs:
       - name: Fetch exact upstream engine and its submodules
         run: |
           set -euo pipefail
-          git clone --filter=blob:none https://github.com/leejet/stable-diffusion.cpp.git sdcpp
-          git -C sdcpp checkout 35a3d48b
+          git init sdcpp
+          git -C sdcpp remote add origin https://github.com/happyyzy/stable-diffusion.cpp.git
+          git -C sdcpp fetch --depth 1 origin 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git -C sdcpp checkout --detach FETCH_HEAD
+          test "$(git -C sdcpp rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
           git -C sdcpp submodule update --init --recursive --depth 1
           python3 tools/h3-vae-runtime/stage_h3_attention_test.py sdcpp
       - name: Build and execute deterministic H3 transformer comparison
