@@ -77,7 +77,8 @@ internal class StudioRpcRelay(cache:File,private val client:StudioRpcClient,
                                 output.flush()
                             }
                         }
-                    } catch(_:Exception) {
+                    } catch(e:Exception) {
+                        if(!closed.get() && !cancelled()) android.util.Log.w("StudioRPC","Tablet RPC response pump failed",e)
                     } finally {close()}
                 }
                 try {
@@ -89,6 +90,9 @@ internal class StudioRpcRelay(cache:File,private val client:StudioRpcClient,
                         if(count<0)break
                         if(count>0)client.write(buffer,0,count)
                     }
+                } catch(e:Exception) {
+                    if(!closed.get() && !cancelled()) android.util.Log.w("StudioRPC","Native RPC request pump failed",e)
+                    throw e
                 } finally {
                     close()
                     downstream.join(1000)
