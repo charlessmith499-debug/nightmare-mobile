@@ -329,7 +329,8 @@ elif mode=="app":
         usedRpc=true
         val peerGiB=(pair.second/(256L*1024*1024))/4.0
         return mapOf("NM_STUDIO_H3_RPC" to pair.first.endpoint,
-            "NM_STUDIO_H3_RPC_BUDGET" to "HTP0=$phoneGiB,RPC0=$peerGiB") + rpcProfile?.environment().orEmpty()
+            "NM_STUDIO_H3_RPC_BUDGET" to "HTP0=$phoneGiB,RPC0=$peerGiB") + rpcProfile?.environment().orEmpty() +
+            (if(pair.first.localWeights)mapOf("NM_STUDIO_RPC_LOCAL_LOOKUP" to "1") else emptyMap())
     }
     @Synchronized fun closeRpc() {
         rpcRelay?.close()
@@ -402,6 +403,7 @@ elif mode=="app":
          """                    environment().putAll(env)
                     environment().remove("NM_STUDIO_H3_RPC")
                     environment().remove("NM_STUDIO_H3_RPC_BUDGET")
+                    environment().remove("NM_STUDIO_RPC_LOCAL_LOOKUP")
                     environment().remove("NM_STUDIO_H3_PROFILE")
                     environment().remove("NM_STUDIO_H3_TIMINGS")
                     environment().remove("NM_STUDIO_H3_PEAK")
@@ -544,11 +546,12 @@ elif mode=="app":
             writeCap(0)
             updateCooling()
             updateMemory()
+            val localWeights=StudioDiffusionWeights.existing(context)
             val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
                 .apply{
                     environment()["NM_STUDIO_RPC_COOLING_FILE"]=marker.absolutePath
                     environment()["NM_STUDIO_RPC_BUFFER_CAP_FILE"]=capFile.absolutePath
-                    StudioDiffusionWeights.existing(context)?.let { environment()["NM_STUDIO_RPC_WEIGHTS"]=it.absolutePath }
+                    localWeights?.let { environment()["NM_STUDIO_RPC_WEIGHTS"]=it.absolutePath }
                 }
                 .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
@@ -615,16 +618,17 @@ elif mode=="app":
             writeCap(s.budgetBytes)
             s.observe(readyMemory.availMem)
             return JSONObject().put("ready",true).put("id",id.toString())
-                .put("availableBytes",readyMemory.availMem).put("nativeCapBytes",s.budgetBytes)""")
+                .put("availableBytes",readyMemory.availMem).put("nativeCapBytes",s.budgetBytes)
+                .put("localWeights",localWeights!=null)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
          'private val stop:()->Unit):Closeable {',
-         'private val stop:()->Unit,val availableBytes:Long=0L,val nativeCapBytes:Long=0L):Closeable {')
+         'private val stop:()->Unit,val availableBytes:Long=0L,val nativeCapBytes:Long=0L,val localWeights:Boolean=false):Closeable {')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          "        })\n        return client",
-         '        },reply.optLong("availableBytes",0L),reply.optLong("nativeCapBytes",0L))\n        return client')
+         '        },reply.optLong("availableBytes",0L),reply.optLong("nativeCapBytes",0L),reply.optBoolean("localWeights"))\n        return client')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
          '    val endpoint="unix:"+name',
-         '    val endpoint="unix:"+name\n    val availableBytes get()=client.availableBytes\n    val nativeCapBytes get()=client.nativeCapBytes')
+         '    val endpoint="unix:"+name\n    val availableBytes get()=client.availableBytes\n    val nativeCapBytes get()=client.nativeCapBytes\n    val localWeights get()=client.localWeights')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          """                if(offer==null)null else
                     s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes""",
