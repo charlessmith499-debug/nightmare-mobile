@@ -187,7 +187,14 @@ jobs:
       - name: Extract the Hexagon SDK
         run: |
           set -euo pipefail
-          docker create --name hexsdk ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+          # A transient registry reset must not waste the completed VAE builds.
+          sdk_image=ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+          for attempt in 1 2 3 4; do
+            if docker pull "$sdk_image"; then break; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
+          docker create --pull=never --name hexsdk "$sdk_image"
           DEST="$RUNNER_TEMP/hexsdk"
           mkdir -p "$DEST"
           # NOT plain `docker cp DIR DEST`. That replays the image's own modes as
