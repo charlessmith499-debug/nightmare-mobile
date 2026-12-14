@@ -34,30 +34,39 @@ static int probe(const char* name) {
         std::vector<ggml_fp16_t> w(k*m);
         std::vector<float> x(k*n), y(m*n);
         for(int i=0;i<k*m;i++)w[i]=ggml_fp32_to_fp16(float((i%17)-8)/16.0f);
-        for(int i=0;i<k*n;i++)x[i]=float((i%13)-6)/16.0f;
         ggml_backend_tensor_set(weights,w.data(),0,w.size()*sizeof(w[0]));
-        ggml_backend_tensor_set(input,x.data(),0,x.size()*sizeof(x[0]));
-        const auto start=std::chrono::steady_clock::now();
-        if(ggml_backend_graph_compute(backend,graph)==GGML_STATUS_SUCCESS) {
+        // Reuse the graph and tensor buffers with changed inputs. A single
+        // successful dispatch cannot detect stale outputs on a warm backend.
+        constexpr int passes=3;
+        long long timings[passes]{};
+        float max_error=0;
+        bool valid=true;
+        for(int pass=0;pass<passes && valid;pass++) {
+            for(int i=0;i<k*n;i++)x[i]=float(((i+pass*5)%13)-6)/16.0f;
+            ggml_backend_tensor_set(input,x.data(),0,x.size()*sizeof(x[0]));
+            const auto start=std::chrono::steady_clock::now();
+            if(ggml_backend_graph_compute(backend,graph)!=GGML_STATUS_SUCCESS) {
+                valid=false;
+                break;
+            }
             ggml_backend_synchronize(backend);
-            const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(
+            timings[pass]=std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-start).count();
             ggml_backend_tensor_get(output,y.data(),0,y.size()*sizeof(y[0]));
-            float error=0;
-            bool finite=true;
             for(int j=0;j<n;j++)for(int i=0;i<m;i++) {
                 float expected=0;
                 for(int t=0;t<k;t++)expected+=ggml_fp16_to_fp32(w[i*k+t])*x[j*k+t];
                 const float actual=y[j*m+i];
-                finite=finite && std::isfinite(actual);
-                error=std::fmax(error,std::fabs(actual-expected));
+                if(!std::isfinite(actual))valid=false;
+                max_error=std::fmax(max_error,std::fabs(actual-expected));
             }
-            if(finite && error<=0.01f) {
-                std::printf("PROBE_OK device=%s graph_us=%lld tensor_bytes=%zu max_error=%.6f\n",
-                    name,(long long)elapsed,ggml_backend_buffer_get_size(buffer),error);
-                status=0;
-            } else std::fprintf(stderr,"Probe matrix mismatch: %.6f\n",error);
+            if(max_error>0.01f)valid=false;
         }
+        if(valid) {
+            std::printf("PROBE_OK device=%s graph_us=%lld tensor_bytes=%zu max_error=%.6f passes=%d warm1_us=%lld warm2_us=%lld\n",
+                name,timings[0],ggml_backend_buffer_get_size(buffer),max_error,passes,timings[1],timings[2]);
+            status=0;
+        } else std::fprintf(stderr,"Probe repeated graph failed or matrix mismatch: %.6f\n",max_error);
     }
     if(buffer)ggml_backend_buffer_free(buffer);
     ggml_free(ctx);
