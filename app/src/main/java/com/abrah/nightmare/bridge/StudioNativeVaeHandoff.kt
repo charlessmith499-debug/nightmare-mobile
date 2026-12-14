@@ -16,17 +16,30 @@ internal object StudioNativeVaeHandoff {
         native:suspend (String?)->T,
     ):T {
         val gate=coroutineContext[StudioGate] ?: return native(null)
-        val decode=gate.decodeVae ?: return native(null)
-        if(gate.peerVaeContract?.invoke()!=local)return native(null)
+        val decode=gate.decodeVae ?: run {
+            gate.vaeDiagnostic?.invoke("Local VAE: remote decoder callback unavailable")
+            return native(null)
+        }
+        val peer=gate.peerVaeContract?.invoke()
+        if(peer!=local) {
+            gate.vaeDiagnostic?.invoke(if(peer==null)"Local VAE: peer decoder not advertised (check weights, RAM and thermal status)" else "Local VAE: peer decoder or weight contract mismatch")
+            return native(null)
+        }
         // Stop an outstanding preview: the tablet may only run one large task.
         gate.finishPreview()
         val rawBytes=20L+shape.width.toLong()*shape.height*3*shape.frames
-        if(rawBytes>StudioVaeRuntime.MAX_RAW)return native(null)
+        if(rawBytes>StudioVaeRuntime.MAX_RAW) {
+            gate.vaeDiagnostic?.invoke("Local VAE: raw frame size exceeds remote limit")
+            return native(null)
+        }
         val dir=withContext(Dispatchers.IO) {
             if(!privateRoot.isDirectory && !privateRoot.mkdirs())null
             else if(privateRoot.usableSpace<shape.bytes+rawBytes+128L*1024*1024)null
             else File(privateRoot,"h3-handoff-"+UUID.randomUUID()).takeIf{it.mkdir()}
-        } ?: return native(null)
+        } ?: run {
+            gate.vaeDiagnostic?.invoke("Local VAE: handoff storage unavailable")
+            return native(null)
+        }
         val preferRemote=runCatching{gate.chooseVae?.invoke(shape,local) ?: true}.getOrDefault(false)
         if(!preferRemote && !withContext(Dispatchers.IO){runCatching{File(dir,"prefer-local").createNewFile()}.getOrDefault(false)}) {
             withContext(Dispatchers.IO){dir.deleteRecursively()}
@@ -47,10 +60,12 @@ internal object StudioNativeVaeHandoff {
                     ensureActive()
                     val expected=StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps)
                     val valid=success && runCatching{StudioEncodeAssist.inspect(frames)==expected}.getOrDefault(false)
+                    gate.vaeDiagnostic?.invoke(if(valid)"Remote VAE frames received and validated" else "Remote VAE failed or peer became unavailable; decoding locally")
                     publishDecision(dir,if(valid)"remote" else "local")
                 } catch(e:CancellationException) {
                     throw e
                 } catch(_:Exception) {
+                    gate.vaeDiagnostic?.invoke("Remote VAE handoff failed; decoding locally")
                     runCatching{publishDecision(dir,"local")}
                 }
             } else null
