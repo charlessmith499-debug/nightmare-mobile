@@ -167,13 +167,22 @@ internal class StudioVaeRuntime(private val context:Context) {
         val start=System.nanoTime()
         var minimumRam=Long.MAX_VALUE
         var peakHeat=0
+        var outcome="decoder did not complete"
         fun resources():Boolean {
             val info=ActivityManager.MemoryInfo()
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
             val heat=context.getSystemService(PowerManager::class.java).currentThermalStatus
             minimumRam=minOf(minimumRam,info.availMem/1048576)
             peakHeat=maxOf(peakHeat,heat)
-            return !info.lowMemory && info.availMem>(if(memory.experimental)StudioVaePolicy.TRIAL_RESERVE_MIB else 384L)*1024*1024 && heat<3
+            val reserve=if(memory.experimental)StudioVaePolicy.TRIAL_RESERVE_MIB else 384L
+            val reason=when {
+                heat>=3 -> "thermal limit ($heat)"
+                info.lowMemory -> "Android low-memory signal"
+                info.availMem<=reserve*1024*1024 -> "system reserve reached (${info.availMem/1048576} MiB)"
+                else -> null
+            }
+            if(reason!=null)outcome=reason
+            return reason==null
         }
         check(resources())
         val writing=File(raw.path+".writing")
@@ -187,18 +196,23 @@ internal class StudioVaeRuntime(private val context:Context) {
         var ok=false
         try {
             while(!process.waitFor(250,TimeUnit.MILLISECONDS)) {
-                check(!cancelled() && System.nanoTime()<deadline){"H3 VAE cancelled or timed out"}
-                check(log.length()<4L*1024*1024){"H3 VAE log limit"}
-                check(raw.length()<=MAX_RAW && writing.length()<=MAX_RAW){"H3 VAE output limit"}
+                if(cancelled()){outcome="cancelled";error(outcome)}
+                if(System.nanoTime()>=deadline){outcome="decode timeout";error(outcome)}
+                if(log.length()>=4L*1024*1024){outcome="decoder log limit";error(outcome)}
+                if(raw.length()>MAX_RAW || writing.length()>MAX_RAW){outcome="output size limit";error(outcome)}
                 // The initial headroom requirement is not reapplied after
                 // allocating weights: actual Android low-memory/heat signals
                 // determine whether the running stage needs to stop.
                 check(resources()){"H3 VAE resource limit"}
             }
-            check(process.exitValue()==0 && !cancelled()){"H3 VAE process failed"}
+            if(cancelled()){outcome="cancelled";error(outcome)}
+            val exit=process.exitValue()
+            if(exit!=0){outcome="native decoder exit $exit";error(outcome)}
+            outcome="output verification failed"
             check(StudioEncodeAssist.inspect(raw)==StudioEncodeAssist.Shape(shape.width,shape.height,shape.frames,shape.fps))
             check(resources())
             ok=true
+            outcome="completed"
             return StudioVaePolicy.Sample(((System.nanoTime()-start)/1_000_000).coerceAtLeast(1),minimumRam,peakHeat)
         } finally {
             if(process.isAlive) {
@@ -216,7 +230,7 @@ internal class StudioVaeRuntime(private val context:Context) {
                         "${match.groupValues[1]}=${match.groupValues[2].toLong()/1024} MiB"
                     }.toList()
                 } else emptyList()
-                val summary="$backend tile=${memory.tile} graph=${memory.graphMiB}MiB ${shape.width}x${shape.height}/${shape.frames}f ${if(ok) "completed" else "failed"}; "+
+                val summary="$backend tile=${memory.tile} graph=${memory.graphMiB}MiB ${shape.width}x${shape.height}/${shape.frames}f ${if(ok) "completed" else "failed: $outcome"}; "+
                     (stages+"minimum system free=${if(minimumRam==Long.MAX_VALUE) 0 else minimumRam} MiB"+"thermal=$peakHeat").joinToString("; ")
                 memoryProfile.edit().putString("last",summary).apply()
                 android.util.Log.i("StudioVaeMemory",summary)
