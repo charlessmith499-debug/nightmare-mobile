@@ -603,6 +603,19 @@ edit(rpc,
 edit(rpc, "    rpc_dispatcher() {", "    bool studio_private = false;\n    rpc_dispatcher() {")
 edit(rpc, "    sock = socket_t::connect(host.c_str(), port);",
      "    studio_private = port == -1;\n    sock = socket_t::connect(host.c_str(), port);")
+# GGML's endpoint cache is weak by default: a discovery or memory probe can
+# release its dispatcher before backend initialization. The private Studio
+# worker/relay deliberately accepts one stream per job. Retain that dispatcher
+# for the native process lifetime so all logical RPC handles share it.
+# Do not change ordinary TCP RPC lifetime. The process owns this cache; the OS
+# closes its socket on exit, avoiding static destructor ordering with GGML.
+edit(rpc, "    dispatchers[endpoint] = dispatcher;",
+     """    dispatchers[endpoint] = dispatcher;
+    if (endpoint.compare(0,5,"unix:")==0) {
+        static auto * studio_dispatchers =
+            new std::unordered_map<std::string, std::shared_ptr<rpc_dispatcher>>();
+        (*studio_dispatchers)[endpoint] = dispatcher;
+    }""")
 # Keep at most two pending async tensor packets. One packet can be in
 # flight and a producer can prepare the next one while the socket drains.
 edit(rpc, """    bool push(const T &value) {
