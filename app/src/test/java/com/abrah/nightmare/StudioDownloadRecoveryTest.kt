@@ -16,6 +16,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], manifest=Config.NONE)
 class StudioDownloadRecoveryTest {
+    @Test fun completeRangeHeaderMustMatchRequestedOffsetsAndObjectSize() {
+        assertTrue(ModelInstaller.matchesContentRange("bytes 512-1023/4096",512,1023,4096))
+        assertFalse(ModelInstaller.matchesContentRange("bytes 513-1023/4096",512,1023,4096))
+        assertFalse(ModelInstaller.matchesContentRange("bytes 512-1022/4096",512,1023,4096))
+        assertFalse(ModelInstaller.matchesContentRange("bytes 512-1023/8192",512,1023,4096))
+        assertFalse(ModelInstaller.matchesContentRange("bytes 512-1023/*",512,1023,4096))
+        assertFalse(ModelInstaller.matchesContentRange(null,512,1023,4096))
+    }
+
     @Test fun storageGateCountsCheckpointNotSparseLength() {
         val root=createTempDirectory("studio-space-").toFile()
         try {
