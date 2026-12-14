@@ -24,13 +24,14 @@ internal object StudioTrialComparison {
             e.optLong("time") !in (now-7L*86400000)..now ||
             render !in 1..86400000 || generation !in 1..render ||
             peak !in 1..1073741824L || e.optLong("coolingMs",-1)!=0L)return null
+        // A and C isolate diffusion: media-assisted results are not comparable.
+        if(e.optBoolean("helperRefs") || e.optBoolean("helperEncode") || e.optBoolean("helperVae"))return null
         if(mode=="SPLIT") {
             if(!e.optBoolean("splitConfirmed") || e.optLong("workerGraphs") !in 1..10000000 ||
                 e.optLong("workerComputeUs") !in 1..86400000000L ||
                 e.optLong("workerPeakKiB") !in 1..1073741824L ||
                 e.optLong("workerCoolingUs",-1) !in 0..199999L)return null
-        } else if(e.optBoolean("splitConfirmed") || e.optBoolean("helperRefs") ||
-            e.optBoolean("helperEncode") || e.optBoolean("helperVae"))return null
+        } else if(e.optBoolean("splitConfirmed"))return null
         val samples=e.optJSONArray("resources") ?: return null
         val starts=(0..1).map { i ->
             val sample=samples.optJSONObject(i) ?: return null
