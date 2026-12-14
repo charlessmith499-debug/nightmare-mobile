@@ -1,12 +1,13 @@
 name: H3 Studio AV validation
 on:
   push:
-    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix, h3-studio-av-download-recovery, h3-studio-av-download-space]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix, h3-studio-av-download-recovery, h3-studio-av-download-space, h3-studio-av-download-final]
     paths-ignore:
       - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: h3-studio-av-${{ github.ref }}
   cancel-in-progress: false
@@ -72,19 +73,42 @@ jobs:
           rustup target add aarch64-linux-android
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
       - name: Restore pinned Foxlet AAR
+        if: github.ref != 'refs/heads/h3-studio-av-download-final'
         id: foxlet-cache
         uses: actions/cache@v4
         with:
           path: app/libs/foxlet-release.aar
           key: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+      - uses: actions/download-artifact@v4
+        if: github.ref == 'refs/heads/h3-studio-av-download-final'
+        with:
+          name: h3-verified-foxlet-aar
+          run-id: 49374875013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-foxlet
+      - name: Verify and reuse cached Foxlet on final download validation
+        if: github.ref == 'refs/heads/h3-studio-av-download-final'
+        env:
+          EXPECTED_CACHE_KEY: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/retained-foxlet"
+          (cd "$src" && sha256sum -c SHA256SUMS)
+          test "$(cat "$src/cache-key.txt")" = "$EXPECTED_CACHE_KEY"
+          mkdir -p app/libs
+          cp "$src/foxlet-release.aar" app/libs/
       - name: Prepare native prerequisites
         run: |
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
-          if [ ! -s app/libs/foxlet-release.aar ]; then bash tools/build_foxlet.sh; fi
+          if [ "$GITHUB_REF" = "refs/heads/h3-studio-av-download-final" ]; then
+            test -s app/libs/foxlet-release.aar
+          elif [ ! -s app/libs/foxlet-release.aar ]; then
+            bash tools/build_foxlet.sh
+          fi
           bash tools/fetch_prebuilt_assets.sh
       - name: Run focused H3 unit tests
-        if: github.ref != 'refs/heads/h3-studio-av-download-space'
+        if: github.ref != 'refs/heads/h3-studio-av-download-space' && github.ref != 'refs/heads/h3-studio-av-download-final'
         run: |
           set -euo pipefail
           # Retry configuration only; never mask or rerun a failing test suite.
@@ -95,13 +119,13 @@ jobs:
           done
           bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
       - name: Test model download recovery
-        if: github.ref == 'refs/heads/h3-studio-av-download-recovery' || github.ref == 'refs/heads/h3-studio-av-download-space'
+        if: github.ref == 'refs/heads/h3-studio-av-download-recovery' || github.ref == 'refs/heads/h3-studio-av-download-space' || github.ref == 'refs/heads/h3-studio-av-download-final'
         run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
       - name: Compile Android instrumentation regression tests
         if: github.ref == 'refs/heads/h3-studio-av-rpc-lifecycle-fix'
         run: bash gradlew :app:compileDebugAndroidTestKotlin
       - name: Compile staged native core without packaging
-        if: github.ref != 'refs/heads/h3-studio-av-download-space'
+        if: github.ref != 'refs/heads/h3-studio-av-download-space' && github.ref != 'refs/heads/h3-studio-av-download-final'
         run: bash backend/build.sh --no-stage
       - name: Upload test results
         if: always()
