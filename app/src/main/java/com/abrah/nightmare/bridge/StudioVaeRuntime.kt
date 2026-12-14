@@ -16,6 +16,8 @@ internal class StudioVaeRuntime(private val context:Context) {
                          val vulkanExecutable:File?=null)
     private data class Stamp(val path:String,val bytes:Long,val modified:Long)
     private val history=StudioVaeHistory(context)
+    private val memoryProfile=context.getSharedPreferences("studio_vae_memory_profile",Context.MODE_PRIVATE)
+    private fun profileSuffix():String=memoryProfile.getString("last",null)?.let { "\nLast decoder profile: $it" }.orEmpty()
     @Volatile var lastMeasurement:StudioVaePolicy.Sample?=null
         private set
     @Volatile var lastBackend=""
@@ -46,9 +48,9 @@ internal class StudioVaeRuntime(private val context:Context) {
         if(info.lowMemory || info.availMem<MIN_AVAILABLE || thermal>=3) {
             val ram="${info.availMem/(1024*1024)} / ${MIN_AVAILABLE/(1024*1024)} MiB free"
             val reason=if(thermal>=3) "cooling required (thermal $thermal)" else if(info.lowMemory) "Android reports low memory" else "not enough free RAM"
-            return "Weights installed; $ram; $reason"
+            return "Weights installed; $ram; $reason"+profileSuffix()
         }
-        return "Weights installed; bridge will verify model and decoder hashes"
+        return "Weights installed; bridge will verify model and decoder hashes"+profileSuffix()
     }
 
     fun hasHeadroom():Boolean {
@@ -189,6 +191,19 @@ internal class StudioVaeRuntime(private val context:Context) {
                     process.destroyForcibly()
                     if(!process.waitFor(2,TimeUnit.SECONDS))throw DecoderStillRunning()
                 }
+            }
+            // Retain only our numeric profiling markers, never arbitrary native logs.
+            runCatching {
+                val marker=Regex("^STUDIO_VAE_MEMORY stage=(before_weights|after_weights|after_decode) peak_rss_kib=([0-9]+)$")
+                val stages=if(log.isFile && log.length()<=4L*1024*1024) log.bufferedReader().use { reader ->
+                    reader.lineSequence().mapNotNull { marker.matchEntire(it) }.take(3).map { match ->
+                        "${match.groupValues[1]}=${match.groupValues[2].toLong()/1024} MiB"
+                    }.toList()
+                } else emptyList()
+                val summary="$backend ${shape.width}x${shape.height}/${shape.frames}f ${if(ok) "completed" else "failed"}; "+
+                    (stages+"minimum system free=${if(minimumRam==Long.MAX_VALUE) 0 else minimumRam} MiB"+"thermal=$peakHeat").joinToString("; ")
+                memoryProfile.edit().putString("last",summary).apply()
+                android.util.Log.i("StudioVaeMemory",summary)
             }
             log.delete()
             writing.delete()
