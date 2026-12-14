@@ -196,6 +196,10 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private val times=app.getSharedPreferences("studio-times",Context.MODE_PRIVATE)
 
     private fun startSession(session:StudioLink) {
+        if(localStarting || (vm.busy && gate==null)) {
+            session.close()
+            return
+        }
         check(loop==null)
         loop=scope.launch {
             try {
@@ -269,10 +273,10 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             try {
                 startAfterSync=null
                 queue.cancel()
-                preparing?.cancelAndJoin()
-                transfer?.cancelAndJoin()
                 direct.stop()
                 loop?.cancelAndJoin()
+                preparing?.cancelAndJoin()
+                transfer?.cancelAndJoin()
                 state=JSONObject()
                 conflict=false
                 status="Standalone"
@@ -282,13 +286,11 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     }
     fun run() {
         if(localStarting)return
-        if(!connected || !direct.live || !state.optBoolean("online")) {
-            if(connected && nextCompute in setOf(StudioCompute.SPLIT,StudioCompute.MEDIA)) {
-                vm.toast("Tablet offline. Choose Run on this device for local generation.")
-                return
-            }
-            runLocal()
-        } else command("start")
+        when(StudioRunRoute.select(connected,direct.live,state.optBoolean("online"),nextCompute)) {
+            StudioRunRoute.LOCAL -> runLocal()
+            StudioRunRoute.CHOOSE_LOCAL -> vm.toast("Tablet offline. Choose Run on this device for local generation.")
+            StudioRunRoute.SHARED -> command("start")
+        }
     }
     fun cancel() {
         if(vm.busy && gate==null)vm.requestCancelRun()
