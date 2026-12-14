@@ -258,6 +258,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 .put("vaeContract",if(!DeviceProbe.caps().qualcomm && !vm.busy && !vaeInstalling) s.vaeCapability() else null)
                 .put("ram",memory.availMem/1048576).put("cpu",java.lang.Runtime.getRuntime().availableProcessors())
                 .put("gpu",gpu).put("arch",cap.arch).put("heat",power.currentThermalStatus)
+                .put("batteryC",com.abrah.nightmare.BatteryHeat.celsius(app) ?: JSONObject.NULL)
                 .put("battery",if(battery.isCharging)100 else battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
                 .put("missing",missing).put("rate",s.bytesPerSecond).put("millis",times.getLong(shape(w),0))
         }

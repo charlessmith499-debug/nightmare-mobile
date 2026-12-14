@@ -78,8 +78,12 @@ internal fun StudioControls(bridge:StudioBridge) {
                         if(soc.isNotBlank())Text(soc,style=MaterialTheme.typography.bodySmall)
                         if(helper && bridge.active && d.optString("assistStage").isNotBlank())
                             Text("Media stage: "+d.optString("assistStage"),style=MaterialTheme.typography.bodySmall)
-                        Text("${d.optLong("ram")} MiB available · Thermal ${d.optInt("heat")} · ${d.optInt("battery")}% battery",
+                        val batteryC=d.optDouble("batteryC",Double.NaN)
+                        val temperature=if(batteryC.isFinite())
+                            String.format(java.util.Locale.ROOT,"%.1f °C",batteryC) else "unavailable"
+                        Text("${d.optLong("ram")} MiB available · Android thermal ${d.optInt("heat")} · ${d.optInt("battery")}% battery",
                             style=MaterialTheme.typography.bodySmall)
+                        Text("Battery temperature: $temperature",style=MaterialTheme.typography.bodySmall)
                     }
                     if(bridge.active) {
                         val mine=state.optInt("owner")==bridge.actor
