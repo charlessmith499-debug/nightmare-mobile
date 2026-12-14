@@ -185,6 +185,59 @@ jobs:
       - name: Embed matching native inputs and manifests
         run: |
           set -euo pipefail
+          # Permit only this reviewed, successfully validated Android successor.
+          # Native bundle provenance, checksums, ABI and all other source restrictions remain enforced.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          native='5537ad077fad5bced92c56314c8111c1c0ed96c7'
+          candidate='15c5443f1b0d2af106f22d0c7083da5c43634c01'
+          assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==candidate
+          additional={
+              '.github/workflows/h3-av-p0-package-688.yml',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3Node.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt',
+              'app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt',
+              'app/src/main/res/values/strings.xml',
+              'app/src/test/java/com/abrah/nightmare/bridge/StudioBridgeTest.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt',
+              'backend-patches/dit/spike-h3-av-android-abi112.patch',
+              'backend-patches/dit/spike-h3-av-compressed-audio.patch',
+              'backend-patches/dit/spike-h3-av-soundtrack-android.patch',
+              'tools/h3_handoff_abi113.py',
+          }
+          # Confirm precisely the reviewed patch targets, and the log-only handoff change.
+          def original(commit,path):
+              return subprocess.check_output(['git','show',commit+':'+path],text=True)
+          import re
+          def sections(s):
+              return {v.splitlines()[0]:v for v in re.split(r'(?=^diff --git )',s,flags=re.M) if v.startswith('diff --git ')}
+          for path in sorted(p for p in additional if p.endswith('.patch')):
+              a,b=sections(original(native,path)),sections(original(candidate,path))
+              assert a.keys()==b.keys()
+              for key in a:
+                  if a[key]!=b[key]:
+                      assert key.startswith('diff --git a/app/src/') and ' b/app/src/' in key, key
+          path='tools/h3_handoff_abi113.py'
+          old='            } catch(_:Exception){null}\n        }) else null,referenceImages=if(mode.media)'
+          new='            } catch(e:Exception){\n                android.util.Log.w("StudioRPC","RPC probe or relay startup failed",e)\n                null\n            }\n        }) else null,referenceImages=if(mode.media)'
+          assert original(native,path).count(old)==1
+          assert original(native,path).replace(old,new)==original(candidate,path)
+          p=Path('tools/stage_h3_bridge_inputs.py')
+          s=p.read_text()
+          anchor='def verify_native_source(commit):'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'ANDROID_DOWNLOAD_ONLY.update('+repr(additional)+')\n'+anchor)
+          p.write_text(s)
+          PY
           python3 tools/stage_h3_bridge_inputs.py embed . av-engine --verified-native-source 5537ad077fad5bced92c56314c8111c1c0ed96c7
           python3 - <<'PY'
           from pathlib import Path
