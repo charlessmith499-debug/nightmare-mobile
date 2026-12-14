@@ -240,3 +240,4 @@ jobs:
           name: h3-av-package-test-results
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
+# Build 688 explicitly requested after final validation passed.
