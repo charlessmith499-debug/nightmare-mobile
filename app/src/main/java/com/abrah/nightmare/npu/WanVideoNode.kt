@@ -665,7 +665,12 @@ object WanVideoNode : NodeType {
         val twoPeople = H3ReferenceSheet.CHARACTER_2 in studioRoles
         val referencePrompt = if (studio) H3ReferenceSheet.applyGuidance(basePrompt, studioRoles) else basePrompt
         val promptText = if (followPeople) H3FollowPerson.guide(referencePrompt, twoPeople) else referencePrompt
-        if (followPeople) ctx.say("  Follow the person: camera framing guidance enabled for all shots; tracking validation not yet implemented")
+        if (followPeople) {
+            if (!com.abrah.nightmare.pose.PoseDetector.isInstalled(android)) throw com.abrah.nightmare.NeedsDownload(
+                com.abrah.nightmare.NeedsDownload.POSE, "Follow the person needs the existing Pose Detector (Models, Tools)",
+            )
+            ctx.say("  Follow the person: camera guidance and lightweight sampled framing check enabled")
+        }
         val seed = p["seed"]?.toLongOrNull() ?: 0L
         // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
         // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
@@ -1033,6 +1038,25 @@ object WanVideoNode : NodeType {
             // saying how far it got.
             val bridgeGate = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
             bridgeGate?.finishPreview()
+            if (followPeople) {
+                val checkStart = System.currentTimeMillis()
+                val report = try {
+                    H3FramingCheck.scan(android, raw, if (twoPeople) 2 else 1, cancelled)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ctx.warn("Follow the person: framing check unavailable: " + (e.message ?: e.javaClass.simpleName))
+                    null
+                }
+                if (report == null) ctx.warn("Follow the person: framing could not be verified")
+                else {
+                    ctx.say("  Follow the person: checked ${report.samples} frames in ${System.currentTimeMillis() - checkStart} ms")
+                    if (report.missing > 0 || report.edge > 0) ctx.warn(
+                        "Follow the person: ${report.missing} samples with missing detections, ${report.edge} near an edge; " +
+                            "longest missing run ${report.longestMissingRun}. Review framing; missing pixels cannot be recovered by cropping."
+                    )
+                }
+            }
             val peerEncoder = bridgeGate?.videoEncoder
             val remoteEncoded = node.type == H3Node.name && session == null &&
                 peerEncoder?.invoke(raw, out, cancelled) == true
