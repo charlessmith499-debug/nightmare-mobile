@@ -19,6 +19,7 @@ class StudioRpcListenerTest {
         val relay=StudioRpcListener(context.cacheDir)
         val file=File(relay.name)
         try {
+            assertTrue("Rendezvous must exist before native launch",file.exists())
             val accepted=executor.submit<Int> {
                 relay.server.accept().use { peer ->
                     val value=peer.inputStream.read()
@@ -34,6 +35,7 @@ class StudioRpcListenerTest {
                 client.outputStream.flush()
                 assertEquals(43,client.inputStream.read())
                 assertEquals(42,accepted.get(5,TimeUnit.SECONDS).toInt())
+                assertTrue("Rendezvous must survive the initial connection",file.exists())
             }
         } finally {
             relay.close()
