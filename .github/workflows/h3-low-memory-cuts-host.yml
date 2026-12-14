@@ -1,0 +1,34 @@
+name: H3 experimental smaller graph cuts (host only)
+on:
+  push:
+    branches: [h3-studio-av-low-memory-cuts]
+permissions:
+  contents: read
+concurrency:
+  group: h3-small-cuts-host
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact upstream engine and its submodules
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/leejet/stable-diffusion.cpp.git sdcpp
+          git -C sdcpp checkout 35a3d48b
+          git -C sdcpp submodule update --init --recursive --depth 1
+          python3 tools/h3-vae-runtime/stage_h3_attention_test.py sdcpp
+      - name: Build and execute deterministic H3 transformer comparison
+        run: |
+          set -euo pipefail
+          cp tools/h3-vae-runtime/test_h3_attention_cuts.cpp sdcpp/
+          cat >> sdcpp/CMakeLists.txt <<'EOF'
+          add_executable(test_h3_attention_cuts test_h3_attention_cuts.cpp)
+          target_link_libraries(test_h3_attention_cuts PRIVATE stable-diffusion)
+          target_compile_definitions(test_h3_attention_cuts PRIVATE GGML_MAX_NAME=160)
+          EOF
+          cmake -S sdcpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DSD_BUILD_SHARED_LIBS=OFF -DSD_BUILD_SHARED_GGML_LIB=OFF
+          cmake --build build --target test_h3_attention_cuts -j 2
+          build/test_h3_attention_cuts
