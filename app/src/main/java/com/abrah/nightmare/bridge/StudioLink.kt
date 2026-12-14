@@ -22,6 +22,8 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     @Volatile var bytesPerSecond=0L
         private set
     @Volatile var lastVaeMeasurement:StudioVaePolicy.Sample?=null
+    @Volatile var lastVaeReport=""
+        private set
         private set
     val live get()=channel?.live==true
     fun attach(socket:SSLSocket) {
@@ -107,6 +109,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
                      contract:H3VideoLatent.Contract,cancelled:()->Boolean):Boolean {
         require(!out.exists() && !cancelled())
         lastVaeMeasurement=null
+        lastVaeReport="Remote VAE requested"
         val id=java.util.UUID.randomUUID().toString()
         val connection=channel?.takeIf{it.live} ?: return false
         val ref=media.transient(latent)
@@ -125,7 +128,10 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
                 Thread.sleep(750)
                 response=call("assist_vae_status")
             }
-            if(response.optString("phase")!="Completed" || stopped())return false
+            if(response.optString("phase")!="Completed" || stopped()) {
+                lastVaeReport=if(stopped())"Remote VAE interrupted" else if(response.optString("phase")=="Cancelled")"Remote VAE cancelled" else "Remote VAE failed on tablet; see decoder profile"
+                return false
+            }
             val fields=response.getString("result").split(':')
             val size=20L+shape.width.toLong()*shape.height*3*shape.frames
             require(fields.size==3 && fields[0]=="studio" && fields[2].toLong()==size &&
@@ -154,9 +160,11 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
                 val rate=(shape.bytes+size)*1000/(uploadMs+downloadMs)
                 lastVaeMeasurement=StudioVaePolicy.Sample(decodeMs,ram,heat,rate=rate)
             }
+            lastVaeReport="Remote VAE completed: upload ${uploadMs}ms, decode ${decodeMs}ms, download ${downloadMs}ms; minimum free ${ram}MiB, thermal $heat"
             complete=true
             return true
         } finally {
+            if(!complete && lastVaeReport=="Remote VAE requested")lastVaeReport="Remote VAE transfer or verification failed; local fallback"
             if(channel===connection && connection.live)runCatching{call(if(complete)"assist_vae_ack" else "assist_vae_cancel")}
             temp.delete()
             File(temp.path+".part").delete()
