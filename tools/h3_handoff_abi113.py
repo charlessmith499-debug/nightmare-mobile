@@ -622,8 +622,8 @@ elif mode=="app":
          "        })\n        return client",
          '        },reply.optLong("availableBytes",0L),reply.optLong("nativeCapBytes",0L))\n        return client')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
-         '    val endpoint="unix:@"+name',
-         '    val endpoint="unix:@"+name\n    val availableBytes get()=client.availableBytes\n    val nativeCapBytes get()=client.nativeCapBytes')
+         '    val endpoint="unix:"+name',
+         '    val endpoint="unix:"+name\n    val availableBytes get()=client.availableBytes\n    val nativeCapBytes get()=client.nativeCapBytes')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          """                if(offer==null)null else
                     s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes""",
