@@ -523,7 +523,7 @@ edit(rpc,
         return !host.empty() && (host.front()=='/' || host.front()=='@');
     }
     size_t pos = endpoint.find(':');""")
-edit(transport,"#  include <sys/types.h>","#  include <sys/types.h>\n#  include <sys/un.h>\n#  include <sys/stat.h>")
+edit(transport,"#  include <sys/types.h>","#  include <sys/types.h>\n#  include <sys/un.h>\n#  include <sys/stat.h>\n#  include <cerrno>\n#  include <cstdio>")
 edit(transport,
      """    if (!set_no_delay(client_socket_fd)) {""",
      """    struct sockaddr_storage peer{};
@@ -579,6 +579,9 @@ edit(transport,
         auto fd=socket(AF_UNIX,SOCK_STREAM,0);
         if (!is_valid_fd(fd)) return nullptr;
         if (::connect(fd,reinterpret_cast<sockaddr*>(&addr),length)!=0) {
+            const int saved_errno=errno;
+            std::fprintf(stderr,"Studio RPC Unix socket connect failed: errno=%d (%s)\\n",
+                         saved_errno,std::strerror(saved_errno));
             close(fd); return nullptr;
         }
         return socket_ptr(new socket_t(std::make_unique<impl>(fd)));
@@ -664,11 +667,14 @@ edit(engine,
   const char* studio_rpc = std::getenv("NM_STUDIO_H3_RPC");
   if (studio_rpc && studio_rpc[0]) {
     const std::string endpoint(studio_rpc);
-    const std::string prefix="unix:@studio-rpc-";
-    const std::string suffix=endpoint.substr(std::min(endpoint.size(),prefix.size()));
+    const std::string prefix="unix:/";
+    const std::string suffix="/rpc.sock";
+    const auto folder=endpoint.rfind("/rpc-");
     const bool valid=endpoint.compare(0,prefix.size(),prefix)==0 &&
-        suffix.size()==36 &&
-        suffix.find_first_not_of("0123456789abcdef-")==std::string::npos;
+        endpoint.size()<105 && endpoint.find("/../")==std::string::npos &&
+        folder!=std::string::npos && endpoint.size()>folder+5+suffix.size() &&
+        endpoint.compare(endpoint.size()-suffix.size(),suffix.size(),suffix)==0 &&
+        endpoint.substr(folder+5,endpoint.size()-suffix.size()-folder-5).find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")==std::string::npos;
     // Existing H3 video model kind is WAN. Restrict this experiment to the
     // H3 audio-visual configuration, not ordinary Wan or image generation.
     if (!valid || !params->audio_vae_path || !params->audio_vae_path[0] ||
