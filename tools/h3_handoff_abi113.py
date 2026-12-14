@@ -356,7 +356,10 @@ elif mode=="app":
                 val offer=s.probeRpc(id)?.takeIf{it.contract==rpcContract}
                 if(offer==null)null else
                     s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes
-            } catch(_:Exception){null}
+            } catch(e:Exception){
+                android.util.Log.w("StudioRPC","RPC probe or relay startup failed",e)
+                null
+            }
         }) else null,referenceImages=if(mode.media) ({width,height,images ->""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          """                check(!vm.busy && vm.canvas.workflow==w)
