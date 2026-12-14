@@ -724,10 +724,12 @@ pending[split_header]=(Path(__file__).parent/"h3-vae-runtime/studio_h3_split_bud
 edit(sd/"src/core/layer_split_partition.h",
      "        size_t segment_count          = 0;",
      """        int64_t studio_layout = 0;
+        std::vector<ggml_backend_t> studio_segment_backends;
         size_t segment_count          = 0;""")
 edit(sd/"src/core/ggml_runner.h",
      "    std::unordered_map<const ggml_tensor*, ggml_backend_t> graph_cut_layer_split_node_assignments_;",
      """    int64_t studio_layout_ = 0, studio_remote_bytes_ = 0;
+    std::vector<ggml_backend_t> studio_segment_backends_;
     std::unordered_map<const ggml_tensor*, ggml_backend_t> graph_cut_layer_split_node_assignments_;""")
 edit(runner,'#include "core/layer_split_partition.h"',
      '#include "core/layer_split_partition.h"\n#include "core/studio_h3_split_budget.hpp"')
@@ -735,6 +737,7 @@ edit(runner,
      "    graph_cut_layer_split_node_assignments_ = std::move(assignment.node_assignments);",
      """    studio_layout_=assignment.studio_layout;
     studio_remote_bytes_=assignment.bytes_by_backend.size()==2 ? assignment.bytes_by_backend[1] : 0;
+    studio_segment_backends_=std::move(assignment.studio_segment_backends);
     graph_cut_layer_split_node_assignments_ = std::move(assignment.node_assignments);""")
 edit(partition,'#include "core/layer_split_partition.h"',
      '#include "core/layer_split_partition.h"\n#include "core/studio_h3_split_budget.hpp"')
@@ -821,6 +824,18 @@ edit(partition,
             while (studio_single==studio_h3::no_interior_cut && !reuse_assignments && current_backend + 1 < split_backends.size() &&
                    bytes > 0 &&
                    current_used + bytes > backend_capacities[current_backend]) {""")
+edit(partition,
+     """        *assignment_out = std::move(assignment);
+        return true;""",
+     """        if (studio_streaming) assignment.studio_segment_backends=std::move(backend_by_segment);
+        *assignment_out = std::move(assignment);
+        return true;""")
+edit(runner,
+     """    graph_cut_layer_split_node_assignments_.clear();
+    if (!graph_cut_layer_split_enabled) {""",
+     """    studio_segment_backends_.clear();
+    graph_cut_layer_split_node_assignments_.clear();
+    if (!graph_cut_layer_split_enabled) {""")
 edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>\n#include <chrono>")
 # Invalid marked cuts must not silently become an unbounded monolithic
 # Studio launch. Ordinary unmarked auxiliary graphs keep upstream behavior.
@@ -930,16 +945,24 @@ edit(runner,
         const auto before_weights=studio_weight_us, before_exec=studio_exec_us, before_capture=studio_capture_us;
         bool studio_remote_cut=false;
         if (studio_segmented) {
-            auto remote_node=[&](int node_index) {
-                if (node_index<0 || node_index>=ggml_graph_n_nodes(graph)) return false;
-                auto it=graph_cut_layer_split_node_assignments_.find(ggml_graph_node(graph,node_index));
-                return it!=graph_cut_layer_split_node_assignments_.end() &&
-                       it->second!=runtime_backend;
+            if (studio_segment_backends_.size()!=plan.segments.size() ||
+                studio_segment_backends_[index]==nullptr) {
+                LOG_ERROR("%s Studio RPC: missing segment placement for %zu",get_desc().c_str(),index);
+                return std::nullopt;
+            }
+            auto selected=studio_segment_backends_[index];
+            studio_remote_cut=selected!=runtime_backend;
+            // A shared node can belong to several graph cuts. The original
+            // whole-graph map uses last-writer-wins, which can accidentally
+            // move a local cut's shared operations onto the low-memory peer.
+            // Restore only the current cut's intended placement before
+            // measuring or allocating its workspace.
+            auto place=[&](int node_index) {
+                if(node_index>=0 && node_index<ggml_graph_n_nodes(graph))
+                    graph_cut_layer_split_node_assignments_[ggml_graph_node(graph,node_index)]=selected;
             };
-            studio_remote_cut=std::any_of(segment.internal_node_indices.begin(),
-                segment.internal_node_indices.end(),remote_node) ||
-                std::any_of(segment.output_node_indices.begin(),
-                segment.output_node_indices.end(),remote_node);
+            for(int node:segment.internal_node_indices)place(node);
+            for(int node:segment.output_node_indices)place(node);
         }""")
 edit(runner,
      """        copy_data_to_backend_tensor(segment_graph, false);""",
