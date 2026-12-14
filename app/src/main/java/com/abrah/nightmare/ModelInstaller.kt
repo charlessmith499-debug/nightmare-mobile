@@ -551,6 +551,7 @@ object ModelInstaller {
                     if (rangeStart(conn) != pos) throw RangesRefused()
                     java.io.RandomAccessFile(mt, "rw").use { raf ->
                         raf.seek(pos)
+                        try {
                         conn.inputStream.use { input ->
                             val buf = ByteArray(BUFFER)
                             var lastSync = android.os.SystemClock.uptimeMillis()
@@ -572,8 +573,12 @@ object ModelInstaller {
                                 }
                             }
                         }
-                        raf.fd.sync()
-                        synced.set(i, done.get(i))
+                        } finally {
+                            // Checkpoint bytes already written even after a network error.
+                            // Never claim them if the filesystem sync itself fails.
+                            raf.fd.sync()
+                            synced.set(i, done.get(i))
+                        }
                     }
                 } catch (e: RangesRefused) {
                     throw e
