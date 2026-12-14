@@ -47,6 +47,7 @@ int main(int argc,char** argv) {
     size_t free_bytes=0,total_bytes=0;
     ggml_backend_rpc_get_device_memory(endpoint.c_str(),0,&free_bytes,&total_bytes);
     ggml_backend_rpc_get_device_memory(endpoint.c_str(),0,&free_bytes,&total_bytes);
+    std::puts("Two discovery probes completed before initializing the RPC backend");
     auto backend=ggml_backend_rpc_init(endpoint.c_str(),0);
     if (!backend) return 3;
     if (budget) {
