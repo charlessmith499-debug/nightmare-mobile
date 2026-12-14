@@ -96,6 +96,7 @@ object H3Node : NodeType {
         Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
         Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
+        Widget(WanFun.FOLLOW, "bool", "false", hintRes = R.string.hint_h3_follow),
         Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a
         // wired picture works as H3's first frame; the soundtracks join with the frames. Then the framing of a wired picture.
