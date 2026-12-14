@@ -661,7 +661,11 @@ object WanVideoNode : NodeType {
         val studioRoles = if (node.type == H3Node.name) H3ReferenceSheet.ports.filter { inputs[it] != null }.toSet() else emptySet()
         val studio = studioRoles.any { it in H3ReferenceSheet.extraPorts }
         val basePrompt = if (!sound) pos.text else H3Prompt.build(pos.text, frames, H3.fps, reference = studioRoles.isNotEmpty())
-        val promptText = if (studio) H3ReferenceSheet.applyGuidance(basePrompt, studioRoles) else basePrompt
+        val followPeople = node.type == H3Node.name && p[WanFun.FOLLOW] == "true"
+        val twoPeople = H3ReferenceSheet.CHARACTER_2 in studioRoles
+        val referencePrompt = if (studio) H3ReferenceSheet.applyGuidance(basePrompt, studioRoles) else basePrompt
+        val promptText = if (followPeople) H3FollowPerson.guide(referencePrompt, twoPeople) else referencePrompt
+        if (followPeople) ctx.say("  Follow the person: camera framing guidance enabled for all shots; tracking validation not yet implemented")
         val seed = p["seed"]?.toLongOrNull() ?: 0L
         // ⚠ A fallback, not the roll: `HarnessOps.runRolled` rolls a 0 before the graph runs
         // ([com.abrah.nightmare.SAMPLER_TYPES]), for the reason [VideoSampleNode] gives.
@@ -791,7 +795,8 @@ object WanVideoNode : NodeType {
         }
         // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
         // Keep this independent of the native reference + continuation capability guard above.
-        val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles) } else basePartPrompts
+        val referencedParts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles) } else basePartPrompts
+        val partPrompts = if (followPeople) referencedParts.map { H3FollowPerson.guide(it, twoPeople) } else referencedParts
         val keepColours = p[WanParts.KEEP_COLOURS] != "false"
         // ⚠ The decode's spatial tile changes the frames (a little), so it is part of the clip's key.
         val vaeTile = com.abrah.nightmare.BackendProcess.readWanVaeTileOverride(android) ?: vaeTileFor(w, h, prof)
