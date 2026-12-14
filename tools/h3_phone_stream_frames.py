@@ -768,5 +768,34 @@ edit(runner,
             studio_remote_cuts,(long long)studio_remote_ms);
     }
     if (plan.segments.size() > 1) {""")
+# The existing residency manager already retains loaded weights until
+# memory pressure. Avoid repeating block scans and remote capacity queries
+# when an eviction candidate adds no new eligible tensor.
+manager_src=sd/"src/model_manager.cpp"
+edit(manager_src,
+     """        for (TensorState* state : candidate_states) {
+            add_evictable_state(state);
+        }
+        if (release_eviction_states()) {""",
+     """        const auto before=eviction_states.size();
+        for (TensorState* state : candidate_states) {
+            add_evictable_state(state);
+        }
+        if (eviction_states.size()!=before && release_eviction_states()) {""")
+edit(manager_src,
+     """    for (TensorState* state : global_candidates) {
+        add_evictable_state(state);
+        if (release_eviction_states()) {""",
+     """    for (TensorState* state : global_candidates) {
+        const auto before=eviction_states.size();
+        add_evictable_state(state);
+        if (eviction_states.size()!=before && release_eviction_states()) {""")
+# Keep the final live capacity check, including changes in system memory.
+edit(manager_src,
+     """    const auto capacity = check_capacity(request, required_states);
+    LOG_WARN("model manager cannot make enough memory available""",
+     """    const auto capacity = check_capacity(request, required_states);
+    if (capacity.fits()) return true;
+    LOG_WARN("model manager cannot make enough memory available""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
