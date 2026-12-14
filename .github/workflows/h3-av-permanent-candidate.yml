@@ -137,7 +137,8 @@ jobs:
           for entry in manifest.txt vulkan-manifest.txt; do
             unzip -p "$APK" "assets/h3-vae-runtime/$entry" | cmp - "app/src/main/assets/h3-vae-runtime/$entry"
           done
-          for entry in libstudio_h3_vae.so libstudio_h3_vae_vk.so; do
+          unzip -p "$APK" assets/h3-rpc-runtime/manifest.txt | cmp - app/src/main/assets/h3-rpc-runtime/manifest.txt
+          for entry in libstudio_h3_vae.so libstudio_h3_vae_vk.so libstudio_h3_rpc.so; do
             unzip -p "$APK" "lib/arm64-v8a/$entry" | cmp - "av-engine/$entry"
           done
           for arch in 79 81; do
