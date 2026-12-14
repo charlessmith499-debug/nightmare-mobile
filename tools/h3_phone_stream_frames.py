@@ -818,6 +818,19 @@ edit(partition,
                    bytes > 0 &&
                    current_used + bytes > backend_capacities[current_backend]) {""")
 edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>\n#include <chrono>")
+# Invalid marked cuts must not silently become an unbounded monolithic
+# Studio launch. Ordinary unmarked auxiliary graphs keep upstream behavior.
+edit(runner,
+     """    if (!plan.valid || !plan.has_cuts || plan.segments.size() <= 1) {
+        auto manager = residency_manager.lock();""",
+     """    if (std::getenv("NM_STUDIO_H3_RPC") != nullptr && plan.has_cuts &&
+        (!plan.valid || plan.segments.size() <= 1)) {
+        LOG_ERROR("%s Studio RPC: invalid marked graph-cut plan; refusing monolithic fallback",
+                  get_desc().c_str());
+        return false;
+    }
+    if (!plan.valid || !plan.has_cuts || plan.segments.size() <= 1) {
+        auto manager = residency_manager.lock();""")
 edit(runner,
      """    const auto full_measurement = measure(graph, plan.compute_buffer_size);
     if (full_measurement.buffers.empty()) {
@@ -833,6 +846,12 @@ edit(runner,
         std::getenv("NM_STUDIO_H3_RPC") != nullptr && manager != nullptr &&
         manager->segmented_compute_enabled() && plan.valid && plan.has_cuts &&
         plan.segments.size()>1;
+    if (is_multi_device() && graph_cut_layer_split_enabled &&
+        std::getenv("NM_STUDIO_H3_RPC") != nullptr && plan.has_cuts && !studio_segmented) {
+        LOG_ERROR("%s Studio RPC: segmented execution unavailable; refusing full graph workspace",
+                  get_desc().c_str());
+        return std::nullopt;
+    }
     // Do not allocate/measure a monolithic multi-device workspace for an
     // explicitly streamed RPC run. Each segment is measured separately.
     const auto full_measurement = studio_segmented
