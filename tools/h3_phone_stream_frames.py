@@ -728,10 +728,10 @@ edit(partition,
 # A remote-assigned cut may also use the phone for scheduler fallback; this
 # is an assignment-level metric, not a CPU utilization claim.
 edit(runner,
-     """    std::optional<Tensor<float>> output = Tensor<float>();
+     """    const int64_t studio_start = ggml_time_us();
     for (size_t index = 0; index < plan.segments.size(); ++index) {
         const auto& segment = plan.segments[index];""",
-     """    std::optional<Tensor<float>> output = Tensor<float>();
+     """    const int64_t studio_start = ggml_time_us();
     size_t studio_remote_cuts=0, studio_local_cuts=0;
     int64_t studio_remote_ms=0, studio_local_ms=0;
     for (size_t index = 0; index < plan.segments.size(); ++index) {
@@ -753,7 +753,7 @@ edit(runner,
 edit(runner,
      """        cut_cache_.prune(segment.future_cut_names);
     }
-    if (segments_changed || peak_compute_bytes != logged_compute_bytes_) {""",
+    if (plan.segments.size() > 1) {""",
      """        cut_cache_.prune(segment.future_cut_names);
         if (studio_segmented) {
             const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -767,6 +767,6 @@ edit(runner,
             get_desc().c_str(),studio_local_cuts,(long long)studio_local_ms,
             studio_remote_cuts,(long long)studio_remote_ms);
     }
-    if (segments_changed || peak_compute_bytes != logged_compute_bytes_) {""")
+    if (plan.segments.size() > 1) {""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
