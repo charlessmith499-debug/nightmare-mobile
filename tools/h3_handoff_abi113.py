@@ -88,6 +88,10 @@ static long long studio_peak_kib() {
     return bytes;
 }
 namespace fs = std::filesystem;""")
+    edit(rpc,"    std::unordered_set<ggml_backend_buffer_t> buffers;",
+         """    std::unordered_set<ggml_backend_buffer_t> buffers;
+    // All allocation/free requests are dispatched serially by this server.
+    size_t studio_resident_bytes=0;""")
     edit(rpc,
          """    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backends[dev_id]);
     ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(buft, request.size);
@@ -96,6 +100,18 @@ namespace fs = std::filesystem;""")
          """    response.remote_ptr = 0;
     response.remote_size = 0;
     const char* marker=std::getenv("NM_STUDIO_RPC_COOLING_FILE");
+    size_t cap=std::numeric_limits<size_t>::max();
+    const char* cap_path=std::getenv("NM_STUDIO_RPC_BUFFER_CAP_FILE");
+    if (cap_path && *cap_path) {
+        std::ifstream input(cap_path);
+        char extra;
+        if (!(input>>cap) || input>>extra || cap>2048ull*1024*1024 || cap==0) cap=0;
+    }
+    if (!studio_h3::fits_buffer_budget(request.size,studio_resident_bytes,cap)) {
+        std::fprintf(stderr,"Studio RPC buffer ceiling reached: request %llu, resident %llu, cap %llu bytes\\n",
+            (unsigned long long)request.size,(unsigned long long)studio_resident_bytes,(unsigned long long)cap);
+        return true;
+    }
     if (marker && *marker) {
         const auto available=studio_rpc_available(marker);
         if (!studio_h3::fits_live_allocation(request.size,available)) {
@@ -106,6 +122,19 @@ namespace fs = std::filesystem;""")
     }
     ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backends[dev_id]);
     ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(buft, request.size);""")
+    edit(rpc,"    if (buffer != nullptr) {\\n        response.remote_ptr = reinterpret_cast<uint64_t>(buffer);",
+         """    if (buffer != nullptr && !studio_h3::fits_buffer_budget(buffer->size,studio_resident_bytes,cap)) {
+        ggml_backend_buffer_free(buffer);
+        return true;
+    }
+    if (buffer != nullptr) {
+        studio_resident_bytes+=buffer->size;
+        response.remote_ptr = reinterpret_cast<uint64_t>(buffer);""")
+    edit(rpc,"    ggml_backend_buffer_free(buffer);\\n    buffers.erase(buffer);",
+         """    GGML_ASSERT(studio_resident_bytes>=buffer->size);
+    studio_resident_bytes-=buffer->size;
+    ggml_backend_buffer_free(buffer);
+    buffers.erase(buffer);""")
     edit(rpc,
          """    response.free_mem = free;
     response.total_mem = total;""",
@@ -501,10 +530,24 @@ elif mode=="app":
                 tmp.writeText(if(info.lowMemory)"0" else info.availMem.toString())
                 check(tmp.renameTo(sample))
             }
+            val launchMemory=ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(launchMemory)
+            check(!launchMemory.lowMemory && StudioRpcBudget.canProbe(launchMemory.availMem))
+            val capFile=File(dir,"buffer.cap")
+            fun writeCap(bytes:Long) {
+                val tmp=File(dir,"buffer.cap.new")
+                tmp.writeText(bytes.toString())
+                check(tmp.renameTo(capFile))
+            }
+            // No native allocation is authorized until the ready sample.
+            writeCap(0)
             updateCooling()
             updateMemory()
             val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
-                .apply{environment()["NM_STUDIO_RPC_COOLING_FILE"]=marker.absolutePath}
+                .apply{
+                    environment()["NM_STUDIO_RPC_COOLING_FILE"]=marker.absolutePath
+                    environment()["NM_STUDIO_RPC_BUFFER_CAP_FILE"]=capFile.absolutePath
+                }
                 .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
          """                    val until=System.nanoTime()+30L*60*1_000_000_000L
@@ -565,6 +608,8 @@ elif mode=="app":
          """            val readyMemory=ActivityManager.MemoryInfo()
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(readyMemory)
             check(!readyMemory.lowMemory && StudioRpcBudget.canReady(readyMemory.availMem))
+            val nativeCap=requireNotNull(StudioRpcBudget.conservativeBytes(launchMemory.availMem,readyMemory.availMem))
+            writeCap((StudioRpcBudget.gibFloor(nativeCap)*1024*1024*1024).toLong())
             return JSONObject().put("ready",true).put("id",id.toString())
                 .put("availableBytes",readyMemory.availMem)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",

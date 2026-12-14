@@ -9,6 +9,14 @@ int main() {
     using studio_h3::remote_weight_budget;
     using studio_h3::available_from_meminfo;
     using studio_h3::fits_live_allocation;
+    using studio_h3::fits_buffer_budget;
+    const size_t cap=1024ull*1024*1024;
+    assert(fits_buffer_budget(cap/2,cap/2,cap));
+    assert(!fits_buffer_budget(cap/2+1,cap/2,cap));
+    assert(!fits_buffer_budget(1,cap+1,cap));
+    assert(!fits_buffer_budget(1,0,0));
+    assert(fits_buffer_budget(cap/4,cap/4,cap));
+    assert(!fits_buffer_budget(std::numeric_limits<size_t>::max(),1,cap));
     std::istringstream mem("MemTotal: 8388608 kB\nMemFree: 1234 kB\nMemAvailable: 2097152 kB\n");
     std::istringstream missing("MemTotal: 8388608 kB\n");
     std::istringstream malformed("MemAvailable: 123 bytes\n");

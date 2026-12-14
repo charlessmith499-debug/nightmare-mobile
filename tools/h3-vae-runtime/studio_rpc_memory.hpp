@@ -22,6 +22,9 @@ inline size_t available_from_meminfo(std::istream& input) {
     }
     return 0;
 }
+inline bool fits_buffer_budget(size_t bytes,size_t resident,size_t cap) {
+    return resident<=cap && bytes<=cap-resident;
+}
 inline bool fits_live_allocation(size_t bytes,size_t available) {
     constexpr size_t reserve=512ull*1024*1024;
     return available>reserve && bytes<=available-reserve;
