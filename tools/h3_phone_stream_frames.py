@@ -661,7 +661,7 @@ edit(partition,
                 desc,backend_capacities[0]/1048576.0,remote_bytes/1048576.0);
         }
         std::vector<ggml_backend_t> backend_by_segment(plan.segments.size(), split_backends[0]);""")
-edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>")
+edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>\n#include <chrono>")
 edit(runner,
      """    const auto full_measurement = measure(graph, plan.compute_buffer_size);
     if (full_measurement.buffers.empty()) {
@@ -699,5 +699,74 @@ edit(runner,
 edit(runner,
      """        if (!last && !prefetch_requests.empty() && weights.can_preload_next(index)) {""",
      """        if (!studio_segmented && !last && !prefetch_requests.empty() && weights.can_preload_next(index)) {""")
+# Repeated denoising graphs reuse the established tensor placements.
+# Do not ask the remote device for another capacity report just to discard
+# it. Actual allocations still pass the live per-segment capacity checks.
+edit(partition,
+     """        std::vector<int64_t> backend_capacities = graph_cut_layer_split_backend_capacities(split_backends,
+                                                                                           backend_vram_limits,
+                                                                                           primary_backend_vram_limit);
+        // Existing placements may already occupy the reported free VRAM. Reuse
+        // them; execution checks missing weights and reclaims memory as needed.
+        const bool reuse_assignments = std::all_of(seen_params.begin(), seen_params.end(), [&](ggml_tensor* param) {
+            return param_assignments.count(param) != 0;
+        });""",
+     """        // Existing placements may already occupy the reported free VRAM. Reuse
+        // them; execution checks missing weights and reclaims memory as needed.
+        const bool reuse_assignments = std::all_of(seen_params.begin(), seen_params.end(), [&](ggml_tensor* param) {
+            return param_assignments.count(param) != 0;
+        });
+        const bool studio_reuse = reuse_assignments && split_backends.size()==2 &&
+            std::getenv("NM_STUDIO_H3_RPC") != nullptr &&
+            std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
+        std::vector<int64_t> backend_capacities = studio_reuse
+            ? std::vector<int64_t>(split_backends.size(),0)
+            : graph_cut_layer_split_backend_capacities(split_backends,
+                                                       backend_vram_limits,
+                                                       primary_backend_vram_limit);""")
+# Time successful graph cuts, including weight staging and output readback.
+# A remote-assigned cut may also use the phone for scheduler fallback; this
+# is an assignment-level metric, not a CPU utilization claim.
+edit(runner,
+     """    std::optional<Tensor<float>> output = Tensor<float>();
+    for (size_t index = 0; index < plan.segments.size(); ++index) {
+        const auto& segment = plan.segments[index];""",
+     """    std::optional<Tensor<float>> output = Tensor<float>();
+    size_t studio_remote_cuts=0, studio_local_cuts=0;
+    int64_t studio_remote_ms=0, studio_local_ms=0;
+    for (size_t index = 0; index < plan.segments.size(); ++index) {
+        const auto& segment = plan.segments[index];
+        const auto studio_cut_start=std::chrono::steady_clock::now();
+        bool studio_remote_cut=false;
+        if (studio_segmented) {
+            auto remote_node=[&](int node_index) {
+                if (node_index<0 || node_index>=ggml_graph_n_nodes(graph)) return false;
+                auto it=graph_cut_layer_split_node_assignments_.find(ggml_graph_node(graph,node_index));
+                return it!=graph_cut_layer_split_node_assignments_.end() &&
+                       it->second!=runtime_backend;
+            };
+            studio_remote_cut=std::any_of(segment.internal_node_indices.begin(),
+                segment.internal_node_indices.end(),remote_node) ||
+                std::any_of(segment.output_node_indices.begin(),
+                segment.output_node_indices.end(),remote_node);
+        }""")
+edit(runner,
+     """        cut_cache_.prune(segment.future_cut_names);
+    }
+    if (segments_changed || peak_compute_bytes != logged_compute_bytes_) {""",
+     """        cut_cache_.prune(segment.future_cut_names);
+        if (studio_segmented) {
+            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now()-studio_cut_start).count();
+            if (studio_remote_cut) { ++studio_remote_cuts; studio_remote_ms+=ms; }
+            else { ++studio_local_cuts; studio_local_ms+=ms; }
+        }
+    }
+    if (studio_segmented) {
+        LOG_INFO("%s Studio split cuts: local-assigned=%zu (%lld ms), remote-assigned=%zu (%lld ms)",
+            get_desc().c_str(),studio_local_cuts,(long long)studio_local_ms,
+            studio_remote_cuts,(long long)studio_remote_ms);
+    }
+    if (segments_changed || peak_compute_bytes != logged_compute_bytes_) {""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
