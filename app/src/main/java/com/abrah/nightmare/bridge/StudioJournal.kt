@@ -21,7 +21,7 @@ internal fun bothCanvasesReady(state:JSONObject):Boolean {
     return revision.isNotEmpty() && state.optBoolean("online") &&
         (0..1).all { i ->
             val d=devices.optJSONObject(i)
-            d?.optString("rev")==revision && d.optBoolean("canvasReady")
+            d!=null && d.optString("rev")==revision && d.optBoolean("canvasReady")
         }
 }
 
