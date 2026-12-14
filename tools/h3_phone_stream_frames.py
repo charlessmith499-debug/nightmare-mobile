@@ -392,5 +392,92 @@ edit(video,
                          sink(vid,req.frames) && emitted==req.frames;
                 }
             }""")
+# Keep exact diffusion math and the existing overlapped weight preloading.
+# Measure its critical path rather than guessing whether another offload
+# or larger residency budget is faster on the physical devices.
+runner=sd/"src/core/ggml_runner.cpp"
+edit(runner,
+     """    std::optional<Tensor<float>> output = Tensor<float>();
+    for (size_t index = 0; index < plan.segments.size(); ++index) {""",
+     """    std::optional<Tensor<float>> output = Tensor<float>();
+    int64_t studio_weight_us = 0, studio_exec_us = 0, studio_capture_us = 0;
+    size_t studio_preload_attempts = 0, studio_preload_successes = 0;
+    const int64_t studio_start = ggml_time_us();
+    for (size_t index = 0; index < plan.segments.size(); ++index) {""")
+edit(runner,
+     """        if (!weights.segment_start(index, ensure_capacity)) {
+            return fail_segment("weight preparation");
+        }""",
+     """        const int64_t studio_weight_start = ggml_time_us();
+        if (!weights.segment_start(index, ensure_capacity)) {
+            return fail_segment("weight preparation");
+        }
+        studio_weight_us += ggml_time_us() - studio_weight_start;""")
+edit(runner,
+     """        bool executed = false;
+        if (!last && !prefetch_requests.empty() && weights.can_preload_next(index)) {
+            std::thread worker([&] { executed = execute_segment(segment_graph, n_threads); });
+            weights.preload_next(index, prefetch_requests.front());
+            worker.join();""",
+     """        bool executed = false;
+        const int64_t studio_exec_start = ggml_time_us();
+        if (!last && !prefetch_requests.empty() && weights.can_preload_next(index)) {
+            ++studio_preload_attempts;
+            std::thread worker([&] { executed = execute_segment(segment_graph, n_threads); });
+            if (weights.preload_next(index, prefetch_requests.front()))
+                ++studio_preload_successes;
+            worker.join();""")
+edit(runner,
+     """        if (!executed ||
+            !cache_.capture(segment_graph) ||
+            !cut_cache_.capture(graph, segment, get_desc().c_str())) {
+            return fail_segment("execution or output caching");
+        }""",
+     """        studio_exec_us += ggml_time_us() - studio_exec_start;
+        const int64_t studio_capture_start = ggml_time_us();
+        if (!executed ||
+            !cache_.capture(segment_graph) ||
+            !cut_cache_.capture(graph, segment, get_desc().c_str())) {
+            return fail_segment("execution or output caching");
+        }
+        studio_capture_us += ggml_time_us() - studio_capture_start;""")
+edit(runner,
+     """    if (segments_changed || peak_compute_bytes != logged_compute_bytes_) {""",
+     """    if (plan.segments.size() > 1) {
+        const int64_t total = ggml_time_us() - studio_start;
+        LOG_INFO("Studio graph timing %s: segments=%zu total_ms=%.1f weight_wait_ms=%.1f execution_with_preload_ms=%.1f capture_ms=%.1f other_ms=%.1f preload=%zu/%zu",
+                 get_desc().c_str(), plan.segments.size(), total / 1000.0,
+                 studio_weight_us / 1000.0, studio_exec_us / 1000.0,
+                 studio_capture_us / 1000.0,
+                 (total - studio_weight_us - studio_exec_us - studio_capture_us) / 1000.0,
+                 studio_preload_successes, studio_preload_attempts);
+    }
+    if (segments_changed || peak_compute_bytes != logged_compute_bytes_) {""")
+# The eviction order depends only on the immutable segment plan. Avoid
+# copying every segment's tensor pointer vector for every capacity check.
+pipeline=sd/"src/core/segment_weight_pipeline.cpp"
+pipeline_header=sd/"src/core/segment_weight_pipeline.h"
+edit(pipeline_header,
+     """        std::vector<std::vector<ggml_tensor*>> segment_params_;""",
+     """        std::vector<std::vector<ggml_tensor*>> segment_params_;
+        std::vector<std::vector<ggml_tensor*>> eviction_order_;""")
+edit(pipeline_header,
+     """        std::vector<std::vector<ggml_tensor*>> preferred_eviction_order() const;""",
+     """        const std::vector<std::vector<ggml_tensor*>>& preferred_eviction_order() const;""")
+edit(pipeline,
+     """    }
+
+    SegmentWeightPipeline::~SegmentWeightPipeline() {""",
+     """        eviction_order_.assign(segment_params_.rbegin(), segment_params_.rend());
+    }
+
+    SegmentWeightPipeline::~SegmentWeightPipeline() {""")
+edit(pipeline,
+     """    std::vector<std::vector<ggml_tensor*>> SegmentWeightPipeline::preferred_eviction_order() const {
+        return {segment_params_.rbegin(), segment_params_.rend()};
+    }""",
+     """    const std::vector<std::vector<ggml_tensor*>>& SegmentWeightPipeline::preferred_eviction_order() const {
+        return eviction_order_;
+    }""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
