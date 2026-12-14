@@ -704,6 +704,21 @@ edit(runner,
     graph_cut_layer_split_node_assignments_ = std::move(assignment.node_assignments);""")
 edit(partition,'#include "core/layer_split_partition.h"',
      '#include "core/layer_split_partition.h"\n#include "core/studio_h3_split_budget.hpp"')
+# The upstream capacity query also deducts a fixed 2 GiB from FREE memory.
+# For the explicit Studio RPC peer, deduct only the Android safety reserve
+# here; the bounded weight planner below deducts workspace from the smaller
+# of this live capacity and the explicit native cap. Other backends are unchanged.
+edit(partition,
+     """            if (free_bytes > 0) {
+                capacities[i] = std::max<int64_t>((int64_t)free_bytes - compute_headroom_bytes, 0);
+            }""",
+     """            const bool studio_peer=i==1 && backends.size()==2 &&
+                std::getenv("NM_STUDIO_H3_RPC") != nullptr &&
+                std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
+            if (free_bytes > 0) {
+                const int64_t reserve=studio_peer ? 512ll*1024*1024 : compute_headroom_bytes;
+                capacities[i] = std::max<int64_t>((int64_t)free_bytes - reserve, 0);
+            }""")
 edit(partition,
      """        std::vector<ggml_backend_t> backend_by_segment(plan.segments.size(), split_backends[0]);""",
      """        const bool studio_streaming = split_backends.size()==2 &&

@@ -10,7 +10,9 @@ int main() {
     assert(remote_weight_budget(1024*MiB,2048*MiB)==512*MiB);
     assert(remote_weight_budget(1280*MiB,2048*MiB)==768*MiB);
     assert(remote_weight_budget(1536*MiB,2048*MiB)==1024*MiB);
-    assert(remote_weight_budget(2048*MiB,400*MiB)==400*MiB);
+    assert(remote_weight_budget(2048*MiB,400*MiB)==0);
+    assert(remote_weight_budget(2048*MiB,1024*MiB)==512*MiB);
+    assert(remote_weight_budget(1536*MiB,1280*MiB)==768*MiB);
     assert(remote_weight_budget(512*MiB,2048*MiB)==0);
     assert(remote_weight_budget(1536*MiB,-1)==0);
     assert(bounded_suffix({600*MiB,400*MiB,300*MiB},remote_weight_budget(1024*MiB,2048*MiB))==300*MiB);

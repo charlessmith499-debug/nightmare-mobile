@@ -11,9 +11,10 @@ namespace studio_h3 {
 // authoritative. No full model or activation graph is admitted by this helper.
 inline int64_t remote_weight_budget(int64_t native_cap,int64_t reported_capacity) {
     constexpr int64_t MiB=1024ll*1024;
-    if(native_cap<=512*MiB || reported_capacity<=0)return 0;
-    const int64_t workspace=std::max<int64_t>(512*MiB,native_cap/3);
-    return std::min<int64_t>(reported_capacity,native_cap-workspace);
+    const auto effective=std::min(native_cap,reported_capacity);
+    if(effective<=512*MiB)return 0;
+    const int64_t workspace=std::max<int64_t>(512*MiB,effective/3);
+    return effective-workspace;
 }
 // The first cut remains on the main device. No overflow and no partial
 // cut assignment; zero-weight trailing cuts do not consume the budget.
