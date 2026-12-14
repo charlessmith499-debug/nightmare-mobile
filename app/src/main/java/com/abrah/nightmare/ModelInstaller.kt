@@ -376,8 +376,12 @@ object ModelInstaller {
             val append = from > 0 && code == HttpURLConnection.HTTP_PARTIAL
             // ⚠⚠ A 206 from the WRONG offset (a mirror that rounds ranges, or ignores the start) appended at ours
             // gives the right length of the wrong bytes, and the size is the only integrity check there is.
-            if (from > 0 && (!append || rangeStart(conn) != from)) {
+            if (from > 0 && (!append || !matchesContentRange(conn.getHeaderField("Content-Range"), from, bytes - 1, bytes))) {
                 throw IOException("The server did not honor the resume offset for ${dest.name}. Existing partial data retained; retry on a Range-capable connection.")
+            }
+            if (from == 0L && code == HttpURLConnection.HTTP_PARTIAL &&
+                !matchesContentRange(conn.getHeaderField("Content-Range"), 0, bytes - 1, bytes)) {
+                throw IOException("Unexpected partial response for ${dest.name}")
             }
             if (!append) from = 0L
 
@@ -454,9 +458,14 @@ object ModelInstaller {
     /** ⚠ [fetchOnce]'s single-stream partial. */
     private fun partOf(dest: File) = File(dest.path + ".part")
 
-    /** The first byte a 206 carries (`Content-Range: bytes 100-199/1000`); -1 when it does not say. */
-    private fun rangeStart(conn: HttpURLConnection): Long =
-        conn.getHeaderField("Content-Range")?.substringAfter("bytes ", "")?.substringBefore('-')?.trim()?.toLongOrNull() ?: -1L
+    /** Verify the entire advertised range, including the source object's size. */
+    internal fun matchesContentRange(header: String?, start: Long, end: Long, total: Long): Boolean {
+        if (header == null || start < 0 || end < start || total <= end) return false
+        val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(header.trim()) ?: return false
+        return match.groupValues[1].toLongOrNull() == start &&
+            match.groupValues[2].toLongOrNull() == end &&
+            match.groupValues[3].toLongOrNull() == total
+    }
 
     /**
      * ⭐ How many connections a big download uses (a tester, 2026-10-13: *"increase the
@@ -565,7 +574,7 @@ object ModelInstaller {
                     if (code == HttpURLConnection.HTTP_OK) throw RangesRefused()
                     if (code != HttpURLConnection.HTTP_PARTIAL) throw IOException("HTTP $code for $url")
                     // ⚠ A 206 for another offset would be written at ours (see [fetchOnce]).
-                    if (rangeStart(conn) != pos) throw RangesRefused()
+                    if (!matchesContentRange(conn.getHeaderField("Content-Range"), pos, ends[i] - 1, bytes)) throw RangesRefused()
                     java.io.RandomAccessFile(mt, "rw").use { raf ->
                         raf.seek(pos)
                         try {
