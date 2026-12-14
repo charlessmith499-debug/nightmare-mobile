@@ -77,7 +77,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         }
     }
     fun installVae(acceptLicence:Boolean=false) {
-        if(vaeInstalling || active || vm.busy || !vaeCanInstall)return
+        if(vaeInstalling || diffusionWeightsInstalling || active || vm.busy || !vaeCanInstall)return
         if(acceptLicence)StudioVaeWeights.accept(app)
         if(!StudioVaeWeights.accepted(app))return
         vaeInstalling=true
@@ -106,6 +106,57 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         }
     }
     fun pauseVaeInstall(){vaeInstallCancelled=true}
+
+    var diffusionWeightStatus by mutableStateOf("")
+        private set
+    var diffusionWeightProgress by mutableStateOf(0f)
+        private set
+    var diffusionWeightsReady by mutableStateOf(false)
+        private set
+    var diffusionWeightsInstalling by mutableStateOf(false)
+        private set
+    private var diffusionWeightJob:Job?=null
+    @Volatile private var diffusionWeightCancelled=false
+    fun refreshDiffusionWeights() {
+        if(diffusionWeightsInstalling)return
+        scope.launch {
+            val ready=withContext(Dispatchers.IO){StudioDiffusionWeights.existing(app)!=null}
+            if(!diffusionWeightsInstalling) {
+                diffusionWeightsReady=ready
+                diffusionWeightStatus=if(ready)"H3 Reference weights stored; native reuse requires validation"
+                    else "H3 Reference diffusion weights not stored"
+            }
+        }
+    }
+    fun installDiffusionWeights(acceptLicence:Boolean=false) {
+        if(diffusionWeightsInstalling || vaeInstalling || active || vm.busy)return
+        if(acceptLicence)StudioVaeWeights.accept(app)
+        if(!StudioVaeWeights.accepted(app))return
+        diffusionWeightsInstalling=true
+        diffusionWeightCancelled=false
+        diffusionWeightProgress=0f
+        diffusionWeightStatus="Downloading H3 Reference diffusion weights"
+        diffusionWeightJob=scope.launch {
+            try {
+                val parentJob=coroutineContext[Job]
+                withContext(Dispatchers.IO) {
+                    StudioDiffusionWeights.install(app,{p->
+                        scope.launch { if(diffusionWeightsInstalling)diffusionWeightProgress=p.fraction }
+                    },{diffusionWeightCancelled || parentJob?.isActive!=true})
+                }
+                diffusionWeightProgress=1f
+                diffusionWeightsReady=true
+                diffusionWeightStatus="H3 Reference weights stored; native reuse requires validation"
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){diffusionWeightStatus=if(diffusionWeightCancelled)"Download paused; partial file retained"
+                else "H3 weights: "+(e.message ?: "download failed").take(150)}
+            finally {
+                diffusionWeightsInstalling=false
+                diffusionWeightJob=null
+            }
+        }
+    }
+    fun pauseDiffusionWeights(){diffusionWeightCancelled=true}
     var status by mutableStateOf("Standalone")
         private set
     val direct=DirectConnections(app,scope,identity,::startSession)
@@ -195,7 +246,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         loop?.cancel()
         status="Standalone"
     }
-    fun close() { vaeInstallCancelled=true;vaeInstallJob?.cancel();direct.stop() }
+    fun close() { vaeInstallCancelled=true;vaeInstallJob?.cancel();diffusionWeightCancelled=true;diffusionWeightJob?.cancel();direct.stop() }
     fun command(op:String) {
         if(!connected)return
         if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow,nextCompute)).isSuccess)status="Command queue busy"
@@ -245,7 +296,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         val elapsed=vm.runElapsedMs()
         val percent=if(log.running)(log.fraction(elapsed)*100).toInt().coerceIn(0,100) else 0
         val idle=!vm.busy && !conflict && baseline==w && accepted==state.optString("rev") && !active
-        val msg=JSONObject().put("rev",accepted).put("phase",log.phase ?: log.now ?: "")
+        val msg=JSONObject().put("rev",accepted).put("canvasReady",baseline==w && !conflict && accepted==state.optString("rev")).put("phase",log.phase ?: log.now ?: "")
             .put("sampleJob",state.optString("job"))
             .put("log",if(gate!=null)log.lines.takeLast(4).joinToString("\n"){it.text.take(128)} else "")
             .put("percent",percent).put("elapsed",elapsed).put("preview",preview)
@@ -374,6 +425,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             begin(s,fresh)
         } else if(startAfterSync?.canvas==vm.canvas.workflow && !active && !conflict && baseline==vm.canvas.workflow && revision==accepted &&
             poll.getJSONObject("report").optString("rev")==rev) {
+            if(!bothCanvasesReady(fresh))return
             val requested=requireNotNull(startAfterSync).compute
             startAfterSync=null
             if(!fresh.getBoolean("online")) { vm.toast("Connect both devices to start"); return }
