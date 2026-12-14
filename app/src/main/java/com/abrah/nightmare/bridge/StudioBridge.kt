@@ -249,6 +249,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     fun close() { vaeInstallCancelled=true;vaeInstallJob?.cancel();diffusionWeightCancelled=true;diffusionWeightJob?.cancel();direct.stop() }
     fun command(op:String) {
         if(!connected)return
+        if(op in setOf("publish","accept") && active) { vm.toast("Wait until the current generation ends before sharing a canvas");return }
         if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow,nextCompute)).isSuccess)status="Command queue busy"
     }
     fun run() {
@@ -368,6 +369,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         }
         if(active || conflict)startAfterSync=null
         if(w!=vm.canvas.workflow)return
+        if(op=="publish" && action?.canvas!=w) { vm.toast("Canvas changed before sharing. Share again to publish the latest edit.");return }
         if(op=="take" || op=="pause" || op=="resume" || op=="cancel") {
             call(s,JSONObject().put("op",op).put("rev",rev))
             return
