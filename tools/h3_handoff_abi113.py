@@ -175,7 +175,7 @@ elif mode=="app":
         val pair=openRpc?.invoke() ?: return emptyMap()
         rpcRelay=pair.first
         usedRpc=true
-        val peerGiB=pair.second/(1024L*1024*1024)
+        val peerGiB=(pair.second/(256L*1024*1024))/4.0
         return mapOf("NM_STUDIO_H3_RPC" to pair.first.endpoint,
             "NM_STUDIO_H3_RPC_BUDGET" to "HTP0=$phoneGiB,RPC0=$peerGiB")
     }
@@ -234,6 +234,83 @@ elif mode=="app":
                     environment().remove("NM_STUDIO_H3_RPC")
                     environment().remove("NM_STUDIO_H3_RPC_BUDGET")
                     environment().putAll(rpcEnv)""")
+    # Reuse the tablet's scratch buffer; only queue the bytes actually read.
+    # Write received payloads directly to the phone's native socket, without
+    # a second payload-sized Java array. Keep the existing authenticated wire.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         """                    while(!s.closed) {
+                        val bytes=ByteArray(256*1024+1)
+                        val count=input.read(bytes,1,bytes.size-1)""",
+         """                    val bytes=ByteArray(StudioRpcWire.CHUNK+1)
+                    bytes[0]=StudioRpcWire.DATA.toByte()
+                    while(!s.closed) {
+                        val count=input.read(bytes,1,bytes.size-1)""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         """                        bytes[0]=StudioRpcWire.DATA.toByte()
+                        val packet=if(count+1==bytes.size)bytes else bytes.copyOf(count+1)""",
+         """                        // The queue owns each packet; never share the reused scratch array.
+                        val packet=bytes.copyOf(count+1)""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         "    const val LIMIT=4*1024*1024",
+         """    const val LIMIT=4*1024*1024
+    const val CHUNK=512*1024""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         "    override fun close() {if(closed.compareAndSet(false,true))stop()}",
+         """    /** Stream directly to the native socket. -1 means EOF, 0 means wait. */
+    fun readInto(output:java.io.OutputStream):Int {
+        check(!closed.get())
+        val result=call(StudioRpcWire.request(StudioRpcWire.READ,id))
+        require(result.size in 1..StudioRpcWire.LIMIT+1)
+        return when(result[0].toInt()) {
+            StudioRpcWire.WAIT -> {require(result.size==1);0}
+            StudioRpcWire.EOF -> {require(result.size==1);-1}
+            StudioRpcWire.DATA -> {
+                require(result.size>1)
+                output.write(result,1,result.size-1)
+                result.size-1
+            }
+            else -> throw IOException("Invalid RPC reply")
+        }
+    }
+    override fun close() {if(closed.compareAndSet(false,true))stop()}""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
+         """                            val data=client.read() ?: break
+                            if(data.isNotEmpty()) {
+                                output.write(data)
+                                output.flush()
+                            }""",
+         """                            val count=client.readInto(output)
+                            if(count<0)break
+                            if(count>0)output.flush()""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
+         "                    val buffer=ByteArray(256*1024)",
+         "                    val buffer=ByteArray(StudioRpcWire.CHUNK)")
+    edit("app/src/test/java/com/abrah/nightmare/bridge/StudioBridgeTest.kt",
+         "    @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {",
+         """    @Test fun rpcDirectOutputPreservesPayloadAndWaitEof() {
+        val id=java.util.UUID.randomUUID()
+        val bytes=ByteArray(StudioRpcWire.CHUNK){(it%251).toByte()}
+        val replies=java.util.ArrayDeque<ByteArray>()
+        replies.add(byteArrayOf(StudioRpcWire.WAIT.toByte()))
+        replies.add(byteArrayOf(StudioRpcWire.DATA.toByte())+bytes)
+        replies.add(byteArrayOf(StudioRpcWire.DATA.toByte(),17,23))
+        replies.add(byteArrayOf(StudioRpcWire.EOF.toByte()))
+        replies.add(byteArrayOf(StudioRpcWire.DATA.toByte()))
+        val out=java.io.ByteArrayOutputStream()
+        StudioRpcClient(id,{request->
+            assertEquals(StudioRpcWire.READ,StudioRpcWire.parse(request).op)
+            replies.removeFirst()
+        },{}).use { client ->
+            assertEquals(0,client.readInto(out))
+            assertEquals(bytes.size,client.readInto(out))
+            assertEquals(2,client.readInto(out))
+            assertEquals(-1,client.readInto(out))
+            assertArrayEquals(bytes+byteArrayOf(17,23),out.toByteArray())
+            assertThrows(IllegalArgumentException::class.java){client.readInto(out)}
+        }
+    }
+
+    @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {""")
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():
