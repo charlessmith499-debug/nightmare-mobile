@@ -27,6 +27,7 @@ internal class StudioGate(
     val peerVaeContract: (() -> H3VideoLatent.Contract?)? = null,
     val chooseVae: ((H3VideoLatent.Shape,H3VideoLatent.Contract)->Boolean)? = null,
     val recordVae: ((H3VideoLatent.Shape,H3VideoLatent.Contract,String,Long,Boolean)->Unit)? = null,
+    val vaeDiagnostic: ((String)->Unit)? = null,
     val decodeVae: (suspend (File,File,H3VideoLatent.Shape,H3VideoLatent.Contract,()->Boolean)->Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
@@ -42,6 +43,18 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private val identity=AndroidBridgeIdentity(app)
     private val vaeHistory=StudioVaeHistory(app)
     private val vaeSetup=StudioVaeRuntime(app)
+    var vaeDiagnostics by mutableStateOf("")
+        private set
+    var testRemoteVae by mutableStateOf(false)
+        private set
+    fun setRemoteVaeTest(enabled:Boolean) {
+        if(!active && !vm.busy)testRemoteVae=enabled
+    }
+    private fun noteVae(message:String) {
+        scope.launch {
+            vaeDiagnostics=(vaeDiagnostics.lines().filter{it.isNotBlank()}+message).takeLast(40).joinToString("\n")
+        }
+    }
     var vaeSetupStatus by mutableStateOf("")
         private set
     var vaeInstallProgress by mutableStateOf(0f)
@@ -430,7 +443,10 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         fun localKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=vaeHistory.key("phone",c,shape,"local")
         fun remoteKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=
             vaeHistory.key("peer-"+s.peer+"-"+direct.route,c,shape,"remote")
-        gate=StudioGate(referenceImages={width,height,images ->
+        vaeDiagnostics=""
+        val remoteTest=testRemoteVae
+        testRemoteVae=false
+        gate=StudioGate(vaeDiagnostic=::noteVae,referenceImages={width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
             else try {
@@ -452,10 +468,14 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val rate=s.bytesPerSecond.takeIf{it>0} ?: peerReport?.optLong("rate") ?: 0L
             val bytes=shape.bytes+20L+shape.width.toLong()*shape.height*3*shape.frames
             val remote=vaeHistory.get(remoteKey(shape,contract))
-            s.live && direct.route!=Route.BT && StudioVaePolicy.remote(
-                vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,
-                peerReport?.optInt("heat",6) ?: 6,peerReport?.optLong("ram") ?: 0L)
+            val decision=if(!s.live || direct.route==Route.BT)StudioVaePolicy.Decision(false,"Link unavailable or Bluetooth")
+                else StudioVaePolicy.remoteDecision(vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,
+                    peerReport?.optInt("heat",6) ?: 6,peerReport?.optLong("ram") ?: 0L,remoteTest)
+            noteVae("VAE ${if(decision.remote) "remote" else "local"}: ${decision.reason}; ${shape.width}x${shape.height}x${shape.frames}; link ${rate/1024} KiB/s")
+            decision.remote
         },recordVae={shape,contract,mode,ms,attempted ->
+            val measured=s.lastVaeMeasurement
+            noteVae("VAE completed: $mode, ${ms}ms"+if(attempted && mode=="local")"; remote attempt fell back" else if(mode=="remote" && measured!=null)"; peer decoder ${measured.millis}ms" else "")
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(mode=="local") {
                 vaeHistory.record(localKey(shape,contract),StudioVaePolicy.Sample(ms))
