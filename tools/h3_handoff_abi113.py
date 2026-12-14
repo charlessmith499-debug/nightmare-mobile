@@ -106,6 +106,32 @@ elif mode=="app":
         val j = complete ?: return Result.Err(200, "stream ended with no complete event")
         return Result.Ok(
             Clip(""")
+    # Advertise only a verified, idle worker; never infer capability from
+    # an encoding or VAE capability. Verify immutable installed APK files
+    # once per app process, not at every periodic bridge poll.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         "    private fun resources(start:Boolean):Boolean {",
+         """    private val verifiedCapability by lazy {
+        runCatching { installed() }.getOrNull()
+    }
+    fun capability():JSONObject? {
+        if(active || !canStart() || !resources(true) || !cool())return null
+        val runtime=verifiedCapability ?: return null
+        val info=ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        return JSONObject().put("contract",runtime.contract)
+            .put("backend","CPU").put("availableBytes",info.availMem)
+    }
+    private fun resources(start:Boolean):Boolean {""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         """    // RPC remains opt-in at the native integration point, not auto-advertised
+    // as a production inference capability yet.""",
+         """    // Capability means an installed verified worker, not a proven speedup.
+    fun rpcCapability():JSONObject? =
+        if(live && !vae.active && !encoder.active)rpc.capability() else null""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         '                .put("ram",memory.availMem/1048576)',
+         '                .put("rpcCapability",if(idle && !vaeInstalling) s.rpcCapability() else null)\n                .put("ram",memory.availMem/1048576)')
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():
