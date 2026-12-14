@@ -33,6 +33,33 @@ if mode=="engine":
       ? studio_h3_generate_with_handoff(ctx->sd, &gen, params->studio_handoff_dir,
                                        &frames, &frame_count, &audio)
       : generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);""")
+    # Only the app-owned RPC worker sets this environment variable. Pause
+    # before a compute graph, not by suspending an active CPU instruction.
+    rpc="3rdparty/stable-diffusion.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp"
+    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>")
+    edit(rpc,"namespace fs = std::filesystem;",
+         """namespace fs = std::filesystem;
+static void studio_rpc_wait_for_cooling() {
+    const char* marker=std::getenv("NM_STUDIO_RPC_COOLING_FILE");
+    if (!marker || !*marker) return;
+    while (fs::exists(marker)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+}""")
+    edit(rpc,
+         """    ggml_status status = ggml_backend_graph_compute(backends[device], graph);
+    GGML_ASSERT(status == GGML_STATUS_SUCCESS && "Unsuccessful graph computations are not supported with RPC");
+    stored_graphs[device].graph = graph;""",
+         """    studio_rpc_wait_for_cooling();
+    ggml_status status = ggml_backend_graph_compute(backends[device], graph);
+    GGML_ASSERT(status == GGML_STATUS_SUCCESS && "Unsuccessful graph computations are not supported with RPC");
+    stored_graphs[device].graph = graph;""")
+    edit(rpc,
+         """    LOG_DBG("[%s] device: %u\\n", __func__, device);
+    ggml_status status = ggml_backend_graph_compute(backends[device], graph);""",
+         """    LOG_DBG("[%s] device: %u\\n", __func__, device);
+    studio_rpc_wait_for_cooling();
+    ggml_status status = ggml_backend_graph_compute(backends[device], graph);""")
 elif mode=="app":
     abi_header("backend/src/DitEngine.h")
     edit("backend/src/PipelineDit.hpp","  std::vector<AvReference> av_references;",
@@ -311,6 +338,75 @@ elif mode=="app":
     }
 
     @Test fun retryRetainsOnlyExplicitApprovalForTheSamePeer() {""")
+    # The executor owns the job's temperature policy. The tablet receives
+    # the same selected limit, never a hard-coded substitute or peer path.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         "    @Volatile var assistJob: String = \"\"",
+         """    @Volatile var assistJob: String = ""
+    @Volatile var rpcJob: String = """"")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         'private val rpc=StudioRpcAssist(context,{if(live)assistJob else ""}){!encoder.active && live}',
+         'private val rpc=StudioRpcAssist(context,{if(live)rpcJob else ""}){!encoder.active && live && assistJob.isNotEmpty()}')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         '        assistJob=""\n        rpc.close()',
+         '        assistJob=""\n        rpcJob=""\n        rpc.close()')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         '    private var runningId=""',
+         '    @Volatile private var runningId=""')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         """            fresh.optString("phase")=="Running" && !vm.busy && !conflict)fresh.optString("job") else ""
+        val rev=fresh.getString("rev")""",
+         """            fresh.optString("phase")=="Running" && !vm.busy && !conflict)fresh.optString("job") else ""
+        s.rpcJob=if(fresh.active() && fresh.optInt("executor",-1)==1-actor &&
+            fresh.optString("phase") in setOf("Running","Paused") && !vm.busy && !conflict)
+            fresh.optString("job") else ""
+        val rev=fresh.getString("rev")""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         '            .put("id",id.toString()).put("contract",contract)\n        val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())',
+         """            .put("id",id.toString()).put("contract",contract)
+            .put("heatPause",com.abrah.nightmare.Prefs.heatPause)
+            .put("heatPauseAt",com.abrah.nightmare.Prefs.heatPauseAt)
+        val reply=JSONObject(connection.call(start.toString().toByteArray()).decodeToString())""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         '        val runtime=installed()\n        require(runtime.contract==msg.getString("contract"))',
+         """        val runtime=installed()
+        require(runtime.contract==msg.getString("contract"))
+        val heatPause=msg.getBoolean("heatPause")
+        val heatPauseAt=msg.getInt("heatPauseAt")
+        require(heatPauseAt in com.abrah.nightmare.Prefs.HEAT_PAUSE_STOPS)""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         """            val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
+                .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""",
+         """            val marker=File(dir,"cooling")
+            var cooling=false
+            fun updateCooling() {
+                val c=com.abrah.nightmare.BatteryHeat.celsius(context) ?: return
+                val next=heatPause && com.abrah.nightmare.BatteryHeat.nextPaused(cooling,c,heatPauseAt.toDouble())
+                if(next==cooling)return
+                if(next)require(marker.createNewFile() || marker.isFile)
+                else require(marker.delete() || !marker.exists())
+                cooling=next
+                android.util.Log.i("StudioRPC","Tablet battery $c C; cooling=$cooling; shared limit=$heatPauseAt C")
+            }
+            updateCooling()
+            val process=ProcessBuilder(runtime.binary.absolutePath,socketPath,"CPU")
+                .apply{environment()["NM_STUDIO_RPC_COOLING_FILE"]=marker.absolutePath}
+                .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         """                    val until=System.nanoTime()+30L*60*1_000_000_000L
+                    while(!s.closed && !s.ended && job==authorizedJob() && resources(false) && cool() &&
+                        process.isAlive && File(dir,"worker.log").length()<4L*1024*1024 && System.nanoTime()<until) {
+                        Thread.sleep(250)
+                    }""",
+         """                    while(!s.closed && !s.ended && job==authorizedJob() && resources(false) && cool() &&
+                        process.isAlive && File(dir,"worker.log").length()<4L*1024*1024) {
+                        updateCooling()
+                        Thread.sleep(1000)
+                    }""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
+         """            val deadline=System.nanoTime()+30L*60*1_000_000_000L
+            while(!closed.get() && !cancelled() && System.nanoTime()<deadline)Thread.sleep(200)""",
+         """            while(!closed.get() && !cancelled())Thread.sleep(200)""")
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():
