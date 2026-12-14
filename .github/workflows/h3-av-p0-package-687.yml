@@ -33,18 +33,34 @@ jobs:
           cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/studio-central-mirror.gradle" <<'GRADLE'
           import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 
-          gradle.settingsEvaluated { settings ->
-              [settings.pluginManagement.repositories,
-               settings.dependencyResolutionManagement.repositories].each { repositories ->
-                  repositories.withType(MavenArtifactRepository).each { repo ->
-                      def endpoint = repo.url.toString()
-                      if (endpoint == 'https://repo.maven.apache.org/maven2' ||
-                          endpoint == 'https://repo.maven.apache.org/maven2/') {
-                          repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
-                          println("H3 CI: Maven Central mirror configured for " + repo.name)
-                      }
+          def mirrorCentral = { repositories ->
+              repositories.withType(MavenArtifactRepository).all { repo ->
+                  def endpoint = repo.url?.toString()
+                  if (endpoint == 'https://repo.maven.apache.org/maven2' ||
+                      endpoint == 'https://repo.maven.apache.org/maven2/' ||
+                      endpoint == 'https://repo1.maven.org/maven2' ||
+                      endpoint == 'https://repo1.maven.org/maven2/') {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      println("H3 CI: Maven Central mirror configured for " + repo.name)
                   }
               }
+          }
+          gradle.beforeSettings { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+              settings.pluginManagement.repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  google()
+                  gradlePluginPortal()
+              }
+          }
+          gradle.settingsEvaluated { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.beforeProject { project ->
+              mirrorCentral(project.buildscript.repositories)
+              mirrorCentral(project.repositories)
           }
           // Robolectric downloads Android SDK jars itself, outside Gradle repositories.
           gradle.beforeProject { project ->
