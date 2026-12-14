@@ -58,14 +58,16 @@ internal object StudioSplitChoice {
                 entry.optLong("time") !in (now-7L*86400000)..now)continue
             val ms=entry.optLong("renderMs")
             if(ms !in 1..86400000 || entry.optLong("generationMs") !in 1..ms ||
-                entry.optLong("executorPeakKiB")<=0 || entry.optLong("coolingMs")!=0L)continue
+                entry.optLong("executorPeakKiB")<=0 || entry.optLong("coolingMs",-1)!=0L ||
+                entry.optBoolean("helperRefs") || entry.optBoolean("helperEncode") || entry.optBoolean("helperVae"))continue
             val observed=entry.optJSONArray("resources") ?: continue
             if(!(0..1).all { index ->
                 val device=devices.optJSONObject(index) ?: return@all false
                 val sample=observed.optJSONObject(index) ?: return@all false
                 val start=sample.optDouble("startC",Double.NaN)
                 val current=device.optDouble("batteryC",Double.NaN)
-                sample.optInt("samples")>=2 && sample.optInt("peakHeat",-1) in 0..2 &&
+                start.isFinite() && current.isFinite() && start in -40.0..100.0 && current in -40.0..100.0 &&
+                    sample.optInt("samples")>=2 && sample.optInt("peakHeat",-1) in 0..2 &&
                     kotlin.math.abs(start-current)<=2.0 && sample.optLong("minRam")>=512
             })continue
             when(entry.optString("compute")) {
