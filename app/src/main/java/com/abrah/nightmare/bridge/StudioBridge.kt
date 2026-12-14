@@ -288,7 +288,12 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         if(localStarting)return
         when(StudioRunRoute.select(connected,direct.live,state.optBoolean("online"),nextCompute)) {
             StudioRunRoute.LOCAL -> runLocal()
-            StudioRunRoute.CHOOSE_LOCAL -> vm.toast("Tablet offline. Choose Run on this device for local generation.")
+            StudioRunRoute.CHOOSE_LOCAL -> {
+                // Automatic compute may fall back before a shared job begins.
+                // Never silently downgrade an explicitly requested split job.
+                if (nextCompute == StudioCompute.AUTO && !active && canRunLocal) runLocal()
+                else vm.toast("Tablet offline. Choose Run on this device for local generation.")
+            }
             StudioRunRoute.SHARED -> command("start")
         }
     }
