@@ -277,5 +277,101 @@ edit(vae,
             if (written < expected_frames)
                 result = sd::ops::slice(result, 2, 0, written);
             return result;""")
+# Stream each finalized temporal tile directly into the RGB writer, using
+# the same implementation as ordinary array decode. No change to model
+# math or to the overlap algorithm; the sink only changes output storage.
+edit(vae, "#include <cstdlib>", "#include <cstdlib>\n#include <functional>")
+edit(vae,
+     """                                 bool silent       = false) override {
+            auto input  = ensure_video_shape(x);
+            auto tiling = h3_tiling(tiling_params);""",
+     """                                 bool silent       = false) override {
+            return decode_tiles(n_threads, x, tiling_params, decode_video,
+                                circular_x, circular_y, silent, {}, nullptr);
+        }
+
+        using TileSink = std::function<bool(const sd::Tensor<float>&, int64_t)>;
+
+        bool decode_to_sink(int n_threads, const sd::Tensor<float>& x,
+                            sd_tiling_params_t tiling_params, bool circular_x,
+                            bool circular_y, const TileSink& sink) {
+            bool complete = false;
+            if (!sink || x.empty() || x.dim() != 5 || x.shape()[2] <= 1) return false;
+            decode_tiles(n_threads, x, tiling_params, true, circular_x, circular_y,
+                         false, sink, &complete);
+            return complete;
+        }
+
+        sd::Tensor<float> decode_tiles(int n_threads, const sd::Tensor<float>& x,
+                                      sd_tiling_params_t tiling_params, bool decode_video,
+                                      bool circular_x, bool circular_y, bool silent,
+                                      const TileSink& sink, bool* complete) {
+            auto input  = ensure_video_shape(x);
+            auto tiling = h3_tiling(tiling_params);""")
+edit(vae,
+     """                if (first.empty() || first.dim() < 3) return {};
+                if (result.empty()) {""",
+     """                if (first.empty() || first.dim() < 3) return {};
+                if (sink) {
+                    const int64_t take = std::min<int64_t>(first.shape()[2], expected_frames - written);
+                    if (take > 0 && !sink(first, take)) return {};
+                    written += take;
+                    continue;
+                }
+                if (result.empty()) {""")
+edit(vae,
+     """            // Preserve the old behavior for an unexpectedly short decode.
+            if (written == 0) return {};""",
+     """            if (sink) {
+                if (complete) *complete = written == expected_frames;
+                return {};
+            }
+            // Preserve the old behavior for an unexpectedly short decode.
+            if (written == 0) return {};""")
+edit(video, '#include "model/vae/vae.hpp"', '#include "model/vae/vae.hpp"\n#include "model/vae/minimax_h3_vae.hpp"')
+edit(video,
+     """        auto vid = latent.shape()[3] > sd->get_latent_channel()
+            ? sd->decode_first_stage(sd::ops::slice(latent, 3, 0, sd->get_latent_channel()), true)
+            : sd->decode_first_stage(latent, true);
+        if (vid.empty() || vid.dim() < 4 || vid.shape()[0] != req.width ||
+            vid.shape()[1] != req.height || vid.shape()[2] < req.frames ||
+            vid.shape()[3] != 3 || sd->get_cancel_flag() == SD_CANCEL_ALL) return false;""",
+     """        if (sd->get_cancel_flag() == SD_CANCEL_ALL) return false;
+        auto runner = std::dynamic_pointer_cast<MiniMaxH3VAE::MiniMaxH3VideoVAERunner>(sd->first_stage_model);
+        if (!runner) return false;""")
+edit(video,
+     """            for (int i=0; ok && i<req.frames; ++i) {
+                if (sd->get_cancel_flag()==SD_CANCEL_ALL) { ok=false; break; }
+                auto image = tensor_to_sd_image(vid,i);
+                std::unique_ptr<uint8_t,decltype(&std::free)> pixels(image.data,&std::free);
+                ok = pixels && image.width==uint32_t(req.width) &&
+                    image.height==uint32_t(req.height) && image.channel==3 &&
+                    std::fwrite(pixels.get(),1,size_t(stride),f)==size_t(stride);
+            }""",
+     """            int64_t emitted = 0;
+            auto sink = [&](const sd::Tensor<float>& tile, int64_t count) {
+                if (tile.dim() < 4 || tile.shape()[0] != req.width ||
+                    tile.shape()[1] != req.height || tile.shape()[3] != 3 ||
+                    count < 0 || count > tile.shape()[2]) return false;
+                for (int64_t i=0; i<count && emitted<req.frames; ++i) {
+                    if (sd->get_cancel_flag()==SD_CANCEL_ALL) return false;
+                    auto image = tensor_to_sd_image(tile,static_cast<int>(i));
+                    std::unique_ptr<uint8_t,decltype(&std::free)> pixels(image.data,&std::free);
+                    if (!pixels || image.width!=uint32_t(req.width) ||
+                        image.height!=uint32_t(req.height) || image.channel!=3 ||
+                        std::fwrite(pixels.get(),1,size_t(stride),f)!=size_t(stride)) return false;
+                    ++emitted;
+                }
+                return true;
+            };
+            if (ok) {
+                auto normalized = latent.shape()[3] > sd->get_latent_channel()
+                    ? runner->diffusion_to_vae_latents(sd::ops::slice(latent, 3, 0, sd->get_latent_channel()))
+                    : runner->diffusion_to_vae_latents(latent);
+                ok = runner->decode_to_sink(sd->n_threads, normalized, sd->vae_tiling_params,
+                                             sd->circular_x, sd->circular_y, sink) &&
+                     emitted == req.frames;
+                if (ok) LOG_INFO("Studio H3 streamed %lld finalized VAE frames", (long long)emitted);
+            }""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
