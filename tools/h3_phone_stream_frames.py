@@ -510,7 +510,7 @@ rpc_header=sd/"ggml/include/ggml-rpc.h"
 # Upstream HELLO ignores patch mismatches, so bump the major as well:
 # an unmodified peer must never deserialize a Studio graph.
 edit(rpc_header, "#define RPC_PROTO_MAJOR_VERSION    6", "#define RPC_PROTO_MAJOR_VERSION    7")
-edit(rpc_header, "#define RPC_PROTO_PATCH_VERSION    0", "#define RPC_PROTO_PATCH_VERSION    2")
+edit(rpc_header, "#define RPC_PROTO_PATCH_VERSION    0", "#define RPC_PROTO_PATCH_VERSION    3")
 edit(rpc_header, "GGML_OP_COUNT == 101", "GGML_OP_COUNT == 110")
 edit(rpc,
      "response.major != RPC_PROTO_MAJOR_VERSION || response.minor > RPC_PROTO_MINOR_VERSION",
@@ -616,6 +616,40 @@ for output in ("0", "output_size"):
     anchor = f"    msg->output_size = {output};\n    GGML_ASSERT(queue.push(msg));\n}}"
     edit(rpc, anchor, anchor.replace("queue.push(msg)",
          "queue.push(msg, studio_private && (cmd == RPC_CMD_SET_TENSOR || cmd == RPC_CMD_GET_TENSOR))"))
+# New private command: a miss never substitutes a different tensor or skips transfer.
+# Both binaries share the bumped RPC protocol; ordinary upstream operations keep IDs.
+runtime=Path(__file__).parent/"h3-vae-runtime"
+pending[rpc.parent/"studio_weight_digest.hpp"]=(runtime/"studio_weight_digest.hpp").read_text()
+pending[rpc.parent/"studio_weight_source.inc"]=(runtime/"studio_weight_source.inc").read_text()
+edit(rpc,"#include <thread>","#include <thread>\n#include \"gguf.h\"\n#include \"studio_weight_digest.hpp\"")
+edit(rpc,"    RPC_CMD_NONE,\n    RPC_CMD_COUNT,","    RPC_CMD_NONE,\n    RPC_CMD_STUDIO_WEIGHT,\n    RPC_CMD_COUNT,")
+edit(rpc,"struct rpc_msg_set_tensor_hash_rsp {",
+     """struct rpc_msg_studio_weight_req {
+    rpc_tensor tensor;
+    uint64_t offset;
+    uint64_t size;
+    uint8_t digest[32];
+};
+
+struct rpc_msg_set_tensor_hash_rsp {""")
+edit(rpc,"    bool set_tensor(const std::vector<uint8_t> & input);",
+     """    bool set_tensor(const std::vector<uint8_t> & input);
+    bool studio_weight(const rpc_msg_studio_weight_req & request, rpc_msg_set_tensor_hash_rsp & response);""")
+edit(rpc,"bool rpc_server::get_cached_file(uint64_t hash, std::vector<uint8_t> & data) {",
+     """#include "studio_weight_source.inc"
+
+bool rpc_server::get_cached_file(uint64_t hash, std::vector<uint8_t> & data) {""")
+edit(rpc,"            case RPC_CMD_SET_TENSOR_HASH: {",
+     """            case RPC_CMD_STUDIO_WEIGHT: {
+                if (!studio_private) return;
+                rpc_msg_studio_weight_req request;
+                if (!recv_msg(sock, &request, sizeof(request))) return;
+                rpc_msg_set_tensor_hash_rsp response{};
+                if (!server.studio_weight(request,response)) return;
+                if (!send_msg(sock,&response,sizeof(response))) return;
+                break;
+            }
+            case RPC_CMD_SET_TENSOR_HASH: {""")
 chunks=(Path(__file__).parent/"h3-vae-runtime/studio_h3_rpc_chunks.inc").read_text()
 for async_op in (False, True):
     for upload in (True, False):
