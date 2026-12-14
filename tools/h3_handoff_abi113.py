@@ -285,6 +285,9 @@ elif mode=="app":
          """                check(!vm.busy && vm.canvas.workflow==w)
                 check(vm.runCanvas()==null)""",
          """                check(!vm.busy && vm.canvas.workflow==w)
+                check(mode!=StudioCompute.SPLIT || compatiblePair) {
+                    "Split diffusion unavailable: connect a compatible RPC worker over Wi-Fi or USB and use one H3 node"
+                }
                 // A fresh H3 context is necessary even when the canvas key matches.
                 if(remoteCandidate || mode!=StudioCompute.AUTO)withContext(Dispatchers.IO){BackendProcess.stop()}
                 check(!vm.busy && vm.canvas.workflow==w)
@@ -312,6 +315,10 @@ elif mode=="app":
                     env["NM_DIT_BACKEND"]?.let { "diffusion=HTP0" in it }!=false &&
                     (modelId==ModelCatalog.MINIMAX_H3.id || modelId==ModelCatalog.MINIMAX_H3_REF.id) &&
                     phoneBudget!=null) studioGate?.rpcEnvironment(phoneBudget).orEmpty() else emptyMap()
+                val h3Launch=!upscalerOnly && (modelId==ModelCatalog.MINIMAX_H3.id || modelId==ModelCatalog.MINIMAX_H3_REF.id)
+                if(h3Launch && studioGate?.mode==com.abrah.nightmare.bridge.StudioCompute.SPLIT && rpcEnv.isEmpty()) {
+                    error("Split diffusion unavailable: streamed HTP execution and a ready tablet with at least 3 GiB available RAM are required")
+                }
                 if(rpcEnv.isNotEmpty())say("Studio H3 experimental remote diffusion launch: "+rpcEnv["NM_STUDIO_H3_RPC_BUDGET"])
                 val p = ProcessBuilder(cmd).apply {""")
     edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",

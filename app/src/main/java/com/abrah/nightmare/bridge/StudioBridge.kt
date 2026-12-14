@@ -510,7 +510,9 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 check(vm.runCanvas()==null)
                 val job=vm.runJobNow()
                 job?.join()
-                check(job?.isCancelled!=true && vm.runError==null && outputs.isNotEmpty())
+                check(job?.isCancelled!=true && vm.runError==null && outputs.isNotEmpty()) {
+                    vm.runError?.toString()?.take(240) ?: "Render did not produce an output"
+                }
                 end.put("renderMs",android.os.SystemClock.elapsedRealtime()-start)
                 val files=outputs
                 val media=withContext(Dispatchers.IO) {
@@ -519,7 +521,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 times.edit().putLong(shape(w),android.os.SystemClock.elapsedRealtime()-start).apply()
                 end.put("status","Completed").put("media",media)
             } catch(e:Exception) {
-                end.put("status","Failed")
+                end.put("status","Failed").put("failure",e.message?.take(240) ?: e.javaClass.simpleName)
             } finally {
                 end.put("generationMs",gate?.generationMs).put("encodeMs",gate?.encodeMs)
                     .put("coolingMs",jobHeat.coolingMs())

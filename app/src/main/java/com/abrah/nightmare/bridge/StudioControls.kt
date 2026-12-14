@@ -146,6 +146,9 @@ internal fun StudioControls(bridge:StudioBridge) {
                         for(i in history.length()-1 downTo 0) {
                             val entry=history.getJSONObject(i)
                             Text(entry.getString("status")+" · "+java.util.Date(entry.getLong("time")))
+                            if(entry.optString("status")=="Failed")entry.optString("failure").takeIf{it.isNotBlank()}?.let {
+                                Text(it.take(240),style=MaterialTheme.typography.bodySmall)
+                            }
                             if(entry.has("compute")) {
                                 val requested=StudioCompute.read(entry)
                                 val details=mutableListOf(requested.label)

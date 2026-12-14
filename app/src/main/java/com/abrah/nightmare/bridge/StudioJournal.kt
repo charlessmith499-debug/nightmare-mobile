@@ -65,6 +65,7 @@ internal class StudioJournal(private val file:File) {
                 val workerCooling=msg.optLong("workerCoolingUs",-1).takeIf{workerCompute!=null && it in 0..86400000000L}
                 next.getJSONArray("history").put(JSONObject().put("job",state.getString("job"))
                     .put("status",status).put("executor",actor).put("time",System.currentTimeMillis())
+                    .put("failure",if(status=="Failed")msg.optString("failure").take(240) else null)
                     .put("compute",mode.name)
                     .put("renderMs",msg.optLong("renderMs").coerceIn(0L,86400000L))
                     .put("generationMs",msg.optLong("generationMs").coerceIn(0L,86400000L))
