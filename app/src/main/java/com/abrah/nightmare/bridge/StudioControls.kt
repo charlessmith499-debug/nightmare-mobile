@@ -61,6 +61,14 @@ internal fun StudioControls(bridge:StudioBridge) {
             Column(Modifier.widthIn(max=560.dp).verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Studio bridge",style=MaterialTheme.typography.titleLarge)
+                if(!direct.live || !state.optBoolean("online")) {
+                    OutlinedButton(onClick={bridge.runLocal();open=false},
+                        enabled=bridge.canRunLocal,modifier=Modifier.fillMaxWidth()) {
+                        Text("Run on this device")
+                    }
+                    Text("Local generation does not require a connected tablet.",
+                        style=MaterialTheme.typography.bodySmall)
+                }
                 VaeSetupPanel(bridge)
                 DiffusionWeightPanel(bridge)
                 if(direct.route!=null)Text(direct.message)
