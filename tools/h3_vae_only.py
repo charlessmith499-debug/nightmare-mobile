@@ -210,12 +210,14 @@ edit("src/pipeline/model_builders.cpp",
                                                                                weight_manager,
                                                                                options.studio_decode_only);""")
 edit("src/model/vae/minimax_h3_vae.hpp",
-     """        MiniMaxH3VideoVAE() {
+     """        explicit MiniMaxH3VideoVAE(const MiniMaxH3VAEConfig& config)
+            : single_frame(config.patch_size_t == 1), vit_decoder_2d(config.vit_decoder_2d) {
             blocks["encoder"]         = std::make_shared<Encoder>();
             blocks["quant_conv"]      = std::make_shared<Conv3d>(48,
                                                             48,
                                                             std::tuple{1, 1, 1});""",
-     """        explicit MiniMaxH3VideoVAE(bool decode_only = false) {
+     """        explicit MiniMaxH3VideoVAE(const MiniMaxH3VAEConfig& config, bool decode_only = false)
+            : single_frame(config.patch_size_t == 1), vit_decoder_2d(config.vit_decoder_2d) {
             if (!decode_only) {
                 blocks["encoder"] = std::make_shared<Encoder>();
                 blocks["quant_conv"] = std::make_shared<Conv3d>(48, 48, std::tuple{1, 1, 1});
@@ -226,11 +228,14 @@ edit("src/model/vae/minimax_h3_vae.hpp",
         const bool studio_decode_only;""")
 edit("src/model/vae/minimax_h3_vae.hpp",
      """std::shared_ptr<RunnerWeightManager> weight_manager = nullptr)
-            : VAE(VERSION_MINIMAX_H3, backend, prefix, weight_manager),""",
+            : VAE(VERSION_MINIMAX_H3, backend, prefix, weight_manager),
+              config(MiniMaxH3VAEConfig::detect_from_weights(tensor_storage_map, prefix)),
+              model(config),""",
      """std::shared_ptr<RunnerWeightManager> weight_manager = nullptr,
                                 bool decode_only = false)
             : VAE(VERSION_MINIMAX_H3, backend, prefix, weight_manager),
-              model(decode_only), studio_decode_only(decode_only),""")
+              config(MiniMaxH3VAEConfig::detect_from_weights(tensor_storage_map, prefix)),
+              model(config, decode_only), studio_decode_only(decode_only),""")
 edit("src/model/vae/minimax_h3_vae.hpp",
      """bool circular_y = false) override {
             auto input  = ensure_video_shape(x);""",
@@ -243,7 +248,7 @@ edit("src/model/vae/minimax_h3_vae.hpp",
 # locally by the app, not by a remote peer. Default remains the original 16.
 edit("src/model/vae/minimax_h3_vae.hpp",
      "#include <cmath>",
-     "#include <cmath>\n#include <cstdlib>\n#include <cstring>")
+     "#include <cmath>\n#include <cstring>")
 edit("src/model/vae/minimax_h3_vae.hpp",
      """        static sd_tiling_params_t h3_tiling(sd_tiling_params_t params) {
             params.enabled         = true;
