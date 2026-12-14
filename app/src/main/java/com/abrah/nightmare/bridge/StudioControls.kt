@@ -160,6 +160,11 @@ internal fun StudioControls(bridge:StudioBridge) {
                                     !entry.optBoolean("helperEncode"))details.add("No media help recorded")
                                 if(entry.optBoolean("interrupted"))details.add("Paused or cooled")
                                 Text(details.joinToString(" · "),style=MaterialTheme.typography.bodySmall)
+                                if(entry.optLong("generationMs")>0) {
+                                    fun seconds(field:String)=String.format(java.util.Locale.ROOT,"%.1fs",entry.optLong(field)/1000.0)
+                                    Text("Generation ${seconds("generationMs")} · Encode and audio ${seconds("encodeMs")} · Executor cooling ${seconds("coolingMs")}",
+                                        style=MaterialTheme.typography.bodySmall)
+                                }
                                 val peaks=mutableListOf<String>()
                                 if(entry.has("executorPeakKiB"))peaks.add("executor ${entry.optLong("executorPeakKiB")/1024} MiB")
                                 if(entry.has("workerPeakKiB"))peaks.add("RPC worker ${entry.optLong("workerPeakKiB")/1024} MiB")

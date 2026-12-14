@@ -12,16 +12,24 @@ internal class StudioHeat(val job:String,val enabled:Boolean,val limit:Int) {
     @Volatile var wasCooling=false
         private set
     private var paused=false
+    private var since=0L
+    private var elapsed=0L
     private var sampledAt:Long?=null
     fun attach(msg:JSONObject):JSONObject {
         require(msg.getString("job")==job)
         return msg.put("heatPause",enabled).put("heatPauseAt",limit)
     }
-    @Synchronized fun sample(c:Double?):Boolean {
-        if(c!=null && c.isFinite())paused=enabled && BatteryHeat.nextPaused(paused,c,limit.toDouble())
+    @Synchronized fun sample(c:Double?,now:Long=System.nanoTime()):Boolean {
+        if(c==null || !c.isFinite())return paused
+        val next=enabled && BatteryHeat.nextPaused(paused,c,limit.toDouble())
+        if(next && !paused)since=now
+        if(!next && paused)elapsed+=(now-since).coerceAtLeast(0)
+        paused=next
         if(paused)wasCooling=true
         return paused
     }
+    @Synchronized fun coolingMs(now:Long=System.nanoTime())=
+        (elapsed+if(paused)(now-since).coerceAtLeast(0) else 0L)/1_000_000L
     @Synchronized fun cooling(context:Context):Boolean {
         val now=System.nanoTime()
         if(sampledAt?.let{now-it<1_000_000_000L}==true)return paused

@@ -73,6 +73,7 @@ object BatteryHeat {
         ctx: NodeCtx,
         setPaused: suspend (Boolean) -> Unit,
         pauseAt: Double = Prefs.heatPauseAt.toDouble(),
+        sharedPolicy: ((Double) -> Boolean)? = null,
         render: suspend () -> T,
     ): T {
         val start = warnIfWarm(context, ctx)
@@ -86,7 +87,7 @@ object BatteryHeat {
                         val c = celsius(context) ?: continue
                         peak = maxOf(peak, c)
                         if (!pause) continue
-                        val next = nextPaused(paused, c, pauseAt)
+                        val next = sharedPolicy?.invoke(c) ?: nextPaused(paused, c, pauseAt)
                         if (next && !paused) {
                             ctx.warn(ctx.text(R.string.run_heat_paused,
                                 "Paused: the battery is at %1\$s °C. The clip carries on when it cools to %2\$s °C",

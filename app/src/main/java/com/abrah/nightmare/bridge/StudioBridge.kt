@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class StudioGate(
+    val mode:StudioCompute=StudioCompute.AUTO,
     val heat:StudioHeat?=null,
     val cooling:()->Boolean={false},
     val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,
@@ -35,6 +36,8 @@ internal class StudioGate(
     @Volatile var helperRefs=false
     @Volatile var helperEncode=false
     @Volatile var helperVae=false
+    var generationMs=0L
+    var encodeMs=0L
     @Volatile var paused=false
     var previewJob:Job?=null
     suspend fun finishPreview() { previewJob?.cancelAndJoin();previewJob=null }
@@ -451,14 +454,13 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         fun localKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=vaeHistory.key("phone",c,shape,"local")
         fun remoteKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=
             vaeHistory.key("peer-"+s.peer+"-"+direct.route,c,shape,"remote")
-        gate=StudioGate(referenceImages={width,height,images ->
+        gate=StudioGate(mode=mode,referenceImages=if(mode.media) ({width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
-            if(!mode.media || !s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
+            if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
             else try {
                 withContext(Dispatchers.IO){s.referenceImages(id,width,height,images)}
-                    .also{gate?.helperRefs=true}
             } catch(e:CancellationException){throw e} catch(_:Exception){null}
-        }, videoEncoder={raw,out,cancelled ->
+        }) else null, videoEncoder={raw,out,cancelled ->
             // Raw frames are large: avoid Bluetooth and unmeasured slow links.
             if(!suitableEncode(raw.length()))false
             else try {
@@ -519,6 +521,8 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             } catch(e:Exception) {
                 end.put("status","Failed")
             } finally {
+                end.put("generationMs",gate?.generationMs).put("encodeMs",gate?.encodeMs)
+                    .put("coolingMs",jobHeat.coolingMs())
                 end.put("helperRefs",gate?.helperRefs==true)
                     .put("helperEncode",gate?.helperEncode==true)
                     .put("helperVae",gate?.helperVae==true)

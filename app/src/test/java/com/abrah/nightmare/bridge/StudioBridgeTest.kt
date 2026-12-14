@@ -210,6 +210,7 @@ class StudioBridgeTest {
             val done=JSONObject().put("job",job).put("status","Completed")
                 .put("compute","MEDIA").put("splitConfirmed",true).put("helperEncode",true)
                 .put("renderMs",42000).put("interrupted",false)
+                .put("generationMs",38000).put("encodeMs",1800).put("coolingMs",0)
                 .put("executorPeakKiB",2500000).put("workerPeakKiB",1800000)
             command(0,"finish",msg=done)
             journal=StudioJournal(file)
@@ -218,6 +219,9 @@ class StudioBridgeTest {
             assertTrue(saved.getBoolean("splitConfirmed"))
             assertFalse(saved.getBoolean("helperEncode"))
             assertEquals(42000L,saved.getLong("renderMs"))
+            assertEquals(38000L,saved.getLong("generationMs"))
+            assertEquals(1800L,saved.getLong("encodeMs"))
+            assertEquals(0L,saved.getLong("coolingMs"))
             assertEquals(2500000L,saved.getLong("executorPeakKiB"))
             assertEquals(1800000L,saved.getLong("workerPeakKiB"))
             val samples=saved.getJSONArray("resources")
@@ -240,6 +244,7 @@ class StudioBridgeTest {
         fun trial(mode:String,ms:Long)=JSONObject().put("time",now).put("scope","same")
             .put("status","Completed").put("executor",0).put("interrupted",false)
             .put("renderMs",ms).put("compute",mode).put("resources",resources)
+            .put("generationMs",ms-100).put("executorPeakKiB",2500000)
             .put("splitConfirmed",mode=="SPLIT")
         fun avoid()=StudioSplitChoice.avoidSlowSplit(history,"same",0,devices,now)
         repeat(2){history.put(trial("EXECUTOR",10000))}
@@ -249,6 +254,9 @@ class StudioBridgeTest {
         history.put(trial("SPLIT",13000).put("time",now-8L*86400000))
         history.put(trial("SPLIT",13000).put("scope","other"))
         history.put(trial("SPLIT",13000).put("executor",1))
+        history.put(trial("SPLIT",13000).put("generationMs",0))
+        history.put(trial("SPLIT",13000).put("executorPeakKiB",0))
+        history.put(trial("SPLIT",13000).put("coolingMs",200))
         assertFalse(avoid())
         history.put(trial("SPLIT",12000))
         assertTrue(avoid())
@@ -257,6 +265,22 @@ class StudioBridgeTest {
         devices.getJSONObject(1).put("batteryC",34.0)
         history.put(trial("SPLIT",11500))
         assertFalse(avoid())
+    }
+
+    @Test fun coolingClockCountsEachIntervalOnceAcrossStageChanges() {
+        val heat=StudioHeat("render",true,40)
+        fun at(c:Double?,ms:Long)=heat.sample(c,ms*1000000L)
+        assertFalse(at(36.0,0))
+        assertTrue(at(40.0,50))
+        assertTrue(at(null,100))
+        assertTrue(at(38.0,200))
+        assertEquals(200L,heat.coolingMs(250000000L))
+        assertFalse(at(35.0,300))
+        assertEquals(250L,heat.coolingMs(350000000L))
+        assertTrue(at(41.0,400))
+        assertFalse(at(34.0,500))
+        assertEquals(350L,heat.coolingMs(900000000L))
+        assertTrue(heat.wasCooling)
     }
 
     @Test fun helperHeatPolicyIsFencedAndPersistsAcrossStages() {

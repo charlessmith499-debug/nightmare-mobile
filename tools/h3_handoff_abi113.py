@@ -27,29 +27,45 @@ def abi_header(file):
 
 if mode=="engine":
     abi_header("include/DitEngine.h")
+    # A forked JVM can inflate ru_maxrss even after exec. The kernel's VmHWM
+    # tracks the current address space. Omit an unreadable measurement.
+    peak_reader = """
+#include <cstdio>
+static long long studio_peak_kib() {
+    auto input=std::fopen("/proc/self/status","r");
+    if (!input) return 0;
+    char line[256];
+    long long peak=0;
+    while (std::fgets(line,sizeof(line),input)) {
+        if (std::sscanf(line,"VmHWM: %lld kB",&peak)==1) break;
+    }
+    std::fclose(input);
+    return peak>0 ? peak : 0;
+}
+"""
     edit("dit/DitEngine.cpp", "#include <cstdlib>",
-         "#include <cstdlib>\n#include <cstdio>\n#include <sys/resource.h>")
+         "#include <cstdlib>\n"+peak_reader)
     edit("dit/DitEngine.cpp",
          "  const bool ok = generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);",
          """  const bool ok = params->studio_handoff_dir && params->studio_handoff_dir[0]
       ? studio_h3_generate_with_handoff(ctx->sd, &gen, params->studio_handoff_dir,
                                        &frames, &frame_count, &audio)
       : generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);
-  // Linux/Android ru_maxrss is KiB. Only open the job owner's existing
+  // Only open the job owner's existing
   // scratch file. A reused backend must never recreate a finished job file.
   const char* peak_path=std::getenv("NM_STUDIO_H3_PEAK");
-  struct rusage usage{};
-  if (peak_path && *peak_path && getrusage(RUSAGE_SELF,&usage)==0) {
+  const auto peak=peak_path && *peak_path ? studio_peak_kib() : 0;
+  if (peak>0) {
     if (auto f=std::fopen(peak_path,"r+")) {
       if (std::fseek(f,0,SEEK_END)==0 && std::ftell(f)<8192)
-        std::fprintf(f,"%lld\\n",(long long)usage.ru_maxrss);
+        std::fprintf(f,"%lld\\n",peak);
       std::fclose(f);
     }
   }""")
     # Only the app-owned RPC worker sets this environment variable. Pause
     # before a compute graph, not by suspending an active CPU instruction.
     rpc="3rdparty/stable-diffusion.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp"
-    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n#include <cstdio>\n#include <sys/resource.h>")
+    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n"+peak_reader)
     edit(rpc,"namespace fs = std::filesystem;",
          """namespace fs = std::filesystem;
 static ggml_status studio_rpc_compute(ggml_backend_t backend, ggml_cgraph* graph) {
@@ -72,8 +88,7 @@ static ggml_status studio_rpc_compute(ggml_backend_t backend, ggml_cgraph* graph
         cooling_us+=std::chrono::duration_cast<std::chrono::microseconds>(start-waiting).count();
         const std::string path=std::string(marker)+".times", tmp=path+".new";
         if (auto file=std::fopen(tmp.c_str(),"w")) {
-            struct rusage usage{};
-            const long long peak=getrusage(RUSAGE_SELF,&usage)==0 ? (long long)usage.ru_maxrss : 0;
+            const long long peak=studio_peak_kib();
             const bool ok=std::fprintf(file,"%lld %lld %lld %lld",graphs,compute_us,cooling_us,peak)>0;
             if (std::fclose(file)==0 && ok) std::rename(tmp.c_str(),path.c_str());
         }
@@ -246,7 +261,7 @@ elif mode=="app":
     }
     @Volatile var paused=false""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
-         "        gate=StudioGate(referenceImages={width,height,images ->",
+         "        gate=StudioGate(mode=mode,referenceImages=if(mode.media) ({width,height,images ->",
          """        val compatiblePair=s.live && direct.route!=Route.BT &&
             state.optJSONArray("devices")?.optJSONObject(1-actor)?.optJSONObject("rpcCapability")!=null &&
             w.graph.nodes.count{it.type==H3Node.name}==1
@@ -259,13 +274,13 @@ elif mode=="app":
         val remoteCandidate=mode.diffusion && compatiblePair && !avoided
         val nativePeak=if(mode!=StudioCompute.AUTO || remoteCandidate)
             StudioNativePeak(app.cacheDir) else null
-        gate=StudioGate(rpcProfile=profile,nativePeak=nativePeak,openRpc=if(remoteCandidate) ({
+        gate=StudioGate(mode=mode,rpcProfile=profile,nativePeak=nativePeak,openRpc=if(remoteCandidate) ({
             try {
                 val offer=s.probeRpc(id)?.takeIf{it.contract==rpcContract}
                 if(offer==null)null else
                     s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes
             } catch(_:Exception){null}
-        }) else null,referenceImages={width,height,images ->""")
+        }) else null,referenceImages=if(mode.media) ({width,height,images ->""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          """                check(!vm.busy && vm.canvas.workflow==w)
                 check(vm.runCanvas()==null)""",
@@ -445,15 +460,40 @@ elif mode=="app":
          """            while(!closed.get() && !cancelled())Thread.sleep(200)""")
     # Use the same immutable executor settings across all H3 parts. Await
     # cooling before starting a hot clip, then retain the existing step watcher.
-    edit("app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt",
-         "        val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {",
+    wan="app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt"
+    edit(wan, "        val avReferences = if (studio) {",
          """        val studioControl=kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
         studioControl?.checkpoint()
+        val avReferences = if (studio) {""")
+    edit(wan, '            if (remote != null) ctx.say("  Studio bridge: paired device prepared independent H3 references")',
+         """            if (remote != null) {
+                studioControl?.helperRefs=true
+                ctx.say("  Studio bridge: paired device prepared independent H3 references")
+            }""")
+    edit(wan, "        val preparedSoundtrack = soundtrackSource?.let { source ->",
+         """        studioControl?.checkpoint()
+        val preparedSoundtrack = soundtrackSource?.let { source ->""")
+    edit(wan,
+         "        val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {",
+         """        studioControl?.checkpoint()
         val policy=studioControl?.heat
+        val generationStart=System.nanoTime()
         val clip = com.abrah.nightmare.BatteryHeat.watch(android,
             policy?.enabled ?: com.abrah.nightmare.Prefs.heatPause, ctx,
             { if(it)studioControl?.rpcProfile?.interrupted=true; Ops.pauseVideo(it) },
-            (policy?.limit ?: com.abrah.nightmare.Prefs.heatPauseAt).toDouble()) {""")
+            (policy?.limit ?: com.abrah.nightmare.Prefs.heatPauseAt).toDouble(),
+            sharedPolicy=policy?.let { heat -> { c:Double -> heat.sample(c) } }) {""")
+    edit(wan, "        } finally { soundtrack?.close() }\n        }",
+         """        } finally { soundtrack?.close() }
+        }
+        studioControl?.let { it.generationMs+=(System.nanoTime()-generationStart)/1_000_000 }""")
+    edit(wan, "            bridgeGate?.finishPreview()",
+         """            bridgeGate?.finishPreview()
+            bridgeGate?.checkpoint()
+            val encodingStart=System.nanoTime()""")
+    edit(wan, "            val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))",
+         """            bridgeGate?.let { it.encodeMs+=(System.nanoTime()-encodingStart)/1_000_000 }
+            val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))""")
     # A probe precedes process creation; the worker itself and concurrent
     # Android activity may consume RAM before the relay becomes ready.
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",

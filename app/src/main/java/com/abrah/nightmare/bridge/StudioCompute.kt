@@ -57,7 +57,8 @@ internal object StudioSplitChoice {
                 entry.optInt("executor",-1)!=executor || entry.optBoolean("interrupted",true) ||
                 entry.optLong("time") !in (now-7L*86400000)..now)continue
             val ms=entry.optLong("renderMs")
-            if(ms !in 1..86400000)continue
+            if(ms !in 1..86400000 || entry.optLong("generationMs") !in 1..ms ||
+                entry.optLong("executorPeakKiB")<=0 || entry.optLong("coolingMs")!=0L)continue
             val observed=entry.optJSONArray("resources") ?: continue
             if(!(0..1).all { index ->
                 val device=devices.optJSONObject(index) ?: return@all false

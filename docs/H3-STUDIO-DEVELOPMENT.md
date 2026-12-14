@@ -78,3 +78,24 @@ Each trial moved a synthetic 32 MiB plus 113 byte tensor over a private Unix soc
 | Worker | 68432, 68240, 68368 | 37960, 37872, 37992 |
 
 This small host test isolates temporary transfer allocations. Android H3 memory and speed measurements remain open.
+
+### Trial integrity
+
+- [x] Bypass cached H3 node results during explicit A, B and C tests. Retain upstream inputs and normal caching in Automatic. A and C skip PNG preparation for remote reference assistance. B records remote references only after decoding succeeds.
+- [x] Require a measured generation interval and a native executor peak before including A or C in an automatic comparison. History separates generation, encoding with audio, and executor cooling. Cooling can overlap generation. Encoding excludes subsequent film joins. The executor and helper each keep their own thermal state.
+- [x] Use the Linux process address space high-water mark from `/proc/self/status` (VmHWM). A worker launched from a large process can inherit its launcher's peak in `getrusage`. The regression test reproduced a 71,808 KiB reading for a tiny worker and passed after switching to VmHWM. A missing reading remains unknown.
+- [x] Ran the new native chunk path with the authenticated Kotlin loopback harness and a 128 MiB JVM heap. Both final trials verified 64 MiB in each direction plus two CPU graphs. The worker recorded 38,180 and 38,224 KiB. Elapsed times varied. This test establishes correctness on the host only.
+
+## Read-only installation and hardware checks
+
+- [x] Checked the three available archived Studio APKs with Build Tools 35.0.0. Builds 679, 680 and 681 have three distinct certificates. None matches the permanent signer. This is archive evidence only.
+- [ ] Check both installed base APKs on the connected devices. If a signer differs, stop packaging and preserve all data. A higher version alone cannot resolve that conflict.
+
+Use a trusted development host with Android SDK platform tools, Build Tools 35.0.0 and authorized devices. The tool reads hardware reports, copies each installed Studio base APK to a temporary directory for signature and package verification, and cleans up after each check. It does not request project files, sign or install anything. The reported Vulkan feature version is insufficient to enable inference.
+
+```sh
+python3 tools/test_h3_device_preflight.py
+python3 tools/h3_device_preflight.py --device "$PHONE_SERIAL" --device "$TABLET_SERIAL"
+```
+
+The archive-only alternative `--archive /path/to/existing.apk` cannot establish which binary is installed. Use a version code higher than both verified installations for a future update. The existing candidate workflow names version 685, so recheck it before any packaging request.

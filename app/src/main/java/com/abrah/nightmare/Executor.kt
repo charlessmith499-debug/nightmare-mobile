@@ -1093,7 +1093,11 @@ class Executor(
                 // wired one at a time must not recompute the half it already has,
                 // and a flat per-node entry cannot express "I have `cond` but not
                 // `frame_cond`".
-                val hits = if (type.cacheable) {
+                // Explicit Studio comparisons require actual H3 inference even at
+                // identical seed and inputs. Preserve normal upstream cache hits.
+                val trial = kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+                    ?.mode?.let { it != com.abrah.nightmare.bridge.StudioCompute.AUTO } == true
+                val hits = if (type.cacheable && !(trial && node.type == com.abrah.nightmare.npu.H3Node.name)) {
                     ports.mapNotNull { portName ->
                         cache.get(portKey(key, portName))?.let { portName to it }
                     }.toMap()
