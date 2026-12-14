@@ -33,21 +33,28 @@ internal object StudioVaePolicy {
         return ((bytes.coerceAtMost(640L*1024*1024)*1000)/rate).coerceAtLeast(1)
     }
 
-    fun remote(local:Sample?,remote:Sample?,bytes:Long,rate:Long,thermal:Int,ramMiB:Long):Boolean {
-        if(thermal>=3 || ramMiB<4608 || bytes<=0)return false
-        // Measure local first. On the next eligible segment learn remote cost.
-        if(local==null)return false
-        if(remote?.failures?.let{it>=2}==true)return false
+    data class Decision(val remote:Boolean,val reason:String)
+
+    fun remoteDecision(local:Sample?,remote:Sample?,bytes:Long,rate:Long,thermal:Int,ramMiB:Long,
+                       testRemote:Boolean=false):Decision {
+        if(thermal>=3)return Decision(false,"Peer thermal status $thermal requires cooling")
+        if(ramMiB<4608)return Decision(false,"Peer RAM $ramMiB MiB below 4608 MiB")
+        if(bytes<=0)return Decision(false,"Invalid transfer size")
+        if(testRemote)return Decision(true,"Explicit remote test; safety limits still enforced")
+        if(local==null)return Decision(false,"Measuring local VAE first for this exact clip geometry")
+        if(remote?.failures?.let{it>=2}==true)return Decision(false,"Two or more remote failures for this geometry")
         val transfer=transferMillis(bytes,rate)
-        if(transfer!=null && transfer>=local.millis*9/10)return false
-        if(remote==null)return true
-        // A failed trial uses a placeholder duration, not a benchmark.
-        // Permit one new attempt after the link/resources recover.
-        if(remote.failures==1)return true
-        // Historical wall time already includes transfer. Adjust only for a
-        // measured slowdown; never subtract speculative speed improvements.
+        if(transfer!=null && transfer>=local.millis*9/10)
+            return Decision(false,"Estimated transfer ${transfer}ms exceeds 90% of local decode ${local.millis}ms")
+        if(remote==null)return Decision(true,"First remote measurement after local baseline")
+        if(remote.failures==1)return Decision(true,"Retry remote measurement after one failure")
         val previous=transferMillis(bytes,remote.rate)
         val penalty=if(previous!=null && transfer!=null)(transfer-previous).coerceAtLeast(0) else 0
-        return remote.peakThermal<3 && (remote.millis+penalty)*100<=local.millis*90
+        if(remote.peakThermal>=3)return Decision(false,"Previous remote decode reached thermal limit")
+        val faster=(remote.millis+penalty)*100<=local.millis*90
+        return Decision(faster,"Local ${local.millis}ms; remote ${remote.millis}ms; link penalty ${penalty}ms")
     }
+
+    fun remote(local:Sample?,remote:Sample?,bytes:Long,rate:Long,thermal:Int,ramMiB:Long):Boolean =
+        remoteDecision(local,remote,bytes,rate,thermal,ramMiB).remote
 }
