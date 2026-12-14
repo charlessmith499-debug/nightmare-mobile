@@ -10,6 +10,7 @@ import org.json.JSONObject
 /** Transport roles never determine ownership of the workspace or the executing device. */
 internal class StudioLink(private val context:Context,self:String,val peer:String):Closeable {
     @Volatile var assistJob: String = ""
+    @Volatile var compute=StudioCompute.AUTO
     @Volatile private var currentHeat:StudioHeat?=null
     fun selectHeat(job:String)=StudioHeat(job,com.abrah.nightmare.Prefs.heatPause,
         com.abrah.nightmare.Prefs.heatPauseAt).also{currentHeat=it}
@@ -47,21 +48,25 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             val request=JSONObject(data.decodeToString())
             when(request.getString("op")) {
                 "assist_rpc_start" -> {
+                    check(compute.diffusion)
                     check(!vae.active && !encoder.active)
                     rpc.start(request,acceptHeat(request)).toString().toByteArray()
                 }
                 "assist_rpc_stop" -> rpc.stop(request).toString().toByteArray()
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"),request.optInt("limit",CHUNK))
                 "assist_references" -> {
+                    check(compute.media)
                     val heat=acceptHeat(request)
                     StudioAssist.references(context,request,assistJob){heat.cooling(context)}
                 }
                 "assist_encode_start", "assist_encode_status", "assist_encode_cancel", "assist_encode_ack" -> {
+                    check(request.getString("op")!="assist_encode_start" || compute.media)
                     encoder.reap()
                     check(request.getString("op")!="assist_encode_start" || (!vae.active && !rpc.active))
                     encoder.request(request,if(request.getString("op")=="assist_encode_start")acceptHeat(request) else null).toString().toByteArray()
                 }
                 "assist_vae_start","assist_vae_status","assist_vae_cancel","assist_vae_ack" -> {
+                    check(request.getString("op")!="assist_vae_start" || compute==StudioCompute.AUTO)
                     vae.reap()
                     vae.request(request,if(request.getString("op")=="assist_vae_start")acceptHeat(request) else null).toString().toByteArray()
                 }

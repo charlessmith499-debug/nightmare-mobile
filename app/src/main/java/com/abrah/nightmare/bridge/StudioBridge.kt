@@ -32,6 +32,9 @@ internal class StudioGate(
     val decodeVae: (suspend (File,File,H3VideoLatent.Shape,H3VideoLatent.Contract,()->Boolean)->Boolean)? = null,
 ):AbstractCoroutineContextElement(Key) {
     companion object Key:CoroutineContext.Key<StudioGate>
+    @Volatile var helperRefs=false
+    @Volatile var helperEncode=false
+    @Volatile var helperVae=false
     @Volatile var paused=false
     var previewJob:Job?=null
     suspend fun finishPreview() { previewJob?.cancelAndJoin();previewJob=null }
@@ -114,7 +117,9 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     val active get()=state.active()
     private var loop:Job?=null
     private var link:StudioLink?=null
-    private data class Command(val op:String,val revision:String,val canvas:Workflow,val at:Long=System.nanoTime())
+    var nextCompute by mutableStateOf(StudioCompute.AUTO)
+    private data class Command(val op:String,val revision:String,val canvas:Workflow,
+                               val compute:StudioCompute,val at:Long=System.nanoTime())
     private var queue=Channel<Command>(8)
     private var render:Job?=null
     var gate:StudioGate?=null
@@ -189,7 +194,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     fun close() { vaeInstallCancelled=true;vaeInstallJob?.cancel();direct.stop() }
     fun command(op:String) {
         if(!connected)return
-        if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow)).isSuccess)status="Command queue busy"
+        if(!queue.trySend(Command(op,state.optString("rev"),vm.canvas.workflow,nextCompute)).isSuccess)status="Command queue busy"
     }
     fun run() {
         if(connected && !direct.live) { vm.toast("Reconnect before starting a shared job");return }
@@ -237,6 +242,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         val percent=if(log.running)(log.fraction(elapsed)*100).toInt().coerceIn(0,100) else 0
         val idle=!vm.busy && !conflict && baseline==w && accepted==state.optString("rev") && !active
         val msg=JSONObject().put("rev",accepted).put("phase",log.phase ?: log.now ?: "")
+            .put("sampleJob",state.optString("job"))
             .put("log",if(gate!=null)log.lines.takeLast(4).joinToString("\n"){it.text.take(128)} else "")
             .put("percent",percent).put("elapsed",elapsed).put("preview",preview)
             .put("eta",if(percent in 1..99)elapsed*(100-percent)/percent else 0L)
@@ -285,6 +291,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         if(fresh.getString("rev")==revision)for(k in listOf("workflow","history"))
             if(!fresh.has(k))fresh.put(k,previous.opt(k))
         state=fresh
+        s.compute=StudioCompute.read(fresh)
         s.assistJob=if(fresh.active() && fresh.optInt("executor",-1)==1-actor &&
             fresh.optString("phase")=="Running" && !vm.busy && !conflict)fresh.optString("job") else ""
         val rev=fresh.getString("rev")
@@ -363,6 +370,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             begin(s,fresh)
         } else if(startAfterSync?.canvas==vm.canvas.workflow && !active && !conflict && baseline==vm.canvas.workflow && revision==accepted &&
             poll.getJSONObject("report").optString("rev")==rev) {
+            val requested=requireNotNull(startAfterSync).compute
             startAfterSync=null
             if(!fresh.getBoolean("online")) { vm.toast("Connect both devices to start"); return }
             val devices=fresh.getJSONArray("devices")
@@ -370,7 +378,13 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 vm.toast("No H3 device ready. Check models, LoRAs, memory and workspace sync.")
                 return
             }
-            call(s,JSONObject().put("op","start").put("rev",rev))
+            if(requested==StudioCompute.SPLIT && (direct.route==Route.BT ||
+                (0..1).none{devices.getJSONObject(it).optJSONObject("rpcCapability")!=null &&
+                    devices.getJSONObject(1-it).optBoolean("eligible")})) {
+                vm.toast("Split needs an available CPU helper and a non-Bluetooth connection")
+                return
+            }
+            call(s,JSONObject().put("op","start").put("rev",rev).put("compute",requested.name))
         }
     }
     private suspend fun begin(s:StudioLink,snapshot:JSONObject) {
@@ -420,6 +434,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         withContext(Dispatchers.IO){atomicWrite(receipt,end.toString())}
         runningId=id
         val jobHeat=s.selectHeat(id)
+        val mode=StudioCompute.read(snapshot)
         finished=null
         outputs=emptyList()
         preview=""
@@ -427,7 +442,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         fun suitableEncode(size:Long):Boolean {
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             val rate=s.bytesPerSecond
-            return s.live && peerReport?.optInt("assist")==StudioAssist.VERSION &&
+            return mode.media && s.live && peerReport?.optInt("assist")==StudioAssist.VERSION &&
                 direct.route!=Route.BT && size in 21..StudioEncodeAssist.MAX_RAW &&
                 (rate>=8L*1024*1024 || size<=64L*1024*1024)
         }
@@ -438,19 +453,21 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             vaeHistory.key("peer-"+s.peer+"-"+direct.route,c,shape,"remote")
         gate=StudioGate(referenceImages={width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
-            if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
+            if(!mode.media || !s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
             else try {
                 withContext(Dispatchers.IO){s.referenceImages(id,width,height,images)}
+                    .also{gate?.helperRefs=true}
             } catch(e:CancellationException){throw e} catch(_:Exception){null}
         }, videoEncoder={raw,out,cancelled ->
             // Raw frames are large: avoid Bluetooth and unmeasured slow links.
             if(!suitableEncode(raw.length()))false
             else try {
                 withContext(Dispatchers.IO){s.encodeRemote(id,raw,out,cancelled)}
+                    .also{if(it)gate?.helperEncode=true}
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
         },heat=jobHeat,cooling={jobHeat.cooling(app)},canEncode=::suitableEncode,peerVaeContract={
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
-            if(!s.live || direct.route==Route.BT) null else runCatching {
+            if(mode!=StudioCompute.AUTO || !s.live || direct.route==Route.BT) null else runCatching {
                 StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))
             }.getOrNull()
         },chooseVae={shape,contract ->
@@ -458,7 +475,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val rate=s.bytesPerSecond.takeIf{it>0} ?: peerReport?.optLong("rate") ?: 0L
             val bytes=shape.bytes+20L+shape.width.toLong()*shape.height*3*shape.frames
             val remote=vaeHistory.get(remoteKey(shape,contract))
-            s.live && direct.route!=Route.BT && StudioVaePolicy.remote(
+            mode==StudioCompute.AUTO && s.live && direct.route!=Route.BT && StudioVaePolicy.remote(
                 vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,
                 peerReport?.optInt("heat",6) ?: 6,peerReport?.optLong("ram") ?: 0L)
         },recordVae={shape,contract,mode,ms,attempted ->
@@ -467,6 +484,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 vaeHistory.record(localKey(shape,contract),StudioVaePolicy.Sample(ms))
                 if(attempted)vaeHistory.fail(remoteKey(shape,contract))
             } else if(mode=="remote") {
+                gate?.helperVae=true
                 val measured=s.lastVaeMeasurement
                 if(measured!=null)vaeHistory.record(remoteKey(shape,contract),measured.copy(millis=ms))
                 else vaeHistory.record(remoteKey(shape,contract),StudioVaePolicy.Sample(ms,
@@ -478,7 +496,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val peerContract=runCatching {
                 StudioVaeAssist.parseContract(requireNotNull(peerReport?.optJSONObject("vaeContract")))
             }.getOrNull()
-            if(!s.live || direct.route==Route.BT || peerContract!=contract || cancelled())false
+            if(mode!=StudioCompute.AUTO || !s.live || direct.route==Route.BT || peerContract!=contract || cancelled())false
             else try {
                 withContext(Dispatchers.IO){s.decodeRemote(id,latent,out,shape,contract,cancelled)}
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
@@ -491,6 +509,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
                 val job=vm.runJobNow()
                 job?.join()
                 check(job?.isCancelled!=true && vm.runError==null && outputs.isNotEmpty())
+                end.put("renderMs",android.os.SystemClock.elapsedRealtime()-start)
                 val files=outputs
                 val media=withContext(Dispatchers.IO) {
                     JSONArray().apply { for(file in files.distinct())put(s.media.keep(file)) }
@@ -500,6 +519,9 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             } catch(e:Exception) {
                 end.put("status","Failed")
             } finally {
+                end.put("helperRefs",gate?.helperRefs==true)
+                    .put("helperEncode",gate?.helperEncode==true)
+                    .put("helperVae",gate?.helperVae==true)
                 gate=null
                 render=null
                 finished=end

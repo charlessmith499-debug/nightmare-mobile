@@ -90,6 +90,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                         Text("Battery temperature: $temperature",style=MaterialTheme.typography.bodySmall)
                     }
                     if(bridge.active) {
+                        Text(StudioCompute.read(state).label,style=MaterialTheme.typography.titleSmall)
                         val mine=state.optInt("owner")==bridge.actor
                         Text(state.optString("phase")+" · "+device?.optString("phase").orEmpty())
                         device?.optString("rpcSummary")?.takeIf{it.isNotBlank()}?.let {
@@ -121,6 +122,22 @@ internal fun StudioControls(bridge:StudioBridge) {
                             OutlinedButton({bridge.command("cancel")}){Text("Cancel job")}
                         }
                     } else {
+                        var showModes by remember { mutableStateOf(false) }
+                        Text("Compute for your next run",style=MaterialTheme.typography.titleSmall)
+                        Box {
+                            OutlinedButton({showModes=true}) { Text(bridge.nextCompute.label+" ▾") }
+                            DropdownMenu(expanded=showModes,onDismissRequest={showModes=false}) {
+                                for(option in StudioCompute.values())DropdownMenuItem(
+                                    text={Text(option.label)},
+                                    onClick={bridge.nextCompute=option;showModes=false})
+                            }
+                        }
+                        Text(when(bridge.nextCompute) {
+                            StudioCompute.AUTO -> "Use available helpers and compatible timing history."
+                            StudioCompute.EXECUTOR -> "One device runs every stage. Both retain control."
+                            StudioCompute.MEDIA -> "Allow reference preparation and encoding on the helper."
+                            StudioCompute.SPLIT -> "Try CPU diffusion on the helper. Other stages stay on the executor. Check history for confirmation."
+                        },style=MaterialTheme.typography.bodySmall)
                         Button({bridge.run()},enabled=direct.live && !bridge.conflict && state.optBoolean("online")){Text("Start H3 generation")}
                         OutlinedButton(bridge::disconnect){Text("Disconnect")}
                     }
@@ -129,6 +146,38 @@ internal fun StudioControls(bridge:StudioBridge) {
                         for(i in history.length()-1 downTo 0) {
                             val entry=history.getJSONObject(i)
                             Text(entry.getString("status")+" · "+java.util.Date(entry.getLong("time")))
+                            if(entry.has("compute")) {
+                                val requested=StudioCompute.read(entry)
+                                val details=mutableListOf(requested.label)
+                                if(entry.optLong("renderMs")>0)details.add("${entry.optLong("renderMs")/1000}s")
+                                if(entry.optBoolean("splitConfirmed"))details.add("Diffusion split confirmed")
+                                else if(requested==StudioCompute.SPLIT)details.add("Split unconfirmed")
+                                if(entry.optBoolean("avoidedSplit"))details.add("Split slower in prior tests")
+                                if(entry.optBoolean("helperRefs"))details.add("Helper references")
+                                if(entry.optBoolean("helperEncode"))details.add("Helper encoding")
+                                if(entry.optBoolean("helperVae"))details.add("Helper VAE")
+                                if(requested==StudioCompute.MEDIA && !entry.optBoolean("helperRefs") &&
+                                    !entry.optBoolean("helperEncode"))details.add("No media help recorded")
+                                if(entry.optBoolean("interrupted"))details.add("Paused or cooled")
+                                Text(details.joinToString(" · "),style=MaterialTheme.typography.bodySmall)
+                                val peaks=mutableListOf<String>()
+                                if(entry.has("executorPeakKiB"))peaks.add("executor ${entry.optLong("executorPeakKiB")/1024} MiB")
+                                if(entry.has("workerPeakKiB"))peaks.add("RPC worker ${entry.optLong("workerPeakKiB")/1024} MiB")
+                                if(peaks.isNotEmpty())Text("Peak native RSS · "+peaks.joinToString(" · "),
+                                    style=MaterialTheme.typography.bodySmall)
+                                entry.optJSONArray("resources")?.let { samples ->
+                                    for(i in 0..1) {
+                                        val sample=samples.optJSONObject(i) ?: continue
+                                        val who=if(i==entry.optInt("executor"))"Executor" else "Peer"
+                                        val values=mutableListOf<String>()
+                                        if(sample.has("minRam"))values.add("${sample.optLong("minRam")} MiB min available")
+                                        if(sample.has("startC") && sample.has("peakC"))
+                                            values.add("${sample.optDouble("startC")} → ${sample.optDouble("peakC")} °C start to peak")
+                                        if(values.isNotEmpty())Text(who+" · "+values.joinToString(" · "),
+                                            style=MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
                             entry.optString("rpcSummary").takeIf{it.isNotBlank()}?.let {
                                 Text(it.take(640),style=MaterialTheme.typography.bodySmall)
                             }

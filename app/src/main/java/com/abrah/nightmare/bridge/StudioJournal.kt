@@ -22,6 +22,7 @@ internal class StudioJournal(private val file:File) {
         JSONObject().put("rev","").put("phase","Empty").put("history",JSONArray())
     private val offers=arrayOf(JSONObject(),JSONObject())
     private val seen=LongArray(2)
+    private var samples:Array<StudioDeviceSamples>?=null
     private fun commit(next:JSONObject) {
         next.put("rev",UUID.randomUUID().toString())
         atomicWrite(file,next.toString())
@@ -41,10 +42,14 @@ internal class StudioJournal(private val file:File) {
         require(actor in 0..1)
         val op=msg.getString("op")
         val rev=state.getString("rev")
-        val next=JSONObject(state.toString())
+        // Polling is read-only. Large workflows and history need a private
+        // mutable copy only when a command actually updates the journal.
+        val next by lazy(LazyThreadSafetyMode.NONE){JSONObject(state.toString())}
         if(op=="poll") {
             val report=msg.getJSONObject("report")
             require(report.toString().length<=256000)
+            if(state.active() && report.optString("sampleJob")==state.getString("job"))
+                samples?.get(actor)?.observe(report)
             offers[actor]=report
             seen[actor]=now
         } else if(op=="finish") {
@@ -53,8 +58,22 @@ internal class StudioJournal(private val file:File) {
                 val status=if(state.getString("phase")=="Cancelling")"Cancelled" else msg.getString("status")
                 require(status in listOf("Completed","Cancelled","Failed","Interrupted"))
                 next.put("phase",status)
+                val mode=StudioCompute.read(state)
+                val evidence=samples?.let{JSONArray().put(it[0].result()).put(it[1].result())}
                 next.getJSONArray("history").put(JSONObject().put("job",state.getString("job"))
                     .put("status",status).put("executor",actor).put("time",System.currentTimeMillis())
+                    .put("compute",mode.name)
+                    .put("renderMs",msg.optLong("renderMs").coerceIn(0L,86400000L))
+                    .put("scope",msg.optString("scope").take(64))
+                    .put("interrupted",state.optBoolean("wasPaused") || msg.optBoolean("interrupted",true))
+                    .put("splitConfirmed",mode.diffusion && msg.optBoolean("splitConfirmed"))
+                    .put("helperRefs",mode.media && msg.optBoolean("helperRefs"))
+                    .put("helperEncode",mode.media && msg.optBoolean("helperEncode"))
+                    .put("helperVae",mode==StudioCompute.AUTO && msg.optBoolean("helperVae"))
+                    .put("avoidedSplit",mode==StudioCompute.AUTO && msg.optBoolean("avoidedSplit"))
+                    .put("resources",evidence)
+                    .put("executorPeakKiB",msg.optLong("executorPeakKiB").takeIf{it in 1..1073741824L})
+                    .put("workerPeakKiB",msg.optLong("workerPeakKiB").takeIf{mode.diffusion && it in 1..1073741824L})
                     .put("rpcSummary",msg.optString("rpcSummary").take(640))
                     .put("media",if(status=="Completed")msg.optJSONArray("media") else null))
                 commit(next)
@@ -74,6 +93,8 @@ internal class StudioJournal(private val file:File) {
                     val costs=DoubleArray(2){score(it,now)}
                     val executor=if(costs[0]<=costs[1])0 else 1
                     check(costs[executor]<Double.MAX_VALUE){"No compatible device available"}
+                    val mode=StudioCompute.read(msg)
+                    next.put("compute",mode.name).put("wasPaused",false)
                     next.put("job",UUID.randomUUID().toString()).put("owner",actor)
                         .put("executor",executor).put("phase","Running")
                 }
@@ -82,6 +103,7 @@ internal class StudioJournal(private val file:File) {
                     check(state.active() && state.getInt("owner")==actor)
                     val phase=state.getString("phase")
                     check(phase!="Cancelling")
+                    if(op=="pause")next.put("wasPaused",true)
                     next.put("phase",when(op) {
                         "pause" -> { check(phase=="Running"); "Paused" }
                         "resume" -> { check(phase=="Paused"); "Running" }
@@ -91,12 +113,13 @@ internal class StudioJournal(private val file:File) {
                 else -> error("Unknown operation")
             }
             commit(next)
+            if(op=="start")samples=Array(2){StudioDeviceSamples(offers[it])}
         }
-        val result=JSONObject(state.toString())
-        if(msg.optString("known")==state.getString("rev")) {
-            result.remove("workflow")
-            result.remove("history")
-        }
+        val result=if(msg.optString("known")==state.getString("rev")) {
+            JSONObject().also { out ->
+                for(k in state.keys())if(k!="workflow" && k!="history")out.put(k,state.get(k))
+            }
+        } else JSONObject(state.toString())
         return result.put("devices",JSONArray().put(offers[0]).put(offers[1]))
             .put("online",seen[1-actor]!=0L && now-seen[1-actor]<10_000_000_000L)
     }

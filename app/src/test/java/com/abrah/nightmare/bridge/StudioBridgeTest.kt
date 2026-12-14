@@ -157,6 +157,108 @@ class StudioBridgeTest {
         } finally { pool.shutdownNow() }
     }
 
+    @Test fun nativePeaksArePerProcessAndTemporary() {
+        val dir=createTempDirectory().toFile()
+        try {
+            val peak=StudioNativePeak(dir)
+            val file=File(requireNotNull(peak.path()))
+            file.writeText("1090\n7202\n2142\n")
+            assertEquals(7202L,peak.finish())
+            assertFalse(file.exists())
+            assertNull(StudioNativePeak(dir).finish())
+            assertEquals(8765L,StudioWorkerTimes.parse("3 74000 0 8765")?.peakKiB)
+            assertNull(StudioWorkerTimes.parse("3 74000 0 -1"))
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun explicitModesAreIndependentOfTheControllerAndSurviveHandoff() {
+        assertEquals(StudioCompute.AUTO,StudioCompute.read(JSONObject()))
+        assertFalse(StudioCompute.EXECUTOR.media || StudioCompute.EXECUTOR.diffusion)
+        assertTrue(StudioCompute.MEDIA.media && !StudioCompute.MEDIA.diffusion)
+        assertTrue(StudioCompute.SPLIT.diffusion && !StudioCompute.SPLIT.media)
+        val dir=createTempDirectory().toFile()
+        try {
+            val file=File(dir,"job")
+            var journal=StudioJournal(file)
+            fun command(actor:Int,op:String,rev:String="",msg:JSONObject=JSONObject())=
+                journal.exchange(actor,msg.put("op",op).put("rev",rev),1000)
+            val rev=command(0,"edit",msg=JSONObject().put("workflow",
+                JSONObject("""{"nodes":[{"type":"h3.sample"}]}"""))).getString("rev")
+            fun report(i:Int,ram:Int,temp:Double,job:String="") {
+                val info=JSONObject().put("rev",rev).put("eligible",i==0).put("battery",90)
+                    .put("batteryC",temp).put("ram",ram).put("heat",1).put("sampleJob",job)
+                command(i,"poll",msg=JSONObject().put("report",info))
+            }
+            for(i in 0..1)report(i,5000,32.0)
+            assertThrows(IllegalArgumentException::class.java){
+                command(1,"start",rev,JSONObject().put("compute","BAD"))
+            }
+            val start=command(1,"start",rev,JSONObject().put("compute","SPLIT"))
+            val job=start.getString("job")
+            assertEquals(0,start.getInt("executor"))
+            assertEquals(1,start.getInt("owner"))
+            val delta=command(0,"poll",msg=JSONObject().put("known",start.getString("rev"))
+                .put("report",JSONObject()))
+            assertFalse(delta.has("workflow") || delta.has("history"))
+            assertEquals("SPLIT",delta.getString("compute"))
+            val takeover=command(0,"take",start.getString("rev"),JSONObject().put("compute","MEDIA"))
+            assertTrue(takeover.has("workflow") && takeover.has("history"))
+            assertEquals("SPLIT",takeover.getString("compute"))
+            report(1,100,55.0,"unrelated")
+            report(0,2000,36.5,job)
+            report(1,1500,34.0,job)
+            val done=JSONObject().put("job",job).put("status","Completed")
+                .put("compute","MEDIA").put("splitConfirmed",true).put("helperEncode",true)
+                .put("renderMs",42000).put("interrupted",false)
+                .put("executorPeakKiB",2500000).put("workerPeakKiB",1800000)
+            command(0,"finish",msg=done)
+            journal=StudioJournal(file)
+            val saved=command(0,"finish",msg=done).getJSONArray("history").getJSONObject(0)
+            assertEquals("SPLIT",saved.getString("compute"))
+            assertTrue(saved.getBoolean("splitConfirmed"))
+            assertFalse(saved.getBoolean("helperEncode"))
+            assertEquals(42000L,saved.getLong("renderMs"))
+            assertEquals(2500000L,saved.getLong("executorPeakKiB"))
+            assertEquals(1800000L,saved.getLong("workerPeakKiB"))
+            val samples=saved.getJSONArray("resources")
+            assertEquals(2000L,samples.getJSONObject(0).getLong("minRam"))
+            assertEquals(1500L,samples.getJSONObject(1).getLong("minRam"))
+            assertEquals(34.0,samples.getJSONObject(1).getDouble("peakC"),0.001)
+        } finally {dir.deleteRecursively()}
+    }
+
+    @Test fun automaticChoiceNeedsTwoMatchingCleanTrialsOnBothSides() {
+        val history=org.json.JSONArray()
+        val now=1800000000000L
+        val devices=org.json.JSONArray()
+        val resources=org.json.JSONArray()
+        repeat(2) {
+            val d=JSONObject().put("batteryC",34.0).put("heat",1).put("ram",2000)
+            devices.put(d)
+            resources.put(StudioDeviceSamples(d).apply{observe(d)}.result())
+        }
+        fun trial(mode:String,ms:Long)=JSONObject().put("time",now).put("scope","same")
+            .put("status","Completed").put("executor",0).put("interrupted",false)
+            .put("renderMs",ms).put("compute",mode).put("resources",resources)
+            .put("splitConfirmed",mode=="SPLIT")
+        fun avoid()=StudioSplitChoice.avoidSlowSplit(history,"same",0,devices,now)
+        repeat(2){history.put(trial("EXECUTOR",10000))}
+        history.put(trial("SPLIT",13000))
+        history.put(trial("SPLIT",13000).put("interrupted",true))
+        history.put(trial("SPLIT",13000).put("splitConfirmed",false))
+        history.put(trial("SPLIT",13000).put("time",now-8L*86400000))
+        history.put(trial("SPLIT",13000).put("scope","other"))
+        history.put(trial("SPLIT",13000).put("executor",1))
+        assertFalse(avoid())
+        history.put(trial("SPLIT",12000))
+        assertTrue(avoid())
+        devices.getJSONObject(1).put("batteryC",37.0)
+        assertFalse(avoid())
+        devices.getJSONObject(1).put("batteryC",34.0)
+        history.put(trial("SPLIT",11500))
+        assertFalse(avoid())
+    }
+
     @Test fun helperHeatPolicyIsFencedAndPersistsAcrossStages() {
         for(limit in listOf(40,45)) {
             val msg=StudioHeat("render",true,limit).attach(JSONObject().put("job","render"))
@@ -194,6 +296,15 @@ class StudioBridgeTest {
             val data="$row\n$row\n"
             run(false,times,data)
             run(true,null,data)
+            val unconfirmed=StudioRpcProfile(dir,"same")
+            val probe=File(unconfirmed.environment().getValue("NM_STUDIO_H3_TIMINGS"))
+            probe.writeText(data)
+            unconfirmed.finish(true,null)
+            assertFalse(unconfirmed.splitConfirmed)
+            val noCuts=StudioRpcProfile(dir,"same")
+            noCuts.environment()
+            noCuts.finish(true,times)
+            assertFalse(noCuts.splitConfirmed)
             run(true,times?.copy(coolingUs=2000000),data)
             run(true,times,"$row\n"+row.replace("42 ","33 "))
             run(true,times,"bad record")

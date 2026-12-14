@@ -27,16 +27,29 @@ def abi_header(file):
 
 if mode=="engine":
     abi_header("include/DitEngine.h")
+    edit("dit/DitEngine.cpp", "#include <cstdlib>",
+         "#include <cstdlib>\n#include <cstdio>\n#include <sys/resource.h>")
     edit("dit/DitEngine.cpp",
          "  const bool ok = generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);",
          """  const bool ok = params->studio_handoff_dir && params->studio_handoff_dir[0]
       ? studio_h3_generate_with_handoff(ctx->sd, &gen, params->studio_handoff_dir,
                                        &frames, &frame_count, &audio)
-      : generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);""")
+      : generate_video(ctx->sd, &gen, &frames, &frame_count, &audio);
+  // Linux/Android ru_maxrss is KiB. Only open the job owner's existing
+  // scratch file. A reused backend must never recreate a finished job file.
+  const char* peak_path=std::getenv("NM_STUDIO_H3_PEAK");
+  struct rusage usage{};
+  if (peak_path && *peak_path && getrusage(RUSAGE_SELF,&usage)==0) {
+    if (auto f=std::fopen(peak_path,"r+")) {
+      if (std::fseek(f,0,SEEK_END)==0 && std::ftell(f)<8192)
+        std::fprintf(f,"%lld\\n",(long long)usage.ru_maxrss);
+      std::fclose(f);
+    }
+  }""")
     # Only the app-owned RPC worker sets this environment variable. Pause
     # before a compute graph, not by suspending an active CPU instruction.
     rpc="3rdparty/stable-diffusion.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp"
-    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n#include <cstdio>")
+    edit(rpc,"#include <thread>","#include <thread>\n#include <chrono>\n#include <cstdlib>\n#include <cstdio>\n#include <sys/resource.h>")
     edit(rpc,"namespace fs = std::filesystem;",
          """namespace fs = std::filesystem;
 static ggml_status studio_rpc_compute(ggml_backend_t backend, ggml_cgraph* graph) {
@@ -59,7 +72,9 @@ static ggml_status studio_rpc_compute(ggml_backend_t backend, ggml_cgraph* graph
         cooling_us+=std::chrono::duration_cast<std::chrono::microseconds>(start-waiting).count();
         const std::string path=std::string(marker)+".times", tmp=path+".new";
         if (auto file=std::fopen(tmp.c_str(),"w")) {
-            const bool ok=std::fprintf(file,"%lld %lld %lld",graphs,compute_us,cooling_us)>0;
+            struct rusage usage{};
+            const long long peak=getrusage(RUSAGE_SELF,&usage)==0 ? (long long)usage.ru_maxrss : 0;
+            const bool ok=std::fprintf(file,"%lld %lld %lld %lld",graphs,compute_us,cooling_us,peak)>0;
             if (std::fclose(file)==0 && ok) std::rename(tmp.c_str(),path.c_str());
         }
     }
@@ -183,7 +198,7 @@ elif mode=="app":
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          '                "assist_rpc_start" -> {',
          """                "assist_rpc_probe" -> {
-                    val cap=if(!vae.active && !encoder.active)rpc.probe(request.getString("job")) else null
+                    val cap=if(compute.diffusion && !vae.active && !encoder.active)rpc.probe(request.getString("job")) else null
                     JSONObject().put("capability",cap ?: JSONObject.NULL).toString().toByteArray()
                 }
                 "assist_rpc_start" -> {""")
@@ -208,6 +223,7 @@ elif mode=="app":
          "    val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,",
          """    val openRpc: (() -> Pair<StudioRpcRelay,Long>?)? = null,
     val rpcProfile:StudioRpcProfile? = null,
+    val nativePeak:StudioNativePeak? = null,
     val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          "    @Volatile var paused=false",
@@ -231,14 +247,19 @@ elif mode=="app":
     @Volatile var paused=false""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          "        gate=StudioGate(referenceImages={width,height,images ->",
-         """        val remoteCandidate=s.live && direct.route!=Route.BT &&
+         """        val compatiblePair=s.live && direct.route!=Route.BT &&
             state.optJSONArray("devices")?.optJSONObject(1-actor)?.optJSONObject("rpcCapability")!=null &&
             w.graph.nodes.count{it.type==H3Node.name}==1
         val rpcContract=state.optJSONArray("devices")?.optJSONObject(1-actor)
             ?.optJSONObject("rpcCapability")?.optString("contract")
-        val profile=if(remoteCandidate)StudioRpcProfile(app.cacheDir,
+        val profile=if(compatiblePair)StudioRpcProfile(app.cacheDir,
             "${s.peer}|${direct.route}|$rpcContract|${jobHeat.enabled}|${jobHeat.limit}|${snapshot.getJSONObject("workflow")}") else null
-        gate=StudioGate(rpcProfile=profile,openRpc=if(remoteCandidate) ({
+        val avoided=mode==StudioCompute.AUTO && profile!=null && StudioSplitChoice.avoidSlowSplit(
+            snapshot.optJSONArray("history"),profile.key,actor,snapshot.optJSONArray("devices"),System.currentTimeMillis())
+        val remoteCandidate=mode.diffusion && compatiblePair && !avoided
+        val nativePeak=if(mode!=StudioCompute.AUTO || remoteCandidate)
+            StudioNativePeak(app.cacheDir) else null
+        gate=StudioGate(rpcProfile=profile,nativePeak=nativePeak,openRpc=if(remoteCandidate) ({
             try {
                 val offer=s.probeRpc(id)?.takeIf{it.contract==rpcContract}
                 if(offer==null)null else
@@ -250,15 +271,16 @@ elif mode=="app":
                 check(vm.runCanvas()==null)""",
          """                check(!vm.busy && vm.canvas.workflow==w)
                 // A fresh H3 context is necessary even when the canvas key matches.
-                if(remoteCandidate)withContext(Dispatchers.IO){BackendProcess.stop()}
+                if(remoteCandidate || mode!=StudioCompute.AUTO)withContext(Dispatchers.IO){BackendProcess.stop()}
                 check(!vm.busy && vm.canvas.workflow==w)
                 check(vm.runCanvas()==null)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
-         """            } finally {
+         """                    .put("helperVae",gate?.helperVae==true)
                 gate=null
                 render=null""",
-         """            } finally {
+         """                    .put("helperVae",gate?.helperVae==true)
                 val finishedGate=gate
+                if(jobHeat.wasCooling || state.optBoolean("wasPaused"))profile?.interrupted=true
                 if(finishedGate?.usedRpc==true)withContext(NonCancellable+Dispatchers.IO) {
                     // Stop native callers before disconnecting the relay.
                     try { BackendProcess.stop() } finally { finishedGate.finishRpc(end.optString("status")=="Completed") }
@@ -284,6 +306,8 @@ elif mode=="app":
                     environment().remove("NM_STUDIO_H3_RPC_BUDGET")
                     environment().remove("NM_STUDIO_H3_PROFILE")
                     environment().remove("NM_STUDIO_H3_TIMINGS")
+                    environment().remove("NM_STUDIO_H3_PEAK")
+                    if(!upscalerOnly)studioGate?.nativePeak?.path()?.let{environment()["NM_STUDIO_H3_PEAK"]=it}
                     environment().putAll(rpcEnv)""")
     # Reuse the tablet's scratch buffer; only queue the bytes actually read.
     # Write received payloads directly to the phone's native socket, without
@@ -383,7 +407,7 @@ elif mode=="app":
          """            fresh.optString("phase")=="Running" && !vm.busy && !conflict)fresh.optString("job") else ""
         val rev=fresh.getString("rev")""",
          """            fresh.optString("phase")=="Running" && !vm.busy && !conflict)fresh.optString("job") else ""
-        s.rpcJob=if(fresh.active() && fresh.optInt("executor",-1)==1-actor &&
+        s.rpcJob=if(s.compute.diffusion && fresh.active() && fresh.optInt("executor",-1)==1-actor &&
             fresh.optString("phase") in setOf("Running","Paused") && !vm.busy && !conflict)
             fresh.optString("job") else ""
         val rev=fresh.getString("rev")""")
@@ -505,6 +529,7 @@ elif mode=="app":
          """    @Volatile private var rpcRelay:StudioRpcRelay?=null
     @Volatile private var lastRpcSummary=""
     private var workerTimes:StudioWorkerTimes?=null
+    fun workerPeakKiB()=workerTimes?.peakKiB?.takeIf{it>0}
     @Synchronized fun finishRpc(completed:Boolean) {
         closeRpc()
         rpcProfile?.let{lastRpcSummary+=". "+it.finish(completed,workerTimes)}
@@ -525,7 +550,12 @@ elif mode=="app":
          """                gate=null
                 render=null
                 finished=end""",
-         """                finishedGate?.rpcSummary()?.takeIf{it.isNotBlank()}?.let{end.put("rpcSummary",it)}
+         """                val peak=withContext(NonCancellable+Dispatchers.IO){nativePeak?.finish()}
+                end.put("executorPeakKiB",peak).put("workerPeakKiB",finishedGate?.workerPeakKiB())
+                end.put("splitConfirmed",profile?.splitConfirmed==true)
+                    .put("scope",profile?.key.orEmpty()).put("avoidedSplit",avoided)
+                    .put("interrupted",profile?.interrupted==true || jobHeat.wasCooling)
+                finishedGate?.rpcSummary()?.takeIf{it.isNotBlank()}?.let{end.put("rpcSummary",it)}
                 gate=null
                 render=null
                 finished=end""")

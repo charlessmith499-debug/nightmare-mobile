@@ -49,3 +49,32 @@ cmake -S tools/h3-vae-runtime -B "$BUILD" -G Ninja -DSDCPP_DIR="$SDCPP" -DSTUDIO
 cmake --build "$BUILD" --target studio_h3_rpc test_studio_rpc -j2
 python3 tools/h3-vae-runtime/test_rpc_cooling.py "$BUILD"
 ```
+
+## Bounded native transfers and comparable jobs
+
+- [x] Limited Studio Unix RPC tensor uploads and downloads to 2 MiB of payload per native message. At most two asynchronous tensor packets can wait in the dispatcher queue. This excludes the in-flight packet, producer scratch space and the actual tensor storage. The CPU worker has no disk cache, so the client skips the redundant whole-tensor cache probe. TCP and graph messages keep their own code paths. Paired native RPC now requires protocol 7.0.2 within ABI 113.
+- [x] Verified synchronous, asynchronous, nonzero-offset, tail and untouched-byte behavior using the exact pinned host GGML build. After building the host targets above, run `python3 tools/h3-vae-runtime/test_rpc_transfer.py "$BUILD"`.
+- [x] Added explicit job modes, recorded in the coordinator's job transaction and retained across takeover. Automatic remains the default. Control and workspace sync remain available on both devices.
+- [x] Added per-job native RSS, minimum reported available RAM and start/peak battery measurements. The coordinator discards observations for unrelated jobs. A restart during a job can leave samples unavailable.
+- [ ] Verify the following controlled trials on the actual devices with matching builds. Use the same saved workflow, non-random seed, model files, LoRAs, independent character and pose references, soundtrack, sampling, route, temperatures and cooling settings. Review the finished clip for identity, detail, framing, movement and audio synchronization.
+
+In the connected bridge panel, set **Compute for your next run** on the device that will press Start. The initiating device can be either peer. The explicit tests request a fresh H3 context. The elapsed figure spans launch preparation through generation, before archiving the results.
+
+| Test | Requested assistance | Evidence to check in history |
+| --- | --- | --- |
+| A · Executor only | No helper compute | Check the elected H3 executor and native RSS |
+| B · Media help | Reference preparation or encoding | Look for actual helper reference or encode results |
+| C · Split diffusion | CPU RPC only, without remote VAE or media | Require split confirmation, both assigned timings and successful worker graphs |
+
+The Android RAM floor is sampled system availability. Native peak RSS is the Linux process high-water mark in the executor through video generation and in the worker through its last successful graph. Neither figure includes all graphics, DSP or UI allocations. Tests with missing worker proof remain unconfirmed. Automatic may decline a split if the faster of two recent confirmed C trials took over 15% longer than the slower of two comparable A trials. The comparison checks the executor, workflow and transport scope, thermal and memory observations, recency and interruptions. An explicit C run can retest that choice.
+
+### Linux host transfer measurements
+
+Each trial moved a synthetic 32 MiB plus 113 byte tensor over a private Unix socket, verified the bytes and computed two small GGML graphs. The test used the same host and client logic before and after the transfer change. These are individual process peak RSS measurements from wait4, in KiB.
+
+| Process | Before, three trials | Bounded, three trials |
+| --- | --- | --- |
+| Client | 67620, 67440, 67520 | 43012, 44964, 45092 |
+| Worker | 68432, 68240, 68368 | 37960, 37872, 37992 |
+
+This small host test isolates temporary transfer allocations. Android H3 memory and speed measurements remain open.

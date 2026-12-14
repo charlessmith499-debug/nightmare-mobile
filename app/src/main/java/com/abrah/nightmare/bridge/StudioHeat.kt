@@ -9,6 +9,8 @@ import org.json.JSONObject
  * Retain hysteresis across helper stages, including a temporarily missing sample. */
 internal class StudioHeat(val job:String,val enabled:Boolean,val limit:Int) {
     init { require(job.isNotEmpty() && limit in Prefs.HEAT_PAUSE_STOPS) }
+    @Volatile var wasCooling=false
+        private set
     private var paused=false
     private var sampledAt:Long?=null
     fun attach(msg:JSONObject):JSONObject {
@@ -17,6 +19,7 @@ internal class StudioHeat(val job:String,val enabled:Boolean,val limit:Int) {
     }
     @Synchronized fun sample(c:Double?):Boolean {
         if(c!=null && c.isFinite())paused=enabled && BatteryHeat.nextPaused(paused,c,limit.toDouble())
+        if(paused)wasCooling=true
         return paused
     }
     @Synchronized fun cooling(context:Context):Boolean {

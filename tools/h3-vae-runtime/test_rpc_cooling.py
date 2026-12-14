@@ -41,8 +41,8 @@ def check(build, cancel):
                 marker.unlink()
                 if client.wait(timeout=10) != 0:
                     raise RuntimeError("Studio RPC graph result failed")
-                graphs, compute, cooling = map(int, times.read_text().split())
-                if graphs != 2 or compute <= 0 or cooling < 200000:
+                graphs, compute, cooling, peak = map(int, times.read_text().split())
+                if graphs != 2 or compute <= 0 or cooling < 200000 or peak <= 0:
                     raise RuntimeError("Invalid worker timings")
                 print(f"Same worker completed {graphs} graphs, compute {compute} us, cooling {cooling} us")
         finally:

@@ -5,14 +5,16 @@ import java.util.Locale
 
 /** Measured inside the helper's synchronous GGML graph calls. A missing stop
  * response is an unknown measurement, even if the link moved many bytes. */
-internal data class StudioWorkerTimes(val graphs:Long,val computeUs:Long,val coolingUs:Long) {
+internal data class StudioWorkerTimes(val graphs:Long,val computeUs:Long,val coolingUs:Long,val peakKiB:Long=0) {
     companion object {
         fun parse(value:String):StudioWorkerTimes? {
             if(value.length !in 5..80)return null
             val fields=value.split(' ').map{it.toLongOrNull() ?: return null}
-            if(fields.size!=3 || fields[0] !in 1..10000000 || fields[1] !in 1..86400000000L ||
+            if(fields.size !in 3..4 || fields[0] !in 1..10000000 || fields[1] !in 1..86400000000L ||
                 fields[2] !in 0..86400000000L)return null
-            return StudioWorkerTimes(fields[0],fields[1],fields[2])
+            val peak=fields.getOrElse(3){0L}
+            if(peak !in 0..1073741824L)return null
+            return StudioWorkerTimes(fields[0],fields[1],fields[2],peak)
         }
     }
 }
@@ -22,9 +24,11 @@ internal data class StudioWorkerTimes(val graphs:Long,val computeUs:Long,val coo
  * JSON to the engine. A cache miss keeps the bounded memory-only split. */
 internal class StudioRpcProfile(cache:File,scope:String) {
     private val history=File(cache,"studio-split-v1")
-    private val key=BridgePairing.format(BridgeWire.digest(scope.toByteArray()))
+    val key=BridgePairing.format(BridgeWire.digest(scope.toByteArray()))
     private val samples=File(cache,"studio-cuts-"+java.util.UUID.randomUUID())
     @Volatile var interrupted=false
+    var splitConfirmed=false
+        private set
     private var launches=0
 
     fun environment():Map<String,String> {
@@ -63,7 +67,11 @@ internal class StudioRpcProfile(cache:File,scope:String) {
                 }
                 for(i in listOf(2,7))if(row[i]==0L || row[i+1]==0L || row[i+3]>row[i+1])return native
             }
-            if(completed && !interrupted && launches==1 && worker!=null && worker.coolingUs<200000 && lines.size>=2) {
+            // A worker graph by itself could be scheduler fallback. Require
+            // measured activity on both sides of the split in this launch.
+            splitConfirmed=launches==1 && worker!=null && sums[5]>0 && sums[10]>0
+            if(worker!=null && worker.coolingUs>=200000)interrupted=true
+            if(completed && !interrupted && splitConfirmed && lines.size>=2) {
                 val profile=listOf(key,sums[0],sums[1],sums[3],sums[8],lines.size).joinToString(" ")
                 runCatching { atomicWrite(history,profile) }
             }
@@ -73,4 +81,17 @@ internal class StudioRpcProfile(cache:File,scope:String) {
                 sums[5]/1e6,sums[10]/1e6,sums[6]/1e6,sums[11]/1e6)
         } catch(_:Exception) { native } finally { samples.delete() }
     }
+}
+
+/** High-water RSS of the native executor through each generated segment.
+ * Android UI, GPU and other processes have separate memory accounting. */
+internal class StudioNativePeak(cache:File) {
+    private val file=File(cache,"h3-peak-"+java.util.UUID.randomUUID())
+    @Synchronized fun path():String?=runCatching {
+        if(file.isFile || file.createNewFile())file.absolutePath else null
+    }.getOrNull()
+    @Synchronized fun finish():Long?=try {
+        if(file.length() in 1..8224)file.readLines().mapNotNull{it.toLongOrNull()}
+            .filter{it in 1..1073741824L}.maxOrNull() else null
+    } catch(_:Exception) { null } finally { file.delete() }
 }
