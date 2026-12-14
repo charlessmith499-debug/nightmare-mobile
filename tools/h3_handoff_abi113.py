@@ -342,11 +342,13 @@ elif mode=="app":
     # the same selected limit, never a hard-coded substitute or peer path.
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          "    @Volatile var assistJob: String = \"\"",
-         """    @Volatile var assistJob: String = ""
-    @Volatile var rpcJob: String = """"")
+         '    @Volatile var assistJob: String = ""\n    @Volatile var rpcJob: String = ""')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          'private val rpc=StudioRpcAssist(context,{if(live)assistJob else ""}){!encoder.active && live}',
-         'private val rpc=StudioRpcAssist(context,{if(live)rpcJob else ""}){!encoder.active && live && assistJob.isNotEmpty()}')
+         'private val rpc=StudioRpcAssist(context,{if(live)rpcJob else ""}){!encoder.active && live}')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         '                    check(!vae.active && !encoder.active)\n                    rpc.start(request)',
+         '                    check(!vae.active && !encoder.active && assistJob==request.getString("job"))\n                    rpc.start(request)')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          '        assistJob=""\n        rpc.close()',
          '        assistJob=""\n        rpcJob=""\n        rpc.close()')
