@@ -749,7 +749,10 @@ edit(partition,
      """            const bool studio_peer=i==1 && backends.size()==2 &&
                 std::getenv("NM_STUDIO_H3_RPC") != nullptr &&
                 std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
-            if (free_bytes > 0) {
+            if (studio_peer || free_bytes > 0) {
+                // Studio RPC explicitly returns zero when RAM is exhausted or
+                // a reliable live sample is unavailable. Fail closed rather
+                // than treating that response as unlimited backend capacity.
                 const int64_t reserve=studio_peer ? 512ll*1024*1024 : compute_headroom_bytes;
                 capacities[i] = std::max<int64_t>((int64_t)free_bytes - reserve, 0);
             }""")
@@ -791,7 +794,8 @@ edit(partition,
                 }
             }
             if (remote_bytes <= 0 || remote_bytes >= total_param_bytes) {
-                LOG_ERROR("%s Studio RPC: no bounded remote suffix fits; use local generation",desc);
+                LOG_ERROR("%s Studio RPC: no bounded remote cut fits; live allowance %.1f MiB, native cap %.1f MiB, weight allowance %.1f MiB",
+                          desc,backend_capacities[1]/1048576.0,remote_limit/1048576.0,remote_capacity/1048576.0);
                 return false;
             }
             // This is assignment accounting only: it is NOT a larger physical
