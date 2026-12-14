@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Return verified paired frames by file, then deliver using a single RGB buffer.
+"""Return verified H3 handoff frames by file, then deliver using a single RGB buffer.
 Apply after native handoff, VAE streaming, and ABI113 engine staging.
-Only the paired path changes. Normal native generation still returns an array.
+Both remote and local handoff decoding use file-backed output; ordinary
+non-handoff native generation still returns an array.
 """
 from pathlib import Path
 import sys
@@ -53,26 +54,44 @@ edit(video,
 """        const bool remote_decoded = measure && !local_only && frames_out && num_frames_out &&
             studio_h3_try_remote(sd, request, final_latent, studio_handoff_dir, num_frames_out);""")
 edit(video,"if (!result && sd->get_cancel_flag() != SD_CANCEL_ALL) {",
-           "if (!remote_decoded && !result && sd->get_cancel_flag() != SD_CANCEL_ALL) {")
+           """bool local_file_decoded = false;
+        if (!remote_decoded && measure && frames_out && num_frames_out &&
+            sd->get_cancel_flag() != SD_CANCEL_ALL) {
+            decode_start = std::chrono::steady_clock::now();
+            // Keep local and peer files distinct: a late peer write must not
+            // overwrite a verified local result.
+            const std::string local_frames = measure_root + "/local-frames.nmv";
+            if (studio_h3_write_nmv(sd, request, final_latent, local_frames.c_str())) {
+                studio_nmv::Reader reader;
+                local_file_decoded = reader.open(local_frames.c_str(),request.width,request.height,request.frames,request.fps);
+            }
+            if (local_file_decoded) {
+                *num_frames_out = request.frames;
+                LOG_INFO("Studio H3 local VAE supplied file-backed frames");
+            } else {
+                std::remove(local_frames.c_str());
+            }
+        }
+        if (!remote_decoded && !local_file_decoded && !result && sd->get_cancel_flag() != SD_CANCEL_ALL) {""")
 edit(video,"if (measure && result && sd->get_cancel_flag() != SD_CANCEL_ALL) {",
-           "if (measure && (result || remote_decoded) && sd->get_cancel_flag() != SD_CANCEL_ALL) {")
+           "if (measure && (result || remote_decoded || local_file_decoded) && sd->get_cancel_flag() != SD_CANCEL_ALL) {")
 edit(video,
 """        if (result == nullptr) {
             free_sd_audio(generated_audio);
             return false;
         }""",
-"""        if ((!result && !remote_decoded) || sd->get_cancel_flag() == SD_CANCEL_ALL) {
+"""        if ((!result && !remote_decoded && !local_file_decoded) || sd->get_cancel_flag() == SD_CANCEL_ALL) {
             if (result) free_sd_images(result, num_frames_out ? *num_frames_out : 0);
             free_sd_audio(generated_audio);
             return false;
         }""")
-# On paired success, the existing end of generate_video sets frames_out=nullptr
+# On file-backed success, the existing end of generate_video sets frames_out=nullptr
 # and returns the original audio; the plugin interprets the sentinel only when
 # the call explicitly supplied a private handoff directory.
 edit(sd/"include/stable-diffusion.h",
      "// Experimental one-shot generation with app-owned local rendezvous.",
      """// Experimental one-shot generation with app-owned local rendezvous.
- // On paired success only, frames==NULL and count>0; read frames.nmv
+ // On file-backed handoff success, frames==NULL and count>0; read local-frames.nmv or frames.nmv
  // in the rendezvous directory. Audio is returned as usual.""")
 edit(engine,'#include "stable-diffusion.h"',
             '#include "stable-diffusion.h"\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"')
@@ -89,8 +108,11 @@ edit(engine,
     // The original audio callback above has already completed. Keep the same
     // frame indices, count, dimensions and RGB bytes as the array path.
     studio_nmv::Reader reader;
-    const std::string path = std::string(params->studio_handoff_dir) + "/frames.nmv";
-    if (!reader.open(path.c_str(),gen.width,gen.height,frame_count,gen.fps)) {
+    const std::string root = params->studio_handoff_dir;
+    const std::string local_path = root + "/local-frames.nmv";
+    const std::string path = root + "/frames.nmv";
+    if (!reader.open(local_path.c_str(),gen.width,gen.height,frame_count,gen.fps) &&
+        !reader.open(path.c_str(),gen.width,gen.height,frame_count,gen.fps)) {
       ctx->last_error = "invalid paired video frame file";
       return false;
     }
@@ -113,4 +135,4 @@ edit(engine,
   std::vector<uint8_t> rgb;
   for (int i = 0; i < frame_count && delivered; ++i) {""")
 for p,s in pending.items(): p.write_text(s)
-print("Staged paired file-backed phone output, preserving normal fallback")
+print("Staged remote and local handoff file-backed output, preserving normal array fallback")
