@@ -120,6 +120,7 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
             }
             return JSONObject().put("ready",true).put("id",id.toString())
         } catch(e:Exception) {
+            android.util.Log.w("StudioRPC", "Tablet worker startup failed", e)
             session?.let(::terminate) ?: dir.deleteRecursively()
             throw e
         }
@@ -147,6 +148,7 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
         current?.let {
             require(it.id==id && it.job==msg.getString("job"))
             terminate(it)
+            check(current !== it) { "Tablet RPC worker is still terminating" }
         }
         val times=lastTimes?.takeIf{it.first==id && it.second==msg.getString("job")}?.third
         val memory=lastMemory?.takeIf{it.first==id && it.second==msg.getString("job")}?.third
