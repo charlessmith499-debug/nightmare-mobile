@@ -562,6 +562,19 @@ class StudioBridgeTest {
         assertTrue(stopped)
     }
 
+    @Test fun rpcStartupRejectsStaleOrUnreadyWorkers() {
+        val id=java.util.UUID.randomUUID()
+        val valid=JSONObject().put("ready",true).put("id",id.toString())
+        assertSame(valid,StudioRpcWire.requireReady(valid,id))
+        assertThrows(IllegalStateException::class.java) {
+            StudioRpcWire.requireReady(JSONObject().put("ready",false).put("id",id.toString()),id)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            StudioRpcWire.requireReady(JSONObject().put("ready",true).put("id",java.util.UUID.randomUUID().toString()),id)
+        }
+        assertThrows(IllegalStateException::class.java) { StudioRpcWire.requireReady(JSONObject(),id) }
+    }
+
     @Test fun disconnectedTabletDoesNotBlockStandaloneGeneration() {
         for(mode in StudioCompute.values()) {
             assertEquals(StudioRunRoute.LOCAL,StudioRunRoute.select(false,false,false,mode))
