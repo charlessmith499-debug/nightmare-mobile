@@ -1,0 +1,41 @@
+name: H3 verified native reuse
+on:
+  push:
+    branches: [h3-studio-av-verified-native-reuse]
+    paths: ['.github/workflows/h3-av-native-reuse-check.yml', 'tools/stage_h3_bridge_inputs.py', 'tools/test_h3_native_reuse.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      NATIVE_SOURCE: 5537ad077fad5bced92c56314c8111c1c0ed96c7
+      NATIVE_RUN: '49368875435'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test exact-revision and constrained-reuse gates
+        run: python3 tools/test_h3_native_reuse.py
+      - name: Verify originating native build succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" | jq -e --arg sha "$NATIVE_SOURCE" '.head_sha == $sha and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-abi113-native-inputs
+          run-id: 49368875435
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/h3-native-inputs
+      - name: Verify actual retained native components against Android-only successor
+        run: |
+          set -euo pipefail
+          python3 tools/stage_h3_bridge_inputs.py embed . "$RUNNER_TEMP/h3-native-inputs" --verified-native-source "$NATIVE_SOURCE"
+          cmp app/src/main/assets/h3-av-engine/libdit_engine.so "$RUNNER_TEMP/h3-native-inputs/libdit_engine.so"
+          cmp app/src/main/jniLibs/arm64-v8a/libstudio_h3_rpc.so "$RUNNER_TEMP/h3-native-inputs/libstudio_h3_rpc.so"
+          echo "Verified retained native inputs; no APK assembled." >> "$GITHUB_STEP_SUMMARY"
