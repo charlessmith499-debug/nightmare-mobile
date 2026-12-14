@@ -13,7 +13,7 @@ static void studio_upload(rpc_dispatcher & dispatcher, const ggml_tensor * tenso
         const auto count = std::min(studio_tensor_chunk, size - done);
         // Avoid probing every tiny tensor. For named weights, query exact
         // bytes; a miss always takes the original bounded upload path.
-        if (count >= 256*1024 && tensor->name[0]) {
+        if (std::getenv("NM_STUDIO_RPC_LOCAL_LOOKUP") && count >= 256*1024 && tensor->name[0]) {
             auto request=std::make_shared<rpc_msg_studio_weight_req>();
             request->tensor=descriptor;
             request->offset=offset+done;
