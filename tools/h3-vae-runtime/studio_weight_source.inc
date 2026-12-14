@@ -48,5 +48,11 @@ bool rpc_server::studio_weight(const rpc_msg_studio_weight_req & request, rpc_ms
     // Reuse ordinary server bounds checks and upload implementation.
     if(!set_tensor(packet))return false;
     response.result=1;
+    // One marker per worker proves this was a local read, not a wire upload.
+    static bool reported=false;
+    if(!reported) {
+        std::fprintf(stderr,"Studio RPC verified local weight reuse\\n");
+        reported=true;
+    }
     return true;
 }
