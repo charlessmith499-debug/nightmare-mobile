@@ -26,13 +26,13 @@ def checked_elf(p):
 def source_id():
     # Exact source commit includes ordered patches, scripts, and pinned upstream tag.
     return hashlib.sha256(("studio-h3-abi113-v1\n"+git("rev-parse","HEAD")+"\n").encode()).hexdigest()
-names=["libdit_engine.so","libggml-htp-v79.so","libggml-htp-v81.so","libstudio_h3_vae.so","libstudio_h3_vae_vk.so"]
+names=["libdit_engine.so","libggml-htp-v79.so","libggml-htp-v81.so","libstudio_h3_vae.so","libstudio_h3_vae_vk.so","libstudio_h3_rpc.so"]
 if mode=="collect":
     if len(extra)!=3: raise SystemExit("collect requires native app root, CPU and GPU executable")
     native,cpu,gpu=map(Path,extra)
     bundle.mkdir(parents=True,exist_ok=False)
     sources=[native/"jniLibs/arm64-v8a/libdit_engine.so",native/"assets/ditlibs/libggml-htp-v79.so",
-        native/"assets/ditlibs/libggml-htp-v81.so",cpu,gpu]
+        native/"assets/ditlibs/libggml-htp-v81.so",cpu,gpu,cpu.parent/"libstudio_h3_rpc.so"]
     # DSP skels are Hexagon ELF; only validate host binaries as AArch64.
     for name,p in zip(names,sources):
         if "htp" not in name: checked_elf(p)
@@ -62,12 +62,13 @@ elif mode=="embed":
     (engine/"manifest.txt").write_text(f"113 {(engine/names[0]).stat().st_size} {expected[names[0]]}\n")
     (vae/"manifest.txt").write_text(f"v1 {source_id()} {expected[names[3]]}\n")
     (vae/"vulkan-manifest.txt").write_text(f"v1 {source_id()} {expected[names[4]]}\n")
+    (vae/"rpc-manifest.txt").write_text(f"v1 {source_id()} {expected[names[5]]}\n")
     # Keep identical native bytes: runtime checks signed manifest hashes.
     gradle=repo/"app/build.gradle.kts"
     text=gradle.read_text(encoding="utf-8-sig")
     anchor='keepDebugSymbols += "**/libstable_diffusion_core.so"'
     if text.count(anchor)!=1: raise RuntimeError("missing packaging anchor")
-    text=text.replace(anchor,anchor+'\n            keepDebugSymbols += "**/libstudio_h3_vae*.so"')
+    text=text.replace(anchor,anchor+'\n            keepDebugSymbols += "**/libstudio_h3_vae*.so"\n            keepDebugSymbols += "**/libstudio_h3_rpc.so"')
     gradle.write_text(text,encoding="utf-8-sig")
 else:
     raise SystemExit("mode must be collect or embed")
