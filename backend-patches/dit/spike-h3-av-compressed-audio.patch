@@ -1,9 +1,10 @@
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt b/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
 --- a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
 +++ b/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
-@@ -98,7 +98,7 @@
+@@ -98,8 +98,8 @@
          Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
          // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
+         Widget(WanFun.FOLLOW, "bool", "false", hintRes = R.string.hint_h3_follow),
          Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
 -        Widget(SOUNDTRACK_WAV, "string", "", hint = "Experimental: readable PCM16 WAV file path; continuous soundtrack conditioning."),
 +        Widget(SOUNDTRACK_WAV, "string", "", hint = "Soundtrack document (MP3, WAV, M4A, AAC); decoded for continuous audio conditioning."),
