@@ -46,7 +46,7 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         private set
     var vaeMemoryTrial by mutableStateOf(vaeSetup.trialEnabled())
         private set
-    fun setVaeMemoryTrial(enabled:Boolean) {
+    fun changeVaeMemoryTrial(enabled:Boolean) {
         if(active || vm.busy || vaeInstalling)return
         vaeSetup.setTrialEnabled(enabled)
         vaeMemoryTrial=enabled
