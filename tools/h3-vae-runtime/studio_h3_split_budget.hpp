@@ -16,6 +16,19 @@ inline int64_t remote_weight_budget(int64_t native_cap,int64_t reported_capacity
     const int64_t workspace=std::max<int64_t>(512*MiB,effective/3);
     return effective-workspace;
 }
+// A final heavy cut can make every suffix impossible. Select the last
+// individually fitting weight-bearing interior cut, leaving both end cuts
+// local. Only one interior cut is considered to bound extra device crossings.
+constexpr size_t no_interior_cut=static_cast<size_t>(-1);
+inline size_t fitting_interior_cut(const std::vector<int64_t>& cuts,int64_t budget) {
+    if(budget<=0 || cuts.size()<3 ||
+       std::any_of(cuts.begin(),cuts.end(),[](int64_t x){return x<0;}))return no_interior_cut;
+    for(size_t i=cuts.size()-1;i>1;) {
+        --i;
+        if(cuts[i]>0 && cuts[i]<=budget)return i;
+    }
+    return no_interior_cut;
+}
 // The first cut remains on the main device. No overflow and no partial
 // cut assignment; zero-weight trailing cuts do not consume the budget.
 inline int64_t bounded_suffix(const std::vector<int64_t>& cuts,int64_t budget) {

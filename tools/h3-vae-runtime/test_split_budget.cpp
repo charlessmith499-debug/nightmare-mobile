@@ -6,6 +6,16 @@
 
 int main() {
     using studio_h3::bounded_suffix;
+    using studio_h3::fitting_interior_cut;
+    using studio_h3::no_interior_cut;
+    assert(fitting_interior_cut({900,200,800},500)==1);
+    assert(fitting_interior_cut({900,200,300,800},500)==2);
+    assert(fitting_interior_cut({900,200,300,800},250)==1);
+    assert(fitting_interior_cut({100,900,800},500)==no_interior_cut);
+    assert(fitting_interior_cut({900,0,800},500)==no_interior_cut);
+    assert(fitting_interior_cut({900,200,-1,800},500)==no_interior_cut);
+    assert(fitting_interior_cut({100,200},500)==no_interior_cut);
+    assert(fitting_interior_cut({900,200,800,0},500)==1);
     using studio_h3::remote_weight_budget;
     using studio_h3::available_from_meminfo;
     using studio_h3::fits_live_allocation;

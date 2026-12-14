@@ -758,14 +758,38 @@ edit(partition,
      """        const bool studio_streaming = split_backends.size()==2 &&
             std::getenv("NM_STUDIO_H3_RPC") != nullptr &&
             std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
+        size_t studio_single=studio_h3::no_interior_cut;
         if (studio_streaming) assignment.studio_layout=studio_h3::layout_id(segment_param_bytes);
+        if (studio_streaming && reuse_assignments) {
+            // Reconstruct an existing interior assignment from canonical
+            // weights rather than replan against transient free RAM.
+            size_t remote_count=0, last_remote=studio_h3::no_interior_cut;
+            bool local_after=false;
+            for(size_t i=0;i<segment_params.size();++i) {
+                const bool remote=std::any_of(segment_params[i].begin(),segment_params[i].end(),
+                    [&](ggml_tensor* p){return param_assignments.at(p)==split_backends[1];});
+                if(remote) { ++remote_count; last_remote=i; local_after=false; }
+                else if(remote_count && !segment_params[i].empty()) local_after=true;
+            }
+            if(remote_count==1 && local_after) studio_single=last_remote;
+        }
         if (studio_streaming && !reuse_assignments) {
             const auto remote_limit = graph_cut_layer_split_backend_vram_limit(
                 backend_vram_limits,1,primary_backend_vram_limit);
             const int64_t remote_capacity = studio_h3::remote_weight_budget(
                 int64_t(remote_limit),backend_capacities[1]);
-            const auto remote_bytes = studio_h3::timed_suffix(segment_param_bytes,remote_capacity,
+            auto remote_bytes = studio_h3::timed_suffix(segment_param_bytes,remote_capacity,
                 std::getenv("NM_STUDIO_H3_PROFILE"));
+            // No partial parameter-placement migration: fallback only for
+            // a fresh graph when the normal contiguous suffix cannot fit.
+            if (remote_bytes<=0 && param_assignments.empty()) {
+                studio_single=studio_h3::fitting_interior_cut(segment_param_bytes,remote_capacity);
+                if(studio_single!=studio_h3::no_interior_cut) {
+                    remote_bytes=segment_param_bytes[studio_single];
+                    LOG_INFO("%s Studio RPC: suffix does not fit; trying interior segment %zu (%.1f MiB weights)",
+                             desc,studio_single,remote_bytes/1048576.0);
+                }
+            }
             if (remote_bytes <= 0 || remote_bytes >= total_param_bytes) {
                 LOG_ERROR("%s Studio RPC: no bounded remote suffix fits; use local generation",desc);
                 return false;
@@ -779,7 +803,20 @@ edit(partition,
                 desc,backend_capacities[0]/1048576.0,remote_bytes/1048576.0,
                 remote_limit/1048576.0,remote_capacity/1048576.0);
         }
+        if(studio_single!=studio_h3::no_interior_cut)
+            assignment.studio_layout ^= 0x4000000000000000LL;
         std::vector<ggml_backend_t> backend_by_segment(plan.segments.size(), split_backends[0]);""")
+edit(partition,
+     """            while (!reuse_assignments && current_backend + 1 < split_backends.size() &&
+                   bytes > 0 &&
+                   current_used + bytes > backend_capacities[current_backend]) {""",
+     """            if (studio_single!=studio_h3::no_interior_cut) {
+                current_backend=seg_idx==studio_single ? 1 : 0;
+                current_used=0;
+            }
+            while (studio_single==studio_h3::no_interior_cut && !reuse_assignments && current_backend + 1 < split_backends.size() &&
+                   bytes > 0 &&
+                   current_used + bytes > backend_capacities[current_backend]) {""")
 edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>\n#include <chrono>")
 edit(runner,
      """    const auto full_measurement = measure(graph, plan.compute_buffer_size);
