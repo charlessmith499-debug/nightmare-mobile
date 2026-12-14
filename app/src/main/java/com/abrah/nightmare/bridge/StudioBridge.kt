@@ -438,8 +438,12 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         // Keep local and remote histories separate. Remote cost depends on
         // peer and link type; exact geometry avoids optimistic extrapolation.
         fun localKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=vaeHistory.key("phone",c,shape,"local")
+        // Freeze the selected profile for this sequential native handoff.
+        // The worker stops advertising readiness while decoding, so do not
+        // infer its profile from a later capability poll.
+        var selectedVaeProfile="remote"
         fun remoteKey(shape:H3VideoLatent.Shape,c:H3VideoLatent.Contract)=
-            vaeHistory.key("peer-"+s.peer+"-"+direct.route,c,shape,"remote")
+            vaeHistory.key("peer-"+s.peer+"-"+direct.route,c,shape,selectedVaeProfile)
         gate=StudioGate(referenceImages={width,height,images ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(!s.live || peerReport?.optInt("assist")!=StudioAssist.VERSION) null
@@ -463,12 +467,14 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             val rate=s.bytesPerSecond.takeIf{it>0} ?: peerReport?.optLong("rate") ?: 0L
             val bytes=shape.bytes+20L+shape.width.toLong()*shape.height*3*shape.frames
-            val remote=vaeHistory.get(remoteKey(shape,contract))
             val trial=peerReport?.optJSONObject("vaeContract")?.optBoolean("lowMemoryTrial")==true
             val heat=peerReport?.optInt("heat",6) ?: 6
             val ram=peerReport?.optLong("ram") ?: 0L
+            val plan=StudioVaePolicy.memoryPlan(ram,heat,false,trial,shape)
+            selectedVaeProfile=if(trial)"remote-trial-tile-${plan?.tile ?: 0}" else "remote"
+            val remote=vaeHistory.get(remoteKey(shape,contract))
             val selected=s.live && direct.route!=Route.BT && if(trial) {
-                StudioVaePolicy.memoryPlan(ram,heat,false,true,shape)!=null &&
+                plan!=null &&
                     (remote?.failures ?: 0)<2
             } else StudioVaePolicy.remote(
                 vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,heat,ram)
