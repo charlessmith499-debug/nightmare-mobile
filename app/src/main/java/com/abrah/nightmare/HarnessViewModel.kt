@@ -10235,6 +10235,18 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      * explains it belongs in the chip, not behind a navigation path.
      */
     private fun backendRefusal(namesNoKey: Boolean): String {
+        // H3 workflows choose their own model; the image checkpoint selector is
+        // unrelated to a failed remote H3 engine launch.
+        val h3 = canvas.workflow.graph.nodes.any { it.type == com.abrah.nightmare.npu.H3Node.name }
+        if(h3) {
+            val launch = BackendProcess.newestLaunch()
+            val rpc = launch.any { "Initializing backend: RPC0" in it } &&
+                launch.any { "Failed to connect to" in it && "unix:" in it }
+            if(rpc) return "H3 remote diffusion could not connect to the RPC relay. Model download is not the cause of this failure."
+            val reason = BackendProcess.failureReason() ?: BackendProcess.assertReason(launch)
+            return if(reason != null) "H3 backend would not start. $reason"
+                else "H3 backend would not start. See the backend log."
+        }
         if (!namesNoKey &&
             ModelCatalog.byId(SelectedModel.id)?.installed(getApplication()) != true
         ) {
