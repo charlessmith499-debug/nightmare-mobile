@@ -42,6 +42,14 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
     private val identity=AndroidBridgeIdentity(app)
     private val vaeHistory=StudioVaeHistory(app)
     private val vaeSetup=StudioVaeRuntime(app)
+    var vaeMemoryTrial by mutableStateOf(vaeSetup.trialEnabled())
+        private set
+    fun setVaeMemoryTrial(enabled:Boolean) {
+        if(active || vm.busy || vaeInstalling)return
+        vaeSetup.setTrialEnabled(enabled)
+        vaeMemoryTrial=enabled
+        refreshVaeSetup()
+    }
     var vaeSetupStatus by mutableStateOf("")
         private set
     var vaeInstallProgress by mutableStateOf(0f)
@@ -452,9 +460,14 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
             val rate=s.bytesPerSecond.takeIf{it>0} ?: peerReport?.optLong("rate") ?: 0L
             val bytes=shape.bytes+20L+shape.width.toLong()*shape.height*3*shape.frames
             val remote=vaeHistory.get(remoteKey(shape,contract))
-            s.live && direct.route!=Route.BT && StudioVaePolicy.remote(
-                vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,
-                peerReport?.optInt("heat",6) ?: 6,peerReport?.optLong("ram") ?: 0L)
+            val trial=peerReport?.optJSONObject("vaeContract")?.optBoolean("lowMemoryTrial")==true
+            val heat=peerReport?.optInt("heat",6) ?: 6
+            val ram=peerReport?.optLong("ram") ?: 0L
+            s.live && direct.route!=Route.BT && if(trial) {
+                StudioVaePolicy.memoryPlan(ram,heat,false,true,shape)!=null &&
+                    (remote?.failures ?: 0)<2
+            } else StudioVaePolicy.remote(
+                vaeHistory.get(localKey(shape,contract)),remote,bytes,rate,heat,ram)
         },recordVae={shape,contract,mode,ms,attempted ->
             val peerReport=state.optJSONArray("devices")?.optJSONObject(1-actor)
             if(mode=="local") {
