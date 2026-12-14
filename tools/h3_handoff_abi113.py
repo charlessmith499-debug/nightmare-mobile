@@ -548,6 +548,7 @@ elif mode=="app":
                 .apply{
                     environment()["NM_STUDIO_RPC_COOLING_FILE"]=marker.absolutePath
                     environment()["NM_STUDIO_RPC_BUFFER_CAP_FILE"]=capFile.absolutePath
+                    StudioDiffusionWeights.existing(context)?.let { environment()["NM_STUDIO_RPC_WEIGHTS"]=it.absolutePath }
                 }
                 .redirectErrorStream(true).redirectOutput(File(dir,"worker.log")).start()""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
