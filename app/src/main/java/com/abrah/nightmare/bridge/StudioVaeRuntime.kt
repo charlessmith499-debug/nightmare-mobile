@@ -17,6 +17,16 @@ internal class StudioVaeRuntime(private val context:Context) {
     private data class Stamp(val path:String,val bytes:Long,val modified:Long)
     private val history=StudioVaeHistory(context)
     private val memoryProfile=context.getSharedPreferences("studio_vae_memory_profile",Context.MODE_PRIVATE)
+    fun trialEnabled()=memoryProfile.getBoolean("trial_enabled",false)
+    fun setTrialEnabled(enabled:Boolean){memoryProfile.edit().putBoolean("trial_enabled",enabled).apply()}
+    private fun requiredMiB()=if(trialEnabled())StudioVaePolicy.TRIAL_RAM_MIB else StudioVaePolicy.STANDARD_RAM_MIB
+    private fun plan(shape:H3VideoLatent.Shape):StudioVaePolicy.MemoryPlan? {
+        val info=ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        return StudioVaePolicy.memoryPlan(info.availMem/1048576,
+            context.getSystemService(PowerManager::class.java).currentThermalStatus,info.lowMemory,trialEnabled(),shape)
+    }
+    fun accepts(shape:H3VideoLatent.Shape)=plan(shape)!=null
     private fun profileSuffix():String=memoryProfile.getString("last",null)?.let { "\nLast decoder profile: $it" }.orEmpty()
     @Volatile var lastMeasurement:StudioVaePolicy.Sample?=null
         private set
@@ -45,18 +55,18 @@ internal class StudioVaeRuntime(private val context:Context) {
         val info=ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
         val thermal=context.getSystemService(PowerManager::class.java).currentThermalStatus
-        if(info.lowMemory || info.availMem<MIN_AVAILABLE || thermal>=3) {
-            val ram="${info.availMem/(1024*1024)} / ${MIN_AVAILABLE/(1024*1024)} MiB free"
+        if(info.lowMemory || info.availMem/1048576<requiredMiB() || thermal>=3) {
+            val ram="${info.availMem/(1024*1024)} / ${requiredMiB()} MiB free"
             val reason=if(thermal>=3) "cooling required (thermal $thermal)" else if(info.lowMemory) "Android reports low memory" else "not enough free RAM"
             return "Weights installed; $ram; $reason"+profileSuffix()
         }
-        return "Weights installed; bridge will verify model and decoder hashes"+profileSuffix()
+        return (if(trialEnabled())"Weights installed; experimental CPU trial ready (up to 640x384 pixels, 56 frames)" else "Weights installed; bridge will verify model and decoder hashes")+profileSuffix()
     }
 
     fun hasHeadroom():Boolean {
         val info=ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
-        return !info.lowMemory && info.availMem>=MIN_AVAILABLE &&
+        return !info.lowMemory && info.availMem/1048576>=requiredMiB() &&
             context.getSystemService(PowerManager::class.java).currentThermalStatus<3
     }
 
@@ -111,7 +121,8 @@ internal class StudioVaeRuntime(private val context:Context) {
 
     /** Isolated GPU attempt, then CPU on the same latent if resources permit. */
     fun decode(installed:Installed,latent:File,raw:File,shape:H3VideoLatent.Shape,cancelled:()->Boolean) {
-        require(!raw.exists() && hasHeadroom() && !cancelled())
+        val memory=requireNotNull(plan(shape)){"Decoder memory or shape limit"}
+        require(!raw.exists() && !cancelled())
         require(20L+shape.width.toLong()*shape.height*3*shape.frames<=MAX_RAW)
         val deadline=System.nanoTime()+15L*60*1_000_000_000
         lastMeasurement=null
@@ -122,12 +133,12 @@ internal class StudioVaeRuntime(private val context:Context) {
         val info=ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
         val thermal=context.getSystemService(PowerManager::class.java).currentThermalStatus
-        val gpuReady=gpu!=null && gpuReady(gpu,requireNotNull(raw.parentFile),cancelled)
+        val gpuReady=!memory.experimental && gpu!=null && gpuReady(gpu,requireNotNull(raw.parentFile),cancelled)
         val choice=StudioVaePolicy.backend(history.get(cpuKey),history.get(gpuKey),gpuReady,
             info.availMem/1048576,thermal)
         if(gpu!=null && choice==StudioVaePolicy.Backend.VULKAN && hasHeadroom() && !cancelled()) {
             val result=runCatching {
-                decodeAttempt(installed,gpu,"Vulkan0",latent,raw,shape,cancelled,
+                decodeAttempt(installed,gpu,"Vulkan0",latent,raw,shape,cancelled,memory,
                     minOf(deadline,System.nanoTime()+5L*60*1_000_000_000))
             }
             val measurement=result.getOrNull()
@@ -140,8 +151,8 @@ internal class StudioVaeRuntime(private val context:Context) {
             if(result.exceptionOrNull() is DecoderStillRunning)throw result.exceptionOrNull()!!
             if(!cancelled())history.fail(gpuKey)
         }
-        check(!cancelled() && hasHeadroom() && System.nanoTime()<deadline)
-        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,deadline)
+        check(!cancelled() && plan(shape)==memory && System.nanoTime()<deadline)
+        val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,memory,deadline)
         history.record(cpuKey,result)
         lastMeasurement=result
         lastBackend="CPU"
@@ -149,7 +160,7 @@ internal class StudioVaeRuntime(private val context:Context) {
 
     private class DecoderStillRunning:IllegalStateException("Decoder process did not stop")
     private fun decodeAttempt(installed:Installed,binary:File,backend:String,latent:File,raw:File,
-                              shape:H3VideoLatent.Shape,cancelled:()->Boolean,deadline:Long):StudioVaePolicy.Sample {
+                              shape:H3VideoLatent.Shape,cancelled:()->Boolean,memory:StudioVaePolicy.MemoryPlan,deadline:Long):StudioVaePolicy.Sample {
         val start=System.nanoTime()
         var minimumRam=Long.MAX_VALUE
         var peakHeat=0
@@ -159,15 +170,17 @@ internal class StudioVaeRuntime(private val context:Context) {
             val heat=context.getSystemService(PowerManager::class.java).currentThermalStatus
             minimumRam=minOf(minimumRam,info.availMem/1048576)
             peakHeat=maxOf(peakHeat,heat)
-            return !info.lowMemory && info.availMem>384L*1024*1024 && heat<3
+            return !info.lowMemory && info.availMem>(if(memory.experimental)StudioVaePolicy.TRIAL_RESERVE_MIB else 384L)*1024*1024 && heat<3
         }
         check(resources())
         val writing=File(raw.path+".writing")
         require(!writing.exists())
         val log=File(raw.parentFile,"decoder.log")
-        val process=ProcessBuilder(binary.absolutePath,installed.weights.absolutePath,
-            latent.absolutePath,raw.absolutePath,backend,"4","3.0")
-            .redirectErrorStream(true).redirectOutput(log).start()
+        val builder=ProcessBuilder(binary.absolutePath,installed.weights.absolutePath,
+            latent.absolutePath,raw.absolutePath,backend,"4",(memory.graphMiB/1024.0).toString())
+            .redirectErrorStream(true).redirectOutput(log)
+        builder.environment()["STUDIO_H3_SPATIAL_TILE"]=memory.tile.toString()
+        val process=builder.start()
         var ok=false
         try {
             while(!process.waitFor(250,TimeUnit.MILLISECONDS)) {
@@ -200,7 +213,7 @@ internal class StudioVaeRuntime(private val context:Context) {
                         "${match.groupValues[1]}=${match.groupValues[2].toLong()/1024} MiB"
                     }.toList()
                 } else emptyList()
-                val summary="$backend ${shape.width}x${shape.height}/${shape.frames}f ${if(ok) "completed" else "failed"}; "+
+                val summary="$backend tile=${memory.tile} graph=${memory.graphMiB}MiB ${shape.width}x${shape.height}/${shape.frames}f ${if(ok) "completed" else "failed"}; "+
                     (stages+"minimum system free=${if(minimumRam==Long.MAX_VALUE) 0 else minimumRam} MiB"+"thermal=$peakHeat").joinToString("; ")
                 memoryProfile.edit().putString("last",summary).apply()
                 android.util.Log.i("StudioVaeMemory",summary)
