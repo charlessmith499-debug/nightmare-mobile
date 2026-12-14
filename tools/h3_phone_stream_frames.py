@@ -280,7 +280,10 @@ edit(vae,
 # Stream each finalized temporal tile directly into the RGB writer, using
 # the same implementation as ordinary array decode. No change to model
 # math or to the overlap algorithm; the sink only changes output storage.
-edit(vae, "#include <cstdlib>", "#include <cstdlib>\n#include <functional>")
+tile_header=sd/"src/model/vae/studio_h3_tile_output.hpp"
+if tile_header.exists(): raise RuntimeError("tile output header already staged")
+pending[tile_header]=(Path(__file__).parent/"h3-vae-runtime/studio_h3_tile_output.hpp").read_text()
+edit(vae, "#include <cstdlib>", '#include <cstdlib>\n#include <functional>\n#include "studio_h3_tile_output.hpp"')
 edit(vae,
      """                                 bool silent       = false) override {
             auto input  = ensure_video_shape(x);
@@ -313,9 +316,8 @@ edit(vae,
                 if (result.empty()) {""",
      """                if (first.empty() || first.dim() < 3) return {};
                 if (sink) {
-                    const int64_t take = std::min<int64_t>(first.shape()[2], expected_frames - written);
-                    if (take > 0 && !sink(first, take)) return {};
-                    written += take;
+                    if (!studio_h3::emit_tile(first.shape()[2], expected_frames, written,
+                        [&](int64_t take) { return sink(first, take); })) return {};
                     continue;
                 }
                 if (result.empty()) {""")
@@ -349,6 +351,7 @@ edit(video,
                     std::fwrite(pixels.get(),1,size_t(stride),f)==size_t(stride);
             }""",
      """            int64_t emitted = 0;
+            bool io_failed = false;
             auto sink = [&](const sd::Tensor<float>& tile, int64_t count) {
                 if (tile.dim() < 4 || tile.shape()[0] != req.width ||
                     tile.shape()[1] != req.height || tile.shape()[3] != 3 ||
@@ -359,7 +362,10 @@ edit(video,
                     std::unique_ptr<uint8_t,decltype(&std::free)> pixels(image.data,&std::free);
                     if (!pixels || image.width!=uint32_t(req.width) ||
                         image.height!=uint32_t(req.height) || image.channel!=3 ||
-                        std::fwrite(pixels.get(),1,size_t(stride),f)!=size_t(stride)) return false;
+                        std::fwrite(pixels.get(),1,size_t(stride),f)!=size_t(stride)) {
+                        io_failed = true;
+                        return false;
+                    }
                     ++emitted;
                 }
                 return true;
@@ -372,6 +378,19 @@ edit(video,
                                              sd->circular_x, sd->circular_y, sink) &&
                      emitted == req.frames;
                 if (ok) LOG_INFO("Studio H3 streamed %lld finalized VAE frames", (long long)emitted);
+                // Recover only from a model/geometry failure, not a failed
+                // output write or cancellation. The original decoder retains
+                // its retry tiling and the same latent; no diffusion rerun.
+                if (!ok && !io_failed && sd->get_cancel_flag()!=SD_CANCEL_ALL &&
+                    std::fseek(f,20,SEEK_SET)==0) {
+                    emitted = 0;
+                    LOG_WARN("Studio H3 tile output unavailable; retrying original VAE");
+                    auto vid = latent.shape()[3] > sd->get_latent_channel()
+                        ? sd->decode_first_stage(sd::ops::slice(latent,3,0,sd->get_latent_channel()),true)
+                        : sd->decode_first_stage(latent,true);
+                    ok = !vid.empty() && vid.dim()>=4 && vid.shape()[2]>=req.frames &&
+                         sink(vid,req.frames) && emitted==req.frames;
+                }
             }""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")

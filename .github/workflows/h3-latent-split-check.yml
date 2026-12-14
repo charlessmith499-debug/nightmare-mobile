@@ -46,6 +46,8 @@ jobs:
           set -euo pipefail
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_nmv_reader.cpp -o "$RUNNER_TEMP/test-nmv-reader"
           "$RUNNER_TEMP/test-nmv-reader"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_tile_output.cpp -o "$RUNNER_TEMP/test-tile-output"
+          "$RUNNER_TEMP/test-tile-output"
 
       - name: Resolve exact shipping source
         shell: bash
