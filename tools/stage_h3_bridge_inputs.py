@@ -62,7 +62,9 @@ elif mode=="embed":
     (engine/"manifest.txt").write_text(f"113 {(engine/names[0]).stat().st_size} {expected[names[0]]}\n")
     (vae/"manifest.txt").write_text(f"v1 {source_id()} {expected[names[3]]}\n")
     (vae/"vulkan-manifest.txt").write_text(f"v1 {source_id()} {expected[names[4]]}\n")
-    (vae/"rpc-manifest.txt").write_text(f"v1 {source_id()} {expected[names[5]]}\n")
+    rpc=app/"assets/h3-rpc-runtime"
+    rpc.mkdir(parents=True,exist_ok=True)
+    (rpc/"manifest.txt").write_text(f"v1 {source_id()} {expected[names[5]]}\n")
     # Keep identical native bytes: runtime checks signed manifest hashes.
     gradle=repo/"app/build.gradle.kts"
     text=gradle.read_text(encoding="utf-8-sig")
