@@ -253,6 +253,29 @@ class StudioBridgeTest {
         } finally {root.deleteRecursively()}
     }
 
+    @Test fun stageChunksAreBoundedAndVerified() {
+        assertEquals(CHUNK,stageChunkLimit(STAGE_CHUNK,false))
+        assertEquals(STAGE_CHUNK,stageChunkLimit(Int.MAX_VALUE,true))
+        assertEquals(1,stageChunkLimit(-1,true))
+        val root=createTempDirectory().toFile()
+        try {
+            val data=ByteArray(STAGE_CHUNK+17){(it%251).toByte()}
+            val hash=BridgePairing.format(BridgeWire.digest(data))
+            val target=File(root,"large")
+            var calls=0
+            receiveVerified(target,hash,data.size.toLong(),maxChunk=STAGE_CHUNK){offset->
+                calls++
+                data.copyOfRange(offset.toInt(),minOf(data.size,offset.toInt()+STAGE_CHUNK))
+            }
+            assertEquals(2,calls)
+            assertArrayEquals(data,target.readBytes())
+            val rejected=runCatching {
+                receiveVerified(File(root,"ordinary"),hash,data.size.toLong()){data}
+            }
+            assertTrue(rejected.isFailure)
+        } finally {root.deleteRecursively()}
+    }
+
     @Test fun offlineHandoffUsesLocalMarkerAndCleansUp() {
         val root=createTempDirectory().toFile()
         val shape=H3VideoLatent.Shape(32,32,22)

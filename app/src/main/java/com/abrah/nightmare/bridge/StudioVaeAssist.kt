@@ -63,7 +63,7 @@ internal class StudioVaeAssist(
                 val raw=File(dir,"frames.nmv")
                 fun stopped()=next.cancelled || authorizedJob()!=job
                 try {
-                    receive(latent,shape.bytes){offset->
+                    receiveVerified(latent,ref[1],shape.bytes,::stopped,maxChunk=STAGE_CHUNK){offset->
                         check(!stopped())
                         fetch(ref[1],offset)
                     }

@@ -14,7 +14,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     val root=File(context.noBackupFilesDir,"studio/$self/$peer").apply{mkdirs()}
     val media=StudioMedia(context,root)
     private val encoder=StudioEncodeAssist(context,root,media,::fetch){if(live)assistJob else ""}
-    private val vae=StudioVaeAssist(context,root,media,::fetch,{if(live)assistJob else ""}){!encoder.active && live}
+    private val vae=StudioVaeAssist(context,root,media,::fetchStage,{if(live)assistJob else ""}){!encoder.active && live}
     val assistStatus get()=if(vae.status.isNotEmpty())vae.status else encoder.status
     fun vaeCapability():JSONObject? { encoder.reap();vae.reap();return vae.capability() }
     private val journal=if(actor==0) StudioJournal(File(root,"journal.json")) else null
@@ -35,7 +35,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         channel=Duplex(socket) { data ->
             val request=JSONObject(data.decodeToString())
             when(request.getString("op")) {
-                "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"))
+                "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"),request.optInt("limit",CHUNK))
                 "assist_references" -> StudioAssist.references(context, request, assistJob)
                 "assist_encode_start", "assist_encode_status", "assist_encode_cancel", "assist_encode_ack" -> {
                     encoder.reap()
@@ -61,6 +61,12 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val start=System.nanoTime()
         val bytes=remote(JSONObject().put("op","chunk").put("hash",hash).put("offset",offset))
         bytesPerSecond=bytes.size*1000000000L/(System.nanoTime()-start).coerceAtLeast(1)
+        return bytes
+    }
+    private fun fetchStage(hash:String,offset:Long):ByteArray {
+        val start=System.nanoTime()
+        val bytes=remote(JSONObject().put("op","chunk").put("hash",hash).put("offset",offset).put("limit",STAGE_CHUNK))
+        if(bytes.size>=CHUNK)bytesPerSecond=bytes.size*1000000000L/(System.nanoTime()-start).coerceAtLeast(1)
         return bytes
     }
     fun encodeRemote(job:String,raw:File,out:File,cancelled:()->Boolean):Boolean {
@@ -135,12 +141,12 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             // Hash and shape verification precede publication; no cross-directory
             // copy or second full-size temporary file is required.
             val downloadStart=System.nanoTime()
-            receiveVerified(temp,fields[1],size,::stopped){offset->
+            receiveVerified(temp,fields[1],size,::stopped,maxChunk=STAGE_CHUNK){offset->
                 check(!stopped() && System.nanoTime()<deadline)
                 val start=System.nanoTime()
                 val bytes=connection.call(JSONObject().put("op","chunk").put("hash",fields[1])
-                    .put("offset",offset).toString().toByteArray())
-                bytesPerSecond=bytes.size*1000000000L/(System.nanoTime()-start).coerceAtLeast(1)
+                    .put("offset",offset).put("limit",STAGE_CHUNK).toString().toByteArray())
+                if(bytes.size>=CHUNK)bytesPerSecond=bytes.size*1000000000L/(System.nanoTime()-start).coerceAtLeast(1)
                 bytes
             }
             val downloadMs=((System.nanoTime()-downloadStart)/1_000_000).coerceAtLeast(1)
@@ -152,6 +158,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             val heat=response.optInt("peakThermal",-1)
             if(uploadMs in 1..3_600_000 && decodeMs in 1..3_600_000 && ram in 1..1_048_576 && heat in 0..6) {
                 val rate=(shape.bytes+size)*1000/(uploadMs+downloadMs)
+                bytesPerSecond=rate
                 lastVaeMeasurement=StudioVaePolicy.Sample(decodeMs,ram,heat,rate=rate)
             }
             complete=true

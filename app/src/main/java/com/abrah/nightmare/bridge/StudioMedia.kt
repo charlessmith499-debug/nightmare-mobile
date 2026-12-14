@@ -7,6 +7,9 @@ import java.security.MessageDigest
 import org.json.JSONObject
 
 internal const val CHUNK=1024*1024
+internal const val STAGE_CHUNK=4*CHUNK
+internal fun stageChunkLimit(requested:Int,transient:Boolean):Int =
+    if(transient)requested.coerceIn(1,STAGE_CHUNK) else CHUNK
 internal const val MAX_FILE=32L*1024*1024*1024
 
 internal fun fingerprint(input:InputStream):Pair<String,Long> = input.use {
@@ -31,8 +34,8 @@ internal fun receive(target:File,size:Long,fetch:(Long)->ByteArray) =
  * A fresh file never requires a second full disk scan or an intermediate copy.
  * The supplied target is local, not a remote path. */
 internal fun receiveVerified(target:File,expectedHash:String,size:Long,
-                             cancelled:()->Boolean={false},fetch:(Long)->ByteArray) {
-    require(size in 1..MAX_FILE)
+                             cancelled:()->Boolean={false},maxChunk:Int=CHUNK,fetch:(Long)->ByteArray) {
+    require(size in 1..MAX_FILE && maxChunk in 1..STAGE_CHUNK)
     BridgePairing.parse(expectedHash)
     val part=File(target.parentFile,target.name+".part")
     val digest=MessageDigest.getInstance("SHA-256")
@@ -53,7 +56,7 @@ internal fun receiveVerified(target:File,expectedHash:String,size:Long,
         while(out.filePointer<size) {
             check(!cancelled())
             val bytes=fetch(out.filePointer)
-            require(bytes.size in 1..CHUNK && bytes.size<=size-out.filePointer)
+            require(bytes.size in 1..maxChunk && bytes.size<=size-out.filePointer)
             check(!cancelled())
             out.write(bytes)
             digest.update(bytes)
@@ -121,10 +124,12 @@ internal class StudioMedia(private val context:Context,private val root:File) {
         }
         return "studio:$hash:$size"
     }
-    fun chunk(hash:String,offset:Long):ByteArray {
+    fun chunk(hash:String,offset:Long,requested:Int=CHUNK):ByteArray {
         BridgePairing.parse(hash)
         require(offset in 0 until MAX_FILE)
-        val path=transientSources[hash] ?: synchronized(sources){sources.getString(hash)}
+        val stage=transientSources[hash]
+        val limit=stageChunkLimit(requested,stage!=null)
+        val path=stage ?: synchronized(sources){sources.getString(hash)}
         // Stage files are ordinary local files. Seek straight to the offset
         // and allocate only the requested bytes, rather than copying 1 MiB.
         val file=when {
@@ -134,7 +139,7 @@ internal class StudioMedia(private val context:Context,private val root:File) {
         }
         if(file!=null)return RandomAccessFile(file,"r").use { input->
             require(offset<input.length())
-            val n=minOf(CHUNK.toLong(),input.length()-offset).toInt()
+            val n=minOf(limit.toLong(),input.length()-offset).toInt()
             input.seek(offset)
             ByteArray(n).also(input::readFully)
         }
