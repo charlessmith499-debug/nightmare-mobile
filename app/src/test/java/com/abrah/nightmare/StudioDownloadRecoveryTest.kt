@@ -16,6 +16,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], manifest=Config.NONE)
 class StudioDownloadRecoveryTest {
+    @Test fun storageGateCountsCheckpointNotSparseLength() {
+        val root=createTempDirectory("studio-space-").toFile()
+        try {
+            val dest=File(root,"model")
+            val mt=File(dest.path+".mt")
+            val side=File(dest.path+".mt.ranges")
+            RandomAccessFile(mt,"rw").use { it.setLength(4096) }
+            side.writeText("512 512 512 512")
+            assertEquals(2048L,ModelInstaller.retainedDownloadBytes(dest,4096))
+            side.writeText("1025 0 0 0")
+            assertEquals(0L,ModelInstaller.retainedDownloadBytes(dest,4096))
+            side.writeText("512 512 512 512")
+            File(dest.path+".part").writeBytes(ByteArray(256))
+            assertEquals(256L,ModelInstaller.retainedDownloadBytes(dest,4096))
+            dest.writeBytes(ByteArray(4096))
+            assertEquals(4096L,ModelInstaller.retainedDownloadBytes(dest,4096))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun resumeRefusalDoesNotEraseSingleStream() {
         val root=createTempDirectory("studio-single-").toFile()
         val dest=File(root,"model")
