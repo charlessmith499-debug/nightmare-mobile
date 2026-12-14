@@ -72,7 +72,7 @@ jobs:
           fi
           test -x "$SDKMANAGER"
           "$SDKMANAGER" --version
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206875"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
           rustup target add aarch64-linux-android
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
       - name: Check previously provisioned permanent signing identity
