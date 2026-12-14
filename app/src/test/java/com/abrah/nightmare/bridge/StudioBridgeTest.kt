@@ -125,6 +125,18 @@ class StudioBridgeTest {
         } finally {pool.shutdownNow()}
     }
 
+    @Test fun rpcMetricsSeparatePayloadFromEmptyPolls() {
+        val m=StudioRpcMetrics()
+        m.record(StudioRpcWire.WRITE,512,byteArrayOf(StudioRpcWire.WAIT.toByte()),10)
+        m.record(StudioRpcWire.READ,0,byteArrayOf(StudioRpcWire.DATA.toByte(),1,2),20)
+        m.record(StudioRpcWire.READ,0,byteArrayOf(StudioRpcWire.WAIT.toByte()),30)
+        m.record(StudioRpcWire.READ,0,byteArrayOf(StudioRpcWire.EOF.toByte()),40)
+        m.record(StudioRpcWire.READ,0,byteArrayOf(StudioRpcWire.DATA.toByte()),50)
+        m.record(StudioRpcWire.WRITE,10,byteArrayOf(99),60)
+        assertEquals(StudioRpcMetrics.Sample(512,2,10,20,1,30),m.snapshot())
+        assertTrue(m.summary().contains("idle polls 1"))
+    }
+
     @Test fun rpcBudgetUsesLowerFreshMeasurementAndRoundsDown() {
         val gib=1024L*1024*1024
         assertEquals(3*gib,StudioRpcBudget.conservativeBytes(5*gib,3*gib))

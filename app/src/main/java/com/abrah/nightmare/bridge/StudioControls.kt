@@ -88,6 +88,9 @@ internal fun StudioControls(bridge:StudioBridge) {
                     if(bridge.active) {
                         val mine=state.optInt("owner")==bridge.actor
                         Text(state.optString("phase")+" · "+device?.optString("phase").orEmpty())
+                        device?.optString("rpcSummary")?.takeIf{it.isNotBlank()}?.let {
+                            Text(it.take(320),style=MaterialTheme.typography.bodySmall)
+                        }
                         val percent=device?.optInt("percent") ?: 0
                         LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth())
                         Text("$percent% · ${(device?.optLong("elapsed") ?: 0L)/1000}s elapsed · ETA ~${(device?.optLong("eta") ?: 0L)/1000}s")
@@ -122,6 +125,9 @@ internal fun StudioControls(bridge:StudioBridge) {
                         for(i in history.length()-1 downTo 0) {
                             val entry=history.getJSONObject(i)
                             Text(entry.getString("status")+" · "+java.util.Date(entry.getLong("time")))
+                            entry.optString("rpcSummary").takeIf{it.isNotBlank()}?.let {
+                                Text(it.take(320),style=MaterialTheme.typography.bodySmall)
+                            }
                             val media=entry.optJSONArray("media") ?: continue
                             for(j in 0 until media.length())TextButton({
                                 export=media.getString(j)

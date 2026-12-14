@@ -452,6 +452,64 @@ elif mode=="app":
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          '        val peerGiB=(pair.second/(256L*1024*1024))/4.0',
          '        val peerGiB=StudioRpcBudget.gibFloor(pair.second)')
+    # Measure the actual RPC payload path, separately from empty read polls.
+    # Timings include fair-lock queueing, transport and peer handling; they
+    # are not pure network bandwidth or tablet compute measurements.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         '    private val closed=java.util.concurrent.atomic.AtomicBoolean()\n    fun write',
+         """    private val closed=java.util.concurrent.atomic.AtomicBoolean()
+    val metrics=StudioRpcMetrics()
+    private fun measuredCall(op:Int,request:ByteArray):ByteArray {
+        val start=System.nanoTime()
+        val result=call(request)
+        metrics.record(op,request.size-StudioRpcWire.HEADER,result,System.nanoTime()-start)
+        return result
+    }
+    fun write""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         '        val result=call(StudioRpcWire.request(StudioRpcWire.WRITE,id,data,offset,count))',
+         '        val result=measuredCall(StudioRpcWire.WRITE,StudioRpcWire.request(StudioRpcWire.WRITE,id,data,offset,count))')
+    # Both the compatibility reader and the zero-copy reader use this path.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         """    fun read():ByteArray? {
+        check(!closed.get())
+        val result=call(StudioRpcWire.request(StudioRpcWire.READ,id))""",
+         """    fun read():ByteArray? {
+        check(!closed.get())
+        val result=measuredCall(StudioRpcWire.READ,StudioRpcWire.request(StudioRpcWire.READ,id))""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         """    fun readInto(output:java.io.OutputStream):Int {
+        check(!closed.get())
+        val result=call(StudioRpcWire.request(StudioRpcWire.READ,id))""",
+         """    fun readInto(output:java.io.OutputStream):Int {
+        check(!closed.get())
+        val result=measuredCall(StudioRpcWire.READ,StudioRpcWire.request(StudioRpcWire.READ,id))""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
+         '    val availableBytes get()=client.availableBytes',
+         '    val availableBytes get()=client.availableBytes\n    fun metricsSummary()=client.metrics.summary()')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         '    private var rpcRelay:StudioRpcRelay?=null',
+         """    @Volatile private var rpcRelay:StudioRpcRelay?=null
+    @Volatile private var lastRpcSummary=""
+    fun rpcSummary()=rpcRelay?.metricsSummary() ?: lastRpcSummary""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         '        rpcRelay?.close()\n        rpcRelay=null',
+         """        rpcRelay?.let {
+            it.close()
+            lastRpcSummary=it.metricsSummary()
+        }
+        rpcRelay=null""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         '            .put("percent",percent).put("elapsed",elapsed).put("preview",preview)',
+         '            .put("rpcSummary",gate?.rpcSummary().orEmpty())\n            .put("percent",percent).put("elapsed",elapsed).put("preview",preview)')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         """                gate=null
+                render=null
+                finished=end""",
+         """                finishedGate?.rpcSummary()?.takeIf{it.isNotBlank()}?.let{end.put("rpcSummary",it)}
+                gate=null
+                render=null
+                finished=end""")
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():

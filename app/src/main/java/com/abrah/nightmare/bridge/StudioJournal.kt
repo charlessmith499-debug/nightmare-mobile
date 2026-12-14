@@ -55,6 +55,7 @@ internal class StudioJournal(private val file:File) {
                 next.put("phase",status)
                 next.getJSONArray("history").put(JSONObject().put("job",state.getString("job"))
                     .put("status",status).put("executor",actor).put("time",System.currentTimeMillis())
+                    .put("rpcSummary",msg.optString("rpcSummary").take(320))
                     .put("media",if(status=="Completed")msg.optJSONArray("media") else null))
                 commit(next)
             }
