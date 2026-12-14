@@ -2,7 +2,7 @@ name: H3 video latent split experimental native compile
 # Candidate 685: Android Keystore raw ECDSA authorization and copyable bridge diagnostics; emulator validated.
 on:
   push:
-    branches: [h3-studio-av, h3-studio-av-low-memory-cuts]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-transfer-efficiency]
     paths:
       - '.github/workflows/h3-latent-split-check.yml'
       - 'tools/h3_native_split.py'
@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/h3-studio-av' || github.ref == 'refs/heads/h3-studio-av-low-memory-cuts'
+    if: github.ref == 'refs/heads/h3-studio-av' || github.ref == 'refs/heads/h3-studio-av-low-memory-cuts' || github.ref == 'refs/heads/h3-studio-av-transfer-efficiency'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -50,6 +50,8 @@ jobs:
           "$RUNNER_TEMP/test-tile-output"
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_split_budget.cpp -o "$RUNNER_TEMP/test-split-budget"
           "$RUNNER_TEMP/test-split-budget"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_bounded_copy.cpp -o "$RUNNER_TEMP/test-bounded-copy"
+          "$RUNNER_TEMP/test-bounded-copy"
 
       - name: Resolve exact shipping source
         shell: bash

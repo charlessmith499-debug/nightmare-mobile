@@ -137,22 +137,44 @@ edit(engine,
 # Graph-cut caching normally uses a direct device copy (dit/051). Its
 # view/non-contiguous fallback in dit/064 instead allocates a host staging
 # buffer the size of the entire activation. Preserve the same byte ranges
-# and copy order, but bound the transient host allocation to 16 MiB.
+# and copy order, using the same 2 MiB staging limit as the RPC transport.
 # This does not change graph boundaries, precision, attention or sampling.
+copy_source=(Path(__file__).parent/"h3-vae-runtime/studio_bounded_copy.hpp").read_text()
+pending[sd/"src/core/studio_bounded_copy.hpp"]=copy_source
+pending[sd/"ggml/src/studio_bounded_copy.hpp"]=copy_source
+edit(sd/"src/core/runner_cache.cpp",
+     '#include "core/runner_cache.h"',
+     '#include "core/runner_cache.h"\n#include "core/studio_bounded_copy.hpp"')
 edit(sd/"src/core/runner_cache.cpp",
      """            std::vector<uint8_t> data(ggml_nbytes(source));
             ggml_backend_tensor_get(source, data.data(), 0, data.size());
             ggml_backend_tensor_set(tensor, data.data(), 0, data.size());""",
-     """            const size_t total = ggml_nbytes(source);
-            constexpr size_t chunk_limit = 16ULL * 1024 * 1024;
-            std::vector<uint8_t> data(total < chunk_limit ? total : chunk_limit);
-            for (size_t offset = 0; offset < total;) {
-                const size_t remaining = total - offset;
-                const size_t bytes = remaining < data.size() ? remaining : data.size();
-                ggml_backend_tensor_get(source, data.data(), offset, bytes);
-                ggml_backend_tensor_set(tensor, data.data(), offset, bytes);
-                offset += bytes;
-            }""")
+     """            studio_h3::bounded_copy(ggml_nbytes(source),
+                [&](void* data,size_t offset,size_t bytes){ggml_backend_tensor_get(source,data,offset,bytes);},
+                [&](const void* data,size_t offset,size_t bytes){ggml_backend_tensor_set(tensor,data,offset,bytes);});""")
+# Preserve direct native copies and existing host fast paths. Only the
+# incompatible nonhost fallback in an explicit Studio RPC launch needs
+# bounded host staging; upstream currently mallocs the entire tensor.
+edit(sd/"ggml/src/ggml-backend.cpp",
+     '#include "ggml-backend-impl.h"',
+     '#include "ggml-backend-impl.h"\n#include "studio_bounded_copy.hpp"')
+edit(sd/"ggml/src/ggml-backend.cpp",
+     """        size_t nbytes = ggml_nbytes(src);
+        void * data = malloc(nbytes);
+        ggml_backend_tensor_get(src, data, 0, nbytes);
+        ggml_backend_tensor_set(dst, data, 0, nbytes);
+        free(data);""",
+     """        size_t nbytes = ggml_nbytes(src);
+        if (getenv("NM_STUDIO_H3_RPC") != nullptr) {
+            studio_h3::bounded_copy(nbytes,
+                [&](void* data,size_t offset,size_t bytes){ggml_backend_tensor_get(src,data,offset,bytes);},
+                [&](const void* data,size_t offset,size_t bytes){ggml_backend_tensor_set(dst,data,offset,bytes);});
+        } else {
+            void * data = malloc(nbytes);
+            ggml_backend_tensor_get(src, data, 0, nbytes);
+            ggml_backend_tensor_set(dst, data, 0, nbytes);
+            free(data);
+        }""")
 # Separate publishing the sampled video latent from waiting for the tablet.
 # The phone can decode audio while the paired worker decodes video. Preserve
 # the original packed tensor until audio extraction and local fallback end.

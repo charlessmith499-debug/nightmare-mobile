@@ -165,9 +165,11 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
             lastTimes=runCatching {
                 if(file.length() in 5..80)Triple(s.id,s.job,file.readText()) else null
             }.getOrNull()
-            val info=ActivityManager.MemoryInfo()
-            context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
-            s.observe(info.availMem)
+            runCatching {
+                val info=ActivityManager.MemoryInfo()
+                context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+                s.observe(info.availMem)
+            }
             val rejected=runCatching {
                 val log=File(s.dir,"worker.log")
                 java.io.RandomAccessFile(log,"r").use { reader ->
