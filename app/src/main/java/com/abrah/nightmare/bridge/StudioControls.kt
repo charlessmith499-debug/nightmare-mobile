@@ -36,9 +36,7 @@ internal fun StudioControls(bridge:StudioBridge) {
     // Canvas-level controls: keep the existing journal and authenticated link.
     // An edit is not synchronized until both devices acknowledge its revision.
     if(bridge.connected && direct.live) {
-        val revision=state.optString("rev")
-        val synced=revision.isNotEmpty() && !bridge.conflict && state.optBoolean("online") &&
-            (0..1).all { devices?.optJSONObject(it)?.optString("rev")==revision }
+        val synced=!bridge.conflict && bothCanvasesReady(state)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick={bridge.command("publish")},
                 enabled=!bridge.active && state.optBoolean("online"),
@@ -64,6 +62,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("Studio bridge",style=MaterialTheme.typography.titleLarge)
                 VaeSetupPanel(bridge)
+                DiffusionWeightPanel(bridge)
                 if(direct.route!=null)Text(direct.message)
                 val reportContext=androidx.compose.ui.platform.LocalContext.current
                 if(direct.connectionReport.isNotBlank()) {
@@ -332,6 +331,46 @@ private fun VaeSetupPanel(bridge:StudioBridge) {
                 }
             },
             confirmButton={TextButton(onClick={terms=false;bridge.installVae(true)}){Text("Accept and download")}},
+            dismissButton={TextButton(onClick={terms=false}){Text("Cancel")}})
+    }
+}
+
+
+@Composable
+private fun DiffusionWeightPanel(bridge:StudioBridge) {
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var terms by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(bridge) {
+        while(true) {
+            bridge.refreshDiffusionWeights()
+            kotlinx.coroutines.delay(5000)
+        }
+    }
+    Text("H3 Reference bridge weights",style=MaterialTheme.typography.titleSmall)
+    Text(bridge.diffusionWeightStatus.ifEmpty{"Checking local storage"},style=MaterialTheme.typography.bodySmall)
+    if(bridge.diffusionWeightsInstalling) {
+        LinearProgressIndicator(progress={bridge.diffusionWeightProgress},modifier=Modifier.fillMaxWidth())
+        OutlinedButton(bridge::pauseDiffusionWeights){Text("Pause download")}
+    } else if(!bridge.diffusionWeightsReady) {
+        Text("Store 11.56 GB of diffusion weights without installing the full model or requiring standalone H3 compatibility.",
+            style=MaterialTheme.typography.bodySmall)
+        Button(onClick={
+            if(bridge.vaeLicenceAccepted())bridge.installDiffusionWeights() else terms=true
+        },enabled=!bridge.active && !bridge.vaeInstalling){Text("Download for bridge use")}
+    }
+    if(terms) {
+        val licence=bridge.vaeLicence
+        AlertDialog(onDismissRequest={terms=false},
+            title={Text(licence?.let{context.getString(it.titleRes)} ?: "MiniMax H3 licence")},
+            text={
+                Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())) {
+                    licence?.let{
+                        Text(context.getString(it.termsRes))
+                        Text(it.url,style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton={TextButton(onClick={terms=false;bridge.installDiffusionWeights(true)}){Text("Accept and download")}},
             dismissButton={TextButton(onClick={terms=false}){Text("Cancel")}})
     }
 }
