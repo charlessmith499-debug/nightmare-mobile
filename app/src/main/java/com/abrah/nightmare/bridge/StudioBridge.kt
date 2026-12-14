@@ -129,7 +129,8 @@ internal class StudioBridge(private val vm:HarnessViewModel,private val scope:Co
         private set
     private var runningId=""
     private var finished:JSONObject?=null
-    private var baseline:Workflow?=null
+    private var baseline:Workflow? by mutableStateOf(null)
+    val canvasMatchesShared get()=baseline==vm.canvas.workflow && accepted==state.optString("rev")
     private var accepted=""
     private var pending=""
     private var lastLocal:Workflow?=null
