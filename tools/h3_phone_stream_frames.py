@@ -563,5 +563,59 @@ edit(rpc,
         if (port==-1) break;
     }
     rpc_transport_shutdown();""")
+# Native phone plugin can register the exact pinned RPC protocol. This is
+# deliberately launch-time only: remote GGML failures may abort the backend
+# process, so the ordinary local context must never be mutated in place.
+edit(root/"dit/CMakeLists.txt",
+     'set(GGML_HEXAGON ON CACHE BOOL "" FORCE)',
+     'set(GGML_HEXAGON ON CACHE BOOL "" FORCE)\nset(SD_RPC ON CACHE BOOL "" FORCE)\nset(GGML_RPC_RDMA OFF CACHE BOOL "" FORCE)')
+edit(engine,
+     '  const char *max_vram = std::getenv("DIT_MAX_VRAM");',
+     """  // Only an explicitly launched, disposable H3 RPC experiment sets this.
+  // The local process owner supplies a private relay endpoint, never a
+  // peer-supplied address or an arbitrary filesystem path.
+  std::string studio_backend;
+  std::string studio_budget;
+  const char* studio_rpc = std::getenv("NM_STUDIO_H3_RPC");
+  if (studio_rpc && studio_rpc[0]) {
+    const std::string endpoint(studio_rpc);
+    const std::string prefix="unix:@studio-rpc-";
+    const std::string suffix=endpoint.substr(std::min(endpoint.size(),prefix.size()));
+    const bool valid=endpoint.compare(0,prefix.size(),prefix)==0 &&
+        suffix.size()==36 &&
+        suffix.find_first_not_of("0123456789abcdef-")==std::string::npos;
+    // Existing H3 video model kind is WAN. Restrict this experiment to the
+    // H3 audio-visual configuration, not ordinary Wan or image generation.
+    if (!valid || !params->audio_vae_path || !params->audio_vae_path[0] ||
+        !params->backend || !std::strstr(params->backend,"diffusion=HTP0")) {
+      g_create_error="invalid experimental Studio H3 RPC launch";
+      return nullptr;
+    }
+    studio_backend=params->backend;
+    const std::string local="diffusion=HTP0";
+    const auto position=studio_backend.find(local);
+    if (position+local.size()<studio_backend.size() &&
+        studio_backend[position+local.size()]!=',') {
+      g_create_error="Studio RPC requires a single local diffusion backend";
+      return nullptr;
+    }
+    studio_backend.replace(position,local.size(),"diffusion=HTP0&RPC0");
+    sd_params.backend=studio_backend.c_str();
+    sd_params.rpc_servers=studio_rpc;
+    sd_params.split_mode="diffusion=layer";
+    // Explicit per-device caps supplied only by the experimental planner.
+    const char* budget=std::getenv("NM_STUDIO_H3_RPC_BUDGET");
+    if (!budget || !budget[0]) {
+      g_create_error="Studio RPC requires explicit per-device memory limits";
+      return nullptr;
+    }
+    studio_budget=budget;
+    sd_params.max_vram=studio_budget.c_str();
+  }
+  const char *max_vram = std::getenv("DIT_MAX_VRAM");""")
+edit(engine,
+     '  if (max_vram && max_vram[0]) sd_params.max_vram = max_vram;',
+     '  if (studio_budget.empty() && max_vram && max_vram[0]) sd_params.max_vram = max_vram;')
+edit(engine, '#include "stable-diffusion.h"\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"', '#include "stable-diffusion.h"\n#include <cstring>\n#include <algorithm>\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"')
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
