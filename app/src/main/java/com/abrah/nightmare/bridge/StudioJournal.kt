@@ -14,6 +14,17 @@ internal fun atomicWrite(file:File, data:String) {
 
 internal fun JSONObject.active()=optString("phase") in setOf("Running","Paused","Cancelling")
 
+/** Both peers must report that their local canvas equals the shared revision. */
+internal fun bothCanvasesReady(state:JSONObject):Boolean {
+    val revision=state.optString("rev")
+    val devices=state.optJSONArray("devices") ?: return false
+    return revision.isNotEmpty() && state.optBoolean("online") &&
+        (0..1).all { i ->
+            val d=devices.optJSONObject(i)
+            d?.optString("rev")==revision && d.optBoolean("canvasReady")
+        }
+}
+
 /** A pair has exactly one writer, elected by certificate order, even across a partition.
  * The caller supplies the actor from its authenticated connection, never from JSON.
  * Telemetry does not advance the revision. Every state transition, including handoff, does. */
