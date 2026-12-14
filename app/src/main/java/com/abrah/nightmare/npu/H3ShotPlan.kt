@@ -10,6 +10,8 @@ object H3ShotPlan {
     private val nextSection = Regex("(?m)^[ \\t]*(?:overall_soundscape|non_diegetic_music|summary|retention_analysis|subject_definitions):[ \\t]*$")
     private val marker = Regex("(?m)^[ \\t]*\\[Shot ([1-9][0-9]*)\\][ \\t]*")
 
+    private val duration = Regex("""The target video lasts [0-9]+(\.[0-9]+)? seconds\.""")
+
     data class Plan(val prompts: List<String>) {
         val count: Int get() = prompts.size
     }
@@ -36,7 +38,11 @@ object H3ShotPlan {
             require(movement.isNotBlank()) { "H3 Shot ${index + 1} has no movement instructions" }
             val prefix = (master.substring(0, start) + before).trimEnd() + "\n"
             val rebuilt = prefix + "[Shot 1] " + movement + "\n\n" + suffix
-            H3Prompt.build(rebuilt, frames, fps)
+            val timed = if (duration.containsMatchIn(rebuilt)) rebuilt else {
+                val seconds = String.format(java.util.Locale.ROOT, "%.2f", frames.toDouble() / fps)
+                prefix + "The target video lasts $seconds seconds.\n[Shot 1] " + movement + "\n\n" + suffix
+            }
+            H3Prompt.build(timed, frames, fps)
         }
         return Plan(prompts)
     }
