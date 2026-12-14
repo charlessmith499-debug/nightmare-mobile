@@ -153,5 +153,81 @@ edit(sd/"src/core/runner_cache.cpp",
                 ggml_backend_tensor_set(tensor, data.data(), offset, bytes);
                 offset += bytes;
             }""")
+# Separate publishing the sampled video latent from waiting for the tablet.
+# The phone can decode audio while the paired worker decodes video. Preserve
+# the original packed tensor until audio extraction and local fallback end.
+edit(video,
+     """    static bool studio_h3_try_remote(StableDiffusionGGML* sd,
+                                          const GenerationRequest& req,
+                                          const sd::Tensor<float>& packed,
+                                          const char* dir, int* count) {""",
+     """    static bool studio_h3_publish_remote(StableDiffusionGGML* sd,
+                                          const GenerationRequest& req,
+                                          const sd::Tensor<float>& packed,
+                                          const char* dir) {""")
+edit(video,
+     """        LOG_INFO("Studio H3 video latent ready for paired VAE");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(17);
+        while""",
+     """        LOG_INFO("Studio H3 video latent ready for paired VAE");
+        return true;
+    }
+
+    static bool studio_h3_wait_remote(StableDiffusionGGML* sd,
+                                      const GenerationRequest& req, const char* dir,
+                                      std::chrono::steady_clock::time_point start, int* count) {
+        const std::string root(dir);
+        const std::string decision = root + "/decision";
+        const std::string frames = root + "/frames.nmv";
+        struct stat st{};
+        const auto deadline = start + std::chrono::minutes(17);
+        while""")
+edit(video,
+     """        sd_audio_t* generated_audio = nullptr;""",
+     """        const bool measure = studio_handoff_dir && !h3_video_latent_path &&
+            !latent_upscale_enabled && sd_version_is_minimax_h3(sd->version);
+        const std::string measure_root = measure ? studio_handoff_dir : "";
+        struct stat local_marker{};
+        const bool local_only = measure && ::stat((measure_root + "/prefer-local").c_str(), &local_marker) == 0;
+        auto decode_start = std::chrono::steady_clock::now();
+        bool published = false;
+        if (measure && !local_only && frames_out && num_frames_out &&
+            sd->get_cancel_flag() != SD_CANCEL_ALL) {
+            try {
+                // Apply exactly the same conditioning-frame removal as the
+                // later local path. Audio extraction still reads the original.
+                if (latents.video_conditioning_frame_count > 0 || latents.ref_image_num > 0) {
+                    auto video = latents.video_conditioning_frame_count > 0
+                        ? sd::ops::slice(final_latent, 2, 0, latents.video_target_frame_count > 0
+                            ? latents.video_target_frame_count
+                            : final_latent.shape()[2] - latents.video_conditioning_frame_count)
+                        : sd::ops::slice(final_latent, 2, latents.ref_image_num, final_latent.shape()[2]);
+                    if (latents.video_conditioning_frame_count > 0 && latents.ref_image_num > 0)
+                        video = sd::ops::slice(video, 2, latents.ref_image_num, video.shape()[2]);
+                    published = studio_h3_publish_remote(sd, request, video, studio_handoff_dir);
+                } else {
+                    published = studio_h3_publish_remote(sd, request, final_latent, studio_handoff_dir);
+                }
+            } catch (...) {
+                LOG_WARN("Studio H3 early latent handoff failed; retaining local fallback");
+            }
+            if (published) LOG_INFO("Studio H3 paired VAE may overlap phone audio decoding");
+        }
+
+        sd_audio_t* generated_audio = nullptr;""")
+edit(video,
+     """        const bool measure = studio_handoff_dir && !latent_upscale_enabled && sd_version_is_minimax_h3(sd->version);
+        const std::string measure_root = measure ? studio_handoff_dir : "";
+        struct stat local_marker{};
+        const bool local_only = measure && ::stat((measure_root + "/prefer-local").c_str(), &local_marker) == 0;
+        auto decode_start = std::chrono::steady_clock::now();
+        const bool remote_decoded = measure && !local_only && frames_out && num_frames_out &&
+            studio_h3_try_remote(sd, request, final_latent, studio_handoff_dir, num_frames_out);""",
+     """        if (!published && measure && !local_only && frames_out && num_frames_out) {
+            decode_start = std::chrono::steady_clock::now();
+            published = studio_h3_publish_remote(sd, request, final_latent, studio_handoff_dir);
+        }
+        const bool remote_decoded = published &&
+            studio_h3_wait_remote(sd, request, studio_handoff_dir, decode_start, num_frames_out);""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")
