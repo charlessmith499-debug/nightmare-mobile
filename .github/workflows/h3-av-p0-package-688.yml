@@ -118,17 +118,33 @@ jobs:
           export STUDIO_STORE_PASSWORD=duo-keystore-v1 STUDIO_KEY_PASSWORD=duo-keystore-v1
           export STUDIO_EXPECTED_CERT_SHA256=fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
           bash tools/sign_studio_update.sh --check
-      - name: Restore pinned Foxlet AAR
-        id: foxlet-cache
-        uses: actions/cache@v4
+      - name: Verify original Foxlet export
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49374875013" | jq -e '.head_sha == "8add7d56384f5e3a12b4b119923c497cef82f856" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
         with:
-          path: app/libs/foxlet-release.aar
-          key: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+          name: h3-verified-foxlet-aar
+          run-id: 49374875013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-foxlet
+      - name: Reuse verified Foxlet AAR without rebuilding
+        env:
+          EXPECTED_CACHE_KEY: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/retained-foxlet"
+          (cd "$src" && sha256sum -c SHA256SUMS)
+          test "$(cat "$src/cache-key.txt")" = "$EXPECTED_CACHE_KEY"
+          unzip -tq "$src/foxlet-release.aar"
+          mkdir -p app/libs
+          cp "$src/foxlet-release.aar" app/libs/
       - name: Prepare native prerequisites
         run: |
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
-          if [ ! -s app/libs/foxlet-release.aar ]; then bash tools/build_foxlet.sh; fi
+          test -s app/libs/foxlet-release.aar
           bash tools/fetch_prebuilt_assets.sh
       - name: Run focused H3 unit tests
         run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
