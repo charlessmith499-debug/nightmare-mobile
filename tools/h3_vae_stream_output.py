@@ -24,7 +24,15 @@ edit("src/pipeline/video.cpp",
     // RGB frame immediately and free it before allocating the next.
     static bool studio_h3_write_nmv(StableDiffusionGGML* sd, const GenerationRequest& req,
                                      const sd::Tensor<float>& latent, const char* path) {
-        auto vid = sd->decode_first_stage(latent, true);
+        // Paired inputs already contain only video channels. The local
+        // handoff can still carry packed H3 audio channels. Match the
+        // ordinary decode_video_outputs path, without copying a video-only
+        // tensor unnecessarily.
+        if (latent.empty() || latent.dim() < 4 ||
+            latent.shape()[3] < sd->get_latent_channel()) return false;
+        auto vid = latent.shape()[3] > sd->get_latent_channel()
+            ? sd->decode_first_stage(sd::ops::slice(latent, 3, 0, sd->get_latent_channel()), true)
+            : sd->decode_first_stage(latent, true);
         if (vid.empty() || vid.dim() < 4 || vid.shape()[0] != req.width ||
             vid.shape()[1] != req.height || vid.shape()[2] < req.frames ||
             vid.shape()[3] != 3 || sd->get_cancel_flag() == SD_CANCEL_ALL) return false;
