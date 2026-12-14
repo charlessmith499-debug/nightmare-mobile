@@ -409,6 +409,49 @@ elif mode=="app":
          """            val deadline=System.nanoTime()+30L*60*1_000_000_000L
             while(!closed.get() && !cancelled() && System.nanoTime()<deadline)Thread.sleep(200)""",
          """            while(!closed.get() && !cancelled())Thread.sleep(200)""")
+    # A probe precedes process creation; the worker itself and concurrent
+    # Android activity may consume RAM before the relay becomes ready.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt",
+         '            return JSONObject().put("ready",true).put("id",id.toString())',
+         """            val readyMemory=ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(readyMemory)
+            check(!readyMemory.lowMemory && readyMemory.availMem>=StudioRpcBudget.MIN_AVAILABLE)
+            return JSONObject().put("ready",true).put("id",id.toString())
+                .put("availableBytes",readyMemory.availMem)""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
+         'private val stop:()->Unit):Closeable {',
+         'private val stop:()->Unit,val availableBytes:Long=0L):Closeable {')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         """                    .put("id",id.toString()).toString().toByteArray())
+            }
+        })
+    }
+    /** Experimental native client endpoint""",
+         """                    .put("id",id.toString()).toString().toByteArray())
+            }
+        },reply.optLong("availableBytes",0L))
+    }
+    /** Experimental native client endpoint""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
+         '    val endpoint="unix:@"+name',
+         '    val endpoint="unix:@"+name\n    val availableBytes get()=client.availableBytes')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         """                if(offer==null)null else
+                    s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes""",
+         """                if(offer==null)null else {
+                    val relay=s.openRpcRelay(id,offer.contract){!s.live || runningId!=id}
+                    val budget=StudioRpcBudget.conservativeBytes(offer.availableBytes,relay.availableBytes)
+                    if(budget==null) {
+                        relay.close()
+                        null
+                    } else relay to budget
+                }""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         '        if(available<3L*1024*1024*1024)return null',
+         '        if(available<StudioRpcBudget.MIN_AVAILABLE)return null')
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         '        val peerGiB=(pair.second/(256L*1024*1024))/4.0',
+         '        val peerGiB=StudioRpcBudget.gibFloor(pair.second)')
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():

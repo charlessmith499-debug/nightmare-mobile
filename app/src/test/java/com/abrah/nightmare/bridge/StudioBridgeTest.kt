@@ -125,6 +125,17 @@ class StudioBridgeTest {
         } finally {pool.shutdownNow()}
     }
 
+    @Test fun rpcBudgetUsesLowerFreshMeasurementAndRoundsDown() {
+        val gib=1024L*1024*1024
+        assertEquals(3*gib,StudioRpcBudget.conservativeBytes(5*gib,3*gib))
+        assertEquals(4*gib,StudioRpcBudget.conservativeBytes(4*gib,6*gib))
+        assertNull(StudioRpcBudget.conservativeBytes(5*gib,3*gib-1))
+        assertNull(StudioRpcBudget.conservativeBytes(5*gib,0))
+        assertNull(StudioRpcBudget.conservativeBytes(-1,5*gib))
+        assertEquals(3.25,StudioRpcBudget.gibFloor(3*gib+gib/4+1),0.0)
+        assertEquals(0.0,StudioRpcBudget.gibFloor(-1),0.0)
+    }
+
     @Test fun rpcBinaryFragmentsAreBoundedAndFenced() {
         val id=java.util.UUID.randomUUID()
         val data=ByteArray(StudioRpcWire.LIMIT){(it%251).toByte()}
