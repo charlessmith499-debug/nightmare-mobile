@@ -376,9 +376,8 @@ object ModelInstaller {
             val append = from > 0 && code == HttpURLConnection.HTTP_PARTIAL
             // ⚠⚠ A 206 from the WRONG offset (a mirror that rounds ranges, or ignores the start) appended at ours
             // gives the right length of the wrong bytes, and the size is the only integrity check there is.
-            if (append && rangeStart(conn).let { it >= 0 && it != from }) {
-                part.delete()
-                throw IOException("the server resumed ${dest.name} from the wrong place. Download again. That file starts over.")
+            if (from > 0 && (!append || rangeStart(conn) != from)) {
+                throw IOException("The server did not honor the resume offset for ${dest.name}. Existing partial data retained; retry on a Range-capable connection.")
             }
             if (!append) from = 0L
 
@@ -549,7 +548,7 @@ object ModelInstaller {
                     if (code == HttpURLConnection.HTTP_OK) throw RangesRefused()
                     if (code != HttpURLConnection.HTTP_PARTIAL) throw IOException("HTTP $code for $url")
                     // ⚠ A 206 for another offset would be written at ours (see [fetchOnce]).
-                    if (rangeStart(conn).let { it >= 0 && it != pos }) throw RangesRefused()
+                    if (rangeStart(conn) != pos) throw RangesRefused()
                     java.io.RandomAccessFile(mt, "rw").use { raf ->
                         raf.seek(pos)
                         conn.inputStream.use { input ->
@@ -560,7 +559,7 @@ object ModelInstaller {
                                 val left = ends[i] - starts[i] - done.get(i)
                                 if (left <= 0) break
                                 val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                                if (n < 0) break
+                                if (n < 0) throw IOException("Range ended before its expected length")
                                 raf.write(buf, 0, n)
                                 done.addAndGet(i, n.toLong())
                                 tries = 0
@@ -600,7 +599,13 @@ object ModelInstaller {
             }, "fetch-${dest.name}-$i").apply { start() }
         }
         fun persist() = runCatching {
-            side.writeText((0 until PARALLEL).joinToString(" ") { synced.get(it).toString() })
+            // Preserve the last durable checkpoint if interrupted during a write.
+            val pending = File(side.path + ".tmp")
+            java.io.FileOutputStream(pending).use { stream ->
+                stream.write((0 until PARALLEL).joinToString(" ") { synced.get(it).toString() }.toByteArray())
+                stream.fd.sync()
+            }
+            if (!pending.renameTo(side)) throw IOException("Could not publish range checkpoint")
         }
         var lastPersist = 0L
         while (workers.any { it.isAlive }) {
@@ -620,12 +625,13 @@ object ModelInstaller {
         failure.get()?.let { t ->
             // ⚠ Nothing gained: let one connection try instead (a host that refuses ranges,
             // or limits connections). Something gained: fail now, resume next time.
-            if (t is RangesRefused || got == startedWith && startedWith == 0L) {
+            if (got == 0L && startedWith == 0L) {
                 Log.i(TAG, "${dest.name}: parallel download not possible (${t.message}); one connection")
                 mt.delete()
                 side.delete()
                 return false
             }
+            if (t is RangesRefused) throw IOException("Server refused a byte range for ${dest.name}. Existing ranges retained; retry on a Range-capable connection.", t)
             throw t as? IOException ?: IOException(t)
         }
         if (got != bytes || mt.length() != bytes) {
