@@ -76,4 +76,56 @@ class H3SoundtrackTest {
             H3Soundtrack(a).use { x -> H3Soundtrack(b).use { y -> assertNotEquals(x.fingerprint, y.fingerprint) } }
         } finally { a.delete(); b.delete() }
     }
+
+    @Test fun thirteenStereoShotsKeepExactContinuousSampleTimeline() {
+        val parts = 13
+        val frames = 56
+        val fps = 24
+        val rate = 44100
+        val totalFrames = (parts - 1) * (frames - 1) + frames
+        val samples = (totalFrames.toLong() * rate / fps).toInt()
+        val pcm = ByteArray(samples * 4) { i -> ((i * 31L + i / 257) % 251).toByte() }
+        fun fixture(count: Int): File {
+            val bytes = count * 4
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            header.put("RIFF".toByteArray()).putInt(36 + bytes).put("WAVEfmt ".toByteArray())
+            header.putInt(16).putShort(1).putShort(2).putInt(rate).putInt(rate * 4).putShort(4).putShort(16)
+            header.put("data".toByteArray()).putInt(bytes)
+            return File.createTempFile("h3-timeline", ".wav").apply {
+                outputStream().use { it.write(header.array()); it.write(pcm, 0, bytes) }
+            }
+        }
+        val exact = fixture(samples)
+        val short = fixture(samples - 1)
+        try {
+            H3Soundtrack(exact).use { audio ->
+                audio.requireCoverage(parts, frames, fps)
+                var previous = ByteArray(0)
+                var previousEnd = 0
+                var assembledBytes = 0
+                for (part in 0 until parts) {
+                    val start = (part.toLong() * (frames - 1) * rate / fps).toInt() * 4
+                    val end = ((part.toLong() * (frames - 1) + frames) * rate / fps).toInt() * 4
+                    val window = audio.window(part, frames, fps)
+                    assertEquals(rate, window.rate)
+                    assertEquals(2, window.channels)
+                    assertArrayEquals(pcm.copyOfRange(start, end), window.pcmS16le)
+                    val overlap = if (part == 0) 0 else previousEnd - start
+                    if (part > 0) {
+                        check(overlap > 0)
+                        assertArrayEquals(previous.copyOfRange(previous.size - overlap, previous.size),
+                            window.pcmS16le.copyOfRange(0, overlap))
+                    }
+                    assembledBytes += window.pcmS16le.size - overlap
+                    previous = window.pcmS16le
+                    previousEnd = end
+                }
+                assertEquals(pcm.size, assembledBytes)
+                assertEquals(pcm.size, previousEnd)
+            }
+            H3Soundtrack(short).use { audio ->
+                check(runCatching { audio.requireCoverage(parts, frames, fps) }.exceptionOrNull() is IllegalArgumentException)
+            }
+        } finally { exact.delete(); short.delete() }
+    }
 }
