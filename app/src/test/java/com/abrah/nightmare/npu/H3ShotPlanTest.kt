@@ -108,6 +108,7 @@ class H3ShotPlanTest {
         }
         val plan = H3ShotPlan.compile(master, 56)!!
         assertEquals(13, plan.count)
+        assertTrue(plan.prompts.all { it.contains("The target video lasts 2.33 seconds.") })
         val guide = "Picture 1: S1.\\nPicture 2: S2.\\nPicture 3: pose only.".replace("\\n", "\n")
         plan.prompts.forEachIndexed { index, prompt ->
             val merged = H3Retention.merge(prompt, guide, true)
