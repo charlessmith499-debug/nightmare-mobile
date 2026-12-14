@@ -434,6 +434,23 @@ object ModelInstaller {
         )
     }
 
+    /** Count only durable resume bytes, never the sparse parallel file's nominal length. */
+    internal fun retainedDownloadBytes(dest: File, bytes: Long): Long {
+        require(bytes > 0)
+        if (dest.isFile && dest.length() == bytes) return bytes
+        val part = partOf(dest)
+        if (part.isFile && part.length() in 1..bytes) return part.length()
+        val mt = File(dest.path + ".mt")
+        val side = File(dest.path + ".mt.ranges")
+        if (mt.isFile && mt.length() == bytes) {
+            val ranges = runCatching { side.readText().trim().split(' ').map { it.toLong() } }.getOrNull()
+            if (ranges != null && ranges.size == PARALLEL && ranges.indices.all { i ->
+                ranges[i] in 0..(bytes * (i + 1) / PARALLEL - bytes * i / PARALLEL)
+            }) return ranges.sum()
+        }
+        return 0L
+    }
+
     /** ⚠ [fetchOnce]'s single-stream partial. */
     private fun partOf(dest: File) = File(dest.path + ".part")
 
