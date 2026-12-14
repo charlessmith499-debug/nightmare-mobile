@@ -13,10 +13,11 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt b/app/src/main/
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 --- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 +++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
-@@ -774,8 +774,14 @@
+@@ -774,9 +774,15 @@
          // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
          // Keep this independent of the native reference + continuation capability guard above.
-         val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+         val referencedParts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+         val partPrompts = if (followPeople) referencedParts.map { H3FollowPerson.guide(it, twoPeople) } else referencedParts
 -        val soundtrackFile = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() }?.let(::File) else null
 +        val soundtrackSource = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() } else null
 +        val preparedSoundtrack = soundtrackSource?.let { source ->
