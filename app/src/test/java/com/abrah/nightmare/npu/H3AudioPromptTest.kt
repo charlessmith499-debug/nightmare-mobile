@@ -22,4 +22,32 @@ class H3AudioPromptTest {
         assertTrue(result.contains("Audio 1: follow"))
         assertTrue(result.contains("[Shot 1] Dance"))
     }
+
+    @Test fun customSoundtrackAndRetentionSurviveAudioConditioning() {
+        val raw = """
+            subject_definitions:
+            S1 and S2
+            retention_analysis:
+            N/A - no reference images, video or audio are supplied; everything is generated.
+            The hat stays on the ground after the toss.
+            Full body except the final kiss.
+            detailed_description:
+            [Shot 1] Kiss during the supported dip. Begin the zoom when lips meet.
+            non_diegetic_music:
+            N/A - no score, no soundtrack, no musical arrangement at any point.
+            Use the original Argentine tango soundtrack exclusively.
+            Align the final kiss with the musical phrase.
+            Never restart the soundtrack between shots.
+        """.trimIndent()
+        val result = H3AudioPrompt.apply(raw)
+        assertTrue(result.contains("The hat stays on the ground after the toss."))
+        assertTrue(result.contains("Full body except the final kiss."))
+        assertTrue(result.contains("Begin the zoom when lips meet."))
+        assertTrue(result.contains("Use the original Argentine tango soundtrack exclusively."))
+        assertTrue(result.contains("Align the final kiss with the musical phrase."))
+        assertTrue(result.contains("Never restart the soundtrack between shots."))
+        assertFalse(result.contains("N/A - no score"))
+        assertFalse(result.contains("N/A - no reference images"))
+        assertEquals(result, H3AudioPrompt.apply(result))
+    }
 }
