@@ -1,7 +1,7 @@
 name: H3 Studio AV validation
 on:
   push:
-    branches: [h3-studio-av]
+    branches: [h3-studio-av, h3-vae-allocation-diagnostics]
     paths-ignore:
       - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
