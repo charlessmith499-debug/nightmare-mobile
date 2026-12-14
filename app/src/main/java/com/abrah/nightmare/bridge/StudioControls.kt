@@ -33,6 +33,26 @@ internal fun StudioControls(bridge:StudioBridge) {
             else -> "Connect Studio devices"
         },maxLines=2)
     }
+    // Canvas-level controls: keep the existing journal and authenticated link.
+    // An edit is not synchronized until both devices acknowledge its revision.
+    if(bridge.connected && direct.live) {
+        val revision=state.optString("rev")
+        val synced=revision.isNotEmpty() && !bridge.conflict && state.optBoolean("online") &&
+            (0..1).all { devices?.optJSONObject(it)?.optString("rev")==revision }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick={bridge.command("publish")},
+                enabled=!bridge.active && state.optBoolean("online"),
+                modifier=Modifier.weight(1f)) { Text("Share canvas now") }
+            if(bridge.conflict) OutlinedButton(onClick={bridge.command("accept")},
+                enabled=!bridge.active,modifier=Modifier.weight(1f)) { Text("Use shared canvas") }
+        }
+        Text(when {
+            bridge.active -> "Canvas locked for current render"
+            bridge.conflict -> "Different canvases: choose which to keep"
+            synced && bridge.canvasMatchesShared -> "Both canvases synchronized"
+            else -> "Canvas synchronization pending"
+        },style=MaterialTheme.typography.bodySmall)
+    }
     var export by remember { mutableStateOf("") }
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         if(uri!=null)bridge.export(export,uri)
