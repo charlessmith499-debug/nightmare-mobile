@@ -211,7 +211,9 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
             if(channel===connection && connection.live)runCatching {
                 val stopped=connection.call(JSONObject().put("op","assist_rpc_stop").put("job",job)
                     .put("id",id.toString()).toString().toByteArray())
-                client.workerTimes=StudioWorkerTimes.parse(JSONObject(stopped.decodeToString()).optString("times"))
+                val status=JSONObject(stopped.decodeToString())
+                client.workerTimes=StudioWorkerTimes.parse(status.optString("times"))
+                client.workerMemory=status.optString("memory").take(400)
             }
         })
         return client

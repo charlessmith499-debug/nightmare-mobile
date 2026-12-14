@@ -25,6 +25,23 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
         @Volatile var closed=false
         val replies=ArrayBlockingQueue<ByteArray>(2)
         val poll=StudioRpcPoll()
+        private var samples=0L
+        private var minimum=Long.MAX_VALUE
+        private var maximum=0L
+        private var first=0L
+        @Volatile var budgetBytes=0L
+        @Synchronized fun observe(bytes:Long) {
+            if(bytes<0)return
+            if(samples==0L)first=bytes
+            minimum=minOf(minimum,bytes)
+            maximum=maxOf(maximum,bytes)
+            samples++
+        }
+        @Synchronized fun memorySummary():String {
+            if(samples==0L)return ""
+            val mib=1024L*1024
+            return "Peer available RAM: start ${first/mib}, min ${minimum/mib}, max ${maximum/mib} MiB; ${samples} samples; buffer cap ${budgetBytes/mib} MiB"
+        }
     }
     @Volatile private var current:Session?=null
     val active get()=current!=null
@@ -124,6 +141,7 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
         }
     }
     private var lastTimes:Triple<UUID,String,String>?=null
+    private var lastMemory:Triple<UUID,String,String>?=null
     @Synchronized fun stop(msg:JSONObject):JSONObject {
         val id=UUID.fromString(msg.getString("id"))
         current?.let {
@@ -131,7 +149,8 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
             terminate(it)
         }
         val times=lastTimes?.takeIf{it.first==id && it.second==msg.getString("job")}?.third
-        return JSONObject().put("stopped",true).put("times",times)
+        val memory=lastMemory?.takeIf{it.first==id && it.second==msg.getString("job")}?.third
+        return JSONObject().put("stopped",true).put("times",times).put("memory",memory)
     }
     private fun terminate(s:Session) {
         s.closed=true
@@ -146,6 +165,24 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
             lastTimes=runCatching {
                 if(file.length() in 5..80)Triple(s.id,s.job,file.readText()) else null
             }.getOrNull()
+            val info=ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+            s.observe(info.availMem)
+            val rejected=runCatching {
+                val log=File(s.dir,"worker.log")
+                java.io.RandomAccessFile(log,"r").use { reader ->
+                    val length=minOf(reader.length(),8192L).toInt()
+                    val bytes=ByteArray(length)
+                    reader.seek(reader.length()-length)
+                    reader.readFully(bytes)
+                    bytes.decodeToString().lineSequence().filter{
+                        it.startsWith("Studio RPC allocation refused:") ||
+                            it.startsWith("Studio RPC buffer ceiling reached:")
+                    }.lastOrNull()?.take(200)
+                }
+            }.getOrNull()
+            val summary=listOfNotNull(s.memorySummary().takeIf{it.isNotEmpty()},rejected).joinToString(". ")
+            lastMemory=Triple(s.id,s.job,summary)
             s.dir.deleteRecursively()
             if(current===s)current=null
         }

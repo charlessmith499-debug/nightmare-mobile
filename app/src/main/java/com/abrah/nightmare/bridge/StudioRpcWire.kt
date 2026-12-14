@@ -41,6 +41,7 @@ internal object StudioRpcWire {
 internal class StudioRpcClient(private val id:UUID,private val call:(ByteArray)->ByteArray,
                                private val stop:()->Unit):Closeable {
     @Volatile var workerTimes:StudioWorkerTimes?=null
+    @Volatile var workerMemory=""
     private val closed=java.util.concurrent.atomic.AtomicBoolean()
     fun write(data:ByteArray,offset:Int,count:Int) {
         check(!closed.get())

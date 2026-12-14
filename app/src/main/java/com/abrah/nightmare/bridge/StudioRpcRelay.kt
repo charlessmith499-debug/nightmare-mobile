@@ -17,6 +17,7 @@ internal class StudioRpcRelay(private val client:StudioRpcClient,
     private val listener=LocalServerSocket(name)
     val endpoint="unix:@"+name
     val workerTimes get()=client.workerTimes
+    val workerMemory get()=client.workerMemory
     private val closed=AtomicBoolean()
     @Volatile private var native:LocalSocket?=null
     private val accepting=thread(isDaemon=true,name="Studio native RPC relay") {

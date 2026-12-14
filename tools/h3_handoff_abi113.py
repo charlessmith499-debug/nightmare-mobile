@@ -522,13 +522,14 @@ elif mode=="app":
                 cooling=next
                 android.util.Log.i("StudioRPC","Helper cooling=$cooling, shared limit=${heat.limit} C")
             }
-            fun updateMemory() {
+            fun updateMemory():Long {
                 val info=ActivityManager.MemoryInfo()
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
                 val sample=File(dir,"cooling.memory")
                 val tmp=File(dir,"cooling.memory.new")
                 tmp.writeText(if(info.lowMemory)"0" else info.availMem.toString())
                 check(tmp.renameTo(sample))
+                return info.availMem
             }
             val launchMemory=ActivityManager.MemoryInfo()
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(launchMemory)
@@ -558,7 +559,7 @@ elif mode=="app":
          """                    while(!s.closed && !s.ended && job==authorizedJob() && resources(false) && cool() &&
                         process.isAlive && File(dir,"worker.log").length()<4L*1024*1024) {
                         updateCooling()
-                        updateMemory()
+                        s.observe(updateMemory())
                         Thread.sleep(1000)
                     }""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt",
@@ -609,7 +610,9 @@ elif mode=="app":
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(readyMemory)
             check(!readyMemory.lowMemory && StudioRpcBudget.canReady(readyMemory.availMem))
             val nativeCap=requireNotNull(StudioRpcBudget.conservativeBytes(launchMemory.availMem,readyMemory.availMem))
-            writeCap((StudioRpcBudget.gibFloor(nativeCap)*1024*1024*1024).toLong())
+            s.budgetBytes=(StudioRpcBudget.gibFloor(nativeCap)*1024*1024*1024).toLong()
+            writeCap(s.budgetBytes)
+            s.observe(readyMemory.availMem)
             return JSONObject().put("ready",true).put("id",id.toString())
                 .put("availableBytes",readyMemory.availMem)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
@@ -689,7 +692,7 @@ elif mode=="app":
          '        rpcRelay?.close()\n        rpcRelay=null',
          """        rpcRelay?.let {
             it.close()
-            lastRpcSummary=it.metricsSummary()
+            lastRpcSummary=listOf(it.metricsSummary(),it.workerMemory).filter{it.isNotBlank()}.joinToString(". ")
             workerTimes=it.workerTimes
         }
         rpcRelay=null""")
