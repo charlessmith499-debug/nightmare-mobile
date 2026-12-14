@@ -180,6 +180,64 @@ edit("src/model/vae/minimax_h3_vae.hpp",
             return result;""",
      """            return result;""")
 
+# Only the dedicated worker context omits encoder weights. The phone's
+# ordinary H3 runner still needs the encoder for reference conditioning.
+edit("src/pipeline/diffusion_engine.h",
+     "bool build_vae_runners();",
+     "bool build_vae_runners(bool studio_decode_only = false);")
+edit("src/pipeline/diffusion_engine.cpp",
+     "if (!build_vae_runners() || !first_stage_model || preview_vae || audio_vae_model)",
+     "if (!build_vae_runners(true) || !first_stage_model || preview_vae || audio_vae_model)")
+edit("src/pipeline/diffusion_engine.cpp",
+     "bool StableDiffusionGGML::build_vae_runners() {",
+     "bool StableDiffusionGGML::build_vae_runners(bool studio_decode_only) {")
+edit("src/pipeline/diffusion_engine.cpp",
+     "options.external_vae_is_invalid = external_vae_is_invalid;",
+     """options.external_vae_is_invalid = external_vae_is_invalid;
+    options.studio_decode_only = studio_decode_only;""")
+edit("src/pipeline/model_builders.h",
+     "bool external_vae_is_invalid = false;",
+     """bool external_vae_is_invalid = false;
+        bool studio_decode_only = false;""")
+edit("src/pipeline/model_builders.cpp",
+     """return std::make_shared<MiniMaxH3VAE::MiniMaxH3VideoVAERunner>(ctx.backends.runtime_backend(SDBackendModule::VAE),
+                                                                               tensor_storage_map,
+                                                                               "first_stage_model",
+                                                                               weight_manager);""",
+     """return std::make_shared<MiniMaxH3VAE::MiniMaxH3VideoVAERunner>(ctx.backends.runtime_backend(SDBackendModule::VAE),
+                                                                               tensor_storage_map,
+                                                                               "first_stage_model",
+                                                                               weight_manager,
+                                                                               options.studio_decode_only);""")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     """        MiniMaxH3VideoVAE() {
+            blocks["encoder"]         = std::make_shared<Encoder>();
+            blocks["quant_conv"]      = std::make_shared<Conv3d>(48,
+                                                            48,
+                                                            std::tuple{1, 1, 1});""",
+     """        explicit MiniMaxH3VideoVAE(bool decode_only = false) {
+            if (!decode_only) {
+                blocks["encoder"] = std::make_shared<Encoder>();
+                blocks["quant_conv"] = std::make_shared<Conv3d>(48, 48, std::tuple{1, 1, 1});
+            }""")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     "        MiniMaxH3VideoVAE model;",
+     """        MiniMaxH3VideoVAE model;
+        const bool studio_decode_only;""")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     """std::shared_ptr<RunnerWeightManager> weight_manager = nullptr)
+            : VAE(VERSION_MINIMAX_H3, backend, prefix, weight_manager),""",
+     """std::shared_ptr<RunnerWeightManager> weight_manager = nullptr,
+                                bool decode_only = false)
+            : VAE(VERSION_MINIMAX_H3, backend, prefix, weight_manager),
+              model(decode_only), studio_decode_only(decode_only),""")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     """bool circular_y = false) override {
+            auto input  = ensure_video_shape(x);""",
+     """bool circular_y = false) override {
+            if (studio_decode_only) return {};
+            auto input  = ensure_video_shape(x);""")
+
 for path, text in pending.items():
     path.write_text(text)
 print("Applied experimental H3 VAE-only context; no model/device validation claimed")
