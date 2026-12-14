@@ -224,7 +224,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val connection=channel?.takeIf{it.live} ?: throw IOException("Peer disconnected")
         val client=openRpc(job,contract)
         return try {
-            StudioRpcRelay(client){cancelled() || channel!==connection || !connection.live}
+            StudioRpcRelay(context.cacheDir,client){cancelled() || channel!==connection || !connection.live}
         } catch(e:Exception) {
             client.close()
             throw e
