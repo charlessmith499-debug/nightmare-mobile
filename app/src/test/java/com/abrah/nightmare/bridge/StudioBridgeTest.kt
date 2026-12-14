@@ -7,6 +7,20 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun rpcBudgetNeverExceedsWorkerEnforcedCap() {
+        val m=StudioRpcBudget.MIB
+        fun agree(probe:Long,ready:Long,cap:Long)=StudioRpcBudget.agreedBytes(probe*m,ready*m,cap*m)
+        // Memory fell between the phone's probe and actual tablet launch.
+        assertEquals(1024L*m,agree(2500,2400,1024))
+        assertEquals(1280L*m,agree(1850,2200,1536))
+        assertEquals(2048L*m,agree(4096,4096,2048))
+        assertNull(agree(2500,2500,0))
+        assertNull(agree(2500,2500,2304))
+        assertNull(agree(2500,2500,1200))
+        assertNull(agree(1700,2500,1024))
+        assertNull(agree(2500,1400,1024))
+    }
+
     @Test(timeout=90000) fun actualMutualTlsOverTcpAndRelayedTransport() {
         val dir=createTempDirectory().toFile()
         val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
