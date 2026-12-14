@@ -715,6 +715,13 @@ elif mode=="app":
                 gate=null
                 render=null
                 finished=end""")
+    # Keep user-defined identity, costume and scene retention on every shot.
+    # The ABI112 patch already provides separate reference pixels and continuation.
+    edit("app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt",
+         '        val guide = if (independent) independentGuidance(active) else guidance(active)',
+         """        if (independent) return H3Retention.merge(prompt, independentGuidance(active),
+            CHARACTER_1 in active && CHARACTER_2 in active)
+        val guide = guidance(active)""")
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():

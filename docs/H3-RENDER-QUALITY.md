@@ -1,0 +1,5 @@
+# Independent rendering quality workstream
+
+Base: 3469146f3106450854cda1a2f8f039d73e7f0a4c. Existing ABI112 staged code sends independent reference images on every part and supports a continuation frame. The independent reference guide formerly replaced the user's retention_analysis section wholesale. Preserve custom retention instructions, replace only exact generic generated placeholders, add stable per-reference role mapping once, and include explicit two-character separation and conditional framing guidance only when both character references are wired. Respect intentionally specified close-ups. Tests verify shared retention and action/audio preservation across numbered shots, no duplicate generated block, and single-reference behavior.
+
+This is prompt conditioning, not a hard motion or camera tracking system. No added reference images, tokens of visual conditioning, model weights, or device memory allocation requirements; text conditioning length may increase slightly. The actual effect on generated video and text-memory usage must be measured. Android staging and focused unit tests run on the independent branch. No APK.

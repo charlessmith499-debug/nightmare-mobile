@@ -7,6 +7,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class H3ShotPlanTest {
+    @Test fun independentRetentionPreservesCustomConstraintsAcrossShots() {
+        val guide="Picture 1: S1.\nPicture 2: S2.\nPicture 3: pose only."
+        val plan=H3ShotPlan.compile(master,107)!!
+        for(prompt in plan.prompts) {
+            val result=H3Retention.merge(prompt,guide,true)
+            assertTrue(result.contains("Preserve both identities and clothing."))
+            assertTrue(result.contains("Picture 3: pose only."))
+            assertTrue(result.contains("exactly two distinct recurring people"))
+            assertTrue(result.contains("No generated music."))
+            assertEquals(result,H3Retention.merge(result,guide,true))
+        }
+        val original=H3Prompt.build("Two people dancing",107,reference=true)
+        val result=H3Retention.merge(original,guide,true)
+        assertFalse(result.contains("Picture 1: keep the subject's identity"))
+        val one=H3Retention.merge(original,"Picture 1: S1.",false)
+        assertFalse(one.contains("exactly two distinct recurring people"))
+        val custom="subject_definitions:\nS1 and S2.\nretention_analysis:\nKeep snow, flame lamps, jeans and white hoodie.\ndetailed_description:\n[Shot 1] Dance."
+        val kept=H3Retention.merge(custom,guide,true)
+        assertTrue(kept.contains("Keep snow, flame lamps, jeans and white hoodie."))
+        assertTrue(kept.contains("[Shot 1] Dance."))
+    }
+
     private val master = """
         subject_definitions:
         S1 is the leader. S2 is the follower.
