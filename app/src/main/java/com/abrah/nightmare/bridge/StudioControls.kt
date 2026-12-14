@@ -61,6 +61,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                         }
                     }
                     Text(bridge.status)
+                    if(bridge.vaeDecision.isNotBlank())Text(bridge.vaeDecision,style=MaterialTheme.typography.bodySmall)
                     Text("Workspace · "+state.optString("phase","Connecting")+" · "+state.optString("rev").take(8))
                     if(bridge.conflict) {
                         Text("The canvases differ. Studio saves a private backup before replacing this canvas.")
