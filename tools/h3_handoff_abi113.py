@@ -114,6 +114,8 @@ elif mode=="app":
          """    private val verifiedCapability by lazy {
         runCatching { installed() }.getOrNull()
     }
+    fun contract():String? = verifiedCapability?.contract
+    fun probe(job:String):JSONObject? = if(job.isNotEmpty() && job==authorizedJob())capability() else null
     fun capability():JSONObject? {
         if(active || !canStart() || !resources(true) || !cool())return null
         val runtime=verifiedCapability ?: return null
@@ -131,7 +133,31 @@ elif mode=="app":
         if(live && !vae.active && !encoder.active)rpc.capability() else null""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          '                .put("ram",memory.availMem/1048576)',
-         '                .put("rpcCapability",if(idle && !vaeInstalling) s.rpcCapability() else null)\n                .put("ram",memory.availMem/1048576)')
+         '                .put("rpcCapability",if(!vm.busy && !conflict && !vaeInstalling) s.rpcCapability() else null)\n                .put("ram",memory.availMem/1048576)')
+    # A fresh, job-authorized probe avoids using stale journal memory
+    # snapshots to start a worker. The start handler still rechecks resources.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         '                "assist_rpc_start" -> {',
+         """                "assist_rpc_probe" -> {
+                    val cap=if(!vae.active && !encoder.active)rpc.probe(request.getString("job")) else null
+                    JSONObject().put("capability",cap ?: JSONObject.NULL).toString().toByteArray()
+                }
+                "assist_rpc_start" -> {""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
+         "    fun openRpc(job:String,contract:String):StudioRpcClient {",
+         """    data class RpcOffer(val contract:String,val availableBytes:Long)
+    fun probeRpc(job:String):RpcOffer? {
+        val contract=rpc.contract() ?: return null
+        val reply=JSONObject(remote(JSONObject().put("op","assist_rpc_probe").put("job",job)).decodeToString())
+        val cap=reply.optJSONObject("capability") ?: return null
+        if(cap.optString("contract")!=contract || cap.optString("backend")!="CPU")return null
+        val available=cap.optLong("availableBytes",0L)
+        // The native partitioner reserves 2 GiB, so a tiny remainder
+        // cannot accommodate a meaningful remote cut.
+        if(available<3L*1024*1024*1024)return null
+        return RpcOffer(contract,available)
+    }
+    fun openRpc(job:String,contract:String):StudioRpcClient {""")
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():
