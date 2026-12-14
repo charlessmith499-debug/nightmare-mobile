@@ -61,3 +61,20 @@ internal class StudioRpcClient(private val id:UUID,private val call:(ByteArray)-
     }
     override fun close() {if(closed.compareAndSet(false,true))stop()}
 }
+
+/** Called serially by the link responder. A long poll blocks the next write
+ * on this same stream. Yield after each upload, back off during native work. */
+internal class StudioRpcPoll {
+    private var next=0L
+    fun activity() { next=0 }
+    fun timeoutMs():Long {
+        val delay=next
+        next=when(delay) {
+            0L -> 5L
+            5L -> 25L
+            25L -> 100L
+            else -> 200L
+        }
+        return delay
+    }
+}

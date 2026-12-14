@@ -125,6 +125,49 @@ class StudioBridgeTest {
         } finally {pool.shutdownNow()}
     }
 
+    @Test(timeout=15000) fun closeInterruptsResponderAndReconnectionHasNoStaleReplies() {
+        val pool=java.util.concurrent.Executors.newSingleThreadExecutor()
+        val seconds=java.util.concurrent.TimeUnit.SECONDS
+        val started=java.util.concurrent.CountDownLatch(1)
+        val stopped=java.util.concurrent.CountDownLatch(1)
+        try {
+            java.net.ServerSocket(0,1,java.net.InetAddress.getLoopbackAddress()).use { server ->
+                fun connect()=java.net.Socket(server.inetAddress,server.localPort)
+                Duplex(connect()){it}.use { client ->
+                    Duplex(server.accept()){ bytes ->
+                        started.countDown()
+                        try { java.util.concurrent.CountDownLatch(1).await() } finally { stopped.countDown() }
+                        bytes
+                    }.use { peer ->
+                        val pending=pool.submit<Boolean>{runCatching{client.call(byteArrayOf(1))}.isFailure}
+                        assertTrue(started.await(3,seconds))
+                        peer.close()
+                        peer.close()
+                        assertTrue(stopped.await(3,seconds))
+                        assertTrue(pending.get(3,seconds))
+                        assertFalse(client.live)
+                    }
+                }
+                Duplex(connect()){it}.use { client ->
+                    Duplex(server.accept()){it}.use {
+                        assertArrayEquals(byteArrayOf(2),client.call(byteArrayOf(2)))
+                    }
+                }
+            }
+        } finally { pool.shutdownNow() }
+    }
+
+    @Test fun rpcPollYieldsToUploadsAndBoundsIdleWait() {
+        val poll=StudioRpcPoll()
+        repeat(128) {
+            poll.activity()
+            assertEquals(0L,poll.timeoutMs())
+        }
+        assertEquals(listOf(5L,25L,100L,200L,200L),List(5){poll.timeoutMs()})
+        poll.activity()
+        assertEquals(0L,poll.timeoutMs())
+    }
+
     @Test fun rpcMetricsSeparatePayloadFromEmptyPolls() {
         val m=StudioRpcMetrics()
         m.record(StudioRpcWire.WRITE,512,byteArrayOf(StudioRpcWire.WAIT.toByte()),10)
@@ -133,8 +176,12 @@ class StudioBridgeTest {
         m.record(StudioRpcWire.READ,0,byteArrayOf(StudioRpcWire.EOF.toByte()),40)
         m.record(StudioRpcWire.READ,0,byteArrayOf(StudioRpcWire.DATA.toByte()),50)
         m.record(StudioRpcWire.WRITE,10,byteArrayOf(99),60)
-        assertEquals(StudioRpcMetrics.Sample(512,2,10,20,1,30),m.snapshot())
+        assertEquals(StudioRpcMetrics.Sample(512,2,10,20,1,30,1),m.snapshot())
         assertTrue(m.summary().contains("idle polls 1"))
+        val rate=StudioRpcMetrics()
+        rate.record(StudioRpcWire.WRITE,1048576,byteArrayOf(StudioRpcWire.WAIT.toByte()),500000000)
+        assertTrue(rate.summary().contains("2.00 MiB/s"))
+        assertTrue(rate.summary().contains("500.00 ms"))
     }
 
     @Test fun rpcBudgetUsesLowerFreshMeasurementAndRoundsDown() {
@@ -260,9 +307,14 @@ class StudioBridgeTest {
             assertThrows(IllegalStateException::class.java){request(1,"cancel",handoff.getString("rev"))}
             val paused=request(0,"pause",handoff.getString("rev"))
             request(0,"resume",paused.getString("rev"))
-            val done=JSONObject().put("job",started.getString("job")).put("status","Completed")
+            val done=JSONObject().put("rpcSummary","measured RPC").put("job",started.getString("job")).put("status","Completed")
             assertThrows(IllegalStateException::class.java){request(1,"finish",extra=done)}
-            repeat(2){assertEquals(1,request(0,"finish",extra=done).getJSONArray("history").length())}
+            repeat(2) {
+                val history=request(0,"finish",extra=done).getJSONArray("history")
+                assertEquals(1,history.length())
+                assertEquals("measured RPC",history.getJSONObject(0).getString("rpcSummary"))
+                journal=StudioJournal(file)
+            }
         } finally {dir.deleteRecursively()}
     }
     @Test fun boundedAssistantReferenceRoles() {

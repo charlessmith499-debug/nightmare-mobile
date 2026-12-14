@@ -24,6 +24,7 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
         @Volatile var ended=false
         @Volatile var closed=false
         val replies=ArrayBlockingQueue<ByteArray>(2)
+        val poll=StudioRpcPoll()
     }
     @Volatile private var current:Session?=null
     val active get()=current!=null
@@ -113,10 +114,11 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
             require(!s.ended)
             requireNotNull(s.socket).outputStream.apply{
                 write(data,StudioRpcWire.HEADER,f.bytes);flush()
+                s.poll.activity()
             }
             byteArrayOf(StudioRpcWire.WAIT.toByte())
         } else {
-            s.replies.poll(100,TimeUnit.MILLISECONDS)
+            s.replies.poll(s.poll.timeoutMs(),TimeUnit.MILLISECONDS)?.also { s.poll.activity() }
                 ?: byteArrayOf((if(s.ended || s.closed)StudioRpcWire.EOF else StudioRpcWire.WAIT).toByte())
         }
     }
