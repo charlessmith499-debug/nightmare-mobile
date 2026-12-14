@@ -238,6 +238,32 @@ edit("src/model/vae/minimax_h3_vae.hpp",
             if (studio_decode_only) return {};
             auto input  = ensure_video_shape(x);""")
 
+# Restrict experimental tile settings to the decoder-only worker. Never alter
+# reference encoding or normal phone decoding. The CLI's environment is set
+# locally by the app, not by a remote peer. Default remains the original 16.
+edit("src/model/vae/minimax_h3_vae.hpp",
+     "#include <cmath>",
+     "#include <cmath>\n#include <cstdlib>\n#include <cstring>")
+edit("src/model/vae/minimax_h3_vae.hpp",
+     """        static sd_tiling_params_t h3_tiling(sd_tiling_params_t params) {
+            params.enabled         = true;
+            params.temporal_tiling = false;
+            params.tile_size_x     = 16;
+            params.tile_size_y     = 16;""",
+     """        sd_tiling_params_t h3_tiling(sd_tiling_params_t params) const {
+            int tile = 16;
+            if (studio_decode_only) {
+                const char* setting = std::getenv("STUDIO_H3_SPATIAL_TILE");
+                if (setting && std::strcmp(setting, "12") == 0) tile = 12;
+                if (setting && std::strcmp(setting, "8") == 0) tile = 8;
+            }
+            params.enabled         = true;
+            params.temporal_tiling = false;
+            params.rel_size_x      = studio_decode_only ? 0.f : params.rel_size_x;
+            params.rel_size_y      = studio_decode_only ? 0.f : params.rel_size_y;
+            params.tile_size_x     = tile;
+            params.tile_size_y     = tile;""")
+
 for path, text in pending.items():
     path.write_text(text)
 print("Applied experimental H3 VAE-only context; no model/device validation claimed")
