@@ -1,7 +1,7 @@
 name: H3 Studio AV validation
 on:
   push:
-    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix]
     paths-ignore:
       - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
@@ -12,6 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
+    if: github.ref != 'refs/heads/h3-studio-av-rpc-lifecycle-fix' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpc-validation]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -92,6 +93,9 @@ jobs:
             sleep 15
           done
           bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest'
+      - name: Compile Android instrumentation regression tests
+        if: github.ref == 'refs/heads/h3-studio-av-rpc-lifecycle-fix'
+        run: bash gradlew :app:compileDebugAndroidTestKotlin
       - name: Compile staged native core without packaging
         run: bash backend/build.sh --no-stage
       - name: Upload test results
