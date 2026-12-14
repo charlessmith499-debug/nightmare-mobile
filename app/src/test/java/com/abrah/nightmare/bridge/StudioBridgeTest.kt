@@ -377,6 +377,18 @@ class StudioBridgeTest {
         } finally {dir.deleteRecursively()}
     }
 
+    @Test fun remoteVaeTestSkipsBaselineButNotSafetyGuards() {
+        val bytes=40L*1024*1024
+        val rate=12L*1024*1024
+        val baseline=StudioVaePolicy.remoteDecision(null,null,bytes,rate,0,6000)
+        assertFalse(baseline.remote)
+        assertTrue(baseline.reason.contains("local VAE first"))
+        assertTrue(StudioVaePolicy.remoteDecision(null,null,bytes,rate,0,6000,true).remote)
+        assertFalse(StudioVaePolicy.remoteDecision(null,null,bytes,rate,3,6000,true).remote)
+        assertFalse(StudioVaePolicy.remoteDecision(null,null,bytes,rate,0,4096,true).remote)
+        assertFalse(StudioVaePolicy.remoteDecision(null,null,0,rate,0,6000,true).remote)
+    }
+
     @Test fun measuredVaePolicyAvoidsSlowOrHotWorkers() {
         val cpu=StudioVaePolicy.Sample(100000,900,1)
         val gpu=StudioVaePolicy.Sample(60000,800,1)
