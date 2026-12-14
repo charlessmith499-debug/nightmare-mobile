@@ -1465,7 +1465,7 @@
     <string name="knob_motion_fps">Frame rate</string>
     <string name="hint_motion_fps">How often the driving video is read. 24 is Wan\'s own rate and looks best. 12 and 8 are faster but move in bigger jumps: Smooth motion fills them in.</string>
     <string name="knob_follow">Follow the person</string>
-    <string name="hint_h3_follow">Experimental camera guidance: keep the principal people in frame across every shot. Not yet a verified tracking lock.</string>
+    <string name="hint_h3_follow">Keep the principal people in frame using camera guidance and lightweight sampled framing checks. Not a guaranteed tracking lock.</string>
     <string name="hint_motion_follow">The crop moves with the person on every frame, so a dancer who crosses the room stays large. Off: the box in the Video tab cuts every frame the same way.</string>
     <string name="knob_align">Line up my picture</string>
     <string name="hint_motion_align">Crops your picture so its person stands where the dancer starts, at the dancer\'s size, so the clip does not open on two people.</string>
