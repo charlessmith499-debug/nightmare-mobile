@@ -7,6 +7,26 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun rpcBudgetSafetyInvariantsAcrossBoundarySamples() {
+        val m=StudioRpcBudget.MIB
+        val q=256*m
+        val values=(0L..4096L step 64).map{it*m}.plus(
+            listOf(Long.MIN_VALUE,-1,Long.MAX_VALUE,1792*m-1,1792*m+1,
+                1536*m-1,1536*m+1,2048*m+1))
+        val caps=(-1L..9L).flatMap{listOf(it*q-1,it*q,it*q+1)} +
+            listOf(Long.MIN_VALUE,Long.MAX_VALUE)
+        for(p in values) for(r in values) for(c in caps) {
+            val actual=StudioRpcBudget.agreedBytes(p,r,c)
+            val valid=p>=1792*m && r>=1536*m && c in q..2048*m && c%q==0L
+            if(!valid) check(actual==null) else {
+                check(actual!=null)
+                check(actual in q..2048*m && actual%q==0L && actual<=c)
+                check(actual<=p-512*m && actual<=r-512*m)
+                check(actual==(minOf(p-512*m,r-512*m,c,2048*m)/q)*q)
+            }
+        }
+    }
+
     @Test fun rpcBudgetNeverExceedsWorkerEnforcedCap() {
         val m=StudioRpcBudget.MIB
         fun agree(probe:Long,ready:Long,cap:Long)=StudioRpcBudget.agreedBytes(probe*m,ready*m,cap*m)
