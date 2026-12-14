@@ -226,8 +226,8 @@ elif mode=="app":
         val cap=reply.optJSONObject("capability") ?: return null
         if(cap.optString("contract")!=contract || cap.optString("backend")!="CPU")return null
         val available=cap.optLong("availableBytes",0L)
-        // The native partitioner reserves 2 GiB, so a tiny remainder
-        // cannot accommodate a meaningful remote cut.
+        // Admission is not a promise that a graph cut fits. The native
+        // planner and live per-cut measurements enforce the smaller budget.
         if(available<3L*1024*1024*1024)return null
         return RpcOffer(contract,available)
     }
@@ -317,7 +317,7 @@ elif mode=="app":
                     phoneBudget!=null) studioGate?.rpcEnvironment(phoneBudget).orEmpty() else emptyMap()
                 val h3Launch=!upscalerOnly && (modelId==ModelCatalog.MINIMAX_H3.id || modelId==ModelCatalog.MINIMAX_H3_REF.id)
                 if(h3Launch && studioGate?.mode==com.abrah.nightmare.bridge.StudioCompute.SPLIT && rpcEnv.isEmpty()) {
-                    error("Split diffusion unavailable: streamed HTP execution and a ready tablet with at least 3 GiB available RAM are required")
+                    error("Split diffusion unavailable: streamed HTP execution and a ready tablet are required (1792 MiB before launch, 1536 MiB after launch)")
                 }
                 if(rpcEnv.isNotEmpty())say("Studio H3 experimental remote diffusion launch: "+rpcEnv["NM_STUDIO_H3_RPC_BUDGET"])
                 val p = ProcessBuilder(cmd).apply {""")
@@ -507,7 +507,7 @@ elif mode=="app":
          '            return JSONObject().put("ready",true).put("id",id.toString())',
          """            val readyMemory=ActivityManager.MemoryInfo()
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(readyMemory)
-            check(!readyMemory.lowMemory && readyMemory.availMem>=StudioRpcBudget.MIN_AVAILABLE)
+            check(!readyMemory.lowMemory && StudioRpcBudget.canReady(readyMemory.availMem))
             return JSONObject().put("ready",true).put("id",id.toString())
                 .put("availableBytes",readyMemory.availMem)""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt",
@@ -532,7 +532,7 @@ elif mode=="app":
                 }""")
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt",
          '        if(available<3L*1024*1024*1024)return null',
-         '        if(available<StudioRpcBudget.MIN_AVAILABLE)return null')
+         '        if(!StudioRpcBudget.canProbe(available))return null')
     edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
          '        val peerGiB=(pair.second/(256L*1024*1024))/4.0',
          '        val peerGiB=StudioRpcBudget.gibFloor(pair.second)')

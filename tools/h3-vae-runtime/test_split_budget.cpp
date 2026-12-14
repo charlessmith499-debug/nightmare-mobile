@@ -5,6 +5,16 @@
 
 int main() {
     using studio_h3::bounded_suffix;
+    using studio_h3::remote_weight_budget;
+    constexpr int64_t MiB=1024ll*1024;
+    assert(remote_weight_budget(1024*MiB,2048*MiB)==512*MiB);
+    assert(remote_weight_budget(1280*MiB,2048*MiB)==768*MiB);
+    assert(remote_weight_budget(1536*MiB,2048*MiB)==1024*MiB);
+    assert(remote_weight_budget(2048*MiB,400*MiB)==400*MiB);
+    assert(remote_weight_budget(512*MiB,2048*MiB)==0);
+    assert(remote_weight_budget(1536*MiB,-1)==0);
+    assert(bounded_suffix({600*MiB,400*MiB,300*MiB},remote_weight_budget(1024*MiB,2048*MiB))==300*MiB);
+    assert(bounded_suffix({600*MiB,400*MiB,600*MiB},remote_weight_budget(1024*MiB,2048*MiB))==0);
     assert(bounded_suffix({100,200,300,0},500)==500);
     assert(bounded_suffix({100,200,300,0},499)==300);
     assert(bounded_suffix({100,200,300,0},299)==0);

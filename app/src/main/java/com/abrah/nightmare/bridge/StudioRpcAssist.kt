@@ -40,7 +40,8 @@ internal class StudioRpcAssist(private val context:Context,private val authorize
     private fun resources(start:Boolean):Boolean {
         val info=ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
-        return !info.lowMemory && info.availMem>(if(start) 2048L*1024*1024 else 512L*1024*1024)
+        return !info.lowMemory && (if(start) StudioRpcBudget.canProbe(info.availMem)
+            else info.availMem>StudioRpcBudget.SYSTEM_RESERVE)
     }
     private fun cool()=context.getSystemService(PowerManager::class.java).currentThermalStatus<3
     @Synchronized fun start(msg:JSONObject,heat:StudioHeat):JSONObject {

@@ -414,13 +414,21 @@ class StudioBridgeTest {
     }
 
     @Test fun rpcBudgetUsesLowerFreshMeasurementAndRoundsDown() {
-        val gib=1024L*1024*1024
-        assertEquals(3*gib,StudioRpcBudget.conservativeBytes(5*gib,3*gib))
-        assertEquals(4*gib,StudioRpcBudget.conservativeBytes(4*gib,6*gib))
-        assertNull(StudioRpcBudget.conservativeBytes(5*gib,3*gib-1))
-        assertNull(StudioRpcBudget.conservativeBytes(5*gib,0))
-        assertNull(StudioRpcBudget.conservativeBytes(-1,5*gib))
-        assertEquals(3.25,StudioRpcBudget.gibFloor(3*gib+gib/4+1),0.0)
+        val mib=1024L*1024
+        assertTrue(StudioRpcBudget.canProbe(2048*mib))
+        assertTrue(StudioRpcBudget.canProbe(1792*mib))
+        assertFalse(StudioRpcBudget.canProbe(1792*mib-1))
+        assertTrue(StudioRpcBudget.canReady(1536*mib))
+        assertFalse(StudioRpcBudget.canReady(1536*mib-1))
+        assertEquals(1024*mib,StudioRpcBudget.conservativeBytes(1792*mib,1536*mib))
+        assertEquals(1280*mib,StudioRpcBudget.conservativeBytes(2048*mib,1792*mib))
+        assertEquals(1536*mib,StudioRpcBudget.conservativeBytes(2048*mib,2304*mib))
+        assertEquals(2048*mib,StudioRpcBudget.conservativeBytes(4096*mib,3072*mib))
+        assertNull(StudioRpcBudget.conservativeBytes(2048*mib,1536*mib-1))
+        assertNull(StudioRpcBudget.conservativeBytes(1792*mib-1,2048*mib))
+        assertNull(StudioRpcBudget.conservativeBytes(2048*mib,0))
+        assertNull(StudioRpcBudget.conservativeBytes(-1,2048*mib))
+        assertEquals(1.25,StudioRpcBudget.gibFloor(1536*mib-1),0.0)
         assertEquals(0.0,StudioRpcBudget.gibFloor(-1),0.0)
     }
 

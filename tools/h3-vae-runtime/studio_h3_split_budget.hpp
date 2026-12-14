@@ -2,8 +2,19 @@
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include <algorithm>
 
 namespace studio_h3 {
+// Android has already deducted system headroom and capped native allocation.
+// Within that cap keep room for graph activations, scheduler buffers and I/O.
+// The logical suffix is conservative; actual per-cut allocation checks remain
+// authoritative. No full model or activation graph is admitted by this helper.
+inline int64_t remote_weight_budget(int64_t native_cap,int64_t reported_capacity) {
+    constexpr int64_t MiB=1024ll*1024;
+    if(native_cap<=512*MiB || reported_capacity<=0)return 0;
+    const int64_t workspace=std::max<int64_t>(512*MiB,native_cap/3);
+    return std::min<int64_t>(reported_capacity,native_cap-workspace);
+}
 // The first cut remains on the main device. No overflow and no partial
 // cut assignment; zero-weight trailing cuts do not consume the budget.
 inline int64_t bounded_suffix(const std::vector<int64_t>& cuts,int64_t budget) {

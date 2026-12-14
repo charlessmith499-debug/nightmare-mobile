@@ -711,11 +711,10 @@ edit(partition,
             std::getenv("NM_STUDIO_H3_RPC_BUDGET") != nullptr;
         if (studio_streaming) assignment.studio_layout=studio_h3::layout_id(segment_param_bytes);
         if (studio_streaming && !reuse_assignments) {
-            constexpr int64_t headroom = 2ll*1024*1024*1024;
             const auto remote_limit = graph_cut_layer_split_backend_vram_limit(
                 backend_vram_limits,1,primary_backend_vram_limit);
-            const int64_t remote_capacity = remote_limit > size_t(headroom)
-                ? std::min<int64_t>(backend_capacities[1],int64_t(remote_limit)-headroom) : 0;
+            const int64_t remote_capacity = studio_h3::remote_weight_budget(
+                int64_t(remote_limit),backend_capacities[1]);
             const auto remote_bytes = studio_h3::timed_suffix(segment_param_bytes,remote_capacity,
                 std::getenv("NM_STUDIO_H3_PROFILE"));
             if (remote_bytes <= 0 || remote_bytes >= total_param_bytes) {
@@ -727,8 +726,9 @@ edit(partition,
             // original device budget when allocating weights and activations.
             backend_capacities[0]=total_param_bytes-remote_bytes;
             backend_capacities[1]=remote_capacity;
-            LOG_INFO("%s Studio streamed split: phone %.1f MiB logical weights, remote %.1f MiB",
-                desc,backend_capacities[0]/1048576.0,remote_bytes/1048576.0);
+            LOG_INFO("%s Studio streamed split: phone %.1f MiB logical weights, remote %.1f MiB; remote cap %.1f MiB, weight allowance %.1f MiB",
+                desc,backend_capacities[0]/1048576.0,remote_bytes/1048576.0,
+                remote_limit/1048576.0,remote_capacity/1048576.0);
         }
         std::vector<ggml_backend_t> backend_by_segment(plan.segments.size(), split_backends[0]);""")
 edit(runner, "#include <algorithm>", "#include <algorithm>\n#include <cstdlib>\n#include <chrono>")

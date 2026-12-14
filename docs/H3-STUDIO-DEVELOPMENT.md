@@ -103,3 +103,8 @@ The archive-only alternative `--archive /path/to/existing.apk` cannot establish 
 ### Multi-workflow split calibration
 
 - [x] Store up to 16 independent, exact-scope split profiles instead of overwriting a single profile when changing workflows, peer, route or thermal policy. Ignore profiles older than seven days; retain a fresh matching legacy profile. Each native layout fingerprint remains enforced. Added regression coverage; pending CI and physical validation.
+
+## Priority zero: low-memory tablet admission
+
+- [x] Both validations passed at 63fe879 (49292684503, 49292684453). Prior 3 GiB admission and fixed 2 GiB native workspace reservation excluded a tablet with roughly 2 GiB available. Replace with 1792 MiB prelaunch and 1536 MiB postlaunch admission, 512 MiB Android reserve, at most 2048 MiB native allocator cap, rounded down. Reserve max(512 MiB, one third of native cap) inside the native cap for workspace; bound logical weight assignment and retain per-cut allocation checks. Added boundary and whole-cut tests. Actual low-memory H3 cuts, peak memory and performance remain unverified.
+- [ ] Before packaging, validate the new gates, inspect measured cut sizes and prove useful remote compute at a roughly 2 GiB starting budget. If no cut fits, reduce cut workspace/weight residency or partition more finely; do not blindly shrink the Android safety reserve. VAE remains a separate path with its own memory constraints. No claim of 2 GiB overall process RSS or physical acceleration until measured.
