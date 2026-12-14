@@ -29,7 +29,7 @@ def fixture(path):
             struct.pack("<IQIQ",1,size,24,0))
     block=bytes((i*31+i//257)%251 for i in range(257*251))
     with path.open("wb") as f:
-        f.write(header+b"\\0"*((-len(header))%32))
+        f.write(header+b"\0"*((-len(header))%32))
         q,r=divmod(size,len(block))
         for _ in range(q): f.write(block)
         f.write(block[:r])
@@ -52,7 +52,7 @@ def run(build):
                 if worker.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("Worker unavailable")
                 time.sleep(0.01)
-            client = subprocess.Popen([build / "test_studio_rpc", path, "--transfer"])
+            client = subprocess.Popen([build / "test_studio_rpc", path, "--transfer"], env=dict(os.environ,NM_STUDIO_RPC_LOCAL_LOOKUP="1"))
             client_peak = peak(client, deadline)
             worker_peak = peak(worker, deadline)
             assert "Studio RPC verified local weight reuse" in log.read_text(), log.read_text()
