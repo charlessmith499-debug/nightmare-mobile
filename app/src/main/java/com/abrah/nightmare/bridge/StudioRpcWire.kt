@@ -16,6 +16,13 @@ internal object StudioRpcWire {
     const val DATA=2
     const val EOF=3
     data class Frame(val op:Int,val id:UUID,val bytes:Int)
+    /** A late reply from an old worker must never authorize a new RPC session. */
+    fun requireReady(reply:org.json.JSONObject, expected:UUID):org.json.JSONObject {
+        check(reply.optBoolean("ready") && reply.optString("id")==expected.toString()) {
+            "Tablet RPC worker did not acknowledge this session"
+        }
+        return reply
+    }
     fun isFrame(data:ByteArray)=data.isNotEmpty() && data[0]==0.toByte()
     fun parse(data:ByteArray):Frame {
         require(isFrame(data) && data.size in HEADER..HEADER+LIMIT)
