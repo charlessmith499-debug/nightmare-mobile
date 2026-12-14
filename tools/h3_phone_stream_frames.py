@@ -483,6 +483,16 @@ edit(pipeline,
 # directory, with one worker connection. No public TCP listener.
 rpc=sd/"ggml/src/ggml-rpc/ggml-rpc.cpp"
 transport=sd/"ggml/src/ggml-rpc/transport.cpp"
+rpc_header=sd/"ggml/include/ggml-rpc.h"
+# Shipping patches add nine GGML ops, changing numeric graph op IDs.
+# Upstream HELLO ignores patch mismatches, so bump the major as well:
+# an unmodified peer must never deserialize a Studio graph.
+edit(rpc_header, "#define RPC_PROTO_MAJOR_VERSION    6", "#define RPC_PROTO_MAJOR_VERSION    7")
+edit(rpc_header, "#define RPC_PROTO_PATCH_VERSION    0", "#define RPC_PROTO_PATCH_VERSION    1")
+edit(rpc_header, "GGML_OP_COUNT == 101", "GGML_OP_COUNT == 110")
+edit(rpc,
+     "response.major != RPC_PROTO_MAJOR_VERSION || response.minor > RPC_PROTO_MINOR_VERSION",
+     "response.major != RPC_PROTO_MAJOR_VERSION || response.minor != RPC_PROTO_MINOR_VERSION || response.patch != RPC_PROTO_PATCH_VERSION")
 edit(rpc,
      """    size_t pos = endpoint.find(':');""",
      """    if (endpoint.compare(0,5,"unix:")==0) {
