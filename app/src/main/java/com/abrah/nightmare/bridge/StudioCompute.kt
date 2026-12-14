@@ -16,6 +16,19 @@ internal enum class StudioCompute(val label:String,val media:Boolean,val diffusi
     }
 }
 
+/** An offline AUTO/A run is local; explicit remote modes must not be silently downgraded. */
+internal enum class StudioRunRoute {
+    LOCAL, SHARED, CHOOSE_LOCAL;
+    companion object {
+        fun select(connected:Boolean,live:Boolean,online:Boolean,mode:StudioCompute):StudioRunRoute =
+            when {
+                connected && live && online -> SHARED
+                connected && (mode==StudioCompute.SPLIT || mode==StudioCompute.MEDIA) -> CHOOSE_LOCAL
+                else -> LOCAL
+            }
+    }
+}
+
 /** Coordinator-side observations. RAM means system memory available, never
  * the app's RSS. Keep live samples out of the journal until completion. */
 internal class StudioDeviceSamples(first:JSONObject) {
