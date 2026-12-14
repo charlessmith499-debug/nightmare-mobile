@@ -1,7 +1,7 @@
 name: H3 Studio AV validation
 on:
   push:
-    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix, h3-studio-av-download-recovery, h3-studio-av-download-space, h3-studio-av-follow-person-p1]
+    branches: [h3-studio-av, h3-studio-av-low-memory-cuts, h3-studio-av-budget-agreement, h3-studio-av-performance-evidence, h3-studio-av-render-quality, h3-studio-av-combined-integration, h3-studio-av-p0-repair, h3-studio-av-rpc-lifecycle-fix, h3-studio-av-download-recovery, h3-studio-av-download-space, h3-studio-av-follow-person-p1, h3-studio-av-bridge-p2]
     paths-ignore:
       - '.github/workflows/h3-av-native-compile.yml'
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   actions: read
 concurrency:
   group: h3-studio-av-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/h3-studio-av-follow-person-p1' }}
+  cancel-in-progress: ${{ (github.ref == 'refs/heads/h3-studio-av-follow-person-p1' || github.ref == 'refs/heads/h3-studio-av-bridge-p2') }}
 jobs:
   android:
     if: github.ref != 'refs/heads/h3-studio-av-rpc-lifecycle-fix' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rpc-validation]')
@@ -73,20 +73,20 @@ jobs:
           rustup target add aarch64-linux-android
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
       - name: Verify original Foxlet export
-        if: github.ref == 'refs/heads/h3-studio-av-follow-person-p1'
+        if: (github.ref == 'refs/heads/h3-studio-av-follow-person-p1' || github.ref == 'refs/heads/h3-studio-av-bridge-p2')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/49374875013" | jq -e '.head_sha == "8add7d56384f5e3a12b4b119923c497cef82f856" and .conclusion == "success"'
       - uses: actions/download-artifact@v4
-        if: github.ref == 'refs/heads/h3-studio-av-follow-person-p1'
+        if: (github.ref == 'refs/heads/h3-studio-av-follow-person-p1' || github.ref == 'refs/heads/h3-studio-av-bridge-p2')
         with:
           name: h3-verified-foxlet-aar
           run-id: 49374875013
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/retained-foxlet
       - name: Reuse verified Foxlet AAR without rebuilding
-        if: github.ref == 'refs/heads/h3-studio-av-follow-person-p1'
+        if: (github.ref == 'refs/heads/h3-studio-av-follow-person-p1' || github.ref == 'refs/heads/h3-studio-av-bridge-p2')
         env:
           EXPECTED_CACHE_KEY: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
         run: |
@@ -98,7 +98,7 @@ jobs:
           mkdir -p app/libs
           cp "$src/foxlet-release.aar" app/libs/
       - name: Restore pinned Foxlet AAR
-        if: github.ref != 'refs/heads/h3-studio-av-follow-person-p1'
+        if: github.ref != 'refs/heads/h3-studio-av-follow-person-p1' && github.ref != 'refs/heads/h3-studio-av-bridge-p2'
         id: foxlet-cache
         uses: actions/cache@v4
         with:
@@ -109,7 +109,7 @@ jobs:
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
           if [ ! -s app/libs/foxlet-release.aar ]; then
-            if [ "$GITHUB_REF" = refs/heads/h3-studio-av-follow-person-p1 ]; then echo 'Verified Foxlet artifact missing; refusing rebuild'; exit 1; fi
+            if [ "$GITHUB_REF" = refs/heads/h3-studio-av-follow-person-p1 ] || [ "$GITHUB_REF" = refs/heads/h3-studio-av-bridge-p2 ]; then echo 'Verified Foxlet artifact missing; refusing rebuild'; exit 1; fi
             bash tools/build_foxlet.sh
           fi
           bash tools/fetch_prebuilt_assets.sh
@@ -131,7 +131,7 @@ jobs:
         if: github.ref == 'refs/heads/h3-studio-av-rpc-lifecycle-fix'
         run: bash gradlew :app:compileDebugAndroidTestKotlin
       - name: Compile staged native core without packaging
-        if: github.ref != 'refs/heads/h3-studio-av-download-space' && github.ref != 'refs/heads/h3-studio-av-follow-person-p1'
+        if: github.ref != 'refs/heads/h3-studio-av-download-space' && github.ref != 'refs/heads/h3-studio-av-follow-person-p1' && github.ref != 'refs/heads/h3-studio-av-bridge-p2'
         run: bash backend/build.sh --no-stage
       - name: Upload test results
         if: always()
