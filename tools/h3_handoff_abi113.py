@@ -570,6 +570,7 @@ elif mode=="app":
     @Volatile private var lastRpcSummary=""
     private var workerTimes:StudioWorkerTimes?=null
     fun workerPeakKiB()=workerTimes?.peakKiB?.takeIf{it>0}
+    fun workerEvidence()=workerTimes
     @Synchronized fun finishRpc(completed:Boolean) {
         closeRpc()
         rpcProfile?.let{lastRpcSummary+=". "+it.finish(completed,workerTimes)}
@@ -592,6 +593,9 @@ elif mode=="app":
                 finished=end""",
          """                val peak=withContext(NonCancellable+Dispatchers.IO){nativePeak?.finish()}
                 end.put("executorPeakKiB",peak).put("workerPeakKiB",finishedGate?.workerPeakKiB())
+                finishedGate?.workerEvidence()?.let {
+                    end.put("workerGraphs",it.graphs).put("workerComputeUs",it.computeUs).put("workerCoolingUs",it.coolingUs)
+                }
                 end.put("splitConfirmed",profile?.splitConfirmed==true)
                     .put("scope",profile?.key.orEmpty()).put("avoidedSplit",avoided)
                     .put("interrupted",profile?.interrupted==true || jobHeat.wasCooling)

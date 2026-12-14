@@ -60,6 +60,9 @@ internal class StudioJournal(private val file:File) {
                 next.put("phase",status)
                 val mode=StudioCompute.read(state)
                 val evidence=samples?.let{JSONArray().put(it[0].result()).put(it[1].result())}
+                val workerGraphs=msg.optLong("workerGraphs").takeIf{mode.diffusion && it in 1..10000000L}
+                val workerCompute=msg.optLong("workerComputeUs").takeIf{workerGraphs!=null && it in 1..86400000000L}
+                val workerCooling=msg.optLong("workerCoolingUs",-1).takeIf{workerCompute!=null && it in 0..86400000000L}
                 next.getJSONArray("history").put(JSONObject().put("job",state.getString("job"))
                     .put("status",status).put("executor",actor).put("time",System.currentTimeMillis())
                     .put("compute",mode.name)
@@ -68,7 +71,7 @@ internal class StudioJournal(private val file:File) {
                     .put("encodeMs",msg.optLong("encodeMs").coerceIn(0L,86400000L))
                     .put("coolingMs",msg.optLong("coolingMs").coerceIn(0L,86400000L))
                     .put("scope",msg.optString("scope").take(64))
-                    .put("interrupted",state.optBoolean("wasPaused") || msg.optBoolean("interrupted",true))
+                    .put("interrupted",state.optBoolean("wasPaused") || msg.optBoolean("interrupted",true) || (workerCooling ?: 0L)>=200000L)
                     .put("splitConfirmed",mode.diffusion && msg.optBoolean("splitConfirmed"))
                     .put("helperRefs",mode.media && msg.optBoolean("helperRefs"))
                     .put("helperEncode",mode.media && msg.optBoolean("helperEncode"))
@@ -77,6 +80,7 @@ internal class StudioJournal(private val file:File) {
                     .put("resources",evidence)
                     .put("executorPeakKiB",msg.optLong("executorPeakKiB").takeIf{it in 1..1073741824L})
                     .put("workerPeakKiB",msg.optLong("workerPeakKiB").takeIf{mode.diffusion && it in 1..1073741824L})
+                    .put("workerGraphs",workerGraphs).put("workerComputeUs",workerCompute).put("workerCoolingUs",workerCooling)
                     .put("rpcSummary",msg.optString("rpcSummary").take(640))
                     .put("media",if(status=="Completed")msg.optJSONArray("media") else null))
                 commit(next)

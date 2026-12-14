@@ -70,7 +70,9 @@ internal object StudioSplitChoice {
             })continue
             when(entry.optString("compute")) {
                 StudioCompute.EXECUTOR.name -> if(solo.size<2 && !entry.optBoolean("splitConfirmed"))solo.add(ms)
-                StudioCompute.SPLIT.name -> if(split.size<2 && entry.optBoolean("splitConfirmed"))split.add(ms)
+                StudioCompute.SPLIT.name -> if(split.size<2 && entry.optBoolean("splitConfirmed") &&
+                    entry.optLong("workerGraphs")>0 && entry.optLong("workerComputeUs")>0 &&
+                    entry.optLong("workerCoolingUs",-1) in 0..199999L && entry.optLong("workerPeakKiB")>0)split.add(ms)
             }
             if(solo.size==2 && split.size==2)return split.minOrNull()!!*100>solo.maxOrNull()!!*115
         }

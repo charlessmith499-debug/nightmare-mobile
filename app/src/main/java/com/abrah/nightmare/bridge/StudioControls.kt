@@ -165,6 +165,11 @@ internal fun StudioControls(bridge:StudioBridge) {
                                     Text("Generation ${seconds("generationMs")} · Encode and audio ${seconds("encodeMs")} · Executor cooling ${seconds("coolingMs")}",
                                         style=MaterialTheme.typography.bodySmall)
                                 }
+                                if(entry.optLong("workerGraphs")>0 && entry.has("workerComputeUs") && entry.has("workerCoolingUs")) {
+                                    val native=String.format(java.util.Locale.ROOT,"Tablet GGML: %d graphs · %.2fs compute · %.2fs cooling check/wait",
+                                        entry.optLong("workerGraphs"),entry.optLong("workerComputeUs")/1e6,entry.optLong("workerCoolingUs")/1e6)
+                                    Text(native,style=MaterialTheme.typography.bodySmall)
+                                }
                                 val peaks=mutableListOf<String>()
                                 if(entry.has("executorPeakKiB"))peaks.add("executor ${entry.optLong("executorPeakKiB")/1024} MiB")
                                 if(entry.has("workerPeakKiB"))peaks.add("RPC worker ${entry.optLong("workerPeakKiB")/1024} MiB")

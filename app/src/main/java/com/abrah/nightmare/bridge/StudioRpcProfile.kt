@@ -76,6 +76,7 @@ internal class StudioRpcProfile(cache:File,scope:String) {
     }
 
     fun finish(completed:Boolean,worker:StudioWorkerTimes?):String {
+        if(worker!=null && worker.coolingUs>=200000)interrupted=true
         val native=worker?.let {
             String.format(Locale.ROOT,"GGML %d graphs %.2fs, cooling %.2fs",it.graphs,it.computeUs/1e6,it.coolingUs/1e6)
         } ?: "Helper compute unconfirmed"
@@ -101,7 +102,6 @@ internal class StudioRpcProfile(cache:File,scope:String) {
             // A worker graph by itself could be scheduler fallback. Require
             // measured activity on both sides of the split in this launch.
             splitConfirmed=launches==1 && worker!=null && sums[5]>0 && sums[10]>0
-            if(worker!=null && worker.coolingUs>=200000)interrupted=true
             if(completed && !interrupted && splitConfirmed && lines.size>=2) {
                 val profile=listOf(key,sums[0],sums[1],sums[3],sums[8],lines.size).joinToString(" ")
                 runCatching { saveProfile(profile) }
