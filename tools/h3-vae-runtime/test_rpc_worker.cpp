@@ -67,6 +67,7 @@ int main(int argc,char** argv) {
     auto graph=ggml_new_graph_custom(ctx,32,false);
     ggml_build_forward_expand(graph,out);
     auto weights=large ? ggml_new_tensor_1d(ctx,GGML_TYPE_I8,32*1024*1024+113) : nullptr;
+    if(weights)ggml_set_name(weights,"studio.weight");
     auto buffer=ggml_backend_alloc_ctx_tensors(ctx,backend);
     if (!buffer) return 4;
     if (weights && !transfer(backend,weights)) return 7;
