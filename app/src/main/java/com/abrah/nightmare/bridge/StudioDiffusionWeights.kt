@@ -35,7 +35,7 @@ internal object StudioDiffusionWeights {
         val parent=requireNotNull(target.parentFile)
         check(parent.isDirectory || parent.mkdirs())
         val staging=File(parent,"minimax-h3-ref-dit.download")
-        val partial=File(staging.path+".part").length().coerceIn(0,bytes)
+        val partial=ModelInstaller.retainedDownloadBytes(staging,bytes)
         ModelInstaller.requireFreeSpace(parent,(bytes-partial).coerceAtLeast(0)+512L*1024*1024)
         check(!cancelled())
         ModelInstaller.fetch(remote.url,staging,bytes,"H3 Reference diffusion weights only",progress,cancelled)
