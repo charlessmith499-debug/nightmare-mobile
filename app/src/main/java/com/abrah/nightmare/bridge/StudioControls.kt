@@ -199,7 +199,7 @@ private fun VaeSetupPanel(bridge:StudioBridge) {
             Text("Experimental low-memory VAE test")
             Text("CPU only; 2,500 MiB free minimum; at most 245,760 pixels and 56 frames. May be slower or fail. Normal mode is safer.",style=MaterialTheme.typography.bodySmall)
         }
-        Switch(checked=bridge.vaeMemoryTrial,onCheckedChange=bridge::setVaeMemoryTrial,enabled=!bridge.active && !bridge.vaeInstalling)
+        Switch(checked=bridge.vaeMemoryTrial,onCheckedChange=bridge::changeVaeMemoryTrial,enabled=!bridge.active && !bridge.vaeInstalling)
     }
     if(bridge.vaeInstalling) {
         LinearProgressIndicator(progress={bridge.vaeInstallProgress},modifier=Modifier.fillMaxWidth())
