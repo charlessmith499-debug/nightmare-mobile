@@ -39,9 +39,15 @@ internal object StudioHandoffEntry {
     suspend fun <T> run(width:Int,height:Int,frames:Int,fps:Int,out:String,
                         launch:Launch?,native:suspend(String?)->T):T {
         val gate=coroutineContext[StudioGate]
-        if(gate?.peerVaeContract?.invoke()==null || launch==null)return native(null)
-        val shape=runCatching{H3VideoLatent.Shape(width,height,frames,fps)}.getOrNull() ?: return native(null)
-        val parent=File(out).absoluteFile.parentFile ?: return native(null)
+        suspend fun local(reason:String):T {
+            android.util.Log.i("StudioH3VAE","phone decode: "+reason)
+            return native(null)
+        }
+        if(gate==null)return local("no active Studio bridge gate")
+        if(launch==null)return local("native handoff launch unavailable")
+        if(gate.peerVaeContract?.invoke()==null)return local("peer VAE contract unavailable")
+        val shape=runCatching{H3VideoLatent.Shape(width,height,frames,fps)}.getOrNull() ?: return local("unsupported clip geometry")
+        val parent=File(out).absoluteFile.parentFile ?: return local("output parent missing")
         val context=launch.context
         val allowed=withContext(Dispatchers.IO) {
             runCatching {
@@ -50,8 +56,8 @@ internal object StudioHandoffEntry {
                 actual.isDirectory && roots.any{actual==it || actual.path.startsWith(it.path+File.separator)}
             }.getOrDefault(false)
         }
-        if(!allowed)return native(null)
-        val contract=withContext(Dispatchers.IO){offer(launch)} ?: return native(null)
+        if(!allowed)return local("output outside private handoff directory")
+        val contract=withContext(Dispatchers.IO){offer(launch)} ?: return local("local engine or VAE verification failed")
         return StudioNativeVaeHandoff.run(parent,shape,contract,native)
     }
 }

@@ -15,19 +15,24 @@ internal object StudioNativeVaeHandoff {
         privateRoot:File, shape:H3VideoLatent.Shape, local:H3VideoLatent.Contract,
         native:suspend (String?)->T,
     ):T {
-        val gate=coroutineContext[StudioGate] ?: return native(null)
-        val decode=gate.decodeVae ?: return native(null)
-        if(gate.peerVaeContract?.invoke()!=local)return native(null)
+        suspend fun localDecode(reason:String):T {
+            android.util.Log.i("StudioH3VAE","phone decode: "+reason)
+            return native(null)
+        }
+        val gate=coroutineContext[StudioGate] ?: return localDecode("no active gate")
+        val decode=gate.decodeVae ?: return localDecode("peer decoder unavailable")
+        if(gate.peerVaeContract?.invoke()!=local)return localDecode("decoder or weights contract mismatch")
         // Stop an outstanding preview: the tablet may only run one large task.
         gate.finishPreview()
         val rawBytes=20L+shape.width.toLong()*shape.height*3*shape.frames
-        if(rawBytes>StudioVaeRuntime.MAX_RAW)return native(null)
+        if(rawBytes>StudioVaeRuntime.MAX_RAW)return localDecode("frame file exceeds limit")
         val dir=withContext(Dispatchers.IO) {
             if(!privateRoot.isDirectory && !privateRoot.mkdirs())null
             else if(privateRoot.usableSpace<shape.bytes+rawBytes+128L*1024*1024)null
             else File(privateRoot,"h3-handoff-"+UUID.randomUUID()).takeIf{it.mkdir()}
-        } ?: return native(null)
+        } ?: return localDecode("handoff directory or storage unavailable")
         val preferRemote=runCatching{gate.chooseVae?.invoke(shape,local) ?: true}.getOrDefault(false)
+        android.util.Log.i("StudioH3VAE","planned="+(if(preferRemote)"tablet" else "phone")+"; geometry=${shape.width}x${shape.height}x${shape.frames}; latentBytes=${shape.bytes}; frameBytes=$rawBytes")
         if(!preferRemote && !withContext(Dispatchers.IO){runCatching{File(dir,"prefer-local").createNewFile()}.getOrDefault(false)}) {
             withContext(Dispatchers.IO){dir.deleteRecursively()}
             return native(null)
@@ -65,8 +70,10 @@ internal object StudioNativeVaeHandoff {
                             val fields=timing.readText().trim().split(' ')
                             val ms=fields.getOrNull(1)?.toLongOrNull()
                             val mode=fields.firstOrNull()
-                            if(fields.size==2 && ms!=null && ms in 1..3_600_000 && mode in setOf("local","remote"))
+                            if(fields.size==2 && ms!=null && ms in 1..3_600_000 && mode in setOf("local","remote")) {
+                                android.util.Log.i("StudioH3VAE","actual=$mode; decodeAndHandoffMs=$ms; remoteAttempted=$preferRemote")
                                 runCatching{gate.recordVae?.invoke(shape,local,mode!!,ms,preferRemote)}
+                            }
                         }
                     } finally {dir.deleteRecursively()}
                 }

@@ -35,10 +35,13 @@ internal object StudioVaePolicy {
 
     fun remote(local:Sample?,remote:Sample?,bytes:Long,rate:Long,thermal:Int,ramMiB:Long):Boolean {
         if(thermal>=3 || ramMiB<4608 || bytes<=0)return false
-        // Measure local first. On the next eligible segment learn remote cost.
-        if(local==null)return false
         if(remote?.failures?.let{it>=2}==true)return false
         val transfer=transferMillis(bytes,rate)
+        // One bounded cold remote trial on a measured fast link. If it succeeds,
+        // collect a local baseline on the next identical geometry, then choose
+        // by actual end-to-end time. Never run both decoders just to benchmark.
+        if(local==null)return remote==null && rate>=8L*1024*1024 &&
+            transfer!=null && transfer<=15_000
         if(transfer!=null && transfer>=local.millis*9/10)return false
         if(remote==null)return true
         // A failed trial uses a placeholder duration, not a benchmark.
