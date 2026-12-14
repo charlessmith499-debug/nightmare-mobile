@@ -127,7 +127,9 @@ internal class StudioVaeRuntime(private val context:Context) {
         val deadline=System.nanoTime()+15L*60*1_000_000_000
         lastMeasurement=null
         lastBackend=""
-        val cpuKey=history.key("worker",installed.contract,shape,"CPU")
+        fun cpuHistoryKey(plan:StudioVaePolicy.MemoryPlan)=history.key("worker",installed.contract,shape,
+            if(plan.experimental)"CPU-trial-tile-${plan.tile}" else "CPU")
+        val cpuKey=cpuHistoryKey(memory)
         val gpuKey=history.key("worker",installed.contract,shape,"Vulkan0")
         val gpu=installed.vulkanExecutable
         val info=ActivityManager.MemoryInfo()
@@ -154,7 +156,7 @@ internal class StudioVaeRuntime(private val context:Context) {
         check(!cancelled() && System.nanoTime()<deadline)
         val cpuMemory=requireNotNull(plan(shape)){"Decoder memory or shape limit"}
         val result=decodeAttempt(installed,installed.executable,"CPU",latent,raw,shape,cancelled,cpuMemory,deadline)
-        history.record(cpuKey,result)
+        history.record(cpuHistoryKey(cpuMemory),result)
         lastMeasurement=result
         lastBackend="CPU"
     }
