@@ -50,7 +50,7 @@ internal object StudioVaeWeights {
         // Keep incomplete downloads invisible to the worker. Never delete an
         // existing full-model file; the staging file belongs only to Studio.
         val staging=File(parent,"vae.download")
-        val partial=File(staging.path+".part").length().coerceIn(0,BYTES)
+        val partial=ModelInstaller.retainedDownloadBytes(staging,BYTES)
         // Parallel preallocation is not a reliable count of downloaded bytes.
         ModelInstaller.requireFreeSpace(parent,(BYTES-partial).coerceAtLeast(0)+RESERVE)
         check(!cancelled())
