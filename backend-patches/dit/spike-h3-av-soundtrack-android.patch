@@ -82,10 +82,11 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt b/app/src/main/
  
      /** ⚠ Harness only (`h3_video_refw`, `h3_i2v_refw`): the Ref2VA weights with no reference, for the one-model A/B. */
      @Volatile internal var probeRefWeights = false
-@@ -96,7 +97,8 @@
+@@ -96,8 +97,9 @@
          Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
          Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
          // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
+         Widget(WanFun.FOLLOW, "bool", "false", hintRes = R.string.hint_h3_follow),
          Widget(WanVideoNode.SMOOTH, "bool", "false", hintRes = R.string.hint_wan_smooth),
 +        Widget(SOUNDTRACK_WAV, "string", "", hint = "Experimental: readable PCM16 WAV file path; continuous soundtrack conditioning."),
          // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a
@@ -103,10 +104,11 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt b/app/src/main/
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 --- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 +++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
-@@ -774,7 +774,15 @@
+@@ -774,8 +774,16 @@
          // Preserve the S1/S2/pose/environment mapping in every shot, not only the initial prompt.
          // Keep this independent of the native reference + continuation capability guard above.
-         val partPrompts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+         val referencedParts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+         val partPrompts = if (followPeople) referencedParts.map { H3FollowPerson.guide(it, twoPeople) } else referencedParts
 +        val soundtrackFile = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() }?.let(::File) else null
 +        val soundtrackFingerprint = soundtrackFile?.let { file ->
 +            H3Soundtrack(file).use { audio ->
