@@ -16,6 +16,11 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        // CI sometimes fails to resolve the pinned Roborazzi module.
+        // Limit the Google-hosted Central mirror to this group only.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+            content { includeGroup("io.github.takahirom.roborazzi") }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -24,6 +29,11 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // CI sometimes fails to resolve the pinned Roborazzi module.
+        // Limit the Google-hosted Central mirror to this group only.
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+            content { includeGroup("io.github.takahirom.roborazzi") }
+        }
         mavenCentral()
     }
 }
