@@ -143,6 +143,17 @@ internal fun StudioControls(bridge:StudioBridge) {
                     }
                     state.optJSONArray("history")?.let { history ->
                         if(history.length()>0)Text("Generation history",style=MaterialTheme.typography.titleMedium)
+                        if(history.length()>0) {
+                            val comparison=StudioTrialComparison.report(history)
+                            if(comparison!=null) {
+                                Text(comparison,style=MaterialTheme.typography.bodySmall)
+                                OutlinedButton(onClick={
+                                    reportContext.getSystemService(android.content.ClipboardManager::class.java)
+                                        ?.setPrimaryClip(android.content.ClipData.newPlainText("H3 performance comparison",comparison))
+                                },modifier=Modifier.fillMaxWidth()){Text("Copy H3 performance comparison")}
+                            } else Text("No matched, confirmed A/C trial pair yet. Run both modes with the same workflow and similar starting temperatures.",
+                                style=MaterialTheme.typography.bodySmall)
+                        }
                         for(i in history.length()-1 downTo 0) {
                             val entry=history.getJSONObject(i)
                             Text(entry.getString("status")+" · "+java.util.Date(entry.getLong("time")))
@@ -169,7 +180,7 @@ internal fun StudioControls(bridge:StudioBridge) {
                                         style=MaterialTheme.typography.bodySmall)
                                 }
                                 if(entry.optLong("workerGraphs")>0 && entry.has("workerComputeUs") && entry.has("workerCoolingUs")) {
-                                    val native=String.format(java.util.Locale.ROOT,"Tablet GGML: %d graphs · %.2fs compute · %.2fs cooling check/wait",
+                                    val native=String.format(java.util.Locale.ROOT,"Peer GGML: %d graphs · %.2fs compute · %.2fs cooling check/wait",
                                         entry.optLong("workerGraphs"),entry.optLong("workerComputeUs")/1e6,entry.optLong("workerCoolingUs")/1e6)
                                     Text(native,style=MaterialTheme.typography.bodySmall)
                                 }

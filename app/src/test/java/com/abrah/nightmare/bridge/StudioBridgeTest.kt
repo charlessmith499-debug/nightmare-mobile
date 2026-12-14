@@ -7,6 +7,33 @@ import java.io.File
 import kotlin.io.path.createTempDirectory
 
 class StudioBridgeTest {
+    @Test fun matchedTrialComparisonRequiresRealComputeAndMatchingConditions() {
+        val now=1000000000L
+        fun trial(mode:String,render:Long=10000,temp:Double=34.0)=JSONObject()
+            .put("compute",mode).put("scope","same").put("executor",0).put("status","Completed")
+            .put("interrupted",false).put("time",now).put("renderMs",render)
+            .put("generationMs",render-1000).put("executorPeakKiB",2000000).put("coolingMs",0)
+            .put("splitConfirmed",mode=="SPLIT").put("workerGraphs",8).put("workerComputeUs",2000000)
+            .put("workerPeakKiB",1000000).put("workerCoolingUs",0)
+            .put("resources",org.json.JSONArray().apply {
+                repeat(2){put(JSONObject().put("startC",temp).put("samples",3).put("peakHeat",1).put("minRam",1000))}
+            })
+        val a=trial("EXECUTOR")
+        fun compare(c:JSONObject)=StudioTrialComparison.report(org.json.JSONArray().put(a).put(c),now)
+        val c=trial("SPLIT",8000)
+        assertTrue(compare(c)!!.contains("render -20.0%"))
+        assertTrue(compare(c)!!.contains("8 GGML graphs"))
+        assertNull(compare(trial("SPLIT").put("workerGraphs",0)))
+        assertNull(compare(trial("SPLIT").put("scope","different")))
+        assertNull(compare(trial("SPLIT").put("executor",1)))
+        assertNull(compare(trial("SPLIT",temp=37.0)))
+        assertNull(compare(trial("SPLIT").put("workerCoolingUs",200000)))
+        assertNull(compare(trial("SPLIT").put("interrupted",true)))
+        assertNull(compare(trial("SPLIT").put("splitConfirmed",false)))
+        assertNull(compare(trial("MEDIA")))
+        assertNull(compare(trial("SPLIT").put("time",now-8L*86400000)))
+    }
+
     @Test(timeout=90000) fun actualMutualTlsOverTcpAndRelayedTransport() {
         val dir=createTempDirectory().toFile()
         val pool=java.util.concurrent.Executors.newFixedThreadPool(2)
