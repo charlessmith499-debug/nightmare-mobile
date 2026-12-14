@@ -680,6 +680,40 @@ edit(engine,
      '  if (max_vram && max_vram[0]) sd_params.max_vram = max_vram;',
      '  if (studio_budget.empty() && max_vram && max_vram[0]) sd_params.max_vram = max_vram;')
 edit(engine, '#include "stable-diffusion.h"\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"', '#include "stable-diffusion.h"\n#include <cstring>\n#include <algorithm>\n#include "../3rdparty/stable-diffusion.cpp/include/studio_nmv_reader.hpp"')
+# Optional smaller H3 graph cuts for a low-memory RPC peer. Keep the
+# residual and its modulation together so the feed-forward half does not
+# have to recompute the attention half or its AdaLN projection.
+# This changes graph boundaries only; no model weights, precision, tokens,
+# denoising schedule or output resolution are altered.
+h3_model=sd/"src/model/diffusion/minimax_h3.hpp"
+edit(h3_model, '#include "core/ggml_graph_cut.h"',
+     '#include <cstdlib>\n#include "core/ggml_graph_cut.h"')
+edit(h3_model,
+     """                             const std::vector<TokenModulationSpan>& segments,
+                             ggml_tensor* pe) {
+            auto norm1 = std::dynamic_pointer_cast<RMSNorm>(blocks["norm1"]);""",
+     """                             const std::vector<TokenModulationSpan>& segments,
+                             ggml_tensor* pe,
+                             const std::string& studio_attention_cut = {}) {
+            auto norm1 = std::dynamic_pointer_cast<RMSNorm>(blocks["norm1"]);""")
+edit(h3_model,
+     """                                             config.hidden_size,
+                                             2);
+            h      = modulate_segments(ctx->ggml_ctx,""",
+     """                                             config.hidden_size,
+                                             2);
+            if (!studio_attention_cut.empty()) {
+                sd::ggml_graph_cut::mark_graph_cut(mods, studio_attention_cut, "modulation");
+                sd::ggml_graph_cut::mark_graph_cut(x, studio_attention_cut, "residual");
+            }
+            h      = modulate_segments(ctx->ggml_ctx,""")
+edit(h3_model,
+     """                h          = block->forward(ctx, h, t_emb, segments, pe);
+                sd::ggml_graph_cut::mark_graph_cut(h,""",
+     """                const std::string studio_cut = std::getenv("NM_STUDIO_H3_RPC")
+                    ? "minimax_h3.blocks." + std::to_string(i) + ".attention" : "";
+                h          = block->forward(ctx, h, t_emb, segments, pe, studio_cut);
+                sd::ggml_graph_cut::mark_graph_cut(h,""")
 # Experimental RPC layer split must not require the entire 11.6 GB DiT
 # to be resident. Preserve a contiguous remote suffix, then execute one
 # graph cut at a time with the existing per-device capacity checks.
