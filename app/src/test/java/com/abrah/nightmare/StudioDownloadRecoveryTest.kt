@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[28], manifest=Config.NONE)
+@Config(sdk=[35], application=android.app.Application::class)
 class StudioDownloadRecoveryTest {
     // Keep the fixture on Android's standard java.net API instead of jdk.httpserver.
     private class RangeServer(private val data:ByteArray=ByteArray(0)):java.io.Closeable {
