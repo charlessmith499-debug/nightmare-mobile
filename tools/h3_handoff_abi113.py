@@ -158,6 +158,82 @@ elif mode=="app":
         return RpcOffer(contract,available)
     }
     fun openRpc(job:String,contract:String):StudioRpcClient {""")
+    # A shared render owns its relay. Never attach one to an existing
+    # resident backend: the RPC environment is consumed at process launch.
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         "    val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,",
+         """    val openRpc: (() -> Pair<StudioRpcRelay,Long>?)? = null,
+    val referenceImages: (suspend (Int, Int, Map<String, ByteArray>) -> ByteArray?)? = null,""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         "    @Volatile var paused=false",
+         """    private var rpcRelay:StudioRpcRelay?=null
+    @Volatile var usedRpc=false
+        private set
+    @Synchronized fun rpcEnvironment(phoneGiB:Double):Map<String,String> {
+        closeRpc()
+        if(!phoneGiB.isFinite() || phoneGiB<=0.0)return emptyMap()
+        val pair=openRpc?.invoke() ?: return emptyMap()
+        rpcRelay=pair.first
+        usedRpc=true
+        val peerGiB=pair.second/(1024L*1024*1024)
+        return mapOf("NM_STUDIO_H3_RPC" to pair.first.endpoint,
+            "NM_STUDIO_H3_RPC_BUDGET" to "HTP0=$phoneGiB,RPC0=$peerGiB")
+    }
+    @Synchronized fun closeRpc() {
+        rpcRelay?.close()
+        rpcRelay=null
+    }
+    @Volatile var paused=false""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         "        gate=StudioGate(referenceImages={width,height,images ->",
+         """        val remoteCandidate=s.live && direct.route!=Route.BT &&
+            state.optJSONArray("devices")?.optJSONObject(1-actor)?.optJSONObject("rpcCapability")!=null &&
+            w.graph.nodes.count{it.type==H3Node.name}==1
+        gate=StudioGate(openRpc=if(remoteCandidate) ({
+            try {
+                val offer=s.probeRpc(id)
+                if(offer==null)null else
+                    s.openRpcRelay(id,offer.contract){!s.live || runningId!=id} to offer.availableBytes
+            } catch(_:Exception){null}
+        }) else null,referenceImages={width,height,images ->""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         """                check(!vm.busy && vm.canvas.workflow==w)
+                check(vm.runCanvas()==null)""",
+         """                check(!vm.busy && vm.canvas.workflow==w)
+                // A fresh H3 context is necessary even when the canvas key matches.
+                if(remoteCandidate)withContext(Dispatchers.IO){BackendProcess.stop()}
+                check(!vm.busy && vm.canvas.workflow==w)
+                check(vm.runCanvas()==null)""")
+    edit("app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt",
+         """            } finally {
+                gate=null
+                render=null""",
+         """            } finally {
+                val finishedGate=gate
+                if(finishedGate?.usedRpc==true)withContext(NonCancellable+Dispatchers.IO) {
+                    // Stop native callers before disconnecting the relay.
+                    try { BackendProcess.stop() } finally { finishedGate.closeRpc() }
+                }
+                gate=null
+                render=null""")
+    edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",
+         "                val p = ProcessBuilder(cmd).apply {",
+         """                val studioGate=coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+                // Preserve the existing HTP memory cap; never enlarge it
+                // to accommodate remote weights. Streamed H3 only.
+                val phoneBudget=env["DIT_MAX_VRAM"]?.toDoubleOrNull()
+                val rpcEnv=if(!upscalerOnly && !ditOnCpu(DeviceProbe.caps()) && memPlan?.allDisk==true &&
+                    env["NM_DIT_BACKEND"]?.let { "diffusion=HTP0" in it }!=false &&
+                    (modelId==ModelCatalog.MINIMAX_H3.id || modelId==ModelCatalog.MINIMAX_H3_REF.id) &&
+                    phoneBudget!=null) studioGate?.rpcEnvironment(phoneBudget).orEmpty() else emptyMap()
+                if(rpcEnv.isNotEmpty())say("Studio H3 experimental remote diffusion launch: "+rpcEnv["NM_STUDIO_H3_RPC_BUDGET"])
+                val p = ProcessBuilder(cmd).apply {""")
+    edit("app/src/main/java/com/abrah/nightmare/BackendProcess.kt",
+         "                    environment().putAll(env)",
+         """                    environment().putAll(env)
+                    environment().remove("NM_STUDIO_H3_RPC")
+                    environment().remove("NM_STUDIO_H3_RPC_BUDGET")
+                    environment().putAll(rpcEnv)""")
 else:
     raise SystemExit("mode must be engine or app")
 for p,s in pending.items():
