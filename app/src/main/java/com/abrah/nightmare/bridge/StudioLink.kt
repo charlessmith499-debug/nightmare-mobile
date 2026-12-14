@@ -4,7 +4,7 @@ import android.content.Context
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
-import javax.net.ssl.SSLSocket
+import java.net.Socket
 import org.json.JSONObject
 
 /** Transport roles never determine ownership of the workspace or the executing device. */
@@ -24,7 +24,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
     @Volatile var lastVaeMeasurement:StudioVaePolicy.Sample?=null
         private set
     val live get()=channel?.live==true
-    fun attach(socket:SSLSocket) {
+    fun attach(socket:Socket,auth:LocalFrameAuth?=null) {
         // A new transport must obtain a fresh job authorization from the journal.
         // Never allow a disconnected worker to keep the preceding connection's lease.
         assistJob=""
@@ -32,7 +32,7 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         encoder.cancel()
         bytesPerSecond=0L
         channel?.close()
-        channel=Duplex(socket) { data ->
+        channel=Duplex(socket,auth) { data ->
             val request=JSONObject(data.decodeToString())
             when(request.getString("op")) {
                 "chunk" -> media.chunk(request.getString("hash"),request.getLong("offset"),request.optInt("limit",CHUNK))

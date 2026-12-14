@@ -144,6 +144,14 @@ private fun ConnectionSetup(bridge:StudioBridge) {
     }
     if(direct.route==null) {
         Text("No router or internet needed. Choose the same connection on both devices.")
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text("Trusted local (no encryption)",modifier=Modifier.weight(1f))
+            Switch(checked=direct.trustedLocal,onCheckedChange={direct.trustedLocal=it})
+        }
+        Text(if(direct.trustedLocal)
+            "Select on both devices. Paired identity and integrity are verified, but nearby network observers may read your media and prompts. Use only on a private network."
+            else "Encrypted connection. Enable trusted local only when both devices are on a network you control.",
+            style=MaterialTheme.typography.bodySmall)
         if(direct.message.isNotBlank())Text(direct.message)
         for(mode in Route.entries) {
             OutlinedButton(onClick={

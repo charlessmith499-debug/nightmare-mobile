@@ -55,6 +55,36 @@ class StudioBridgeTest {
                     }}
                 }
             }
+            java.net.ServerSocket(0,1,java.net.InetAddress.getLoopbackAddress()).use { listener ->
+                val left=java.net.Socket(listener.inetAddress,listener.localPort)
+                val right=listener.accept()
+                left.use { l -> right.use { r ->
+                    val ca=pool.submit<LocalFrameAuth>{
+                        BridgeWire.agreeMode(l,true)
+                        LocalBridgeAuth.authenticate(l,true,a.first,a.second,bp)
+                    }
+                    val sa=pool.submit<LocalFrameAuth>{
+                        BridgeWire.agreeMode(r,true)
+                        LocalBridgeAuth.authenticate(r,false,b.first,b.second,ap)
+                    }
+                    Duplex(l,ca.get(20,java.util.concurrent.TimeUnit.SECONDS)){it.reversedArray()}.use { dc ->
+                        Duplex(r,sa.get(20,java.util.concurrent.TimeUnit.SECONDS)){it}.use { ds ->
+                            val data=ByteArray(STAGE_CHUNK){it.toByte()}
+                            assertArrayEquals(data,dc.call(data))
+                            assertArrayEquals("telbat".toByteArray(),ds.call("tablet".toByteArray()))
+                        }
+                    }
+                }}
+            }
+            val key=ByteArray(32){it.toByte()}
+            val sender=LocalFrameAuth(key,key)
+            val receiver=LocalFrameAuth(key,key)
+            val payload="frame".toByteArray()
+            val tag=sender.tag(0,payload)
+            receiver.verify(0,payload,tag)
+            assertThrows(java.io.IOException::class.java){receiver.verify(0,payload,tag)}
+            val fresh=LocalFrameAuth(key,key)
+            assertThrows(java.io.IOException::class.java){fresh.verify(0,"altered".toByteArray(),tag)}
             // A certificate not matching the approved pin must never authenticate.
             val trust=BridgePairing.trust(bp)
             assertThrows(java.security.cert.CertificateException::class.java){
@@ -83,7 +113,7 @@ class StudioBridgeTest {
     @Test fun bridgeHeaderDistinguishesVersionFromTransportCorruption() {
         BridgeWire.checkHelloMagic(BridgeWire.PROTOCOL_MAGIC)
         val mismatch=assertThrows(java.io.IOException::class.java){BridgeWire.checkHelloMagic(0x48334102)}
-        assertTrue(mismatch.message!!.contains("local 3, peer 2"))
+        assertTrue(mismatch.message!!.contains("local 4, peer 2"))
         val corrupt=assertThrows(java.io.IOException::class.java){BridgeWire.checkHelloMagic(0x16030300)}
         assertTrue(corrupt.message!!.contains("Unexpected bridge stream"))
         assertFalse(corrupt.message!!.contains("protocol mismatch"))

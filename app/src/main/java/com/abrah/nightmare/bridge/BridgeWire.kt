@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
 internal object BridgeWire {
     fun digest(bytes:ByteArray):ByteArray=MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    const val PROTOCOL_MAGIC=0x48334103
+    const val PROTOCOL_MAGIC=0x48334104
     class ProtocolException(message:String):IOException(message)
     fun checkHelloMagic(received:Int) {
         if(received==PROTOCOL_MAGIC)return
@@ -40,6 +40,14 @@ internal object BridgeWire {
     fun code(self:String,peer:String):String {
         val pair=listOf(self,peer).sorted().joinToString("")
         return BridgePairing.format(digest(pair.toByteArray())).take(20).chunked(4).joinToString(" ")
+    }
+
+    fun agreeMode(raw:Socket,local:Boolean) {
+        raw.soTimeout=120000
+        val mode=if(local)2 else 1
+        raw.getOutputStream().apply{write(mode);flush()}
+        if(raw.getInputStream().read()!=mode)
+            throw ProtocolException("Bridge security modes differ. Choose the same mode on both devices.")
     }
 
     fun secure(raw:Socket,client:Boolean,tls:SSLContext,pin:ByteArray,tls12:Boolean=false):SSLSocket {
@@ -114,7 +122,7 @@ internal object BridgeWire {
 
 /** One outstanding call per direction. A separate reader allows a device that's
  * downloading a reference to continue answering the other device's polls. */
-internal class Duplex(private val socket:Socket,private val respond:(ByteArray)->ByteArray):Closeable {
+internal class Duplex(private val socket:Socket,private val auth:LocalFrameAuth?=null,private val respond:(ByteArray)->ByteArray):Closeable {
     private val input=DataInputStream(socket.getInputStream().buffered())
     private val output=DataOutputStream(socket.getOutputStream().buffered())
     private val replies=ArrayBlockingQueue<ByteArray>(1)
@@ -129,6 +137,7 @@ internal class Duplex(private val socket:Socket,private val respond:(ByteArray)-
                 val n=input.readInt()
                 require(n in 0..MAX)
                 val bytes=ByteArray(n).also(input::readFully)
+                auth?.verify(kind,bytes,ByteArray(32).also(input::readFully))
                 when(kind) {
                     0 -> {
                         check(busy.compareAndSet(false,true))
@@ -150,6 +159,7 @@ internal class Duplex(private val socket:Socket,private val respond:(ByteArray)-
         output.writeByte(kind)
         output.writeInt(bytes.size)
         output.write(bytes)
+        auth?.let{output.write(it.tag(kind,bytes))}
         output.flush()
     }
     @Synchronized fun call(bytes:ByteArray):ByteArray {

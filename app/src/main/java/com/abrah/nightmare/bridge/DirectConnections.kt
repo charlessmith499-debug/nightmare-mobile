@@ -29,6 +29,7 @@ internal class DirectConnections(
 ) {
     var route by mutableStateOf<Route?>(null)
         private set
+    var trustedLocal by mutableStateOf(false)
     var message by mutableStateOf("")
     var options by mutableStateOf(listOf<Pair<String,()->Unit>>())
         private set
@@ -81,6 +82,7 @@ internal class DirectConnections(
 
     fun start(kind:Route) {
         if(job!=null)return
+        val localMode=trustedLocal
         route=kind
         message="Starting "+kind.label
         connectionReport=""
@@ -97,7 +99,7 @@ internal class DirectConnections(
                     attempt=res
                     var phase="transport"
                     var role="unknown"
-                    record("Connection attempt ${failures+1}; TLS preference ${if(tls12) "1.2 only" else "1.3 or 1.2"}")
+                    record("Connection attempt ${failures+1}; mode=${if(localMode) "authenticated plaintext" else if(tls12) "TLS 1.2" else "TLS"}")
                     try {
                         val (raw,client)=when(kind) {
                             Route.WIFI -> wifi(res)
@@ -144,25 +146,25 @@ internal class DirectConnections(
                         pendingPeer=null
                         pendingCode=""
                         record("Peer approved locally; saved pairing=${saved!=null}")
-                        phase="TLS context"
-                        message=if(tls12)"Authenticating approved device (TLS 1.2 retry)" else "Authenticating approved device"
+                        phase="security mode agreement"
+                        withContext(Dispatchers.IO){BridgeWire.agreeMode(raw,localMode)}
+                        message="Authenticating approved device"
                         val pin=BridgePairing.parse(peer)
-                        val tls=withContext(Dispatchers.IO){identity.tls(pin)}
-                        record("TLS context ready; provider=${tls.provider.name}")
-                        phase="TLS authentication"
-                        val secure=withContext(Dispatchers.IO){
-                            BridgeWire.secure(raw,client,tls,pin,tls12).also(res::track)
+                        phase=if(localMode)"Local authentication" else "TLS authentication"
+                        val auth=if(localMode)withContext(Dispatchers.IO){identity.localAuth(raw,client,pin)} else null
+                        val transport=if(localMode)raw else withContext(Dispatchers.IO){
+                            BridgeWire.secure(raw,client,identity.tls(pin),pin,tls12).also(res::track)
                         }
-                        record("Mutual TLS verified; protocol=${secure.session.protocol}; cipher=${secure.session.cipherSuite}")
+                        record(if(localMode)"Mutual identity verified; plaintext with session integrity" else "Mutual TLS verified")
                         phase="paired session setup"
                         val current=withContext(Dispatchers.IO) {
                             if(existing==null && saved==null)identity.confirmPeer(peer,code)
-                            (existing ?: StudioLink(app,self,peer)).also { it.attach(secure) }
+                            (existing ?: StudioLink(app,self,peer)).also { it.attach(transport,auth) }
                         }
                         session=current
                         live=true
                         failures=0
-                        message=kind.label+" connected"
+                        message=kind.label+if(localMode)" connected · Trusted local (not encrypted)" else " connected · Encrypted"
                         record("Studio session attached")
                         if(existing==null)ready(current)
                         while(current.live)delay(500)
