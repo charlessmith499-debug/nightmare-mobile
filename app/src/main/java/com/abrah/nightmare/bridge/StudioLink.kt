@@ -201,8 +201,21 @@ internal class StudioLink(private val context:Context,self:String,val peer:Strin
         val id=java.util.UUID.randomUUID()
         val start=JSONObject().put("op","assist_rpc_start").put("job",job)
             .put("id",id.toString()).put("contract",contract)
-        val reply=JSONObject(connection.call(withHeat(start).toString().toByteArray()).decodeToString())
-        check(reply.optBoolean("ready") && reply.optString("id")==id.toString())
+        val reply=try {
+            JSONObject(connection.call(withHeat(start).toString().toByteArray()).decodeToString()).also {
+                check(it.optBoolean("ready") && it.optString("id")==id.toString()) {
+                    "Tablet RPC worker did not acknowledge this session"
+                }
+            }
+        } catch(e:Exception) {
+            // A ready response can be lost after the worker starts. Release
+            // only this session on the original authenticated channel.
+            if(channel===connection && connection.live) runCatching {
+                connection.call(JSONObject().put("op","assist_rpc_stop").put("job",job)
+                    .put("id",id.toString()).toString().toByteArray())
+            }
+            throw e
+        }
         lateinit var client:StudioRpcClient
         client=StudioRpcClient(id,{data->
             check(channel===connection && connection.live)
