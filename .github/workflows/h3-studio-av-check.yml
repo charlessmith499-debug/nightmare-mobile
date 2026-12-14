@@ -41,6 +41,12 @@ jobs:
                   }
               }
           }
+          // Robolectric downloads Android SDK jars itself, outside Gradle repositories.
+          gradle.beforeProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/'
+              }
+          }
           GRADLE
       - name: Apply exact ABI 113 candidate core and Android patches
         run: |
