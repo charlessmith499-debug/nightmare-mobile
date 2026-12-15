@@ -26,7 +26,8 @@ object H3FramingCheck {
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
-        val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR)
+        val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
+        val recovery: Plan? = null)
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -169,6 +170,79 @@ object H3FramingCheck {
         return Plan(w, h, count, (fps / 4).coerceAtLeast(1), samples)
     }
 
+    /** Only rescue off-centre but fully present pairs. Verify every sampled box in
+     * the proposed output coordinates, and preserve the actual join frames. No
+     * crop can recover missing pixels, missing people, or an unsafe endpoint. */
+    fun recoveryPlan(w: Int, h: Int, count: Int, fps: Int, samples: List<Sample>): Plan? {
+        if (samples.firstOrNull()?.index != 0 || samples.lastOrNull()?.index != count - 1) return null
+        if (!sustainedLoss(samples, w, h) || samples.any { it.group == null }) return null
+        val p = plan(w, h, count, fps, samples) ?: return null
+        for (sample in samples) {
+            val b = sample.group ?: return null
+            val c = p.at(sample.index.toFloat())
+            val cw = c.right - c.left
+            val ch = c.bottom - c.top
+            val mapped = floatArrayOf((b[0]-c.left)*w/cw, (b[1]-c.top)*h/ch,
+                (b[2]-c.left)*w/cw, (b[3]-c.top)*h/ch)
+            if (!interior(mapped,w,h)) return null
+        }
+        return p
+    }
+
+    /** Apply an already checked recovery in place to the unaccepted shot only.
+     * Reuse two frame-sized bitmaps/buffers; never allocate the entire clip.
+     * The exact first/last RGB frames are untouched. Failure aborts this shot. */
+    fun applyRecovery(raw: File, p: Plan, cancelled: () -> Boolean) {
+        RandomAccessFile(raw, "rw").use { file ->
+            val header = ByteArray(20).also { file.readFully(it) }
+            check(String(header,0,4,Charsets.US_ASCII) == "NMV1")
+            val ints = ByteBuffer.wrap(header,4,16).order(ByteOrder.LITTLE_ENDIAN)
+            val w = ints.int
+            val h = ints.int
+            val count = ints.int
+            check(w in 1..4096 && h in 1..4096 && count > 2)
+            val rgb = ByteArray(w*h*3)
+            check(file.length() >= 20L + count.toLong()*rgb.size)
+            val px = IntArray(w*h)
+            val src = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+            try {
+                val dst = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = android.graphics.Canvas(dst)
+                    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    for (k in 1 until count-1) {
+                        if (cancelled()) throw CancellationException("H3 framing recovery cancelled")
+                        val c = p.at(k.toFloat())
+                        val offset = 20L + k.toLong()*rgb.size
+                        file.seek(offset)
+                        file.readFully(rgb)
+                        for (i in px.indices) {
+                            val j=i*3
+                            px[i]=0xff000000.toInt() or ((rgb[j].toInt() and 255) shl 16) or
+                                ((rgb[j+1].toInt() and 255) shl 8) or (rgb[j+2].toInt() and 255)
+                        }
+                        src.setPixels(px,0,w,0,0,w,h)
+                        val matrix = android.graphics.Matrix().apply {
+                            setTranslate(-c.left,-c.top)
+                            postScale(w/(c.right-c.left),h/(c.bottom-c.top))
+                        }
+                        canvas.drawBitmap(src,matrix,paint)
+                        dst.getPixels(px,0,w,0,0,w,h)
+                        for (i in px.indices) {
+                            val j=i*3
+                            rgb[j]=(px[i] shr 16).toByte()
+                            rgb[j+1]=(px[i] shr 8).toByte()
+                            rgb[j+2]=px[i].toByte()
+                        }
+                        file.seek(offset)
+                        file.write(rgb)
+                    }
+                    file.fd.sync()
+                } finally { dst.recycle() }
+            } finally { src.recycle() }
+        }
+    }
+
     /** Multipart H3 joins duplicate endpoints. Refuse correction if the actual
      * frame count does not establish the exact shot boundaries. */
     fun shotRanges(count: Int, shotFrames: Int, shots: Int): List<IntRange> {
@@ -272,8 +346,11 @@ object H3FramingCheck {
                         recenterShots.isNotEmpty() -> segmentedPlan(w, h, count, fps, samples, shotFrames, recenterShots)
                         else -> plan(w, h, count, fps, samples)
                     }
-                    return Scan(counter.report(), crop, sustainedLoss(samples, w, h, closeUp),
-                        if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint)
+                    val loss = sustainedLoss(samples, w, h, closeUp)
+                    val recovery = if (expected == 2 && loss && !closeUp && endpoint == Endpoint.CLEAR && recenterShots.isEmpty())
+                        recoveryPlan(w,h,count,fps,samples) else null
+                    return Scan(counter.report(), crop, loss,
+                        if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint, recovery)
                 } finally { bitmap.recycle() }
             }
         }
