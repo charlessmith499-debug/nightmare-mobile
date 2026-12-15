@@ -44,6 +44,19 @@ class H3FollowPersonTest {
         assertEquals(guided, H3FollowPerson.guide(guided, true))
     }
 
+    @Test fun retryReplacesRuleAndRetainsActionAndAudio() {
+        val action = "[Shot 1] He removes her hat. Camera tracks the pair."
+        val prompt = "detailed_description:\n" + action + "\nnon_diegetic_music: tango"
+        val retry = H3FollowPerson.retryGuide(H3FollowPerson.guide(prompt,true),2,3)
+        assertTrue(retry.contains("including during their overlap and movement near the edges"))
+        assertEquals(1,Regex("Camera framing priority:").findAll(retry).count())
+        assertTrue(retry.contains(action))
+        assertTrue(retry.endsWith("non_diegetic_music: tango"))
+        assertEquals(retry,H3FollowPerson.retryGuide(retry,2,3))
+        val close = "detailed_description:\n[Shot 1] Camera zooms in during the kiss."
+        assertTrue(H3FollowPerson.retryGuide(close,2,0).contains("both principal faces"))
+    }
+
     @Test fun trackingAllowsCorrectionButDirectedShotsDoNot() {
         fun shot(action: String) = "detailed_description:\n[Shot 1] " + action + "\nnon_diegetic_music: tango"
         assertTrue(H3FollowPerson.allowsRecentering(shot("Camera tracks both dancers.")))
