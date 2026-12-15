@@ -170,4 +170,29 @@ class H3FramingCheckTest {
         val longer = listOf(start) + gap + H3FramingCheck.Sample(30,null,single,group) + H3FramingCheck.Sample(36,group)
         assertTrue(H3FramingCheck.sustainedLoss(longer,640,384))
     }
+
+    @Test fun recoveryOnlyCorrectsSmallInteriorDriftWithSafeEndpoints() {
+        val center = floatArrayOf(180f,50f,460f,330f)
+        val left = floatArrayOf(70f,50f,202f,330f)
+        val samples = listOf(center,left,left,left,center).mapIndexed { i,b ->
+            H3FramingCheck.Sample(i*6,b)
+        }
+        val p = requireNotNull(H3FramingCheck.recoveryPlan(640,384,25,24,samples))
+        val original = H3FramingCheck.Crop(0f,0f,640f,384f)
+        assertEquals(original,p.at(0f))
+        assertEquals(original,p.at(24f))
+        assertTrue(p.at(6f).right-p.at(6f).left < 640f)
+        assertNull(H3FramingCheck.recoveryPlan(640,384,25,24,samples.map {
+            if (it.index==12) it.copy(group=null) else it
+        }))
+        assertNull(H3FramingCheck.recoveryPlan(640,384,25,24,samples.map {
+            if (it.index==12) it.copy(group=floatArrayOf(0f,50f,130f,330f)) else it
+        }))
+        assertNull(H3FramingCheck.recoveryPlan(640,384,25,24,samples.map {
+            if (it.index==24) it.copy(group=left) else it
+        }))
+        assertNull(H3FramingCheck.recoveryPlan(640,384,25,24,samples.map {
+            if (it.index in 6..18) it.copy(group=floatArrayOf(65f,50f,175f,330f)) else it
+        }))
+    }
 }
