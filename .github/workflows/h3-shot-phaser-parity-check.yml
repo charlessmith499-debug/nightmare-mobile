@@ -1,13 +1,13 @@
 name: H3 Shot Phaser parity validation
 on:
   push:
-    branches: [h3-studio-av-shot-phaser-parity]
+    branches: [h3-studio-av-shot-phaser-parity, h3-studio-av-camera-drift-guard]
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: h3-shot-phaser-parity
+  group: h3-shot-phaser-parity-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   android:
