@@ -22,4 +22,22 @@ class H3FollowPersonTest {
         assertEquals(names.indexOf(WanVideoNode.SMOOTH) - 1, names.indexOf(WanFun.FOLLOW))
         assertEquals(1, names.count { it == WanFun.FOLLOW })
     }
+    @Test fun directedCameraDoesNotDisableRetentionOrForceFixedView() {
+        val shot = "detailed_description:\n[Shot 1] Camera orbits both dancers.\noverall_soundscape: snow"
+        val guided = H3FollowPerson.guide(shot,true)
+        assertTrue(guided.contains("Honor deliberate shot-specific camera direction"))
+        assertFalse(guided.contains("Never orbit"))
+        assertEquals(H3FollowPerson.Framing.FULL_BODY,H3FollowPerson.framing(guided))
+        assertTrue(H3FollowPerson.preserveComposition(guided))
+    }
+
+    @Test fun shotFramingRespectsIntentAndNotGlobalGuidance() {
+        fun shot(action: String) = H3FollowPerson.guide("detailed_description:\n[Shot 1] " + action + "\nnon_diegetic_music: tango", true)
+        assertEquals(H3FollowPerson.Framing.FULL_BODY,H3FollowPerson.framing(shot("They dance. Never zoom in.")))
+        assertEquals(H3FollowPerson.Framing.FULL_BODY,H3FollowPerson.framing(shot("Camera tracks the pair.")))
+        assertEquals(H3FollowPerson.Framing.CLOSE_UP,H3FollowPerson.framing(shot("The camera zooms in during the kiss.")))
+        assertEquals(H3FollowPerson.Framing.FULL_BODY,H3FollowPerson.framing(shot("[Camera framing: full-body] Camera zooms in.")))
+        assertEquals(H3FollowPerson.Framing.CLOSE_UP,H3FollowPerson.framing(shot("[Camera framing: close-up] Both faces remain visible.")))
+        assertFalse(H3FollowPerson.preserveComposition(shot("They dance.")))
+    }
 }
