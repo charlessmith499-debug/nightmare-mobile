@@ -1,0 +1,46 @@
+"""Stage camera safeguards after the existing H3 AV/ABI 113 integration.
+
+Every replacement must match exactly once; refuse a partially applied integration.
+Do not change native ABI, audio windows, or independent reference inputs.
+"""
+from pathlib import Path
+import sys
+
+EDITS = [
+  [
+    "                \"smooth=2x\".takeIf { smooth },",
+    "                \"smooth=2x\".takeIf { smooth },\n                \"h3_follow_policy=2\".takeIf { followPeople },"
+  ],
+  [
+    "            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap, avReferences, soundtrack,",
+    "            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap, avReferences, soundtrack,\n            guardPair = followPeople && twoPeople, cancelled = cancelled,"
+  ],
+  [
+    "        soundtrack: H3Soundtrack?,\n    ): Ops.Clip {",
+    "        soundtrack: H3Soundtrack?,\n        guardPair: Boolean = false, cancelled: () -> Boolean = { false },\n    ): Ops.Clip {"
+  ],
+  [
+    "                framingPlan = scan?.crop",
+    "                // Do not change a deliberately directed composition at encoding time.\n                val directed = (if (partCount > 1) partPrompts else listOf(promptText)).any { H3FollowPerson.preserveComposition(it) }\n                framingPlan = if (directed) null else scan?.crop"
+  ],
+  [
+    "                    val c = unwrap(\n                        ctx.host.videoAv(\n                            prompt = if (soundtrack != null) H3AudioPrompt.apply(prompts[pi]) else prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,\n                            seed = used + pi,",
+    "                    suspend fun renderPart(shotPrompt: String, shotSeed: Long): Ops.Clip = unwrap(\n                        ctx.host.videoAv(\n                            prompt = if (soundtrack != null) H3AudioPrompt.apply(shotPrompt) else shotPrompt, negative = negative, width = w, height = h, frames = frames, fps = fps,\n                            seed = shotSeed,"
+  ],
+  [
+    "                            referenceAudio = soundtrack?.window(pi, frames, fps),\n                        ),\n                        partRaw,\n                    )\n                    ms += c.serverMs",
+    "                            referenceAudio = soundtrack?.window(pi, frames, fps),\n                        ),\n                        partRaw,\n                    )\n                    var c = renderPart(prompts[pi], used + pi)\n                    // Every shot retains both people; intentional close-ups may crop bodies.\n                    val closeUp = H3FollowPerson.framing(prompts[pi]) == H3FollowPerson.Framing.CLOSE_UP\n                    val app = ctx.android\n                    if (guardPair && app != null) {\n                        fun lostFraming(): Boolean {\n                            val scan = try {\n                                H3FramingCheck.scan(app, partRaw, 2, cancelled, closeUp = closeUp)\n                            } catch (e: kotlinx.coroutines.CancellationException) {\n                                throw e\n                            } catch (e: Exception) {\n                                ctx.warn(\"Follow the person: shot check unavailable: \" + (e.message ?: e.javaClass.simpleName))\n                                null\n                            }\n                            if (scan == null) {\n                                ctx.warn(\"Follow the person: shot framing could not be verified\")\n                                return false\n                            }\n                            ctx.say(\"  Follow the person: shot ${pi + 1}, ${if (closeUp) \"close-up\" else \"full-body\"}, ${scan.report.samples} samples, ${scan.report.missing} missing, ${scan.report.edge} near edge\")\n                            return scan.sustainedLoss\n                        }\n                        if (lostFraming()) {\n                            ctx.warn(\"Follow the person: sustained framing loss in shot ${pi + 1}; retrying this shot once, not the completed shots\")\n                            ms += c.serverMs\n                            c.audioPath?.let { File(it).delete() }\n                            partRaw.delete()\n                            File(partRaw.path + \".pcm\").delete()\n                            kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.checkpoint()\n                            kotlin.coroutines.coroutineContext.ensureActive()\n                            c = renderPart(prompts[pi], used + pi + 1000003L)\n                            if (lostFraming()) {\n                                c.audioPath?.let { File(it).delete() }\n                                throw IllegalStateException(\"Follow the person: shot ${pi + 1} still loses framing after one retry. Earlier completed shots are preserved; no bad continuation was accepted.\")\n                            }\n                        }\n                    }\n                    ms += c.serverMs"
+  ]
+]
+
+def integrate(text):
+    for old, new in EDITS:
+        if text.count(old) != 1:
+            raise ValueError("Camera integration context mismatch: " + old[:160])
+        text = text.replace(old, new, 1)
+    return text
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
+    path = root / "app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt"
+    path.write_text(integrate(path.read_text(encoding="utf-8")), encoding="utf-8")
