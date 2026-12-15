@@ -50,4 +50,12 @@ class H3FramingCheckTest {
         assertTrue(lost(good,null,edge,null,good))
         assertFalse(lost(good,good,good))
     }
+    @Test fun closeUpAllowsBodyCropButStillChecksBothPeople() {
+        val edge = floatArrayOf(0f,0f,640f,384f)
+        val good = (0..3).map { H3FramingCheck.Sample(it * 6,edge) }
+        assertTrue(H3FramingCheck.sustainedLoss(good,640,384))
+        assertFalse(H3FramingCheck.sustainedLoss(good,640,384,closeUp = true))
+        val missing = good.take(2) + listOf(H3FramingCheck.Sample(12,null),H3FramingCheck.Sample(18,null))
+        assertTrue(H3FramingCheck.sustainedLoss(missing,640,384,closeUp = true))
+    }
 }
