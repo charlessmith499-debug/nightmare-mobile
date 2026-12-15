@@ -50,6 +50,37 @@ class H3FramingCheckTest {
         assertTrue(lost(good,null,edge,null,good))
         assertFalse(lost(good,good,good))
     }
+    @Test fun briefMergedDetectionIsUncertainNotVerifiedOrCropped() {
+        val group = floatArrayOf(200f,40f,440f,340f)
+        val merged = floatArrayOf(210f,45f,430f,335f)
+        val samples = listOf(H3FramingCheck.Sample(0,group),
+            H3FramingCheck.Sample(6,null,merged), H3FramingCheck.Sample(12,null,merged),
+            H3FramingCheck.Sample(18,group))
+        assertEquals(setOf(1,2), H3FramingCheck.overlapUncertain(samples,640,384))
+        assertFalse(H3FramingCheck.sustainedLoss(samples,640,384))
+        assertNull(H3FramingCheck.plan(640,384,19,24,samples))
+        assertTrue(H3FramingCheck.sustainedLoss(samples.dropLast(1),640,384))
+        assertFalse(H3FramingCheck.sustainedLoss(samples.drop(1),640,384)) // two initial misses alone are not sustained
+        assertTrue(H3FramingCheck.overlapUncertain(samples.drop(1),640,384).isEmpty())
+    }
+
+    @Test fun missingPartnerOrExtendedGapIsNotTreatedAsOverlap() {
+        val pair = floatArrayOf(180f,40f,460f,340f)
+        val one = floatArrayOf(180f,40f,300f,340f)
+        val good = H3FramingCheck.Sample(0,pair)
+        val missing = listOf(good, H3FramingCheck.Sample(6,null,one),
+            H3FramingCheck.Sample(12,null,one), H3FramingCheck.Sample(18,null,one),
+            H3FramingCheck.Sample(24,pair))
+        assertTrue(H3FramingCheck.overlapUncertain(missing,640,384).isEmpty())
+        assertTrue(H3FramingCheck.sustainedLoss(missing,640,384))
+        val longMerged = missing.map { if (it.group == null) it.copy(single = pair) else it }
+        assertTrue(H3FramingCheck.overlapUncertain(longMerged,640,384).isEmpty())
+        assertTrue(H3FramingCheck.sustainedLoss(longMerged,640,384))
+        val counter = H3FramingCheck.Counter(2,640,384)
+        counter.add(listOf(pair,one,one))
+        assertEquals(1,counter.report().missing)
+    }
+
     @Test fun closeUpAllowsBodyCropButStillChecksBothPeople() {
         val edge = floatArrayOf(0f,0f,640f,384f)
         val good = (0..3).map { H3FramingCheck.Sample(it * 6,edge) }
