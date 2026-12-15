@@ -1,7 +1,7 @@
 name: H3 Shot Phaser parity validation
 on:
   push:
-    branches: [h3-studio-av-shot-phaser-parity, h3-studio-av-camera-drift-guard, h3-studio-av-camera-repair-692-dev, h3-studio-av-camera-diagnostics-693-dev]
+    branches: [h3-studio-av-shot-phaser-parity, h3-studio-av-camera-drift-guard, h3-studio-av-camera-repair-692-dev, h3-studio-av-camera-diagnostics-693-dev, h3-studio-av-camera-edge-694-dev]
   workflow_dispatch:
 permissions:
   contents: read
