@@ -92,7 +92,7 @@ diff --git a/app/src/main/java/com/abrah/nightmare/Executor.kt b/app/src/main/ja
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt b/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt
 --- a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt
 +++ b/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt
-@@ -62,8 +62,21 @@
+@@ -62,8 +62,20 @@
          "${panel.position}: $description"
      }
  
@@ -111,12 +111,11 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3ReferenceSheet.kt b/app
 +        }.joinToString("\n")
 +
 +    fun applyGuidance(prompt: String, active: Set<String>, independent: Boolean = false): String {
-+        if (independent) return H3Retention.merge(prompt, independentGuidance(active), CHARACTER_2 in active && CHARACTER_1 in active)
-+        val guide = guidance(active)
++        val guide = if (independent) independentGuidance(active) else guidance(active)
          val marker = "retention_analysis:"
          return if (marker in prompt) {
              // Replace the old generic single-subject retention section, preserving all
-@@ -75,7 +88,39 @@
+@@ -75,7 +87,39 @@
          } else prompt + "\n" + guide
      }
  
