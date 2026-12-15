@@ -52,3 +52,21 @@ if __name__ == "__main__":
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
     path = root / "app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt"
     path.write_text(integrate(path.read_text(encoding="utf-8")), encoding="utf-8")
+    for relative, old, new in [
+        [
+            "app/src/main/java/com/abrah/nightmare/npu/H3Node.kt",
+            "        Widget(\"seed\", \"int\", \"0\", hintRes = R.string.hint_seed_clip),",
+            "        Widget(\"seed\", \"int\", \"0\", hintRes = R.string.hint_seed_clip),\n        Widget(H3ShotSeeds.PARAM, \"string\", H3ShotSeeds.SEQUENTIAL, options = H3ShotSeeds.OPTIONS,\n            hint = \"Shot seed strategy: Fixed repeats the starting seed, Sequential increments it, Random varies it reproducibly. A failed framing check may retry with an alternate seed.\"),"
+        ],
+        [
+            "app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt",
+            "H3Node.SOUNDTRACK_WAV) + WanParts.KNOBS,",
+            "H3Node.SOUNDTRACK_WAV, H3ShotSeeds.PARAM) + WanParts.KNOBS,"
+        ]
+    ]:
+        target = root / relative
+        source = target.read_text(encoding="utf-8")
+        if source.count(old) != 1:
+            raise ValueError("Shot seed UI integration context mismatch: " + relative)
+        target.write_text(source.replace(old, new, 1), encoding="utf-8")
+
