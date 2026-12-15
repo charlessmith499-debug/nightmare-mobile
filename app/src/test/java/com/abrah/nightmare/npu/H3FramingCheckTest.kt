@@ -37,6 +37,25 @@ class H3FramingCheckTest {
         assertNull(H3FramingCheck.group(listOf(left),2))
         assertNull(H3FramingCheck.group(listOf(left,right,left),2))
     }
+    @Test fun shotLocalCropProtectsLaterDirectedZoomAndAllJoinFrames() {
+        val shifted = floatArrayOf(90f,60f,290f,300f)
+        val good = floatArrayOf(170f,60f,470f,300f)
+        val samples = listOf(0,6,12,18,24).map { frame ->
+            H3FramingCheck.Sample(frame, if (frame == 6) shifted else good)
+        }
+        val plan = requireNotNull(H3FramingCheck.segmentedPlan(640,384,25,24,samples,13,listOf(true,false)))
+        val whole = H3FramingCheck.Crop(0f,0f,640f,384f)
+        assertEquals(whole,plan.at(0f))
+        assertTrue(plan.at(6f).right - plan.at(6f).left < 640f)
+        assertEquals(whole,plan.at(12f))
+        assertEquals(whole,plan.at(12.5f))
+        assertEquals(whole,plan.at(18f))
+        assertEquals(whole,plan.at(24f))
+        assertNull(H3FramingCheck.segmentedPlan(640,384,24,24,samples,13,listOf(true,false)))
+        assertNull(H3FramingCheck.segmentedPlan(640,384,25,24,samples.filter { it.index != 12 },13,listOf(true,false)))
+        assertNull(H3FramingCheck.segmentedPlan(640,384,25,24,samples,13,listOf(false,false)))
+    }
+
     @Test fun sustainedLossChecksShotBoundaryAndToleratesOneMiss() {
         val good = floatArrayOf(100f,40f,460f,340f)
         val edge = floatArrayOf(100f,40f,639f,340f)
