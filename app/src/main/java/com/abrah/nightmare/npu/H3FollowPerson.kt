@@ -47,6 +47,23 @@ object H3FollowPerson {
         }
     }
 
+    /** Optional explicit timing in percent of the current shot. Without a timing
+     * tag, an explicitly full-body opening is protected for the first half;
+     * the remaining half permits the intended transition. */
+    private val transitionTag = Regex("""\[Camera transition:\s*(\d{1,3})\s*%\s*\]""", RegexOption.IGNORE_CASE)
+    private val fullBodyOpening = Regex("""\b(?:start(?:s|ing)?|begin(?:s|ning)?|open(?:s|ing)?|initially)\b[^.!?;\n]{0,50}\b(?:full[- ]body|head[- ]to[- ]toe|wide shot)\b""", RegexOption.IGNORE_CASE)
+
+    fun transitionStart(prompt: String): Float? {
+        if (composition(prompt) == Composition.FULL_BODY) return null
+        val action = shotAction(prompt)
+        transitionTag.find(action)?.groupValues?.get(1)?.toIntOrNull()?.let {
+            if (it in 0..99) return it / 100f
+        }
+        return if (action.split('.', '!', '?', ';', '\n').any {
+                fullBodyOpening.containsMatchIn(it) && !negative.containsMatchIn(it)
+            }) .5f else null
+    }
+
     // Retain the existing binary policy contract for all current rendering callers:
     // any directed tighter composition opts out of full-body edge enforcement.
     fun framing(prompt: String): Framing =
