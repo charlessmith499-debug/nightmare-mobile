@@ -37,4 +37,17 @@ class H3FramingCheckTest {
         assertNull(H3FramingCheck.group(listOf(left),2))
         assertNull(H3FramingCheck.group(listOf(left,right,left),2))
     }
+    @Test fun sustainedLossChecksShotBoundaryAndToleratesOneMiss() {
+        val good = floatArrayOf(100f,40f,460f,340f)
+        val edge = floatArrayOf(100f,40f,639f,340f)
+        fun lost(vararg groups: FloatArray?) = H3FramingCheck.sustainedLoss(
+            groups.mapIndexed { i, b -> H3FramingCheck.Sample(i * 6,b) },640,384)
+        assertFalse(lost(good,null,good))
+        assertFalse(lost(good,null))
+        assertFalse(lost(edge,edge,good))
+        assertTrue(lost(good,null,null))
+        assertTrue(lost(good,edge,edge))
+        assertTrue(lost(good,null,edge,null,good))
+        assertFalse(lost(good,good,good))
+    }
 }
