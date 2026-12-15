@@ -29,12 +29,12 @@ object H3FramingCheck {
      * Samples are about 250 ms apart. A bad ending is especially important because
      * Shot Phaser uses that exact last frame to start the next shot.
      */
-    fun sustainedLoss(samples: List<Sample>, w: Int, h: Int): Boolean {
+    fun sustainedLoss(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
         var run = 0
         for (sample in samples) {
             val b = sample.group
-            val bad = b == null || b[0] <= .025f * w || b[1] <= .025f * h ||
-                b[2] >= .975f * w || b[3] >= .975f * h
+            val bad = b == null || (!closeUp && (b[0] <= .025f * w || b[1] <= .025f * h ||
+                b[2] >= .975f * w || b[3] >= .975f * h))
             run = if (bad) run + 1 else 0
             if (run >= 3) return true
         }
@@ -103,7 +103,7 @@ object H3FramingCheck {
     }
 
     /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
-    fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean): Scan? {
+    fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false): Scan? {
         val detector = PoseModel.open(context) ?: return null
         detector.use { model ->
             RandomAccessFile(raw, "r").use { file ->
@@ -136,7 +136,7 @@ object H3FramingCheck {
                         counter.add(boxes)
                         samples.add(Sample(k, group(boxes, expected)))
                     }
-                    return Scan(counter.report(), plan(w, h, count, fps, samples), sustainedLoss(samples, w, h))
+                    return Scan(counter.report(), if (closeUp) null else plan(w, h, count, fps, samples), sustainedLoss(samples, w, h, closeUp))
                 } finally { bitmap.recycle() }
             }
         }
