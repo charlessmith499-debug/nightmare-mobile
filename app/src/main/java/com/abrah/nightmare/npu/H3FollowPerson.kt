@@ -46,6 +46,24 @@ object H3FollowPerson {
         return !nonTracking.containsMatchIn(action)
     }
 
+    /** Retry only the failed shot, without accumulating competing camera rules.
+     * Preserve the exact action, references, duration and soundscape sections. */
+    fun retryGuide(prompt: String, missing: Int, edge: Int): String {
+        val guided = guide(prompt, true)
+        val scale = if (framing(prompt) == Framing.CLOSE_UP)
+            "Keep both principal faces visible together at the requested close-up scale and timing."
+        else "Use a wide full-body composition with both people, generous margins and their combined centre as the camera target. Widen rather than cut off either person."
+        val evidence = when {
+            missing > 0 && edge > 0 -> "Maintain both people in the frame, including during their overlap and movement near the edges."
+            missing > 0 -> "Retain both people throughout the action, including turns and close contact."
+            edge > 0 -> "Leave extra space around the moving group; do not follow a detached prop or isolated limb."
+            else -> "Keep the moving group centred in the frame rather than following scenery."
+        }
+        val rule = "$MARKER $scale $evidence Honor deliberate shot-specific camera movement and timing. Do not redirect toward hats, other props or scenery. Preserve the original dance and soundtrack."
+        val line = guided.lineSequence().firstOrNull { it.trimStart().startsWith(MARKER) } ?: return guided
+        return guided.replaceFirst(line, rule)
+    }
+
     fun guide(prompt: String, twoPeople: Boolean): String {
         if (MARKER in prompt) return prompt
         val people = if (twoPeople) "Both principal people (S1 and S2)" else "All principal people"
