@@ -6,11 +6,14 @@ object H3FollowPerson {
     private val visualSection = Regex("(?m)^(?:detailed_description|integrated_multimodal_description):[ \\t]*")
 
     enum class Framing { FULL_BODY, CLOSE_UP }
+    enum class Composition { FULL_BODY, MEDIUM, CLOSE_UP, EXTREME_CLOSE_UP }
 
     private val shotMarker = Regex("""\[Shot\s+1\]""", RegexOption.IGNORE_CASE)
     private val endSection = Regex("""(?m)^\s*(?:overall_soundscape|non_diegetic_music|retention_analysis|summary|subject_definitions):""")
-    private val framingTag = Regex("""\[Camera framing:\s*(full[- ]body|close[- ]up)\s*\]""", RegexOption.IGNORE_CASE)
-    private val closeRequest = Regex("""\b(?:close[- ]up|medium shot|waist[- ]up|chest[- ]up|zoom(?:s|ing)? in)\b""", RegexOption.IGNORE_CASE)
+    private val framingTag = Regex("""\[Camera framing:\s*(full[- ]body|medium(?:[- ]shot)?|close[- ]up|extreme[- ]close[- ]up)\s*\]""", RegexOption.IGNORE_CASE)
+    private val closeRequest = Regex("""\b(?:close[- ]up|zoom(?:s|ing)? in|push(?:es|ing)? in|head(?:s)? and shoulders|faces? and heads?)\b""", RegexOption.IGNORE_CASE)
+    private val mediumRequest = Regex("""\b(?:medium(?:[- ]shot)?|waist[- ]up|chest[- ]up)\b""", RegexOption.IGNORE_CASE)
+    private val extremeRequest = Regex("""\b(?:extreme[- ]close[- ]up|faces? only|only (?:their |both )?faces?)\b""", RegexOption.IGNORE_CASE)
     private val negative = Regex("""\b(?:no|never|not|avoid|without|do not|don't)\b""", RegexOption.IGNORE_CASE)
     private val directedMotion = Regex("""\b(?:camera|viewpoint|shot)\b[^.!?\n]{0,60}\b(?:orbit(?:s|ing)?|pan(?:s|ning)?|tilt(?:s|ing)?|zoom(?:s|ing)?|dolly|track(?:s|ing)?|crane|push(?:es)? in|pull(?:s)? back|static|stationary|fixed)\b""", RegexOption.IGNORE_CASE)
 
@@ -24,14 +27,30 @@ object H3FollowPerson {
 
     /** Explicit shot framing wins; ordinary positive close-up language remains supported.
      * A requested zoom or close-up never disables the two-person retention check. */
-    fun framing(prompt: String): Framing {
+    fun composition(prompt: String): Composition {
         val action = shotAction(prompt)
         framingTag.find(action)?.let {
-            return if (it.groupValues[1].startsWith("close", ignoreCase = true)) Framing.CLOSE_UP else Framing.FULL_BODY
+            val tag = it.groupValues[1].lowercase()
+            return when {
+                tag.startsWith("extreme") -> Composition.EXTREME_CLOSE_UP
+                tag.startsWith("close") -> Composition.CLOSE_UP
+                tag.startsWith("medium") -> Composition.MEDIUM
+                else -> Composition.FULL_BODY
+            }
         }
-        return if (action.split('.', '!', '?', ';', '\n').any { closeRequest.containsMatchIn(it) && !negative.containsMatchIn(it) })
-            Framing.CLOSE_UP else Framing.FULL_BODY
+        val clauses = action.split('.', '!', '?', ';', '\n').filterNot { negative.containsMatchIn(it) }
+        return when {
+            clauses.any { extremeRequest.containsMatchIn(it) } -> Composition.EXTREME_CLOSE_UP
+            clauses.any { closeRequest.containsMatchIn(it) } -> Composition.CLOSE_UP
+            clauses.any { mediumRequest.containsMatchIn(it) } -> Composition.MEDIUM
+            else -> Composition.FULL_BODY
+        }
     }
+
+    // Retain the existing binary policy contract for all current rendering callers:
+    // any directed tighter composition opts out of full-body edge enforcement.
+    fun framing(prompt: String): Framing =
+        if (composition(prompt) == Composition.FULL_BODY) Framing.FULL_BODY else Framing.CLOSE_UP
 
     /** Do not add an encoder crop over deliberate camera choreography. */
     fun preserveComposition(prompt: String): Boolean =
@@ -50,13 +69,17 @@ object H3FollowPerson {
      * Preserve the exact action, references, duration and soundscape sections. */
     fun retryGuide(prompt: String, missing: Int, edge: Int): String {
         val guided = guide(prompt, true)
-        val scale = if (framing(prompt) == Framing.CLOSE_UP)
-            "Keep both principal faces visible together at the requested close-up scale and timing."
-        else "Use a wide full-body composition with both people, generous margins and their combined centre as the camera target. Widen rather than cut off either person."
+        val scale = when (composition(prompt)) {
+            Composition.FULL_BODY -> "Use a wide full-body composition with both people, generous margins and their combined centre as the camera target. Widen rather than cut off either person."
+            Composition.MEDIUM -> "Keep both principal faces and the intended upper-body area visible; allow lower-body cropping at the requested timing."
+            Composition.CLOSE_UP -> "Keep both principal faces visible together at the requested close-up scale and timing. Heads and shoulders are sufficient; lower bodies may leave the frame."
+            Composition.EXTREME_CLOSE_UP -> "Keep both principal faces visible at the requested extreme close-up scale and timing; shoulders and limbs may leave the frame."
+        }
         val evidence = when {
             missing > 0 && edge > 0 -> "Maintain both people in the frame, including during their overlap and movement near the edges."
             missing > 0 -> "Retain both people throughout the action, including turns and close contact."
-            edge > 0 -> "Leave extra space around the moving group; do not follow a detached prop or isolated limb."
+            edge > 0 && composition(prompt) == Composition.FULL_BODY -> "Leave extra space around the moving group; do not follow a detached prop or isolated limb."
+            edge > 0 -> "Preserve the intended facial composition; lower-body edges are not a reason to widen."
             else -> "Keep the moving group centred in the frame rather than following scenery."
         }
         val rule = "$MARKER $scale $evidence Honor deliberate shot-specific camera movement and timing. Do not redirect toward hats, other props or scenery. Preserve the original dance and soundtrack."
@@ -70,7 +93,7 @@ object H3FollowPerson {
         val rule = "$MARKER $people remain visible together, normally from head to toe with room around limbs. " +
             "For full-body shots, keep the combined bounding area of the principal people near the image centre, with generous headroom, footroom and side margins. Honor deliberate shot-specific camera direction; move or widen the view only as needed for that framing and the requested movement. At the end of each shot retain the intended subjects for continuity. " +
             "The camera follows the people, not their hands, detached clothing, thrown objects or scenery. When an object leaves their hands, let it leave the frame while the camera stays with the people. During a turn, spin or dip, keep the entire group visible rather than tracking one moving limb or one person alone. " +
-            "Full-body framing takes priority unless the current shot explicitly requests a deliberate close-up. In that case, follow the requested timing and keep all principal faces in frame together; never zoom early. Keep the action and soundtrack unchanged."
+            "Full-body framing takes priority unless the current shot explicitly requests a deliberate medium shot, close-up or extreme close-up. Respect the requested transition timing: lower bodies may leave frame in tighter shots, and shoulders and arms need not be visible in an extreme close-up. Keep all principal faces in frame together; never zoom early. Keep the action and soundtrack unchanged."
         val section = visualSection.find(prompt)
         if (section == null) return "$rule\n$prompt"
         val end = section.range.last + 1
