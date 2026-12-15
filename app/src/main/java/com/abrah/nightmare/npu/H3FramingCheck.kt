@@ -23,7 +23,9 @@ object H3FramingCheck {
 
     data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
-    data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false, val overlapUncertain: Int = 0)
+    enum class Endpoint { CLEAR, UNCERTAIN, RISK }
+    data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
+        val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR)
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -69,6 +71,18 @@ object H3FramingCheck {
                 }) uncertain.addAll(start until i)
         }
         return uncertain
+    }
+
+    /** Check the actual final frame and its immediate neighbours only when the
+     * endpoint is suspect. Never substitute an earlier image for continuation.
+     * A lone missing detection is uncertainty, not proof of a lost person. */
+    fun endpointStatus(tail: List<Sample>, w: Int, h: Int, closeUp: Boolean): Endpoint {
+        val last = tail.lastOrNull() ?: return Endpoint.UNCERTAIN
+        val group = last.group
+        if (group != null) return if (closeUp || interior(group, w, h)) Endpoint.CLEAR else Endpoint.RISK
+        val prior = tail.dropLast(1)
+        val bad = prior.count { it.group == null || (!closeUp && !interior(it.group, w, h)) }
+        return if (bad >= 1) Endpoint.RISK else Endpoint.UNCERTAIN
     }
 
     fun sustainedLoss(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
@@ -173,7 +187,7 @@ object H3FramingCheck {
 
     /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
     fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false,
-        shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList()): Scan? {
+        shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false): Scan? {
         val detector = PoseModel.open(context) ?: return null
         detector.use { model ->
             RandomAccessFile(raw, "r").use { file ->
@@ -194,7 +208,7 @@ object H3FramingCheck {
                     val samples = ArrayList<Sample>()
                     val ranges = shotRanges(count, shotFrames, recenterShots.size)
                     val indices = (sampleIndices(count, fps) + ranges.flatMap { listOf(it.first, it.last) }).distinct().sorted()
-                    for (k in indices) {
+                    fun readBoxes(k: Int): List<FloatArray> {
                         if (cancelled()) throw CancellationException("H3 framing check cancelled")
                         file.seek(20L + k.toLong() * rgb.size)
                         file.readFully(rgb)
@@ -204,9 +218,24 @@ object H3FramingCheck {
                                 ((rgb[j + 1].toInt() and 255) shl 8) or (rgb[j + 2].toInt() and 255)
                         }
                         bitmap.setPixels(px, 0, w, 0, 0, w, h)
-                        val boxes = model.personBoxes(bitmap)
+                        return model.personBoxes(bitmap)
+                    }
+                    fun sample(k: Int, boxes: List<FloatArray>) =
+                        Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null)
+                    for (k in indices) {
+                        val boxes = readBoxes(k)
                         counter.add(boxes)
-                        samples.add(Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null))
+                        samples.add(sample(k, boxes))
+                    }
+                    val endpoint = if (!continuation) Endpoint.CLEAR else {
+                        val last = samples.last()
+                        val initial = endpointStatus(listOf(last), w, h, closeUp)
+                        if (initial != Endpoint.UNCERTAIN) initial else {
+                            val tail = (maxOf(0, count - 3) until count).map { k ->
+                                samples.firstOrNull { it.index == k } ?: sample(k, readBoxes(k))
+                            }
+                            endpointStatus(tail, w, h, closeUp)
+                        }
                     }
                     val crop = when {
                         closeUp -> null
@@ -214,7 +243,7 @@ object H3FramingCheck {
                         else -> plan(w, h, count, fps, samples)
                     }
                     return Scan(counter.report(), crop, sustainedLoss(samples, w, h, closeUp),
-                        if (closeUp) 0 else overlapUncertain(samples, w, h).size)
+                        if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint)
                 } finally { bitmap.recycle() }
             }
         }
