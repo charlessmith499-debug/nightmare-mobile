@@ -170,6 +170,9 @@ object H3FramingCheck {
         return Plan(w, h, count, (fps / 4).coerceAtLeast(1), samples)
     }
 
+    /** Sidecar lives with the resumable raw clip, not the temporary part. */
+    fun recoveryMarker(raw: File, shot: Int): File = File(raw.path + ".recovered-" + shot)
+
     /** Only rescue off-centre but fully present pairs. Verify every sampled box in
      * the proposed output coordinates, and preserve the actual join frames. No
      * crop can recover missing pixels, missing people, or an unsafe endpoint. */
