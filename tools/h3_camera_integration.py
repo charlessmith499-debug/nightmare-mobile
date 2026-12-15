@@ -9,7 +9,7 @@ import sys
 EDITS = [
   [
     "                \"smooth=2x\".takeIf { smooth },",
-    "                \"smooth=2x\".takeIf { smooth },\n                \"h3_follow_policy=3\".takeIf { followPeople },"
+    "                \"smooth=2x\".takeIf { smooth },\n                \"h3_follow_policy=4\".takeIf { followPeople },"
   ],
   [
     "            startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap, avReferences, soundtrack,",
@@ -20,8 +20,12 @@ EDITS = [
     "        soundtrack: H3Soundtrack?,\n        guardPair: Boolean = false, cancelled: () -> Boolean = { false },\n        shotSeedStrategy: String = H3ShotSeeds.SEQUENTIAL,\n    ): Ops.Clip {"
   ],
   [
+    "                    H3FramingCheck.scan(android, raw, if (twoPeople) 2 else 1, cancelled)",
+    "                    H3FramingCheck.scan(android, raw, if (twoPeople) 2 else 1, cancelled,\n                        shotFrames = clipFrames,\n                        recenterShots = if (node.type == H3Node.name && partCount > 1) partPrompts.map { H3FollowPerson.allowsRecentering(it) } else emptyList())"
+  ],
+  [
     "                framingPlan = scan?.crop",
-    "                // Do not change a deliberately directed composition at encoding time.\n                val directed = (if (partCount > 1) partPrompts else listOf(promptText)).any { H3FollowPerson.preserveComposition(it) }\n                framingPlan = if (directed) null else scan?.crop"
+    "                val shotLocal = node.type == H3Node.name && partCount > 1\n                val directed = if (shotLocal) false else !H3FollowPerson.allowsRecentering(promptText)\n                framingPlan = if (directed) null else scan?.crop"
   ],
   [
     "                    val c = unwrap(\n                        ctx.host.videoAv(\n                            prompt = if (soundtrack != null) H3AudioPrompt.apply(prompts[pi]) else prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,\n                            seed = used + pi,",
@@ -36,8 +40,8 @@ EDITS = [
     "        val partCount = shotPlan?.count ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1\n        val shotSeedStrategy = if (node.type == H3Node.name) H3ShotSeeds.policy(p[H3ShotSeeds.PARAM]) else H3ShotSeeds.SEQUENTIAL"
   ],
   [
-    "                \"h3_follow_policy=3\".takeIf { followPeople },",
-    "                \"h3_follow_policy=3\".takeIf { followPeople },\n                \"h3_shot_seed=$shotSeedStrategy\".takeIf { partCount > 1 && node.type == H3Node.name && shotSeedStrategy != H3ShotSeeds.SEQUENTIAL },"
+    "                \"h3_follow_policy=4\".takeIf { followPeople },",
+    "                \"h3_follow_policy=4\".takeIf { followPeople },\n                \"h3_shot_seed=$shotSeedStrategy\".takeIf { partCount > 1 && node.type == H3Node.name && shotSeedStrategy != H3ShotSeeds.SEQUENTIAL },"
   ]
 ]
 
