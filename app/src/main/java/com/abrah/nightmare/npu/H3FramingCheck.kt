@@ -29,11 +29,16 @@ object H3FramingCheck {
      * Samples are about 250 ms apart. A bad ending is especially important because
      * Shot Phaser uses that exact last frame to start the next shot.
      */
+    private fun farOffCentre(b: FloatArray, w: Int): Boolean {
+        val centreX = (b[0] + b[2]) * .5f
+        return centreX < .22f * w || centreX > .78f * w
+    }
+
     fun sustainedLoss(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
         var run = 0
         for (sample in samples) {
             val b = sample.group
-            val bad = b == null || (!closeUp && (b[0] <= .025f * w || b[1] <= .025f * h ||
+            val bad = b == null || (!closeUp && (farOffCentre(b, w) || b[0] <= .025f * w || b[1] <= .025f * h ||
                 b[2] >= .975f * w || b[3] >= .975f * h))
             run = if (bad) run + 1 else 0
             if (run >= 3) return true
