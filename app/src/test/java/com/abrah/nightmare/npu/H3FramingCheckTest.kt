@@ -264,4 +264,16 @@ class H3FramingCheckTest {
         val finishWide=good.dropLast(1)+phased(24,wide,false)
         assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,H3FramingCheck.endpointStatus(finishWide.takeLast(3),640,384,true))
     }
+
+    @Test fun compositionDiagnosticsSeparateMissingBodiesFromVisibleFaces() {
+        val wide=floatArrayOf(50f,40f,590f,383f)
+        val supported=H3FramingCheck.Sample(0,wide,bottomMarginSupported=true,fullBodyRequired=true)
+        val transition=H3FramingCheck.Sample(6,wide,bottomMarginSupported=true,wideFallback=true)
+        val faceOnly=H3FramingCheck.Sample(12,null,facesVisible=true)
+        val unverified=H3FramingCheck.Sample(18,null)
+        assertEquals(H3FramingCheck.CompositionReport(1,3,1,1,1,1),
+            H3FramingCheck.compositionReport(listOf(supported,transition,faceOnly,unverified),640,384,true))
+        assertEquals(H3FramingCheck.CompositionReport(1,0,0,0,0,1),
+            H3FramingCheck.compositionReport(listOf(supported),640,384,false))
+    }
 }
