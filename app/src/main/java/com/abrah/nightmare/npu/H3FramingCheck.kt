@@ -89,9 +89,14 @@ object H3FramingCheck {
      * Endpoints remain untouched for continuation between independently rendered clips.
      */
     class Plan internal constructor(private val w: Int, private val h: Int,
-        private val count: Int, private val step: Int, private val samples: List<Sample>) {
+        private val count: Int, private val step: Int, private val samples: List<Sample>,
+        private val segments: List<Pair<IntRange, Plan>> = emptyList()) {
         fun at(frame: Float): Crop {
-            val i = (frame / step).toInt().coerceIn(0, samples.lastIndex)
+            if (segments.isNotEmpty()) {
+                val segment = segments.firstOrNull { frame >= it.first.first && frame <= it.first.last }
+                return segment?.second?.at(frame - segment.first.first) ?: Crop(0f, 0f, w.toFloat(), h.toFloat())
+            }
+            val i = samples.indexOfLast { it.index <= frame }.coerceAtLeast(0)
             val j = (i + 1).coerceAtMost(samples.lastIndex)
             val a = samples[i]
             val b = samples[j]
@@ -118,6 +123,26 @@ object H3FramingCheck {
         if (groups.none { kotlin.math.abs((it[0] + it[2]) / 2f - w / 2f) > .08f * w ||
                 kotlin.math.abs((it[1] + it[3]) / 2f - h / 2f) > .08f * h }) return null
         return Plan(w, h, count, (fps / 4).coerceAtLeast(1), samples)
+    }
+
+    /** Multipart H3 joins duplicate endpoints. Refuse correction if the actual
+     * frame count does not establish the exact shot boundaries. */
+    fun shotRanges(count: Int, shotFrames: Int, shots: Int): List<IntRange> {
+        if (shotFrames < 2 || shots < 1 || count.toLong() != 1L + shots.toLong() * (shotFrames - 1)) return emptyList()
+        return List(shots) { i -> (i * (shotFrames - 1))..((i + 1) * (shotFrames - 1)) }
+    }
+
+    fun segmentedPlan(w: Int, h: Int, count: Int, fps: Int, samples: List<Sample>,
+        shotFrames: Int, recenterShots: List<Boolean>): Plan? {
+        val ranges = shotRanges(count, shotFrames, recenterShots.size)
+        if (ranges.isEmpty()) return null
+        val segments = ranges.mapIndexedNotNull { i, range ->
+            if (!recenterShots[i]) return@mapIndexedNotNull null
+            val local = samples.filter { it.index in range }.map { it.copy(index = it.index - range.first) }
+            if (local.firstOrNull()?.index != 0 || local.lastOrNull()?.index != shotFrames - 1) return@mapIndexedNotNull null
+            plan(w, h, shotFrames, fps, local)?.let { range to it }
+        }
+        return if (segments.isEmpty()) null else Plan(w, h, count, (fps / 4).coerceAtLeast(1), emptyList(), segments)
     }
 
     fun group(boxes: List<FloatArray>, expected: Int): FloatArray? {
@@ -147,7 +172,8 @@ object H3FramingCheck {
     }
 
     /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
-    fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false): Scan? {
+    fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false,
+        shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList()): Scan? {
         val detector = PoseModel.open(context) ?: return null
         detector.use { model ->
             RandomAccessFile(raw, "r").use { file ->
@@ -166,7 +192,9 @@ object H3FramingCheck {
                 try {
                     val counter = Counter(expected, w, h)
                     val samples = ArrayList<Sample>()
-                    for (k in sampleIndices(count, fps)) {
+                    val ranges = shotRanges(count, shotFrames, recenterShots.size)
+                    val indices = (sampleIndices(count, fps) + ranges.flatMap { listOf(it.first, it.last) }).distinct().sorted()
+                    for (k in indices) {
                         if (cancelled()) throw CancellationException("H3 framing check cancelled")
                         file.seek(20L + k.toLong() * rgb.size)
                         file.readFully(rgb)
@@ -180,7 +208,12 @@ object H3FramingCheck {
                         counter.add(boxes)
                         samples.add(Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null))
                     }
-                    return Scan(counter.report(), if (closeUp) null else plan(w, h, count, fps, samples), sustainedLoss(samples, w, h, closeUp),
+                    val crop = when {
+                        closeUp -> null
+                        recenterShots.isNotEmpty() -> segmentedPlan(w, h, count, fps, samples, shotFrames, recenterShots)
+                        else -> plan(w, h, count, fps, samples)
+                    }
+                    return Scan(counter.report(), crop, sustainedLoss(samples, w, h, closeUp),
                         if (closeUp) 0 else overlapUncertain(samples, w, h).size)
                 } finally { bitmap.recycle() }
             }
