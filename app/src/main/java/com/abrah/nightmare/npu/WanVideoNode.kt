@@ -885,6 +885,7 @@ object WanVideoNode : NodeType {
         if ((motion == null || plan == null) && partCount > 1) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
             startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap,
+            guardPair = followPeople && twoPeople, cancelled = cancelled,
         ) else if (motion == null || plan == null) unwrap(
             ctx.host.video(
                 prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
@@ -1132,6 +1133,7 @@ object WanVideoNode : NodeType {
         keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
         startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
         unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
+        guardPair: Boolean = false, cancelled: () -> Boolean = { false },
     ): Ops.Clip {
         val bytes = w * h * 3
         val marker = File(dir, "wan_$key.parts")
@@ -1181,16 +1183,55 @@ object WanVideoNode : NodeType {
                 ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
                 val partRaw = File(dir, "wan_${key}_p$pi.nmv")
                 try {
-                    val c = unwrap(
+                    suspend fun renderPart(shotPrompt: String, shotSeed: Long): Ops.Clip = unwrap(
                         ctx.host.video(
-                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
-                            seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+                            prompt = shotPrompt, negative = negative, width = w, height = h, frames = frames, fps = fps,
+                            seed = shotSeed, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
                             tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
                             onProgress = { pr -> ctx.onProgress(pr) },
                             vaeTileSize = vaeTile,
                         ),
                         partRaw,
                     )
+                    var c = renderPart(prompts[pi], used + pi)
+                    // Do not inherit a visibly lost partner into the next shot. Sample each
+                    // full-body part before it is appended or checkpointed. Deliberate final
+                    // close-ups are left to the final framing report, not the full-body guard.
+                    val shotAction = prompts[pi].substringAfter("[Shot 1]", "").substringBefore("overall_soundscape:")
+                        .substringBefore("non_diegetic_music:")
+                    val finalCloseUp = pi == n - 1 && Regex("(?i)\\b(?:close[- ]?up|zoom(?:s)? in)\\b").containsMatchIn(shotAction)
+                    val app = ctx.android
+                    if (guardPair && !finalCloseUp && app != null) {
+                        fun lostFraming(): Boolean {
+                            val scan = try {
+                                H3FramingCheck.scan(app, partRaw, 2, cancelled)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                ctx.warn("Follow the person: shot check unavailable: " + (e.message ?: e.javaClass.simpleName))
+                                null
+                            }
+                            if (scan == null) {
+                                ctx.warn("Follow the person: shot framing could not be verified")
+                                return false
+                            }
+                            ctx.say("  Follow the person: shot ${pi + 1}, ${scan.report.samples} samples, ${scan.report.missing} missing, ${scan.report.edge} near edge")
+                            return scan.sustainedLoss
+                        }
+                        if (lostFraming()) {
+                            ctx.warn("Follow the person: sustained framing loss in shot ${pi + 1}; retrying this shot once, not the completed shots")
+                            ms += c.serverMs
+                            c.audioPath?.let { File(it).delete() }
+                            partRaw.delete()
+                            File(partRaw.path + ".pcm").delete()
+                            kotlin.coroutines.coroutineContext.ensureActive()
+                            c = renderPart(prompts[pi], used + pi + 1000003L)
+                            if (lostFraming()) {
+                                c.audioPath?.let { File(it).delete() }
+                                throw IllegalStateException("Follow the person: shot ${pi + 1} still loses framing after one retry. Earlier completed shots are preserved; no bad continuation was accepted.")
+                            }
+                        }
+                    }
                     ms += c.serverMs
                     check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
                     // ⭐ No smoothing across the join ([WanParts.Lock.restart]).
