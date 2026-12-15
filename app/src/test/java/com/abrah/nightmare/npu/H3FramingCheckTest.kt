@@ -104,7 +104,7 @@ class H3FramingCheckTest {
         val good = floatArrayOf(100f,40f,460f,340f)
         val edge = floatArrayOf(450f,40f,639f,340f)
         fun status(vararg boxes: FloatArray?, close: Boolean = false) =
-            H3FramingCheck.endpointStatus(boxes.mapIndexed { i,b -> H3FramingCheck.Sample(i,b) },640,384,close)
+            H3FramingCheck.endpointStatus(boxes.mapIndexed { i,b -> H3FramingCheck.Sample(i,b,facesVisible=close && b!=null) },640,384,close)
         assertEquals(H3FramingCheck.Endpoint.CLEAR,status(null,good,good))
         assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,status(good,good,null))
         assertEquals(H3FramingCheck.Endpoint.RISK,status(good,null,null))
@@ -116,7 +116,7 @@ class H3FramingCheckTest {
 
     @Test fun closeUpAllowsBodyCropButStillChecksBothPeople() {
         val edge = floatArrayOf(0f,0f,640f,384f)
-        val good = (0..3).map { H3FramingCheck.Sample(it * 6,edge) }
+        val good = (0..3).map { H3FramingCheck.Sample(it * 6,edge,facesVisible=true) }
         assertTrue(H3FramingCheck.sustainedLoss(good,640,384))
         assertFalse(H3FramingCheck.sustainedLoss(good,640,384,closeUp = true))
         val missing = good.take(2) + listOf(H3FramingCheck.Sample(12,null),H3FramingCheck.Sample(18,null))
@@ -128,7 +128,7 @@ class H3FramingCheckTest {
         val right = floatArrayOf(415f,40f,615f,340f)
         val wide = floatArrayOf(25f,40f,615f,340f)
         fun lost(vararg b: FloatArray?, close: Boolean = false) = H3FramingCheck.sustainedLoss(
-            b.mapIndexed { i,v -> H3FramingCheck.Sample(i * 6,v) },640,384,close)
+            b.mapIndexed { i,v -> H3FramingCheck.Sample(i * 6,v,facesVisible=close && v!=null) },640,384,close)
         assertFalse(lost(wide,good,good))
         assertFalse(lost(good,left,good))
         assertTrue(lost(good,left,left))
@@ -220,5 +220,30 @@ class H3FramingCheckTest {
         val missing = samples.map { it.copy(group=null) }
         assertTrue(H3FramingCheck.sustainedLoss(missing,640,384))
         assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(missing,640,384,false))
+    }
+
+    @Test fun closeUpUsesDistinctFacialLandmarksEvenWithoutTwoStrongBodyBoxes() {
+        fun person(x: Float, score: Float = .8f) =
+            com.abrah.nightmare.pose.PoseModel.PersonCandidate(floatArrayOf(0f,0f,640f,384f),
+                score,Float.NaN,Float.NaN,0,face=com.abrah.nightmare.pose.PoseModel.FaceEvidence(x,120f,55f,3))
+        val a=person(260f)
+        val b=person(345f,.15f)
+        assertTrue(H3FramingCheck.facesVisible(listOf(a,b),2,640,384))
+        assertFalse(H3FramingCheck.facesVisible(listOf(a,person(265f,.15f)),2,640,384))
+        assertFalse(H3FramingCheck.facesVisible(listOf(a),2,640,384))
+        assertFalse(H3FramingCheck.facesVisible(listOf(a,person(639f)),2,640,384))
+        assertFalse(H3FramingCheck.facesVisible(listOf(a,b.copy(face=null)),2,640,384))
+        assertFalse(H3FramingCheck.facesVisible(listOf(a,b,person(500f)),2,640,384))
+        assertTrue(H3FramingCheck.facesVisible(listOf(a),1,640,384))
+        val tight=(0..3).map { H3FramingCheck.Sample(it*6,null,facesVisible=true) }
+        assertFalse(H3FramingCheck.sustainedLoss(tight,640,384,closeUp=true))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,H3FramingCheck.endpointStatus(tight,640,384,true))
+        assertTrue(H3FramingCheck.sustainedLoss(tight,640,384))
+        assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,H3FramingCheck.endpointStatus(tight.dropLast(1)+tight.last().copy(facesVisible=false),640,384,true))
+        val lost=tight.take(2)+tight.takeLast(2).map { it.copy(facesVisible=false) }
+        assertTrue(H3FramingCheck.sustainedLoss(lost,640,384,closeUp=true))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(lost,640,384,true))
+        val boxesOnly=tight.map { it.copy(group=floatArrayOf(0f,0f,640f,384f),facesVisible=false) }
+        assertTrue(H3FramingCheck.sustainedLoss(boxesOnly,640,384,closeUp=true))
     }
 }
