@@ -37,6 +37,15 @@ object H3FollowPerson {
     fun preserveComposition(prompt: String): Boolean =
         framing(prompt) == Framing.CLOSE_UP || directedMotion.containsMatchIn(shotAction(prompt))
 
+    /** Subject tracking permits a small corrective crop; deliberate composition
+     * changes (including orbit, fixed camera and close-up) remain untouched. */
+    fun allowsRecentering(prompt: String): Boolean {
+        if (framing(prompt) == Framing.CLOSE_UP) return false
+        val action = shotAction(prompt)
+        val nonTracking = Regex("""\b(?:camera|viewpoint|shot)\b[^.!?\n]{0,60}\b(?:orbit(?:s|ing)?|pan(?:s|ning)?|tilt(?:s|ing)?|zoom(?:s|ing)?|dolly|crane|push(?:es)? in|pull(?:s)? back|static|stationary|fixed)\b""", RegexOption.IGNORE_CASE)
+        return !nonTracking.containsMatchIn(action)
+    }
+
     fun guide(prompt: String, twoPeople: Boolean): String {
         if (MARKER in prompt) return prompt
         val people = if (twoPeople) "Both principal people (S1 and S2)" else "All principal people"
