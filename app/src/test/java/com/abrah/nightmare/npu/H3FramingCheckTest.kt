@@ -195,4 +195,30 @@ class H3FramingCheckTest {
             if (it.index in 6..18) it.copy(group=floatArrayOf(65f,50f,175f,330f)) else it
         }))
     }
+
+    @Test fun visibleAnklesCanCorroborateLowBoxWithoutRelaxingSideDrift() {
+        val edge = floatArrayOf(20f,40f,620f,383f)
+        fun candidate(box: FloatArray, ankle: Float) =
+            com.abrah.nightmare.pose.PoseModel.PersonCandidate(box,.8f,200f,180f,4,ankle)
+        val a = candidate(floatArrayOf(20f,40f,160f,383f),365f)
+        val b = candidate(floatArrayOf(480f,40f,620f,383f),368f)
+        assertTrue(H3FramingCheck.bottomMarginSupported(listOf(a,b),2,384))
+        assertFalse(H3FramingCheck.bottomMarginSupported(listOf(a,b.copy(lowestAnkleY=Float.NaN)),2,384))
+        assertFalse(H3FramingCheck.bottomMarginSupported(listOf(a,b.copy(lowestAnkleY=380f)),2,384))
+        assertFalse(H3FramingCheck.bottomMarginSupported(listOf(a),2,384))
+        assertFalse(H3FramingCheck.bottomMarginSupported(listOf(a,b,b),2,384))
+        val samples = (0..10).map { H3FramingCheck.Sample(it*5,edge,bottomMarginSupported=true) }
+        assertFalse(H3FramingCheck.sustainedLoss(samples,640,384))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,H3FramingCheck.endpointStatus(samples.takeLast(3),640,384,false))
+        assertNull(H3FramingCheck.plan(640,384,51,24,samples))
+        val unverified = samples.map { it.copy(bottomMarginSupported=false) }
+        assertTrue(H3FramingCheck.sustainedLoss(unverified,640,384))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(unverified,640,384,false))
+        val drift = samples.map { it.copy(group=floatArrayOf(0f,40f,220f,383f)) }
+        assertTrue(H3FramingCheck.sustainedLoss(drift,640,384))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(drift,640,384,false))
+        val missing = samples.map { it.copy(group=null) }
+        assertTrue(H3FramingCheck.sustainedLoss(missing,640,384))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(missing,640,384,false))
+    }
 }
