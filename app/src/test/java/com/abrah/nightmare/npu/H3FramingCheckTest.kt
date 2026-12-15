@@ -275,5 +275,12 @@ class H3FramingCheckTest {
             H3FramingCheck.compositionReport(listOf(supported,transition,faceOnly,unverified),640,384,true))
         assertEquals(H3FramingCheck.CompositionReport(1,0,0,0,0,1),
             H3FramingCheck.compositionReport(listOf(supported),640,384,false))
+        val missingFull=H3FramingCheck.Sample(3,null,fullBodyRequired=true)
+        val unsafeFull=H3FramingCheck.Sample(4,floatArrayOf(0f,40f,590f,340f),fullBodyRequired=true)
+        val report=H3FramingCheck.compositionReport(listOf(supported,missingFull,unsafeFull,faceOnly),640,384,true)
+        assertEquals(1,report.missingFullBody)
+        assertEquals(1,report.unsafeFullBody)
+        assertEquals(0,report.unverifiedTight)
+        assertEquals(1,report.facesVerified)
     }
 }
