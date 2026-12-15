@@ -123,8 +123,16 @@ class PoseModel private constructor(
     fun mainBox(image: Bitmap, instThreshold: Float = INST_THRESHOLD): FloatArray? =
         personBoxes(image, instThreshold).firstOrNull()
 
+    /** Scored boxes and torso landmarks from the same inference; H3 may inspect weak
+     * candidates without running the network twice. Other callers keep their threshold. */
+    data class PersonCandidate(val box: FloatArray, val score: Float, val torsoX: Float,
+        val torsoY: Float, val torsoJoints: Int)
+
     /** All detected person boxes, largest first, from one MoveNet inference. */
-    fun personBoxes(image: Bitmap, instThreshold: Float = INST_THRESHOLD): List<FloatArray> {
+    fun personBoxes(image: Bitmap, instThreshold: Float = INST_THRESHOLD): List<FloatArray> =
+        personCandidates(image, instThreshold).map { it.box }
+
+    fun personCandidates(image: Bitmap, instThreshold: Float = INST_THRESHOLD): List<PersonCandidate> {
         val (tensorBuf, box) = letterbox(image)
         val shape = longArrayOf(1, DIM.toLong(), DIM.toLong(), 3)
         val raw = OnnxTensor.createTensor(env, tensorBuf, shape).use { input ->
@@ -132,7 +140,7 @@ class PoseModel private constructor(
                 FloatArray(SLOTS * STRIDE).also { (result.get(0) as OnnxTensor).floatBuffer.get(it) }
             }
         }
-        val boxes = ArrayList<FloatArray>(SLOTS)
+        val boxes = ArrayList<PersonCandidate>(SLOTS)
         for (slot in 0 until SLOTS) {
             val base = slot * STRIDE
             if (raw[base + STRIDE - 1] < instThreshold) continue
@@ -142,9 +150,26 @@ class PoseModel private constructor(
             val y1 = px(raw[base + BOX + 2], box.dy).coerceIn(0f, image.height.toFloat())
             val x1 = px(raw[base + BOX + 3], box.dx).coerceIn(0f, image.width.toFloat())
             val area = (x1 - x0) * (y1 - y0)
-            if (area.isFinite() && x1 > x0 && y1 > y0) boxes.add(floatArrayOf(x0, y0, x1, y1))
+            if (area.isFinite() && x1 > x0 && y1 > y0) {
+                var tx = 0f
+                var ty = 0f
+                var joints = 0
+                for (j in intArrayOf(5, 6, 11, 12)) {
+                    val q = base + j * 3
+                    if (raw[q + 2] < KP_THRESHOLD) continue
+                    val x = px(raw[q + 1], box.dx)
+                    val y = px(raw[q], box.dy)
+                    if (!x.isFinite() || !y.isFinite() || x !in x0..x1 || y !in y0..y1) continue
+                    tx += x
+                    ty += y
+                    joints++
+                }
+                boxes.add(PersonCandidate(floatArrayOf(x0, y0, x1, y1), raw[base + STRIDE - 1],
+                    if (joints > 0) tx / joints else Float.NaN,
+                    if (joints > 0) ty / joints else Float.NaN, joints))
+            }
         }
-        return boxes.sortedByDescending { (it[2] - it[0]) * (it[3] - it[1]) }
+        return boxes.sortedByDescending { (it.box[2] - it.box[0]) * (it.box[3] - it.box[1]) }
     }
 
     /** Where a letterboxed image sits inside the square frame. */
