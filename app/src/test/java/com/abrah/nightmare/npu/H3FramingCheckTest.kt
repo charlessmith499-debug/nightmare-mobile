@@ -100,6 +100,20 @@ class H3FramingCheckTest {
         assertEquals(1,counter.report().missing)
     }
 
+    @Test fun continuationChecksActualEndpointWithoutGuessingOrReplacingFrames() {
+        val good = floatArrayOf(100f,40f,460f,340f)
+        val edge = floatArrayOf(450f,40f,639f,340f)
+        fun status(vararg boxes: FloatArray?, close: Boolean = false) =
+            H3FramingCheck.endpointStatus(boxes.mapIndexed { i,b -> H3FramingCheck.Sample(i,b) },640,384,close)
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,status(null,good,good))
+        assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,status(good,good,null))
+        assertEquals(H3FramingCheck.Endpoint.RISK,status(good,null,null))
+        assertEquals(H3FramingCheck.Endpoint.RISK,status(good,good,edge))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,status(good,good,edge,close = true))
+        assertEquals(H3FramingCheck.Endpoint.RISK,status(good,null,null,close = true))
+        assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,status(null))
+    }
+
     @Test fun closeUpAllowsBodyCropButStillChecksBothPeople() {
         val edge = floatArrayOf(0f,0f,640f,384f)
         val good = (0..3).map { H3FramingCheck.Sample(it * 6,edge) }
