@@ -21,9 +21,9 @@ object H3FramingCheck {
 
     data class Report(val samples: Int, val missing: Int, val edge: Int, val longestMissingRun: Int)
 
-    data class Sample(val index: Int, val group: FloatArray?)
+    data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
-    data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false)
+    data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false, val overlapUncertain: Int = 0)
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -34,10 +34,49 @@ object H3FramingCheck {
         return centreX < .22f * w || centreX > .78f * w
     }
 
+    private fun area(b: FloatArray): Float = (b[2] - b[0]).coerceAtLeast(0f) * (b[3] - b[1]).coerceAtLeast(0f)
+    private fun intersection(a: FloatArray, b: FloatArray): Float =
+        (minOf(a[2], b[2]) - maxOf(a[0], b[0])).coerceAtLeast(0f) *
+            (minOf(a[3], b[3]) - maxOf(a[1], b[1])).coerceAtLeast(0f)
+
+    private fun interior(b: FloatArray, w: Int, h: Int): Boolean =
+        !farOffCentre(b, w) && b[0] > .025f * w && b[1] > .025f * h &&
+            b[2] < .975f * w && b[3] < .975f * h
+
+    /** A short merged detection can occur during a close embrace. Only discount it
+     * when real two-person detections bracket the gap, the envelopes agree, and
+     * the single box covers most of both envelopes. Never infer a boundary frame,
+     * and never turn this uncertainty into a verified pair or encoder crop. */
+    fun overlapUncertain(samples: List<Sample>, w: Int, h: Int): Set<Int> {
+        val uncertain = mutableSetOf<Int>()
+        var i = 0
+        while (i < samples.size) {
+            if (samples[i].group != null) { i++; continue }
+            val start = i
+            while (i < samples.size && samples[i].group == null) i++
+            val before = samples.getOrNull(start - 1)?.group ?: continue
+            val after = samples.getOrNull(i)?.group ?: continue
+            if (i - start > 2 || !interior(before, w, h) || !interior(after, w, h)) continue
+            val shared = intersection(before, after)
+            if (shared < .6f * maxOf(area(before), area(after))) continue
+            if ((start until i).all { k ->
+                    val single = samples[k].single
+                    single != null && interior(single, w, h) &&
+                        listOf(before, after).all { pair ->
+                            val overlap = intersection(single, pair)
+                            overlap >= .75f * area(pair) && overlap >= .75f * area(single)
+                        }
+                }) uncertain.addAll(start until i)
+        }
+        return uncertain
+    }
+
     fun sustainedLoss(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
         var run = 0
-        for (sample in samples) {
+        val overlap = if (closeUp) emptySet() else overlapUncertain(samples, w, h)
+        for ((i, sample) in samples.withIndex()) {
             val b = sample.group
+            if (i in overlap) { run = 0; continue }
             val bad = b == null || (!closeUp && (farOffCentre(b, w) || b[0] <= .025f * w || b[1] <= .025f * h ||
                 b[2] >= .975f * w || b[3] >= .975f * h))
             run = if (bad) run + 1 else 0
@@ -96,7 +135,7 @@ object H3FramingCheck {
         fun add(boxes: List<FloatArray>) {
             samples++
             val selected = boxes.take(expected)
-            if (selected.size < expected) {
+            if (boxes.size != expected) {
                 missing++
                 run++
                 longest = maxOf(longest, run)
@@ -139,9 +178,10 @@ object H3FramingCheck {
                         bitmap.setPixels(px, 0, w, 0, 0, w, h)
                         val boxes = model.personBoxes(bitmap)
                         counter.add(boxes)
-                        samples.add(Sample(k, group(boxes, expected)))
+                        samples.add(Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null))
                     }
-                    return Scan(counter.report(), if (closeUp) null else plan(w, h, count, fps, samples), sustainedLoss(samples, w, h, closeUp))
+                    return Scan(counter.report(), if (closeUp) null else plan(w, h, count, fps, samples), sustainedLoss(samples, w, h, closeUp),
+                        if (closeUp) 0 else overlapUncertain(samples, w, h).size)
                 } finally { bitmap.recycle() }
             }
         }
