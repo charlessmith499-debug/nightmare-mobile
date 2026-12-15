@@ -340,3 +340,26 @@ diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src
                      check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
                      // ⭐ No smoothing across the join ([WanParts.Lock.restart]).
                      if (pi > 0) lock?.restart()
+diff --git a/app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt b/app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt
+--- a/app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt
++++ b/app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt
+@@ -7,6 +7,19 @@
+ import org.junit.Test
+ 
+ class H3ShotPlanTest {
++    @Test fun avReferenceGuidancePreservesGlobalAndShotSpecificConstraints() {
++        val roles = setOf(H3ReferenceSheet.CHARACTER_1, H3ReferenceSheet.CHARACTER_2, H3ReferenceSheet.POSE)
++        for (shot in H3ShotPlan.compile(master, 56)!!.prompts) {
++            val guided = H3ReferenceSheet.applyGuidance(shot, roles, independent = true)
++            assertTrue(guided.contains("Preserve both identities and clothing."))
++            assertTrue(guided.contains("Picture 1: Character 1 (S1)"))
++            assertTrue(guided.contains("Picture 2: Character 2 (S2)"))
++            assertTrue(guided.contains("Picture 3: Pose guide only"))
++            assertTrue(guided.contains("No generated music."))
++            assertEquals(guided, H3ReferenceSheet.applyGuidance(guided, roles, independent = true))
++        }
++    }
++
+     @Test fun independentRetentionPreservesCustomConstraintsAcrossShots() {
+         val guide="Picture 1: S1.\nPicture 2: S2.\nPicture 3: pose only."
+         val plan=H3ShotPlan.compile(master,107)!!
