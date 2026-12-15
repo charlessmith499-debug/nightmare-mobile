@@ -75,4 +75,19 @@ class H3FollowPersonTest {
         assertEquals(H3FollowPerson.Framing.CLOSE_UP,H3FollowPerson.framing(shot("[Camera framing: close-up] Both faces remain visible.")))
         assertFalse(H3FollowPerson.preserveComposition(shot("They dance.")))
     }
+
+    @Test fun fourCompositionModesPreserveIntentAndDirectedTransition() {
+        fun shot(action: String) = "detailed_description:\n[Shot 1] " + action + "\nnon_diegetic_music: tango"
+        assertEquals(H3FollowPerson.Composition.FULL_BODY,H3FollowPerson.composition(shot("They dance. Never zoom in.")))
+        assertEquals(H3FollowPerson.Composition.MEDIUM,H3FollowPerson.composition(shot("Medium shot, waist-up.")))
+        assertEquals(H3FollowPerson.Composition.CLOSE_UP,H3FollowPerson.composition(shot("Camera zooms in to heads and shoulders during the kiss.")))
+        val extreme = shot("Start full-body. Camera zooms in during the kiss to an extreme close-up.")
+        assertEquals(H3FollowPerson.Composition.EXTREME_CLOSE_UP,H3FollowPerson.composition(extreme))
+        assertEquals(H3FollowPerson.Framing.CLOSE_UP,H3FollowPerson.framing(extreme))
+        assertFalse(H3FollowPerson.allowsRecentering(extreme))
+        assertTrue(H3FollowPerson.retryGuide(extreme,0,3).contains("shoulders and limbs may leave"))
+        assertFalse(H3FollowPerson.retryGuide(extreme,0,3).contains("Leave extra space"))
+        assertEquals(H3FollowPerson.Composition.MEDIUM,H3FollowPerson.composition(shot("[Camera framing: medium] Camera zooms in.")))
+        assertEquals(H3FollowPerson.Composition.EXTREME_CLOSE_UP,H3FollowPerson.composition(shot("[Camera framing: extreme close-up] The pair kisses.")))
+    }
 }
