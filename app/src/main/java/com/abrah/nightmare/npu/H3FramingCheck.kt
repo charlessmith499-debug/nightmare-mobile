@@ -22,7 +22,7 @@ object H3FramingCheck {
     data class Report(val samples: Int, val missing: Int, val edge: Int, val longestMissingRun: Int)
 
     data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null,
-        val weakPair: FloatArray? = null)
+        val weakPair: FloatArray? = null, val bottomMarginSupported: Boolean = false)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
@@ -46,6 +46,24 @@ object H3FramingCheck {
     private fun interior(b: FloatArray, w: Int, h: Int): Boolean =
         !farOffCentre(b, w) && b[0] > .025f * w && b[1] > .025f * h &&
             b[2] < .975f * w && b[3] < .975f * h
+
+    /** A low padded box is not sufficient evidence of lost framing when both
+     * ankles of every expected person are confidently inside the image.
+     * This is corroboration, not proof that every pixel of a shoe is visible. */
+    fun bottomMarginSupported(candidates: List<PoseModel.PersonCandidate>, expected: Int, h: Int): Boolean {
+        if (h <= 0 || expected < 1 || candidates.size != expected) return false
+        return candidates.all { p ->
+            if (p.box[3] < .975f * h) true
+            else p.lowestAnkleY.isFinite() && p.lowestAnkleY <= .97f * h &&
+                p.lowestAnkleY in (p.box[3] - .10f * h)..p.box[3]
+        }
+    }
+
+    private fun safeFraming(sample: Sample, w: Int, h: Int): Boolean {
+        val b = sample.group ?: return false
+        return !farOffCentre(b, w) && b[0] > .025f * w && b[1] > .025f * h &&
+            b[2] < .975f * w && (b[3] < .975f * h || sample.bottomMarginSupported)
+    }
 
     /** A weak second candidate is supporting evidence only, never a verified pair.
      * Require one normal-confidence detection, exactly one plausible weak candidate,
@@ -110,9 +128,9 @@ object H3FramingCheck {
     fun endpointStatus(tail: List<Sample>, w: Int, h: Int, closeUp: Boolean): Endpoint {
         val last = tail.lastOrNull() ?: return Endpoint.UNCERTAIN
         val group = last.group
-        if (group != null) return if (closeUp || interior(group, w, h)) Endpoint.CLEAR else Endpoint.RISK
+        if (group != null) return if (closeUp || safeFraming(last, w, h)) Endpoint.CLEAR else Endpoint.RISK
         val prior = tail.dropLast(1)
-        val bad = prior.count { it.group == null || (!closeUp && !interior(it.group, w, h)) }
+        val bad = prior.count { it.group == null || (!closeUp && !safeFraming(it, w, h)) }
         return if (bad >= 1) Endpoint.RISK else Endpoint.UNCERTAIN
     }
 
@@ -122,8 +140,7 @@ object H3FramingCheck {
         for ((i, sample) in samples.withIndex()) {
             val b = sample.group
             if (i in overlap) { run = 0; continue }
-            val bad = b == null || (!closeUp && (farOffCentre(b, w) || b[0] <= .025f * w || b[1] <= .025f * h ||
-                b[2] >= .975f * w || b[3] >= .975f * h))
+            val bad = b == null || (!closeUp && !safeFraming(sample, w, h))
             run = if (bad) run + 1 else 0
             if (run >= 3) return true
         }
@@ -328,10 +345,12 @@ object H3FramingCheck {
                         return model.personCandidates(bitmap, if (expected == 2) .12f else .2f)
                     }
                     fun sample(k: Int, candidates: List<PoseModel.PersonCandidate>, countSample: Boolean = false): Sample {
-                        val boxes = candidates.filter { it.score >= .2f }.map { it.box }
+                        val strong = candidates.filter { it.score >= .2f }
+                        val boxes = strong.map { it.box }
                         if (countSample) counter.add(boxes)
                         return Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
-                            if (expected == 2) weakPair(candidates, w, h) else null)
+                            if (expected == 2) weakPair(candidates, w, h) else null,
+                            expected == 2 && bottomMarginSupported(strong, expected, h))
                     }
                     for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
                     val endpoint = if (!continuation) Endpoint.CLEAR else {
