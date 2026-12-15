@@ -23,7 +23,23 @@ object H3FramingCheck {
 
     data class Sample(val index: Int, val group: FloatArray?)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
-    data class Scan(val report: Report, val crop: Plan?)
+    data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false)
+
+    /** Reject repeated evidence of lost framing, not a single uncertain detection.
+     * Samples are about 250 ms apart. A bad ending is especially important because
+     * Shot Phaser uses that exact last frame to start the next shot.
+     */
+    fun sustainedLoss(samples: List<Sample>, w: Int, h: Int): Boolean {
+        var run = 0
+        for (sample in samples) {
+            val b = sample.group
+            val bad = b == null || b[0] <= .025f * w || b[1] <= .025f * h ||
+                b[2] >= .975f * w || b[3] >= .975f * h
+            run = if (bad) run + 1 else 0
+            if (run >= 3) return true
+        }
+        return run >= 2
+    }
 
     /** At most 8% digital zoom. Keep the original shot if any sample is uncertain.
      * Endpoints remain untouched for continuation between independently rendered clips.
@@ -120,7 +136,7 @@ object H3FramingCheck {
                         counter.add(boxes)
                         samples.add(Sample(k, group(boxes, expected)))
                     }
-                    return Scan(counter.report(), plan(w, h, count, fps, samples))
+                    return Scan(counter.report(), plan(w, h, count, fps, samples), sustainedLoss(samples, w, h))
                 } finally { bitmap.recycle() }
             }
         }
