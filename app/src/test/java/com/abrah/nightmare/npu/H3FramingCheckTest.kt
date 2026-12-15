@@ -246,4 +246,22 @@ class H3FramingCheckTest {
         val boxesOnly=tight.map { it.copy(group=floatArrayOf(0f,0f,640f,384f),facesVisible=false) }
         assertTrue(H3FramingCheck.sustainedLoss(boxesOnly,640,384,closeUp=true))
     }
+
+    @Test fun timedZoomPreservesWideOpeningAndRequiresFacesAtFinish() {
+        val wide=floatArrayOf(50f,40f,590f,340f)
+        val cropped=floatArrayOf(0f,0f,640f,384f)
+        fun phased(index: Int, b: FloatArray?, faces: Boolean) =
+            H3FramingCheck.transitionSample(H3FramingCheck.Sample(index,b,facesVisible=faces),25,.5f)
+        val good=listOf(phased(0,wide,false),phased(6,wide,false),
+            phased(12,wide,false),phased(18,cropped,true),phased(24,null,true))
+        assertFalse(H3FramingCheck.sustainedLoss(good,640,384,true))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,H3FramingCheck.endpointStatus(good.takeLast(3),640,384,true))
+        val early=listOf(phased(0,cropped,true),phased(3,cropped,true),phased(6,cropped,true))+good.drop(2)
+        assertTrue(H3FramingCheck.sustainedLoss(early,640,384,true))
+        val late=good.take(3)+listOf(phased(18,cropped,false),phased(24,cropped,false))
+        assertTrue(H3FramingCheck.sustainedLoss(late,640,384,true))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(late.takeLast(3),640,384,true))
+        val finishWide=good.dropLast(1)+phased(24,wide,false)
+        assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,H3FramingCheck.endpointStatus(finishWide.takeLast(3),640,384,true))
+    }
 }
