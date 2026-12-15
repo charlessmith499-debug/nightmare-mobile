@@ -127,7 +127,11 @@ class PoseModel private constructor(
      * candidates without running the network twice. Other callers keep their threshold. */
     data class PersonCandidate(val box: FloatArray, val score: Float, val torsoX: Float,
         val torsoY: Float, val torsoJoints: Int,
-        val lowestAnkleY: Float = Float.NaN)
+        val lowestAnkleY: Float = Float.NaN,
+        val face: FaceEvidence? = null)
+
+    /** Head landmarks from the same pose inference; no extra detector or bitmap. */
+    data class FaceEvidence(val x: Float, val y: Float, val span: Float, val landmarks: Int)
 
     /** All detected person boxes, largest first, from one MoveNet inference. */
     fun personBoxes(image: Bitmap, instThreshold: Float = INST_THRESHOLD): List<FloatArray> =
@@ -174,10 +178,25 @@ class PoseModel private constructor(
                     if (raw[q + 2] >= KP_THRESHOLD && x.isFinite() && y.isFinite() &&
                         x in x0..x1 && y in y0..y1) y else null
                 }
+                // COCO 0..4: nose, eyes, ears. A profile may show only two
+                // reliable landmarks; require at least one nose/eye, not ears alone.
+                val head = (0..4).mapNotNull { j ->
+                    val q = base + j * 3
+                    val x = px(raw[q + 1], box.dx)
+                    val y = px(raw[q], box.dy)
+                    if (raw[q + 2] >= KP_THRESHOLD && x.isFinite() && y.isFinite() &&
+                        x in x0..x1 && y in y0..y1) Triple(j,x,y) else null
+                }
+                val face = if (head.size >= 2 && head.any { it.first <= 2 }) {
+                    val dx = head.maxOf { it.second } - head.minOf { it.second }
+                    val dy = head.maxOf { it.third } - head.minOf { it.third }
+                    FaceEvidence(head.map { it.second }.average().toFloat(),
+                        head.map { it.third }.average().toFloat(), maxOf(dx,dy), head.size)
+                } else null
                 boxes.add(PersonCandidate(floatArrayOf(x0, y0, x1, y1), raw[base + STRIDE - 1],
                     if (joints > 0) tx / joints else Float.NaN,
                     if (joints > 0) ty / joints else Float.NaN, joints,
-                    if (ankles.size == 2) ankles.maxOrNull()!! else Float.NaN))
+                    if (ankles.size == 2) ankles.maxOrNull()!! else Float.NaN, face))
             }
         }
         return boxes.sortedByDescending { (it.box[2] - it.box[0]) * (it.box[3] - it.box[1]) }
