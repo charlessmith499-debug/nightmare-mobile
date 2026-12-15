@@ -125,4 +125,54 @@ class H3ShotPlanTest {
             assertEquals(merged, H3Retention.merge(merged, guide, true))
         }
     }
+
+    @Test fun inlineSectionsKeepGlobalAudioAndIsolateActions() {
+        val inline = """
+            subject_definitions: S1 is the leader. S2 is the follower.
+            summary: One continuous tango.
+            retention_analysis: Keep both identities and clothing.
+            detailed_description: Snowy park and stable full-body framing.
+            [Shot 1] Approach.
+            [Shot 2] Pivot.
+            overall_soundscape: Quiet footsteps.
+            non_diegetic_music: Continue the supplied soundtrack.
+        """.trimIndent()
+        val plan = H3ShotPlan.compile(inline, 56)!!
+        assertEquals(2, plan.count)
+        for (prompt in plan.prompts) {
+            assertTrue(prompt.contains("Snowy park and stable full-body framing."))
+            assertTrue(prompt.contains("Keep both identities and clothing."))
+            assertTrue(prompt.contains("overall_soundscape: Quiet footsteps."))
+            assertTrue(prompt.contains("non_diegetic_music: Continue the supplied soundtrack."))
+            assertTrue(prompt.contains("The target video lasts 2.33 seconds."))
+        }
+        assertTrue(plan.prompts[0].contains("[Shot 1] Approach."))
+        assertFalse(plan.prompts[0].contains("Pivot."))
+        assertTrue(plan.prompts[1].contains("[Shot 1] Pivot."))
+        assertFalse(plan.prompts[1].contains("Approach."))
+    }
+
+    @Test fun firstMarkerMayFollowHeaderAndInlineAudioIsNotFinalAction() {
+        val inline = """
+            subject_definitions: Two dancers.
+            detailed_description: [Shot 1] Approach.
+            [Shot 2] Pivot.
+            overall_soundscape: Quiet footsteps.
+            non_diegetic_music: Continue the supplied soundtrack.
+        """.trimIndent()
+        val plan = H3ShotPlan.compile(inline, 56)!!
+        assertEquals(2, plan.count)
+        assertTrue(plan.prompts[0].contains("[Shot 1] Approach.\n\noverall_soundscape:"))
+        assertTrue(plan.prompts[1].contains("[Shot 1] Pivot.\n\noverall_soundscape:"))
+        assertNull(H3ShotPlan.compile(inline.replace("[Shot 2] Pivot.\n", ""), 56))
+    }
+
+    @Test fun automaticFirstShotMatchesEquivalentManualSixSectionPrompt() {
+        val manual = master.substringBefore("[Shot 2]") + "\n" +
+            master.substring(master.indexOf("overall_soundscape:"))
+        val automatic = H3ShotPlan.compile(master, 56)!!.prompts.first()
+        val expected = H3Prompt.build(manual, 56)
+        assertEquals(expected.trim(), automatic.trim())
+    }
+
 }
