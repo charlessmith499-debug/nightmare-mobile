@@ -347,3 +347,5 @@ jobs:
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
 # Build 691 must be explicitly requested. No assembly on ordinary development commits.
+
+# Explicit phone test package requested: validated cumulative build 691.
