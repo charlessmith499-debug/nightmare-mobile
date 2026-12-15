@@ -6,8 +6,10 @@ package com.abrah.nightmare.npu
  * interpreted. All other sections are kept verbatim.
  */
 object H3ShotPlan {
-    private val section = Regex("(?m)^[ \\t]*detailed_description:[ \\t]*$")
-    private val nextSection = Regex("(?m)^[ \\t]*(?:overall_soundscape|non_diegetic_music|summary|retention_analysis|subject_definitions):[ \\t]*$")
+    // Section values may begin on the header line or on the next line. A suffix
+    // header must terminate the action even when its sound or music is inline.
+    private val section = Regex("(?m)^[ \\t]*detailed_description:[ \\t]*")
+    private val nextSection = Regex("(?m)^[ \\t]*(?:overall_soundscape|non_diegetic_music|summary|retention_analysis|subject_definitions):[ \\t]*")
     private val marker = Regex("(?m)^[ \\t]*\\[Shot ([1-9][0-9]*)\\][ \\t]*")
 
     private val duration = Regex("""The target video lasts [0-9]+(\.[0-9]+)? seconds\.""")
