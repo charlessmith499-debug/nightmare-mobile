@@ -29,7 +29,8 @@ object H3FramingCheck {
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class CompositionReport(val fullBodySamples: Int = 0, val tightSamples: Int = 0,
         val facesVerified: Int = 0, val wideFallbacks: Int = 0, val unverifiedTight: Int = 0,
-        val corroboratedBottomMargins: Int = 0)
+        val corroboratedBottomMargins: Int = 0, val missingFullBody: Int = 0,
+        val unsafeFullBody: Int = 0)
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
         val recovery: Plan? = null, val composition: CompositionReport = CompositionReport())
@@ -104,7 +105,8 @@ object H3FramingCheck {
         val faces = tight.count { it.facesVisible }
         val fallback = tight.count { !it.facesVisible && it.wideFallback && safeFraming(it,w,h) }
         val bottom = full.count { it.bottomMarginSupported && (it.group?.get(3) ?: 0f) >= .975f*h && safeFraming(it,w,h) }
-        return CompositionReport(full.size,tight.size,faces,fallback,tight.size-faces-fallback,bottom)
+        return CompositionReport(full.size,tight.size,faces,fallback,tight.size-faces-fallback,bottom,
+            full.count { it.group == null }, full.count { it.group != null && !safeFraming(it,w,h) })
     }
 
     /** Before the directed transition protect head-to-toe framing. After it
