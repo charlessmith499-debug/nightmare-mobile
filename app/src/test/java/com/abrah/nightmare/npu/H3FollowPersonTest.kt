@@ -90,4 +90,12 @@ class H3FollowPersonTest {
         assertEquals(H3FollowPerson.Composition.MEDIUM,H3FollowPerson.composition(shot("[Camera framing: medium] Camera zooms in.")))
         assertEquals(H3FollowPerson.Composition.EXTREME_CLOSE_UP,H3FollowPerson.composition(shot("[Camera framing: extreme close-up] The pair kisses.")))
     }
+
+    @Test fun transitionTimingIsLocalAndDoesNotOverrideExplicitFullBody() {
+        fun shot(a: String) = "detailed_description:\n[Shot 1] $a\nnon_diegetic_music: tango"
+        assertEquals(.7f, H3FollowPerson.transitionStart(shot("Start full-body. Zoom in to faces only. [Camera transition: 70%]"))!!, .001f)
+        assertEquals(.5f, H3FollowPerson.transitionStart(shot("Start full-body. Zoom in to a close-up."))!!, .001f)
+        assertNull(H3FollowPerson.transitionStart(shot("Close-up from the beginning.")))
+        assertNull(H3FollowPerson.transitionStart(shot("[Camera framing: full-body] Zoom in. [Camera transition: 70%]")))
+    }
 }
