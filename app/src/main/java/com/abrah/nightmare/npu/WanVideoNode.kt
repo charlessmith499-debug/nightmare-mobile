@@ -821,6 +821,7 @@ object WanVideoNode : NodeType {
                     "h3_ref=" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
                 },
                 "smooth=2x".takeIf { smooth },
+                "h3_follow_policy=2".takeIf { followPeople },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
                 partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
                 // ⚠⚠ The FRAMING too: `source.address()` is the unframed photo, so dragging the crop at
@@ -1051,7 +1052,9 @@ object WanVideoNode : NodeType {
                     null
                 }
                 val report = scan?.report
-                framingPlan = scan?.crop
+                // An explicit camera move or tight composition must survive the encoder.
+                val directed = (if (partCount > 1) partPrompts else listOf(promptText)).any { H3FollowPerson.preserveComposition(it) }
+                framingPlan = if (directed) null else scan?.crop
                 if (framingPlan != null) ctx.say("  Follow the person: conservative digital recentering during encoding")
                 if (report == null) ctx.warn("Follow the person: framing could not be verified")
                 else {
@@ -1194,17 +1197,13 @@ object WanVideoNode : NodeType {
                         partRaw,
                     )
                     var c = renderPart(prompts[pi], used + pi)
-                    // Do not inherit a visibly lost partner into the next shot. Sample each
-                    // full-body part before it is appended or checkpointed. Deliberate final
-                    // close-ups are left to the final framing report, not the full-body guard.
-                    val shotAction = prompts[pi].substringAfter("[Shot 1]", "").substringBefore("overall_soundscape:")
-                        .substringBefore("non_diegetic_music:")
-                    val finalCloseUp = pi == n - 1 && Regex("(?i)\\b(?:close[- ]?up|zoom(?:s)? in)\\b").containsMatchIn(shotAction)
+                    // Every shot retains both people; intentional close-ups may crop bodies.
+                    val closeUp = H3FollowPerson.framing(prompts[pi]) == H3FollowPerson.Framing.CLOSE_UP
                     val app = ctx.android
-                    if (guardPair && !finalCloseUp && app != null) {
+                    if (guardPair && app != null) {
                         fun lostFraming(): Boolean {
                             val scan = try {
-                                H3FramingCheck.scan(app, partRaw, 2, cancelled)
+                                H3FramingCheck.scan(app, partRaw, 2, cancelled, closeUp = closeUp)
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -1215,7 +1214,7 @@ object WanVideoNode : NodeType {
                                 ctx.warn("Follow the person: shot framing could not be verified")
                                 return false
                             }
-                            ctx.say("  Follow the person: shot ${pi + 1}, ${scan.report.samples} samples, ${scan.report.missing} missing, ${scan.report.edge} near edge")
+                            ctx.say("  Follow the person: shot ${pi + 1}, ${if (closeUp) "close-up" else "full-body"}, ${scan.report.samples} samples, ${scan.report.missing} missing, ${scan.report.edge} near edge")
                             return scan.sustainedLoss
                         }
                         if (lostFraming()) {
