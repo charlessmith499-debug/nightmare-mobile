@@ -323,4 +323,4 @@ jobs:
           name: h3-av-package-test-results
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
-# Prepared only: explicit package request and successful exact-source validation required.
+# Build 690 requested after exact-source Android validation passed.
