@@ -27,9 +27,12 @@ object H3FramingCheck {
         val wideFallback: Boolean = false)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
+    data class CompositionReport(val fullBodySamples: Int = 0, val tightSamples: Int = 0,
+        val facesVerified: Int = 0, val wideFallbacks: Int = 0, val unverifiedTight: Int = 0,
+        val corroboratedBottomMargins: Int = 0)
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
-        val recovery: Plan? = null)
+        val recovery: Plan? = null, val composition: CompositionReport = CompositionReport())
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -94,6 +97,15 @@ object H3FramingCheck {
     private fun retained(sample: Sample, w: Int, h: Int, closeUp: Boolean): Boolean =
         if (!closeUp || sample.fullBodyRequired) safeFraming(sample,w,h)
         else sample.facesVisible || (sample.wideFallback && safeFraming(sample,w,h))
+
+    fun compositionReport(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean): CompositionReport {
+        val full = samples.filter { !closeUp || it.fullBodyRequired }
+        val tight = samples.filter { closeUp && !it.fullBodyRequired }
+        val faces = tight.count { it.facesVisible }
+        val fallback = tight.count { !it.facesVisible && it.wideFallback && safeFraming(it,w,h) }
+        val bottom = full.count { it.bottomMarginSupported && (it.group?.get(3) ?: 0f) >= .975f*h && safeFraming(it,w,h) }
+        return CompositionReport(full.size,tight.size,faces,fallback,tight.size-faces-fallback,bottom)
+    }
 
     /** Before the directed transition protect head-to-toe framing. After it
      * begins, a safely framed wide view or distinct faces supports the zoom;
@@ -416,7 +428,8 @@ object H3FramingCheck {
                     val recovery = if (expected == 2 && loss && !closeUp && endpoint == Endpoint.CLEAR && recenterShots.isEmpty())
                         recoveryPlan(w,h,count,fps,samples) else null
                     return Scan(counter.report(), crop, loss,
-                        if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint, recovery)
+                        if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint, recovery,
+                        compositionReport(samples,w,h,closeUp))
                 } finally { bitmap.recycle() }
             }
         }
