@@ -136,4 +136,38 @@ class H3FramingCheckTest {
         assertFalse(lost(good,left,left,close = true))
         assertTrue(lost(good,null,null,close = true))
     }
+
+    @Test fun weakPartnerRequiresDistinctTorsoAndDoesNotAcceptExtraPeople() {
+        fun candidate(box: FloatArray, score: Float, x: Float, y: Float = 150f, joints: Int = 4) =
+            com.abrah.nightmare.pose.PoseModel.PersonCandidate(box, score, x, y, joints)
+        val left = floatArrayOf(180f,40f,330f,340f)
+        val right = floatArrayOf(275f,40f,440f,340f)
+        val a = candidate(left,.8f,245f)
+        val b = candidate(right,.16f,350f)
+        assertArrayEquals(floatArrayOf(180f,40f,440f,340f),
+            requireNotNull(H3FramingCheck.weakPair(listOf(a,b),640,384)),0f)
+        assertNull(H3FramingCheck.weakPair(listOf(a,b.copy(torsoX=247f)),640,384))
+        assertNull(H3FramingCheck.weakPair(listOf(a,b.copy(torsoJoints=2)),640,384))
+        assertNull(H3FramingCheck.weakPair(listOf(a,b.copy(score=.1f)),640,384))
+        assertNull(H3FramingCheck.weakPair(listOf(a,b,b.copy(score=.18f)),640,384))
+        assertNull(H3FramingCheck.weakPair(listOf(a,b,b.copy(score=.5f)),640,384))
+    }
+
+    @Test fun weakEvidenceBridgesOnlyShortBracketedOverlapAndNeverCertifiesAnEndpoint() {
+        val group = floatArrayOf(180f,40f,440f,340f)
+        val single = floatArrayOf(180f,40f,330f,340f)
+        val start = H3FramingCheck.Sample(0,group)
+        val gap = (1..4).map { H3FramingCheck.Sample(it*6,null,single,group) }
+        val end = H3FramingCheck.Sample(30,group)
+        val samples = listOf(start) + gap + end
+        assertEquals(setOf(1,2,3,4),H3FramingCheck.overlapUncertain(samples,640,384))
+        assertFalse(H3FramingCheck.sustainedLoss(samples,640,384))
+        assertNull(H3FramingCheck.plan(640,384,31,24,samples))
+        assertTrue(H3FramingCheck.sustainedLoss(samples.dropLast(1),640,384))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(gap.takeLast(3),640,384,false))
+        val interrupted = samples.toMutableList().apply { this[2] = this[2].copy(weakPair=null) }
+        assertTrue(H3FramingCheck.sustainedLoss(interrupted,640,384))
+        val longer = listOf(start) + gap + H3FramingCheck.Sample(30,null,single,group) + H3FramingCheck.Sample(36,group)
+        assertTrue(H3FramingCheck.sustainedLoss(longer,640,384))
+    }
 }
