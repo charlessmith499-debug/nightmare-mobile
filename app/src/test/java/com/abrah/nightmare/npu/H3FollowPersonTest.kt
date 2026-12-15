@@ -31,6 +31,19 @@ class H3FollowPersonTest {
         assertTrue(H3FollowPerson.preserveComposition(guided))
     }
 
+    @Test fun removedPropsDoNotBecomeCameraTargets() {
+        val action = "[Shot 1] He removes her hat and throws it down. Camera tracks both dancers."
+        val original = "detailed_description:\n" + action + "\nnon_diegetic_music: tango"
+        val guided = H3FollowPerson.guide(original, true)
+        assertTrue(guided.contains("let it leave the frame while the camera stays with the people"))
+        assertTrue(guided.contains("combined bounding area"))
+        assertTrue(guided.contains(action))
+        assertTrue(guided.endsWith("non_diegetic_music: tango"))
+        assertEquals(H3FollowPerson.Framing.FULL_BODY, H3FollowPerson.framing(guided))
+        assertTrue(H3FollowPerson.preserveComposition(guided))
+        assertEquals(guided, H3FollowPerson.guide(guided, true))
+    }
+
     @Test fun shotFramingRespectsIntentAndNotGlobalGuidance() {
         fun shot(action: String) = H3FollowPerson.guide("detailed_description:\n[Shot 1] " + action + "\nnon_diegetic_music: tango", true)
         assertEquals(H3FollowPerson.Framing.FULL_BODY,H3FollowPerson.framing(shot("They dance. Never zoom in.")))
