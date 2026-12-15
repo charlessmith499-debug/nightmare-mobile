@@ -126,7 +126,8 @@ class PoseModel private constructor(
     /** Scored boxes and torso landmarks from the same inference; H3 may inspect weak
      * candidates without running the network twice. Other callers keep their threshold. */
     data class PersonCandidate(val box: FloatArray, val score: Float, val torsoX: Float,
-        val torsoY: Float, val torsoJoints: Int)
+        val torsoY: Float, val torsoJoints: Int,
+        val lowestAnkleY: Float = Float.NaN)
 
     /** All detected person boxes, largest first, from one MoveNet inference. */
     fun personBoxes(image: Bitmap, instThreshold: Float = INST_THRESHOLD): List<FloatArray> =
@@ -164,9 +165,19 @@ class PoseModel private constructor(
                     ty += y
                     joints++
                 }
+                // Both ankles must be confidently located inside the image; a padded
+                // detection box alone cannot distinguish a close margin from clipping.
+                val ankles = (15..16).mapNotNull { j ->
+                    val q = base + j * 3
+                    val x = px(raw[q + 1], box.dx)
+                    val y = px(raw[q], box.dy)
+                    if (raw[q + 2] >= KP_THRESHOLD && x.isFinite() && y.isFinite() &&
+                        x in x0..x1 && y in y0..y1) y else null
+                }
                 boxes.add(PersonCandidate(floatArrayOf(x0, y0, x1, y1), raw[base + STRIDE - 1],
                     if (joints > 0) tx / joints else Float.NaN,
-                    if (joints > 0) ty / joints else Float.NaN, joints))
+                    if (joints > 0) ty / joints else Float.NaN, joints,
+                    if (ankles.size == 2) ankles.maxOrNull()!! else Float.NaN))
             }
         }
         return boxes.sortedByDescending { (it.box[2] - it.box[0]) * (it.box[3] - it.box[1]) }
