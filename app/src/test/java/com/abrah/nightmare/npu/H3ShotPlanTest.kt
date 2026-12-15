@@ -175,4 +175,39 @@ class H3ShotPlanTest {
         assertEquals(expected.trim(), automatic.trim())
     }
 
+
+    @Test fun composedTangoConditioningRetainsActionsAndFinalCameraTiming() {
+        val actions = listOf(
+            "S1 approaches S2, who is wearing her hat.",
+            "S1 removes S2's hat and tosses it onto the snow.",
+            "S1 leads S2 through a pivot; her hat stays on the ground.",
+            "S1 supports S2 in a dip; zoom to a close-up only when they kiss."
+        )
+        val input = "subject_definitions:\nS1 wears a dark hoodie; S2 wears a white hoodie.\n" +
+            "summary:\nOne continuous Argentine tango.\n" +
+            "retention_analysis:\nKeep both identities, blue jeans, snowy park and flame lamps.\n" +
+            "detailed_description:\nLarge falling snowflakes.\n" +
+            actions.mapIndexed { i, action -> "[Shot ${i + 1}] $action" }.joinToString("\n") +
+            "\noverall_soundscape:\nQuiet footsteps.\n" +
+            "non_diegetic_music:\nContinue the supplied soundtrack without restarting."
+        val guide = "Picture 1: S1.\nPicture 2: S2.\nPicture 3: pose only."
+        val plan = H3ShotPlan.compile(input, 56)!!
+        assertEquals(4, plan.count)
+        plan.prompts.forEachIndexed { i, shot ->
+            val referenced = H3Retention.merge(shot, guide, true)
+            val followed = H3FollowPerson.guide(referenced, true)
+            val final = H3AudioPrompt.apply(followed)
+            assertTrue(final.contains(actions[i]))
+            assertTrue(actions.filterIndexed { j, _ -> i != j }.none { it in final })
+            assertTrue(final.contains("Keep both identities, blue jeans, snowy park and flame lamps."))
+            assertTrue(final.contains("Large falling snowflakes."))
+            assertTrue(final.contains(guide))
+            assertTrue(final.contains("Continue the supplied soundtrack without restarting."))
+            assertTrue(final.contains("Audio 1 is the supplied soundtrack segment"))
+            assertTrue(final.contains("Full-body framing takes priority unless the current shot explicitly requests a deliberate close-up."))
+            assertTrue(final.contains("never zoom early"))
+            assertEquals(final, H3AudioPrompt.apply(final))
+        }
+    }
+
 }
