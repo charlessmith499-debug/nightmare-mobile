@@ -22,7 +22,8 @@ object H3FramingCheck {
     data class Report(val samples: Int, val missing: Int, val edge: Int, val longestMissingRun: Int)
 
     data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null,
-        val weakPair: FloatArray? = null, val bottomMarginSupported: Boolean = false)
+        val weakPair: FloatArray? = null, val bottomMarginSupported: Boolean = false,
+        val facesVisible: Boolean = false)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
@@ -64,6 +65,33 @@ object H3FramingCheck {
         return !farOffCentre(b, w) && b[0] > .025f * w && b[1] > .025f * h &&
             b[2] < .975f * w && (b[3] < .975f * h || sample.bottomMarginSupported)
     }
+
+    /** A deliberately tight shot is checked using distinct in-frame head evidence,
+     * not body box margins. A weak person slot may count only with its own face
+     * landmarks; extra strong detections and duplicate heads remain ambiguous. */
+    fun facesVisible(candidates: List<PoseModel.PersonCandidate>, expected: Int, w: Int, h: Int): Boolean {
+        if (w <= 0 || h <= 0 || expected < 1 || candidates.count { it.score >= .2f } > expected) return false
+        val heads = candidates.filter { it.score >= .12f }.mapNotNull { p ->
+            p.face?.takeIf { f ->
+                f.landmarks >= 2 && f.x.isFinite() && f.y.isFinite() && f.span.isFinite() &&
+                    f.span >= .008f * minOf(w,h) &&
+                    f.x in (.01f*w)..(.99f*w) && f.y in (.01f*h)..(.99f*h)
+            }
+        }
+        if (heads.size != expected) return false
+        for (i in heads.indices) for (j in i+1 until heads.size) {
+            val a = heads[i]
+            val b = heads[j]
+            val dx = a.x-b.x
+            val dy = a.y-b.y
+            val separation = maxOf(.02f*minOf(w,h), .45f*minOf(a.span,b.span))
+            if (dx*dx + dy*dy < separation*separation) return false
+        }
+        return true
+    }
+
+    private fun retained(sample: Sample, w: Int, h: Int, closeUp: Boolean): Boolean =
+        if (closeUp) sample.facesVisible else safeFraming(sample,w,h)
 
     /** A weak second candidate is supporting evidence only, never a verified pair.
      * Require one normal-confidence detection, exactly one plausible weak candidate,
@@ -127,10 +155,12 @@ object H3FramingCheck {
      * A lone missing detection is uncertainty, not proof of a lost person. */
     fun endpointStatus(tail: List<Sample>, w: Int, h: Int, closeUp: Boolean): Endpoint {
         val last = tail.lastOrNull() ?: return Endpoint.UNCERTAIN
-        val group = last.group
-        if (group != null) return if (closeUp || safeFraming(last, w, h)) Endpoint.CLEAR else Endpoint.RISK
+        if (retained(last,w,h,closeUp)) return Endpoint.CLEAR
+        // A detected but unsafe full-body envelope is positive risk. A missing
+        // facial detection alone is uncertainty; inspect the immediate tail.
+        if (!closeUp && last.group != null) return Endpoint.RISK
         val prior = tail.dropLast(1)
-        val bad = prior.count { it.group == null || (!closeUp && !safeFraming(it, w, h)) }
+        val bad = prior.count { !retained(it,w,h,closeUp) }
         return if (bad >= 1) Endpoint.RISK else Endpoint.UNCERTAIN
     }
 
@@ -138,9 +168,8 @@ object H3FramingCheck {
         var run = 0
         val overlap = if (closeUp) emptySet() else overlapUncertain(samples, w, h)
         for ((i, sample) in samples.withIndex()) {
-            val b = sample.group
             if (i in overlap) { run = 0; continue }
-            val bad = b == null || (!closeUp && !safeFraming(sample, w, h))
+            val bad = !retained(sample,w,h,closeUp)
             run = if (bad) run + 1 else 0
             if (run >= 3) return true
         }
@@ -342,7 +371,7 @@ object H3FramingCheck {
                                 ((rgb[j + 1].toInt() and 255) shl 8) or (rgb[j + 2].toInt() and 255)
                         }
                         bitmap.setPixels(px, 0, w, 0, 0, w, h)
-                        return model.personCandidates(bitmap, if (expected == 2) .12f else .2f)
+                        return model.personCandidates(bitmap, if (expected == 2 || closeUp) .12f else .2f)
                     }
                     fun sample(k: Int, candidates: List<PoseModel.PersonCandidate>, countSample: Boolean = false): Sample {
                         val strong = candidates.filter { it.score >= .2f }
@@ -350,7 +379,8 @@ object H3FramingCheck {
                         if (countSample) counter.add(boxes)
                         return Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
                             if (expected == 2) weakPair(candidates, w, h) else null,
-                            expected == 2 && bottomMarginSupported(strong, expected, h))
+                            expected == 2 && bottomMarginSupported(strong, expected, h),
+                            closeUp && facesVisible(candidates, expected, w, h))
                     }
                     for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
                     val endpoint = if (!continuation) Endpoint.CLEAR else {
