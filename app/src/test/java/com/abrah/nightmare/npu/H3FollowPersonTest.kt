@@ -44,6 +44,15 @@ class H3FollowPersonTest {
         assertEquals(guided, H3FollowPerson.guide(guided, true))
     }
 
+    @Test fun trackingAllowsCorrectionButDirectedShotsDoNot() {
+        fun shot(action: String) = "detailed_description:\n[Shot 1] " + action + "\nnon_diegetic_music: tango"
+        assertTrue(H3FollowPerson.allowsRecentering(shot("Camera tracks both dancers.")))
+        assertFalse(H3FollowPerson.allowsRecentering(shot("Camera orbits both dancers.")))
+        assertFalse(H3FollowPerson.allowsRecentering(shot("Camera tracks both dancers and pans left.")))
+        assertFalse(H3FollowPerson.allowsRecentering(shot("Camera stays fixed.")))
+        assertFalse(H3FollowPerson.allowsRecentering(shot("Camera zooms in during the kiss.")))
+    }
+
     @Test fun shotFramingRespectsIntentAndNotGlobalGuidance() {
         fun shot(action: String) = H3FollowPerson.guide("detailed_description:\n[Shot 1] " + action + "\nnon_diegetic_music: tango", true)
         assertEquals(H3FollowPerson.Framing.FULL_BODY,H3FollowPerson.framing(shot("They dance. Never zoom in.")))
