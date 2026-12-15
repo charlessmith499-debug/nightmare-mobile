@@ -821,7 +821,6 @@ object WanVideoNode : NodeType {
                     "h3_ref=" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
                 },
                 "smooth=2x".takeIf { smooth },
-                "h3_follow_policy=2".takeIf { followPeople },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
                 partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
                 // ⚠⚠ The FRAMING too: `source.address()` is the unframed photo, so dragging the crop at
@@ -886,7 +885,6 @@ object WanVideoNode : NodeType {
         if ((motion == null || plan == null) && partCount > 1) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
             startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap,
-            guardPair = followPeople && twoPeople, cancelled = cancelled,
         ) else if (motion == null || plan == null) unwrap(
             ctx.host.video(
                 prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
@@ -1052,9 +1050,7 @@ object WanVideoNode : NodeType {
                     null
                 }
                 val report = scan?.report
-                // An explicit camera move or tight composition must survive the encoder.
-                val directed = (if (partCount > 1) partPrompts else listOf(promptText)).any { H3FollowPerson.preserveComposition(it) }
-                framingPlan = if (directed) null else scan?.crop
+                framingPlan = scan?.crop
                 if (framingPlan != null) ctx.say("  Follow the person: conservative digital recentering during encoding")
                 if (report == null) ctx.warn("Follow the person: framing could not be verified")
                 else {
@@ -1136,7 +1132,6 @@ object WanVideoNode : NodeType {
         keepColours: Boolean, negative: String, used: Long, w: Int, h: Int, frames: Int, fps: Int, prof: WanProfile,
         startPng: ByteArray?, loras: List<Pair<String, Double>>, vaeTile: Int, dir: File, key: String, raw: File,
         unwrap: (Ops.Result<Ops.Clip>, File) -> Ops.Clip,
-        guardPair: Boolean = false, cancelled: () -> Boolean = { false },
     ): Ops.Clip {
         val bytes = w * h * 3
         val marker = File(dir, "wan_$key.parts")
@@ -1186,51 +1181,16 @@ object WanVideoNode : NodeType {
                 ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
                 val partRaw = File(dir, "wan_${key}_p$pi.nmv")
                 try {
-                    suspend fun renderPart(shotPrompt: String, shotSeed: Long): Ops.Clip = unwrap(
+                    val c = unwrap(
                         ctx.host.video(
-                            prompt = shotPrompt, negative = negative, width = w, height = h, frames = frames, fps = fps,
-                            seed = shotSeed, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
+                            prompt = prompts[pi], negative = negative, width = w, height = h, frames = frames, fps = fps,
+                            seed = used + pi, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas,
                             tilingArgs = if (prof.sound) "" else TILING, out = partRaw.absolutePath, startPng = start, loras = loras,
                             onProgress = { pr -> ctx.onProgress(pr) },
                             vaeTileSize = vaeTile,
                         ),
                         partRaw,
                     )
-                    var c = renderPart(prompts[pi], used + pi)
-                    // Every shot retains both people; intentional close-ups may crop bodies.
-                    val closeUp = H3FollowPerson.framing(prompts[pi]) == H3FollowPerson.Framing.CLOSE_UP
-                    val app = ctx.android
-                    if (guardPair && app != null) {
-                        fun lostFraming(): Boolean {
-                            val scan = try {
-                                H3FramingCheck.scan(app, partRaw, 2, cancelled, closeUp = closeUp)
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                ctx.warn("Follow the person: shot check unavailable: " + (e.message ?: e.javaClass.simpleName))
-                                null
-                            }
-                            if (scan == null) {
-                                ctx.warn("Follow the person: shot framing could not be verified")
-                                return false
-                            }
-                            ctx.say("  Follow the person: shot ${pi + 1}, ${if (closeUp) "close-up" else "full-body"}, ${scan.report.samples} samples, ${scan.report.missing} missing, ${scan.report.edge} near edge")
-                            return scan.sustainedLoss
-                        }
-                        if (lostFraming()) {
-                            ctx.warn("Follow the person: sustained framing loss in shot ${pi + 1}; retrying this shot once, not the completed shots")
-                            ms += c.serverMs
-                            c.audioPath?.let { File(it).delete() }
-                            partRaw.delete()
-                            File(partRaw.path + ".pcm").delete()
-                            kotlin.coroutines.coroutineContext.ensureActive()
-                            c = renderPart(prompts[pi], used + pi + 1000003L)
-                            if (lostFraming()) {
-                                c.audioPath?.let { File(it).delete() }
-                                throw IllegalStateException("Follow the person: shot ${pi + 1} still loses framing after one retry. Earlier completed shots are preserved; no bad continuation was accepted.")
-                            }
-                        }
-                    }
                     ms += c.serverMs
                     check(c.width == w && c.height == h) { "part ${pi + 1} came back ${c.width}x${c.height}, not ${w}x$h" }
                     // ⭐ No smoothing across the join ([WanParts.Lock.restart]).
