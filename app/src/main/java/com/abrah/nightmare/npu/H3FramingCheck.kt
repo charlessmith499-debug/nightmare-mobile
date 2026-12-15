@@ -21,7 +21,8 @@ object H3FramingCheck {
 
     data class Report(val samples: Int, val missing: Int, val edge: Int, val longestMissingRun: Int)
 
-    data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null)
+    data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null,
+        val weakPair: FloatArray? = null)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
@@ -45,6 +46,29 @@ object H3FramingCheck {
         !farOffCentre(b, w) && b[0] > .025f * w && b[1] > .025f * h &&
             b[2] < .975f * w && b[3] < .975f * h
 
+    /** A weak second candidate is supporting evidence only, never a verified pair.
+     * Require one normal-confidence detection, exactly one plausible weak candidate,
+     * and distinct torso centres rather than two slots describing the same dancer. */
+    fun weakPair(candidates: List<PoseModel.PersonCandidate>, w: Int, h: Int): FloatArray? {
+        val strong = candidates.filter { it.score >= .2f }
+        val a = strong.singleOrNull() ?: return null
+        if (a.torsoJoints < 3 || !interior(a.box, w, h)) return null
+        val weak = candidates.filter { b ->
+            if (b.score < .12f || b.score >= .2f || b.torsoJoints < 3 || !interior(b.box, w, h)) false
+            else {
+                val dx = (a.torsoX - b.torsoX) / w
+                val dy = (a.torsoY - b.torsoY) / h
+                val minWidth = minOf(a.box[2] - a.box[0], b.box[2] - b.box[0])
+                val distinct = dx * dx + dy * dy >= .035f * .035f
+                val horizontal = kotlin.math.abs(a.torsoX - b.torsoX) >= .20f * minWidth
+                val similarScale = area(b.box) in (.35f * area(a.box))..(2.8f * area(a.box))
+                distinct && horizontal && similarScale &&
+                    intersection(a.box, b.box) < .85f * minOf(area(a.box), area(b.box))
+            }
+        }.singleOrNull() ?: return null
+        return group(listOf(a.box, weak.box), 2)
+    }
+
     /** A short merged detection can occur during a close embrace. Only discount it
      * when real two-person detections bracket the gap, the envelopes agree, and
      * the single box covers most of both envelopes. Never infer a boundary frame,
@@ -58,15 +82,21 @@ object H3FramingCheck {
             while (i < samples.size && samples[i].group == null) i++
             val before = samples.getOrNull(start - 1)?.group ?: continue
             val after = samples.getOrNull(i)?.group ?: continue
-            if (i - start > 2 || !interior(before, w, h) || !interior(after, w, h)) continue
+            if (i - start > 4 || !interior(before, w, h) || !interior(after, w, h)) continue
             val shared = intersection(before, after)
             if (shared < .6f * maxOf(area(before), area(after))) continue
+            // Longer gaps require distinct torso evidence on every missing sample;
+            // the original merged-box exception remains limited to two samples.
             if ((start until i).all { k ->
+                    val weak = samples[k].weakPair
                     val single = samples[k].single
-                    single != null && interior(single, w, h) &&
+                    val envelope = weak ?: single
+                    val minCoverage = if (weak != null) .60f else .75f
+                    (weak != null || i - start <= 2) &&
+                        envelope != null && interior(envelope, w, h) &&
                         listOf(before, after).all { pair ->
-                            val overlap = intersection(single, pair)
-                            overlap >= .75f * area(pair) && overlap >= .75f * area(single)
+                            val overlap = intersection(envelope, pair)
+                            overlap >= minCoverage * area(pair) && overlap >= minCoverage * area(envelope)
                         }
                 }) uncertain.addAll(start until i)
         }
@@ -208,7 +238,7 @@ object H3FramingCheck {
                     val samples = ArrayList<Sample>()
                     val ranges = shotRanges(count, shotFrames, recenterShots.size)
                     val indices = (sampleIndices(count, fps) + ranges.flatMap { listOf(it.first, it.last) }).distinct().sorted()
-                    fun readBoxes(k: Int): List<FloatArray> {
+                    fun readCandidates(k: Int): List<PoseModel.PersonCandidate> {
                         if (cancelled()) throw CancellationException("H3 framing check cancelled")
                         file.seek(20L + k.toLong() * rgb.size)
                         file.readFully(rgb)
@@ -218,21 +248,21 @@ object H3FramingCheck {
                                 ((rgb[j + 1].toInt() and 255) shl 8) or (rgb[j + 2].toInt() and 255)
                         }
                         bitmap.setPixels(px, 0, w, 0, 0, w, h)
-                        return model.personBoxes(bitmap)
+                        return model.personCandidates(bitmap, if (expected == 2) .12f else .2f)
                     }
-                    fun sample(k: Int, boxes: List<FloatArray>) =
-                        Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null)
-                    for (k in indices) {
-                        val boxes = readBoxes(k)
-                        counter.add(boxes)
-                        samples.add(sample(k, boxes))
+                    fun sample(k: Int, candidates: List<PoseModel.PersonCandidate>, countSample: Boolean = false): Sample {
+                        val boxes = candidates.filter { it.score >= .2f }.map { it.box }
+                        if (countSample) counter.add(boxes)
+                        return Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
+                            if (expected == 2) weakPair(candidates, w, h) else null)
                     }
+                    for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
                     val endpoint = if (!continuation) Endpoint.CLEAR else {
                         val last = samples.last()
                         val initial = endpointStatus(listOf(last), w, h, closeUp)
                         if (initial != Endpoint.UNCERTAIN) initial else {
                             val tail = (maxOf(0, count - 3) until count).map { k ->
-                                samples.firstOrNull { it.index == k } ?: sample(k, readBoxes(k))
+                                samples.firstOrNull { it.index == k } ?: sample(k, readCandidates(k))
                             }
                             endpointStatus(tail, w, h, closeUp)
                         }
