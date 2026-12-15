@@ -58,4 +58,18 @@ class H3FramingCheckTest {
         val missing = good.take(2) + listOf(H3FramingCheck.Sample(12,null),H3FramingCheck.Sample(18,null))
         assertTrue(H3FramingCheck.sustainedLoss(missing,640,384,closeUp = true))
     }
+    @Test fun catchesSidewaysDriftBeforeEitherDancerLeavesFrame() {
+        val good = floatArrayOf(100f,40f,460f,340f)
+        val left = floatArrayOf(25f,40f,225f,340f)
+        val right = floatArrayOf(415f,40f,615f,340f)
+        val wide = floatArrayOf(25f,40f,615f,340f)
+        fun lost(vararg b: FloatArray?, close: Boolean = false) = H3FramingCheck.sustainedLoss(
+            b.mapIndexed { i,v -> H3FramingCheck.Sample(i * 6,v) },640,384,close)
+        assertFalse(lost(wide,good,good))
+        assertFalse(lost(good,left,good))
+        assertTrue(lost(good,left,left))
+        assertTrue(lost(good,right,right,right,good))
+        assertFalse(lost(good,left,left,close = true))
+        assertTrue(lost(good,null,null,close = true))
+    }
 }
