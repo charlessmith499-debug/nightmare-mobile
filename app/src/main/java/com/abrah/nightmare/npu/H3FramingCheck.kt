@@ -23,7 +23,8 @@ object H3FramingCheck {
 
     data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null,
         val weakPair: FloatArray? = null, val bottomMarginSupported: Boolean = false,
-        val facesVisible: Boolean = false)
+        val facesVisible: Boolean = false, val fullBodyRequired: Boolean = false,
+        val wideFallback: Boolean = false)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
@@ -91,7 +92,18 @@ object H3FramingCheck {
     }
 
     private fun retained(sample: Sample, w: Int, h: Int, closeUp: Boolean): Boolean =
-        if (closeUp) sample.facesVisible else safeFraming(sample,w,h)
+        if (!closeUp || sample.fullBodyRequired) safeFraming(sample,w,h)
+        else sample.facesVisible || (sample.wideFallback && safeFraming(sample,w,h))
+
+    /** Before the directed transition protect head-to-toe framing. After it
+     * begins, a safely framed wide view or distinct faces supports the zoom;
+     * the actual last frame still requires facial evidence. */
+    fun transitionSample(sample: Sample, frameCount: Int, start: Float?): Sample {
+        if (start == null || frameCount < 2 || !start.isFinite() || start !in 0f..1f) return sample
+        val progress = sample.index.toFloat() / (frameCount - 1)
+        return sample.copy(fullBodyRequired = progress < start,
+            wideFallback = progress >= start && sample.index < frameCount - 1)
+    }
 
     /** A weak second candidate is supporting evidence only, never a verified pair.
      * Require one normal-confidence detection, exactly one plausible weak candidate,
@@ -158,7 +170,7 @@ object H3FramingCheck {
         if (retained(last,w,h,closeUp)) return Endpoint.CLEAR
         // A detected but unsafe full-body envelope is positive risk. A missing
         // facial detection alone is uncertainty; inspect the immediate tail.
-        if (!closeUp && last.group != null) return Endpoint.RISK
+        if ((!closeUp || last.fullBodyRequired) && last.group != null) return Endpoint.RISK
         val prior = tail.dropLast(1)
         val bad = prior.count { !retained(it,w,h,closeUp) }
         return if (bad >= 1) Endpoint.RISK else Endpoint.UNCERTAIN
@@ -166,9 +178,9 @@ object H3FramingCheck {
 
     fun sustainedLoss(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
         var run = 0
-        val overlap = if (closeUp) emptySet() else overlapUncertain(samples, w, h)
+        val overlap = if (closeUp && samples.none { it.fullBodyRequired }) emptySet() else overlapUncertain(samples, w, h)
         for ((i, sample) in samples.withIndex()) {
-            if (i in overlap) { run = 0; continue }
+            if (i in overlap && (!closeUp || sample.fullBodyRequired)) { run = 0; continue }
             val bad = !retained(sample,w,h,closeUp)
             run = if (bad) run + 1 else 0
             if (run >= 3) return true
@@ -340,7 +352,8 @@ object H3FramingCheck {
 
     /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
     fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false,
-        shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false): Scan? {
+        shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false,
+        transitionStart: Float? = null): Scan? {
         val detector = PoseModel.open(context) ?: return null
         detector.use { model ->
             RandomAccessFile(raw, "r").use { file ->
@@ -377,13 +390,14 @@ object H3FramingCheck {
                         val strong = candidates.filter { it.score >= .2f }
                         val boxes = strong.map { it.box }
                         if (countSample) counter.add(boxes)
-                        return Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
+                        val sample = Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
                             if (expected == 2) weakPair(candidates, w, h) else null,
                             expected == 2 && bottomMarginSupported(strong, expected, h),
                             closeUp && facesVisible(candidates, expected, w, h))
+                        return if (closeUp) transitionSample(sample, count, transitionStart) else sample
                     }
                     for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
-                    val endpoint = if (!continuation) Endpoint.CLEAR else {
+                    val endpoint = if (!continuation && !closeUp) Endpoint.CLEAR else {
                         val last = samples.last()
                         val initial = endpointStatus(listOf(last), w, h, closeUp)
                         if (initial != Endpoint.UNCERTAIN) initial else {
