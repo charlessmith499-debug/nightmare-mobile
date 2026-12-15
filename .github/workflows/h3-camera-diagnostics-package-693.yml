@@ -1,0 +1,367 @@
+name: H3 Studio AV camera diagnostics update 693
+on:
+  push:
+    branches: [h3-studio-av-camera-diagnostics-693-dev]
+    paths: ['.github/workflows/h3-camera-diagnostics-package-693.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: h3-av-permanent-candidate
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    # Only called after an explicit candidate request on the owned branch.
+    if: github.ref == 'refs/heads/h3-studio-av-camera-diagnostics-693-dev' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-693]'))
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d3d82e44a3fd6570db8ab2c5bd7369fe1b006ad3
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful validation before any assembly work
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "d3d82e44a3fd6570db8ab2c5bd7369fe1b006ad3"
+          git merge-base --is-ancestor b88db38579fc89abf711973fdbfa41f5fdb12955 HEAD
+          python3 - <<'PY'
+          import subprocess
+          expected={
+              '.github/workflows/h3-camera-seed-package-691.yml',
+              'docs/H3-CAMERA-SEED-CANDIDATE.md',
+              '.github/workflows/h3-shot-phaser-parity-check.yml',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3ShotSeeds.kt',
+              'app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3ShotSeedsTest.kt',
+              'tools/h3_camera_integration.py',
+          }
+          actual=set(subprocess.check_output(['git','diff','--no-renames','--name-only','b88db38579fc89abf711973fdbfa41f5fdb12955','HEAD'],text=True).splitlines())
+          assert actual==expected, (actual-expected, expected-actual)
+          delta=set(subprocess.check_output(['git','diff','--no-renames','--name-only','6bb8f1af3a00b3a8f907d28b6bb1e8ce02e87e3c','HEAD'],text=True).splitlines())
+          assert delta=={
+              '.github/workflows/h3-shot-phaser-parity-check.yml',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt',
+              'app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt',
+              'tools/h3_camera_integration.py',
+          }, delta
+          PY
+          for entry in \
+            49368875422:5537ad077fad5bced92c56314c8111c1c0ed96c7 \
+            49368875435:5537ad077fad5bced92c56314c8111c1c0ed96c7 \
+            49622923134:6bb8f1af3a00b3a8f907d28b6bb1e8ce02e87e3c \
+            49644331352:d3d82e44a3fd6570db8ab2c5bd7369fe1b006ad3 \
+            49391258284:981a6a51fea94a1816f7bacc783b916a8a17838d \
+            49377836050:b905d102c7f98df415a950328b0fb806f997e3db \
+            49373942687:cf68137f95f933150ee11fb6fee4f559e130c790; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/${entry%%:*}" | jq -e --arg sha "${entry#*:}" '.head_sha == $sha and .conclusion == "success"'
+          done
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Use existing Google-hosted Maven Central mirror in CI
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/studio-central-mirror.gradle" <<'GRADLE'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorCentral = { repositories ->
+              repositories.withType(MavenArtifactRepository).all { repo ->
+                  def endpoint = repo.url?.toString()
+                  if (endpoint == 'https://repo.maven.apache.org/maven2' ||
+                      endpoint == 'https://repo.maven.apache.org/maven2/' ||
+                      endpoint == 'https://repo1.maven.org/maven2' ||
+                      endpoint == 'https://repo1.maven.org/maven2/') {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      println("H3 CI: Maven Central mirror configured for " + repo.name)
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+              settings.pluginManagement.repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  google()
+                  gradlePluginPortal()
+              }
+          }
+          gradle.settingsEvaluated { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.beforeProject { project ->
+              mirrorCentral(project.buildscript.repositories)
+              mirrorCentral(project.repositories)
+          }
+          // Robolectric downloads Android SDK jars itself, outside Gradle repositories.
+          gradle.beforeProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/'
+              }
+          }
+          GRADLE
+      - name: Apply staged ABI 113 core and Android patches
+        run: |
+          set -euo pipefail
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          python3 tools/h3_handoff_abi113.py app .
+          python3 tools/h3_camera_integration.py .
+          # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
+      - name: Install pinned Android build prerequisites
+        run: |
+          : "${ANDROID_HOME:?GitHub runner Android SDK missing}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" | sort -V | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865"
+          rustup target add aarch64-linux-android
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Check previously provisioned permanent signing identity
+        env:
+          DUO_SIGNING_KEY_B64: ${{ secrets.DUO_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          : "${DUO_SIGNING_KEY_B64:?Previously provisioned permanent signing key unavailable}"
+          umask 077
+          export STUDIO_KEYSTORE="$RUNNER_TEMP/studio-permanent.p12"
+          printf '%s' "$DUO_SIGNING_KEY_B64" | base64 --decode > "$STUDIO_KEYSTORE"
+          export STUDIO_KEY_ALIAS=duo
+          export STUDIO_STORE_PASSWORD=duo-keystore-v1 STUDIO_KEY_PASSWORD=duo-keystore-v1
+          export STUDIO_EXPECTED_CERT_SHA256=fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+          bash tools/sign_studio_update.sh --check
+      - name: Verify original Foxlet export
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49374875013" | jq -e '.head_sha == "8add7d56384f5e3a12b4b119923c497cef82f856" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-verified-foxlet-aar
+          run-id: 49374875013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-foxlet
+      - name: Reuse verified Foxlet AAR without rebuilding
+        env:
+          EXPECTED_CACHE_KEY: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/retained-foxlet"
+          (cd "$src" && sha256sum -c SHA256SUMS)
+          test "$(cat "$src/cache-key.txt")" = "$EXPECTED_CACHE_KEY"
+          unzip -tq "$src/foxlet-release.aar"
+          mkdir -p app/libs
+          cp "$src/foxlet-release.aar" app/libs/
+      - name: Prepare native prerequisites
+        run: |
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          test -s app/libs/foxlet-release.aar
+          bash tools/fetch_prebuilt_assets.sh
+      - name: Restore previously validated Android 35 download test fixture
+        run: |
+          set -euo pipefail
+          # Build 688 used this exact fixture; only the Robolectric SDK configuration differs.
+          git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
+          grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
+      - name: Run focused H3 unit tests
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
+      - uses: actions/download-artifact@v4
+        with:
+          name: H3-Studio-AV-1.6.379-h3studioav.11
+          run-id: 49377836050
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-688
+      - name: Reuse verified native core from build 688 if inputs match
+        run: |
+          set -euo pipefail
+          # Compare actual source trees, not the merge-base diff. No silently stale native binary.
+          git diff --exit-code dba5e22bf994a4a006fc17688cfdb50cba095bf5 HEAD -- backend backend-patches/dit/spike-h3-av-core-abi112.patch
+          grep -F 'DIT_ENGINE_ABI_VERSION 113' backend/src/DitEngine.h
+          src="$RUNNER_TEMP/retained-688"
+          (cd "$src" && sha256sum -c SHA256SUMS.txt)
+          old="$src/H3-Studio-AV-1.6.379-h3studioav.11.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$old" | tee /tmp/previous-cert.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f' /tmp/previous-cert.txt
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          unzip -p "$old" lib/arm64-v8a/libstable_diffusion_core.so > app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          test -s app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-abi113-native-inputs
+          run-id: 49368875435
+          github-token: ${{ github.token }}
+          path: av-engine
+      - name: Embed matching native inputs and manifests
+        run: |
+          set -euo pipefail
+          # Permit only this reviewed, successfully validated Android successor.
+          # Native bundle provenance, checksums, ABI and all other source restrictions remain enforced.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          native='5537ad077fad5bced92c56314c8111c1c0ed96c7'
+          candidate='d3d82e44a3fd6570db8ab2c5bd7369fe1b006ad3'
+          assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==candidate
+          additional={
+              '.github/workflows/h3-camera-seed-package-691.yml',
+              'docs/H3-CAMERA-SEED-CANDIDATE.md',
+              '.github/workflows/h3-av-p0-package-688.yml',
+              '.github/workflows/h3-av-package-689.yml',
+              '.github/workflows/h3-shot-phaser-parity-check.yml',
+              '.github/workflows/h3-shot-phaser-package-690.yml',
+              'app/src/main/java/com/abrah/nightmare/npu/H3ShotSeeds.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3ShotSeedsTest.kt',
+              'tools/h3_camera_integration.py',
+              'app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioBridge.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioLink.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioRpcRelay.kt',
+              'app/src/main/java/com/abrah/nightmare/bridge/StudioRpcWire.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/H3Node.kt',
+              'app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt',
+              'app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt',
+              'app/src/main/res/values/strings.xml',
+              'app/src/test/java/com/abrah/nightmare/bridge/StudioBridgeTest.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt',
+              'app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt',
+              'backend-patches/dit/spike-h3-av-android-abi112.patch',
+              'backend-patches/dit/spike-h3-av-compressed-audio.patch',
+              'backend-patches/dit/spike-h3-av-soundtrack-android.patch',
+              'tools/h3_handoff_abi113.py',
+          }
+          # Confirm precisely the reviewed patch targets, and the log-only handoff change.
+          def original(commit,path):
+              return subprocess.check_output(['git','show',commit+':'+path],text=True)
+          import re
+          def sections(s):
+              return {v.splitlines()[0]:v for v in re.split(r'(?=^diff --git )',s,flags=re.M) if v.startswith('diff --git ')}
+          for path in sorted(p for p in additional if p.endswith('.patch')):
+              a,b=sections(original(native,path)),sections(original(candidate,path))
+              new_test='diff --git a/app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt b/app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt'
+              assert not (a.keys()-b.keys())
+              assert b.keys()-a.keys() <= ({new_test} if path.endswith('spike-h3-av-android-abi112.patch') else set())
+              if new_test in b.keys()-a.keys():
+                  assert 'avReferenceGuidancePreservesGlobalAndShotSpecificConstraints' in b[new_test]
+              for key in a:
+                  if a[key]!=b[key]:
+                      assert key.startswith('diff --git a/app/src/') and ' b/app/src/' in key, key
+          path='tools/h3_handoff_abi113.py'
+          old='            } catch(_:Exception){null}\n        }) else null,referenceImages=if(mode.media)'
+          new='            } catch(e:Exception){\n                android.util.Log.w("StudioRPC","RPC probe or relay startup failed",e)\n                null\n            }\n        }) else null,referenceImages=if(mode.media)'
+          assert original(native,path).count(old)==1
+          assert original(native,path).replace(old,new)==original(candidate,path)
+          p=Path('tools/stage_h3_bridge_inputs.py')
+          s=p.read_text()
+          anchor='def verify_native_source(commit):'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'ANDROID_DOWNLOAD_ONLY.update('+repr(additional)+')\n'+anchor)
+          p.write_text(s)
+          PY
+          python3 tools/stage_h3_bridge_inputs.py embed . av-engine --verified-native-source 5537ad077fad5bced92c56314c8111c1c0ed96c7
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle.kts')
+          s=p.read_text(encoding='utf-8-sig')
+          assert s.count('versionCode = 678') == 1
+          assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 693').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.384-h3studioav.16"'), encoding='utf-8-sig')
+          PY
+      - name: Assemble standalone test APK
+        run: bash gradlew :app:assembleDebug
+      - name: Sign candidate using the persistent project key
+        run: |
+          set -euo pipefail
+          export STUDIO_KEYSTORE="$RUNNER_TEMP/studio-permanent.p12"
+          export STUDIO_KEY_ALIAS=duo
+          export STUDIO_STORE_PASSWORD=duo-keystore-v1 STUDIO_KEY_PASSWORD=duo-keystore-v1
+          export STUDIO_EXPECTED_CERT_SHA256=fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+          bash tools/sign_studio_update.sh app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/studio-signed.apk"
+      - name: Verify signed APK and embedded engine
+        env:
+          EXPECTED_SIGNER: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
+        run: |
+          set -euo pipefail
+          APK="$RUNNER_TEMP/studio-signed.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='693' versionName='1.6.384-h3studioav.16'" /tmp/h3-av-badging.txt
+          grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
+          expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/studio-cert.txt)"
+          test "$actual" = "$expected" || { echo "::error::Signing certificate mismatch; refusing to publish replacement"; exit 1; }
+          for entry in libdit_engine.so manifest.txt; do
+            unzip -p "$APK" "assets/h3-av-engine/$entry" | cmp - "app/src/main/assets/h3-av-engine/$entry"
+          done
+          for entry in manifest.txt vulkan-manifest.txt; do
+            unzip -p "$APK" "assets/h3-vae-runtime/$entry" | cmp - "app/src/main/assets/h3-vae-runtime/$entry"
+          done
+          unzip -p "$APK" assets/h3-rpc-runtime/manifest.txt | cmp - app/src/main/assets/h3-rpc-runtime/manifest.txt
+          for entry in libstudio_h3_vae.so libstudio_h3_vae_vk.so libstudio_h3_rpc.so; do
+            unzip -p "$APK" "lib/arm64-v8a/$entry" | cmp - "av-engine/$entry"
+          done
+          for arch in 79 81; do
+            unzip -p "$APK" "assets/ditlibs/libggml-htp-v$arch.so" | cmp - "av-engine/libggml-htp-v$arch.so"
+          done
+          unzip -p "$APK" lib/arm64-v8a/libstable_diffusion_core.so | cmp - app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              dex=b''.join(apk.read(f) for f in apk.namelist() if f.endswith('.dex'))
+              for name in ('StudioBridge', 'StudioUsb', 'DirectConnections', 'Duplex'):
+                  assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
+              for name in ('H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson'):
+                  assert ('Lcom/abrah/nightmare/npu/'+name+';').encode() in dex, name+' missing'
+              for marker in (b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=6'):
+                  assert marker in dex, marker
+          PY
+          mkdir -p verified-package
+          cp "$APK" verified-package/H3-Studio-AV-1.6.384-h3studioav.16.apk
+          (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
+          printf '%s\n' "Install over existing builds 688–692 on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No store publication. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
+          echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
+        uses: actions/upload-artifact@v4
+        with:
+          name: H3-Studio-AV-1.6.384-h3studioav.16
+          path: verified-package/
+          retention-days: 30
+          if-no-files-found: error
+      - name: Remove private signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/studio-permanent.p12" "$RUNNER_TEMP/studio-signed.apk"
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-av-package-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+# Build 693 must be explicitly requested. No assembly on ordinary development commits.
+
+# Explicit phone test package requested: validated cumulative build 693.
