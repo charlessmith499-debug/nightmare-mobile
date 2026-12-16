@@ -89,7 +89,7 @@ jobs:
           grep -F 'Qwen2Tokenizer::token_split' "$sub/src/tokenizers/qwen2_tokenizer.cpp"
           git -C "$sub" diff --check
           printf '%s\n' "$qwen" >> "$out/patch-series.txt"
-          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111$' app/src/main/cpp/include/DitEngine.h
           git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
           # Stage ABI 112 only in this disposable audit checkout; never publish it.
           bridge="$root/backend-patches/dit/spike-h3-av-audio-abi112.patch"
