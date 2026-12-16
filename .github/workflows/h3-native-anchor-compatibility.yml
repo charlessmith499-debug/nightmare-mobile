@@ -2,7 +2,7 @@ name: H3 opt-in native anchor compatibility
 on:
   push:
     branches: [h3-studio-av-horizontal-evidence-dev]
-    paths: ['.github/workflows/h3-native-anchor-compatibility.yml']
+    paths: ['.github/workflows/h3-native-anchor-compatibility.yml', 'tools/h3_native_anchor_experiment.py', 'tools/framing-regression/native/**']
   workflow_dispatch:
 permissions:
   contents: read
