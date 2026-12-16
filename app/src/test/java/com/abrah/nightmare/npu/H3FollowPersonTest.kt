@@ -91,6 +91,27 @@ class H3FollowPersonTest {
         assertEquals(H3FollowPerson.Composition.EXTREME_CLOSE_UP,H3FollowPerson.composition(shot("[Camera framing: extreme close-up] The pair kisses.")))
     }
 
+    @Test fun tightShotGuidanceDoesNotCompeteWithFullBodyRules() {
+        val prompt = "detailed_description:\n[Shot 1] [Camera framing: close-up] The pair kisses.\nnon_diegetic_music: tango"
+        val out = H3FollowPerson.guide(prompt, true)
+        assertTrue(out.contains("natural hair detail"))
+        assertTrue(out.contains("partial facial occlusion"))
+        assertFalse(out.contains("normally from head to toe"))
+        assertFalse(out.contains("generous headroom, footroom"))
+        assertEquals(H3FollowPerson.Composition.CLOSE_UP, H3FollowPerson.composition(out))
+        assertEquals(out, H3FollowPerson.guide(out, true))
+        assertTrue(out.endsWith("non_diegetic_music: tango"))
+    }
+
+    @Test fun closeTransitionProtectsOpeningWithoutLockingFinalFraming() {
+        val prompt = "detailed_description:\n[Shot 1] Start full-body. Zoom in to faces only. [Camera transition: 70%]"
+        val out = H3FollowPerson.guide(prompt, true)
+        assertTrue(out.contains("Preserve the requested opening full-body composition"))
+        assertTrue(out.contains("shoulders and limbs may leave the frame"))
+        assertEquals(.7f, H3FollowPerson.transitionStart(out)!!, .001f)
+        assertFalse(H3FollowPerson.allowsRecentering(out))
+    }
+
     @Test fun transitionTimingIsLocalAndDoesNotOverrideExplicitFullBody() {
         fun shot(a: String) = "detailed_description:\n[Shot 1] $a\nnon_diegetic_music: tango"
         assertEquals(.7f, H3FollowPerson.transitionStart(shot("Start full-body. Zoom in to faces only. [Camera transition: 70%]"))!!, .001f)
