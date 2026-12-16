@@ -1,6 +1,9 @@
 name: H3 measured CPU inference (no APK)
 on:
   workflow_dispatch:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-linux-cpu-inference.yml']
 permissions:
   contents: read
 jobs:
@@ -142,6 +145,7 @@ jobs:
           PY
           export NM_H3_CLIPPROJ="$PWD/weights/clipproj.safetensors"
           test -s "$NM_H3_CLIPPROJ"
+          trap 'find cpu-evidence -maxdepth 1 -type f -name "*.log" -exec tail -n 100 {} \\;' EXIT
           python3 tools/framing-regression/measure_cpu_inference.py --report cpu-evidence/inference.json --timeout 3600 -- "$cli" -M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -p 'A red square from <Picture 1> moves slowly to the right. <lora:fusion:1>' -r reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 256 --fps 24 --video-frames 5 -o cpu-evidence/probe.mp4
           test -s cpu-evidence/probe.mp4
           echo "Small CPU probe produced a file; quality and native anchor comparison remain unverified." >> "$GITHUB_STEP_SUMMARY"
