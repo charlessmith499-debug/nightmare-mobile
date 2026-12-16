@@ -1,7 +1,7 @@
 name: H3 reference fidelity candidate validation
 on:
   push:
-    branches: [h3-studio-av-reference-fidelity-dev]
+    branches: [h3-studio-av-reference-fidelity-dev, h3-studio-av-framing-occlusion-698-dev]
     paths: ['.github/workflows/h3-reference-fidelity-check.yml', 'tools/h3_reference_fidelity_integration.py', 'app/src/main/java/com/abrah/nightmare/npu/H3*.kt', 'app/src/test/java/com/abrah/nightmare/npu/H3*Test.kt']
   workflow_dispatch:
 permissions:
@@ -23,6 +23,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor bc20ab2ca17307fb37bc3290107476a7b7c810e3 HEAD
+          if [ "$GITHUB_REF" = refs/heads/h3-studio-av-framing-occlusion-698-dev ]; then
+            git merge-base --is-ancestor 47cb7c141c24bf4619170b884b69d3705288ab1e HEAD
+            git diff --exit-code 47cb7c141c24bf4619170b884b69d3705288ab1e HEAD -- backend backend-patches/dit tools/h3_handoff_abi113.py
+          fi
           git diff --exit-code bc20ab2ca17307fb37bc3290107476a7b7c810e3 HEAD -- backend backend-patches/dit tools/h3_handoff_abi113.py
       - uses: actions/setup-java@v4
         with:
