@@ -192,6 +192,7 @@ jobs:
           grep -F 'DIT_ENGINE_ABI_VERSION 113' backend/src/DitEngine.h
           mkdir -p app/src/main/jniLibs/arm64-v8a
           cp "$RUNNER_TEMP/new-core/libstable_diffusion_core.so" app/src/main/jniLibs/arm64-v8a/
+          printf '%s  %s\n' 4b39cd991211fd600f1946670aabd806b1fc1fde88913334ee03e704fbfb20c9 app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so | sha256sum -c -
           sha256sum app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so
       - uses: actions/download-artifact@v4
         with:
