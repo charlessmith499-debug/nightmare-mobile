@@ -13,10 +13,10 @@ internal object H3Retention {
         "N/A - no reference images, video or audio are supplied; everything is generated."
     )
     fun merge(prompt:String,guide:String,twoCharacters:Boolean):String {
-        val normalized=prompt.replace("\r\n","\n").replace('\r','\n')
+        val normalized=generated.replace(prompt.replace("\r\n","\n").replace('\r','\n'), "")
         val block=buildString {
             append(begin).append('\n').append(guide.trim()).append('\n')
-            if(twoCharacters)append("S1 and S2 are exactly two distinct recurring people. Never exchange their faces, bodies, hair, clothing or assigned roles. Pose and environment guides do not introduce additional people. When the shot calls for both people to be visible, keep both in the intended framing with stable relative scale; for dance or full-body action preserve feet, hands and contact unless the shot explicitly specifies a close-up. Continue from the supplied start frame when present, without resetting identities, clothing or the setting.\n")
+            if(twoCharacters)append("S1 and S2 are exactly two distinct recurring people. Never exchange their faces, bodies, hair, clothing or assigned roles. Pose and environment guides do not introduce additional people. When the shot calls for both people to be visible, keep both in the intended framing with stable relative scale; for dance or full-body action preserve feet, hands and contact unless the shot explicitly specifies a close-up. Continue from the supplied start frame when present. Keep identities, facial features, hairline, hair length, hairstyle and unchanged clothing consistent with their assigned references. Preserve the shape and type of existing headwear and accessories. For intentional changes explicitly requested by the shot, such as removing a hat, use the requested action and the resulting visible state rather than restoring the original reference wardrobe. Carry completed changes forward from the continuation frame; do not repeat a completed action or reintroduce a removed item unless explicitly requested. References establish identity and unchanged attributes, not a reset of the current scene. For close-ups preserve recognizable facial proportions and natural detail rather than changing identity or hairstyle.\n")
             append(end)
         }
         val h=header.find(normalized)
@@ -26,7 +26,7 @@ internal object H3Retention {
         }
         val start=h.range.last+1
         val stop=next.find(normalized,start)?.range?.first ?: normalized.length
-        val retained=generated.replace(normalized.substring(start,stop),"")
+        val retained=normalized.substring(start,stop)
             .lineSequence().filter{it.trim() !in generic}.joinToString("\n").trim()
         return normalized.substring(0,h.range.first)+"retention_analysis:\n"+
             (if(retained.isNotBlank())retained+"\n\n" else "")+block+"\n\n"+normalized.substring(stop)
