@@ -21,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 deadline=$((SECONDS + 600))
 while (( SECONDS < deadline )); do
-  kill -0 "$pid" || { echo "Emulator exited before boot"; exit 1; }
+  kill -0 "$pid" || { echo "Emulator exited before boot"; tail -n 100 "$out/emulator.log"; exit 1; }
   boot=$(timeout 10 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
   if [[ "$boot" == 1 ]] && timeout 10 adb -s "$serial" shell pm path android | grep -q '^package:'; then
     echo "Android boot and package manager ready"
@@ -33,5 +33,6 @@ while (( SECONDS < deadline )); do
   fi
   sleep 5
 done
+tail -n 100 "$out/emulator.log"
 echo "Android boot timed out; inspect diagnostic logs" >&2
 exit 1
