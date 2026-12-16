@@ -6,7 +6,8 @@ import kotlin.math.sqrt
 /**
  * Bound the aggregate spatial footprint of independent H3 references.
  * This is an input-token budget, not a prediction of NPU allocator success.
- * Character references get twice the area of optional pose/environment guides.
+ * In a two-character, one-guide job, favor character detail within the same cap.
+ * Other role combinations retain the previous allocation.
  */
 object H3ReferenceBudget {
     data class Shape(val width: Int, val height: Int) {
@@ -27,7 +28,10 @@ object H3ReferenceBudget {
         require(sources.size in 1..4 && identity.size == sources.size)
         val budget = totalPixels(outputWidth, outputHeight)
         require(budget >= sources.size * GRID.toLong() * GRID)
-        val weights = identity.map { if (it) 2 else 1 }
+        // A/B candidate: spend more of the existing budget on two identities.
+        // Do not change the output size, reference count, maximum side or total cap.
+        val characterWeight = if (identity.size == 3 && identity.count { it } == 2) 3 else 2
+        val weights = identity.map { if (it) characterWeight else 1 }
         val reserved = sources.size * GRID.toLong() * GRID
         val remaining = budget - reserved
         return sources.mapIndexed { i, src ->
