@@ -1,0 +1,71 @@
+name: H3 anchor retained native compatibility (no APK)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-anchor-retained-native-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/h3-studio-av-horizontal-evidence-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require exact successful build sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=b5e294358ca385716353903716bfe7e568c431a7
+          engine=8fc56e3204ae58461fcd14f7a809e0d9ce7ad916
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49696148380" | jq -e --arg sha "$base" '.head_sha == $sha and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49899007075" | jq -e --arg sha "$engine" '.head_sha == $sha and .conclusion == "success"'
+          git merge-base --is-ancestor "$base" "$engine"
+          git merge-base --is-ancestor "$engine" HEAD
+          git diff --exit-code "$base" "$engine" -- backend backend-patches/dit tools/h3_handoff_abi113.py tools/h3_native_split.py tools/h3_native_handoff.py tools/h3_vae_only.py tools/h3_vae_stream_output.py tools/h3_phone_stream_frames.py tools/h3-vae-runtime tools/stage_h3_bridge_inputs.py
+          git diff --exit-code "$engine" HEAD -- backend backend-patches/dit tools/h3_handoff_abi113.py tools/h3_native_split.py tools/h3_native_handoff.py tools/h3_vae_only.py tools/h3_vae_stream_output.py tools/h3_phone_stream_frames.py tools/h3-vae-runtime tools/stage_h3_bridge_inputs.py tools/h3_native_anchor_experiment.py tools/framing-regression/native
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-abi113-qwen111-native-inputs
+          run-id: 49696148380
+          github-token: ${{ github.token }}
+          path: retained-baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-experimental-anchor-arm64-engine
+          run-id: 49899007075
+          github-token: ${{ github.token }}
+          path: retained-experiment
+      - name: Verify separately retained native artifacts and ABI shape
+        run: |
+          set -euo pipefail
+          (cd retained-baseline && sha256sum -c SHA256SUMS)
+          (cd retained-experiment && sha256sum -c SHA256SUMS)
+          sha256sum -c retained-experiment/experimental-source-sha256.txt
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          b=Path("retained-baseline")
+          e=Path("retained-experiment")
+          base="b5e294358ca385716353903716bfe7e568c431a7"
+          assert (b/"source.txt").read_text().split()==[base,hashlib.sha256(("studio-h3-abi113-v1\n"+base+"\n").encode()).hexdigest()]
+          assert (e/"source-commit.txt").read_text().strip()=="8fc56e3204ae58461fcd14f7a809e0d9ce7ad916"
+          assert (e/"upstream-commit.txt").read_text().strip()=="35a3d48b23581d2be7c3ad95e92f34662bb5f305"
+          for p in [b/"libdit_engine.so",e/"libdit_engine.so",b/"libstudio_h3_vae.so",b/"libstudio_h3_vae_vk.so",b/"libstudio_h3_rpc.so"]:
+              with p.open("rb") as f: h=f.read(64)
+              assert h[:6]==b"\x7fELF\x02\x01" and int.from_bytes(h[18:20],"little")==183, p
+          print("Separate native provenance, checksums and ARM64 ELF checks passed")
+          PY
+          strings retained-experiment/libdit_engine.so > /tmp/h3-anchor-strings
+          grep -Fx 'h3_anchor_euler_v1' /tmp/h3-anchor-strings
+          grep -F 'valid comparison, updates=4/4' /tmp/h3-anchor-strings
+          readelf -d retained-baseline/libdit_engine.so | grep NEEDED | sed -E 's/^.*\[(.*)\].*$/\1/' | sort > /tmp/base-needed
+          readelf -d retained-experiment/libdit_engine.so | grep NEEDED | sed -E 's/^.*\[(.*)\].*$/\1/' | sort > /tmp/exp-needed
+          diff -u /tmp/base-needed /tmp/exp-needed
+          echo "Retained libraries verified individually; no mixed bundle assembled, no APK. Device/RPC interoperability still requires validation." >> "$GITHUB_STEP_SUMMARY"
