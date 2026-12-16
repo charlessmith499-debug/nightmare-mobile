@@ -28,6 +28,32 @@ def integrate(root):
             return Resolved(url, if (pinnedH3) lengthOf(url) else file.bytes)
         }'''),
         ],
+        "LoraInstall.kt": [
+            ('''        if (resolved.bytes > LoraSources.MAX_LORA_BYTES) {''',
+             '''        if (resolved.bytes <= 0L) throw IOException("Invalid LoRA download size")
+        if (resolved.bytes > LoraSources.MAX_LORA_BYTES) {'''),
+            ('''        val existing = File(dir, base)
+        if (!existing.exists() || existing.length() == bytes) return base''',
+             '''        val existing = File(dir, base)
+        // The pinned H3 adapter must retain its exact identity. Never create
+        // an alias which would bypass the special sampler or mix distillations.
+        if (base == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE &&
+            file.sha256 == com.abrah.nightmare.npu.H3Ref2vTurbo.SHA256 &&
+            file.url == com.abrah.nightmare.npu.H3Ref2vTurbo.URL) return base
+        if (!existing.exists() || existing.length() == bytes) return base'''),
+            ('''        if (!part.renameTo(dest)) {
+            part.copyTo(dest, overwrite = true)
+            part.delete()
+        }''',
+             '''        if (!part.renameTo(dest)) {
+            if (name == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE) {
+                // Keep the verified partial and old adapter intact on rename failure.
+                throw IOException("Could not atomically install H3 Ref2VA v1.0; retry the download")
+            }
+            part.copyTo(dest, overwrite = true)
+            part.delete()
+        }'''),
+        ],
         "HarnessViewModel.kt": [
             ('''    fun downloadLora(label: String, version: LoraSources.Version) {''',
              '''    fun downloadH3Ref2vCandidate() {
@@ -61,10 +87,10 @@ def integrate(root):
                             it.name == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE
                         }
                         StudioOutlinedButton(
-                            onClick = download, enabled = !installing && !present,
+                            onClick = download, enabled = !installing,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (present) "H3 Ref2VA v1.0 downloaded" else "Download H3 Ref2VA v1.0 (1.96 GB)")
+                            Text(if (present) "Verify / repair H3 Ref2VA v1.0" else "Download H3 Ref2VA v1.0 (1.96 GB)")
                         }
                         Text(
                             "Experimental four-step adapter. Original model stays installed. Select v1.0 at 1.0 in the H3 LoRA picker to test.",
