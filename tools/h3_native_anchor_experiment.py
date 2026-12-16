@@ -20,9 +20,13 @@ def stage(root):
     source = once(source, '    auto denoise = [&](const sd::Tensor<float>& x, float sigma, int step) -> sd::guidance::GuiderOutput {', '''    // Explicit host/engine experiment only. Reuse the existing nearly clean
     // conditioning slice; no re-encoding, extra allocation or extra NFE.
     const sd::Tensor<float>* nm_h3_anchor = nullptr;
+    size_t nm_h3_updates = 0;
+    bool nm_h3_admitted = false;
     const char* nm_h3_anchor_option = std::getenv("NM_H3_EXPERIMENTAL_CONTINUATION_ANCHOR");
-    if (nm_h3_anchor_option && std::string(nm_h3_anchor_option) == "1" &&
-        sd_version_is_minimax_h3(version) && audio_length > 0 &&
+    const bool nm_h3_requested = nm_h3_anchor_option &&
+        nm_h3_anchor_option[0] == '1' && nm_h3_anchor_option[1] == '\\0' &&
+        sd_version_is_minimax_h3(version);
+    if (nm_h3_requested && audio_length > 0 &&
         method == EULER_SAMPLE_METHOD && sigmas.size() == 5 &&
         sigmas.back() == 0.f && cfg_scale == 1.f &&
         !has_skiplayer && !use_apg_guidance && guidance_schedule.empty() &&
@@ -44,7 +48,8 @@ def stage(root):
             candidate.shape()[2] == 1 && candidate.shape()[3] == flow->video_channels &&
             init_latent.shape()[2] > 1 && init_latent.shape()[3] > flow->video_channels) {
             nm_h3_anchor = &candidate;
-            LOG_INFO("Nightmare H3 experimental continuation anchor: enabled, strength 0.25, first video slice only");
+            nm_h3_admitted = true;
+            LOG_INFO("Nightmare H3 experimental continuation anchor: enabled, strength 0.25, first video slice only; %zu values", static_cast<size_t>(candidate.numel()));
         }
     }
 
@@ -59,8 +64,20 @@ def stage(root):
                                         nm_h3_anchor->shape()[3], shape[3], .25f)) {
                 LOG_WARN("Nightmare H3 experimental continuation anchor: incompatible prediction, disabling for this sample");
                 nm_h3_anchor = nullptr;
+            } else {
+                ++nm_h3_updates;
             }
         }''')
+    source = once(source, '    auto x0_opt = sample_k_diffusion(method, denoise, x_t, sigmas, sampler_rng, eta, is_flow_denoiser, extra_sample_args, denoiser);', '''    auto x0_opt = sample_k_diffusion(method, denoise, x_t, sigmas, sampler_rng, eta, is_flow_denoiser, extra_sample_args, denoiser);
+    if (nm_h3_requested) {
+        if (nm_h3_admitted && nm_h3_updates == 4 && !x0_opt.empty()) {
+            LOG_INFO("Nightmare H3 experimental continuation anchor: valid comparison, updates=4/4");
+        } else if (nm_h3_admitted) {
+            LOG_WARN("Nightmare H3 experimental continuation anchor: invalid comparison, updates=%zu/4", nm_h3_updates);
+        } else {
+            LOG_INFO("Nightmare H3 experimental continuation anchor: not applied; eligibility or start-anchor check not met");
+        }
+    }''')
     header.write_text((Path(__file__).resolve().parent / "framing-regression/native/continuation_anchor.hpp").read_text())
     path.write_text(source)
 
