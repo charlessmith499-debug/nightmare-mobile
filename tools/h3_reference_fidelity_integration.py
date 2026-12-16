@@ -20,10 +20,8 @@ def stage(root):
             val referenceRoles = H3ReferenceSheet.ports.filter { it in studioRoles }
             check(prepared.size == referenceRoles.size)
             val dimensions = referenceRoles.zip(prepared).joinToString("; ") { (role, ref) ->
-                // Diagnostics must not retrieve or decode the source bitmap again.
-                val source = inputs[role] as? Value.Image
-                val declared = source?.let { "${it.width}x${it.height}" } ?: "unknown"
-                "$role: declared $declared -> ${ref.width}x${ref.height}"
+                // Report prepared dimensions; avoid loading source bitmaps for diagnostics.
+                "$role: ${ref.width}x${ref.height}"
             }
             val actualPixels = prepared.sumOf { it.width.toLong() * it.height }
             ctx.say("  H3 reference fidelity: $dimensions; pixels=$actualPixels/${H3ReferenceBudget.totalPixels(w, h)}; helper=${remote != null}; preparationMs=${(System.nanoTime()-referencePrepStart)/1_000_000}; rgbBytes=${actualPixels*3}")
