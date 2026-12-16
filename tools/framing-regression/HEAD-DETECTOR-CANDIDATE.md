@@ -1,0 +1,9 @@
+# Conditional independent head detection candidate
+
+Candidate: https://huggingface.co/tinylens/head-detector-small (Apache-2.0, 3.7M parameters, published 7 MB INT8 ONNX weights). The publisher reports 24 ms per image on its CPU, not Android; weights are quantized but compute is FP32. Input RGB float32 [1,3,640,640], resized without aspect preservation, outputs scores [1,300,1] and normalized center-format boxes [1,300,4]. Small heads are a documented limitation.
+
+Status: model weights could not be downloaded in the current test runtime. No candidate inference or device memory measurement has been performed. Do not add it to the APK yet.
+
+Saved regression archive was available: SHA-256 checks of the MoveNet model and three sheets passed, and replay.py passed 3/3 horizontal sequence assertions using recorded outputs. This does not verify two-person retention or the native generator. White sequences have 11 ambiguous samples; the saved MoveNet raw slots were inspected and low-score slots contain duplicates, background candidates, and absent landmarks. Lowering instance confidence alone is not a safe solution.
+
+Acceptance protocol: compare head boxes to manually labeled visible heads in all 36 panels; include single-person controls, hats/props, profiles, rear views, actual clipping, and intentional close-ups before enabling automatic acceptance. Count independent heads, not duplicates or scenery. Head count alone does not establish full-body safety. Measure incremental peak process RSS, cold initialization time, warm inference latency, and thermal behavior on both Android devices. Prefer one reusable conditional session after diffusion has released resources; do not run concurrently with the generator. Keep existing thermal and low-memory guards. If unavailable or uncertain, preserve existing rejection safeguards rather than silently approving an unverified continuation. No package build authorized by this experiment.
