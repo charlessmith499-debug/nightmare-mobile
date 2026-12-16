@@ -579,6 +579,7 @@ elif mode=="app":
     edit(wan, "        val avReferences = if (studio) {",
          """        val studioControl=kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
         studioControl?.checkpoint()
+        val referencePrepStart=System.nanoTime()
         val avReferences = if (studio) {""")
     edit(wan, '            if (remote != null) ctx.say("  Studio bridge: paired device prepared independent H3 references")',
          """            if (remote != null) {
@@ -597,7 +598,7 @@ elif mode=="app":
                 "$role: declared $declared -> ${ref.width}x${ref.height}"
             }
             val actualPixels = prepared.sumOf { it.width.toLong() * it.height }
-            ctx.say("  H3 reference fidelity: $dimensions; pixels=$actualPixels/${H3ReferenceBudget.totalPixels(w, h)}; helper=${remote != null}")
+            ctx.say("  H3 reference fidelity: $dimensions; pixels=$actualPixels/${H3ReferenceBudget.totalPixels(w, h)}; helper=${remote != null}; preparationMs=${(System.nanoTime()-referencePrepStart)/1_000_000}; rgbBytes=${actualPixels*3}")
             prepared""")
     edit(wan, "        val preparedSoundtrack = soundtrackSource?.let { source ->",
          """        studioControl?.checkpoint()
