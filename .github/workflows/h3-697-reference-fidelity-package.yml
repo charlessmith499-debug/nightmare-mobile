@@ -1,7 +1,7 @@
-name: H3 Studio 697 signed reference fidelity update
+name: H3 Studio 698 signed framing correction update
 on:
   push:
-    branches: [h3-studio-av-reference-fidelity-dev]
+    branches: [h3-studio-av-framing-occlusion-698-dev]
     paths: ['.github/workflows/h3-697-reference-fidelity-package.yml']
   workflow_dispatch:
 permissions:
@@ -14,12 +14,12 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/h3-studio-av-reference-fidelity-dev' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-697]'))
+    if: github.ref == 'refs/heads/h3-studio-av-framing-occlusion-698-dev' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-698]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c9d17dad950b75bb0102be1aad9272c804a20528
+          ref: cac115dedaf0471c7f44e18c76ca73b8dc1a9b2f
           fetch-depth: 0
           persist-credentials: false
       - name: Require successful validation before any assembly work
@@ -27,14 +27,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "c9d17dad950b75bb0102be1aad9272c804a20528"
+          test "$(git rev-parse HEAD)" = "cac115dedaf0471c7f44e18c76ca73b8dc1a9b2f"
           git merge-base --is-ancestor bc20ab2ca17307fb37bc3290107476a7b7c810e3 HEAD
+          git merge-base --is-ancestor 47cb7c141c24bf4619170b884b69d3705288ab1e HEAD
+          git diff --exit-code 47cb7c141c24bf4619170b884b69d3705288ab1e HEAD -- backend backend-patches/dit tools/h3_handoff_abi113.py
           git diff --exit-code bc20ab2ca17307fb37bc3290107476a7b7c810e3 HEAD -- backend backend-patches/dit tools/h3_handoff_abi113.py
           python3 - <<'PY'
           import subprocess
-          expected=set([".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt","app/src/main/java/com/abrah/nightmare/npu/H3ReferenceBudget.kt","app/src/main/java/com/abrah/nightmare/npu/H3Retention.kt","app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt","app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ReferenceBudgetTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3RetentionTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt","docs/H3-REFERENCE-REUSE-AUDIT.md","tools/h3_reference_fidelity_integration.py"])
+          expected=set([".github/workflows/h3-697-reference-fidelity-package.yml",".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt","app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt","app/src/main/java/com/abrah/nightmare/npu/H3ReferenceBudget.kt","app/src/main/java/com/abrah/nightmare/npu/H3Retention.kt","app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt","app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ReferenceBudgetTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3RetentionTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt","docs/H3-REFERENCE-REUSE-AUDIT.md","tools/h3_camera_integration.py","tools/h3_reference_fidelity_integration.py"])
           actual=set(subprocess.check_output(['git','diff','--no-renames','--name-only','bc20ab2ca17307fb37bc3290107476a7b7c810e3','HEAD'],text=True).splitlines())
           assert actual==expected, (actual-expected, expected-actual)
+          delta=set(subprocess.check_output(['git','diff','--no-renames','--name-only','47cb7c141c24bf4619170b884b69d3705288ab1e','HEAD'],text=True).splitlines())
+          assert delta==set([".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt","app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt","tools/h3_camera_integration.py"]), delta
           PY
           for entry in \
             49368875422:5537ad077fad5bced92c56314c8111c1c0ed96c7 \
@@ -49,7 +53,8 @@ jobs:
             49694767335:05f5035191f535595cef43b86c1ab8f8453369f7 \
             49696148380:b5e294358ca385716353903716bfe7e568c431a7 \
             49696179723:34cc0ea15d0e4fc9e52c2b126956c0c0e67cd37e \
-            49810777215:c9d17dad950b75bb0102be1aad9272c804a20528; do
+            49810777215:c9d17dad950b75bb0102be1aad9272c804a20528 \
+            49827797270:cac115dedaf0471c7f44e18c76ca73b8dc1a9b2f; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/${entry%%:*}" | jq -e --arg sha "${entry#*:}" '.head_sha == $sha and .conclusion == "success"'
           done
       - uses: actions/setup-java@v4
@@ -210,12 +215,12 @@ jobs:
           from pathlib import Path
           import subprocess
           native='b5e294358ca385716353903716bfe7e568c431a7'
-          candidate='c9d17dad950b75bb0102be1aad9272c804a20528'
+          candidate='cac115dedaf0471c7f44e18c76ca73b8dc1a9b2f'
           assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==candidate
           changed=set(subprocess.check_output(['git','diff','--no-renames','--name-only',native,candidate],text=True).splitlines())
-          allowed=set([".github/workflows/h3-696-upstream-package.yml",".github/workflows/h3-696-upstream-repro.yml",".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt","app/src/main/java/com/abrah/nightmare/npu/H3ReferenceBudget.kt","app/src/main/java/com/abrah/nightmare/npu/H3Retention.kt","app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt","app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ReferenceBudgetTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3RetentionTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt","docs/H3-696-DEVICE-ACCEPTANCE.md","docs/H3-REFERENCE-REUSE-AUDIT.md","tools/h3_reference_fidelity_integration.py","tools/h3_upstream_reproducible.py"])
+          allowed=set([".github/workflows/h3-696-upstream-package.yml",".github/workflows/h3-696-upstream-repro.yml",".github/workflows/h3-697-reference-fidelity-package.yml",".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt","app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt","app/src/main/java/com/abrah/nightmare/npu/H3ReferenceBudget.kt","app/src/main/java/com/abrah/nightmare/npu/H3Retention.kt","app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt","app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ReferenceBudgetTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3RetentionTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt","docs/H3-696-DEVICE-ACCEPTANCE.md","docs/H3-REFERENCE-REUSE-AUDIT.md","tools/h3_camera_integration.py","tools/h3_reference_fidelity_integration.py","tools/h3_upstream_reproducible.py"])
           core_changed=set(subprocess.check_output(['git','diff','--no-renames','--name-only','34cc0ea15d0e4fc9e52c2b126956c0c0e67cd37e',candidate],text=True).splitlines())
-          assert core_changed==set([".github/workflows/h3-696-upstream-package.yml",".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt","app/src/main/java/com/abrah/nightmare/npu/H3ReferenceBudget.kt","app/src/main/java/com/abrah/nightmare/npu/H3Retention.kt","app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt","app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ReferenceBudgetTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3RetentionTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt","docs/H3-696-DEVICE-ACCEPTANCE.md","docs/H3-REFERENCE-REUSE-AUDIT.md","tools/h3_reference_fidelity_integration.py"]), core_changed
+          assert core_changed==set([".github/workflows/h3-696-upstream-package.yml",".github/workflows/h3-697-reference-fidelity-package.yml",".github/workflows/h3-reference-fidelity-check.yml","app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt","app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt","app/src/main/java/com/abrah/nightmare/npu/H3ReferenceBudget.kt","app/src/main/java/com/abrah/nightmare/npu/H3Retention.kt","app/src/main/java/com/abrah/nightmare/npu/H3ShotPlan.kt","app/src/test/java/com/abrah/nightmare/npu/H3FollowPersonTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ReferenceBudgetTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3RetentionTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3ShotPlanTest.kt","docs/H3-696-DEVICE-ACCEPTANCE.md","docs/H3-REFERENCE-REUSE-AUDIT.md","tools/h3_camera_integration.py","tools/h3_reference_fidelity_integration.py"]), core_changed
           assert changed==allowed, (changed,allowed)
           p=Path('tools/stage_h3_bridge_inputs.py')
           s=p.read_text()
@@ -230,7 +235,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 697').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.388-h3studioav.20"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 698').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.389-h3studioav.21"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -250,7 +255,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='697' versionName='1.6.388-h3studioav.20'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='698' versionName='1.6.389-h3studioav.21'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -279,18 +284,18 @@ jobs:
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
               for name in ('H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson', 'H3Ref2vTurbo', 'H3Ref2vSchedule'):
                   assert ('Lcom/abrah/nightmare/npu/'+name+';').encode() in dex, name+' missing'
-              for marker in (b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_builtin_fusion=', b'H3 built-in Fusion Lite', b'H3 reference fidelity:', b'Independent reference mapping:', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
+              for marker in (b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'corroboratedPair', b'corroboratedPairs', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_builtin_fusion=', b'H3 built-in Fusion Lite', b'H3 reference fidelity:', b'Independent reference mapping:', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.388-h3studioav.20.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.389-h3studioav.21.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
-          printf '%s\n' "Install over package 696 on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over package 697 on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.388-h3studioav.20
+          name: H3-Studio-AV-1.6.389-h3studioav.21
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
@@ -304,6 +309,6 @@ jobs:
           name: h3-av-package-test-results
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
-# Explicitly requested in-place reference fidelity update 697. Tests must pass before signing.
+# Explicitly requested in-place framing correction update 698. Tests must pass before signing.
 
 # Final assembly authorized after both native validation jobs passed; exact artifact inputs checked above.
