@@ -13,15 +13,25 @@ import kotlinx.coroutines.CancellationException
 
 /** Second pass, only after the pose session has closed. No extra model on the hot generation path. */
 internal object H3HeadValidation {
-    data class Summary(val status: String, val pairs: Int = 0, val occlusions: Int = 0, val unknown: Int = 0)
+    data class Summary(val status: String, val pairs: Int = 0, val occlusions: Int = 0, val unknown: Int = 0, val decision: String = "BASELINE")
     fun run(context: Context, raw: File, frames: List<H3HeadTemporal.Frame>, fps: Int,
-        bridgeReleased: Boolean, cancelled: () -> Boolean): Summary {
+        bridgeReleased: Boolean, cancelled: () -> Boolean, bodyVerified: List<Boolean>,
+        baselineRejected: Boolean, endpointVerified: Boolean): Summary {
+        if (cancelled()) throw CancellationException("H3 head validation cancelled")
         if (frames.none(H3HeadTemporal::needsHeads)) return Summary("NOT_NEEDED")
+        if (!bridgeReleased) return Summary("BRIDGE_UNVERIFIED")
+        return BackendProcess.withReleasedBackendForHeadCheck {
+            runReleased(context, raw, frames, fps, cancelled, bodyVerified, baselineRejected, endpointVerified)
+        } ?: Summary("BACKEND_RESIDENT_OR_BUSY")
+    }
+
+    private fun runReleased(context: Context, raw: File, frames: List<H3HeadTemporal.Frame>, fps: Int,
+        cancelled: () -> Boolean, bodyVerified: List<Boolean>, baselineRejected: Boolean,
+        endpointVerified: Boolean): Summary {
         fun guard(): H3HeadGuard.Reason {
             if (cancelled()) throw CancellationException("H3 head validation cancelled")
             // Do not assume completion of a video request releases native generation weights.
             if (BackendProcess.processId != null) return H3HeadGuard.Reason.BACKEND_RESIDENT
-            if (!bridgeReleased) return H3HeadGuard.Reason.BRIDGE_UNVERIFIED
             val memory = ActivityManager.MemoryInfo()
             val manager = context.getSystemService(ActivityManager::class.java)
                 ?: return H3HeadGuard.Reason.LOW_MEMORY
@@ -65,10 +75,15 @@ internal object H3HeadValidation {
                     bitmap.setPixels(pixels,0,w,0,0,w,h)
                     bitmap
                 }
-                Summary(stopped?.name ?: "EVALUATED",
+                val finalGuard = guard()
+                val complete = stopped == null && finalGuard == H3HeadGuard.Reason.READY && states.size == bodyVerified.size
+                val decision = H3HeadAcceptance.decide(states.zip(bodyVerified).map { (state, verified) ->
+                    H3HeadAcceptance.Evidence(state, verified)
+                }, complete, false, baselineRejected, endpointVerified)
+                Summary(stopped?.name ?: if (finalGuard == H3HeadGuard.Reason.READY) "EVALUATED" else finalGuard.name,
                     states.count { it==H3HeadTemporal.State.HEAD_PAIR },
                     states.count { it==H3HeadTemporal.State.POSSIBLE_OCCLUSION },
-                    states.count { it==H3HeadTemporal.State.UNKNOWN })
+                    states.count { it==H3HeadTemporal.State.UNKNOWN }, decision.name)
             } finally { bitmap.recycle() }
         }
     }
