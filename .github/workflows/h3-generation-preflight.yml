@@ -28,9 +28,12 @@ jobs:
           print('Conservative screening thresholds (not measured model peak): 32 GiB available RAM, 30 GiB free disk')
           if mem['MemAvailable']<32*1024**3 or disk<30*1024**3:
               print('BLOCKED: conservative resource screen failed; do not download model or attempt full inference on this runner.')
+              pathlib.Path('evidence/inference-status.txt').write_text('BLOCKED\n')
           else:
               print('RESOURCE SCREEN PASSED: actual model peak and runtime still unverified; no inference attempted.')
+              pathlib.Path('evidence/inference-status.txt').write_text('SCREEN_ONLY\n')
           PY
+          cat evidence/inference-status.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: h3-generation-resource-evidence
