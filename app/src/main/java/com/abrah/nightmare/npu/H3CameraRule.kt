@@ -14,7 +14,7 @@ internal object H3CameraRule {
     fun wide(people: String, tracking: Boolean = true): String =
         "$MARKER $people remain visible together, normally from head to toe. " +
         "Keep their combined bounding area within generous headroom, footroom and side margins. $WIDE_CLEARANCE " +
-        (if (tracking) TRACK_PAIR else DIRECTED) + " Honor deliberate shot-specific camera direction. " +
+        (if (tracking) TRACK_PAIR else DIRECTED) + " Honor deliberate shot-specific camera direction; never zoom early into a later requested close-up. " +
         "If an incidental object is released, let it leave the frame while the camera stays with the people. " +
         "End with the principal people visible. Keep the action and soundtrack unchanged."
 
