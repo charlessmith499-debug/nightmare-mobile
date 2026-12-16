@@ -2,7 +2,7 @@ name: H3 Ref2VA v1 candidate Android validation
 on:
   push:
     branches: [h3-studio-av-ref2v-v1-root-cause-dev]
-    paths: ['.github/workflows/h3-ref2v-candidate-check.yml', 'tools/h3_ref2v_integration.py', 'app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt', 'app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt']
+    paths: ['.github/workflows/h3-ref2v-candidate-check.yml', 'tools/h3_ref2v_integration.py', 'tools/h3_ref2v_download_integration.py', 'app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt', 'app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt']
   workflow_dispatch:
 permissions:
   contents: read
@@ -82,6 +82,7 @@ jobs:
           python3 tools/h3_handoff_abi113.py app .
           python3 tools/h3_camera_integration.py .
           python3 tools/h3_ref2v_integration.py .
+          python3 tools/h3_ref2v_download_integration.py .
           # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
       - name: Install pinned Android build prerequisites
