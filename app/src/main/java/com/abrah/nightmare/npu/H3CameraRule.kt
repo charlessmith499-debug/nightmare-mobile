@@ -6,10 +6,15 @@ internal object H3CameraRule {
     private val generatedLine = Regex("(?m)^[ \\t]*Camera framing priority:[^\\r\\n]*(?:\\r?\\n|$)")
     fun strip(prompt: String): String = generatedLine.replace(prompt, "")
 
-    fun wide(people: String): String =
+    // Concrete composition target, not a hard crop or a mathematical guarantee.
+    const val WIDE_CLEARANCE = "Compose slightly wider: the people occupy about three quarters of the image height, with visible ground beneath every shoe and open space above their heads. Keep the entire moving group and extended limbs inside the side margins."
+    const val TRACK_PAIR = "Smoothly follow the combined centre horizontally and vertically, pulling back before a step or turn reaches an edge."
+    const val DIRECTED = "Preserve the requested camera path and timing; choose a wide enough composition to retain the moving group."
+
+    fun wide(people: String, tracking: Boolean = true): String =
         "$MARKER $people remain visible together, normally from head to toe. " +
-        "Keep their combined bounding area near the image centre with generous headroom, footroom and side margins. " +
-        "Track their shared movement smoothly, widening when needed. Honor deliberate shot-specific camera direction. " +
+        "Keep their combined bounding area within generous headroom, footroom and side margins. $WIDE_CLEARANCE " +
+        (if (tracking) TRACK_PAIR else DIRECTED) + " Honor deliberate shot-specific camera direction. " +
         "If an incidental object is released, let it leave the frame while the camera stays with the people. " +
         "End with the principal people visible. Keep the action and soundtrack unchanged."
 
