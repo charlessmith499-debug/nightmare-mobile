@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6d5250b6674a1975d9f3a463e8e5c203114fc048
+          ref: 05b10c93a15e92b37de269744610b965675ea992
           fetch-depth: 0
           persist-credentials: false
       - name: Require successful validation before any assembly work
@@ -27,12 +27,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "6d5250b6674a1975d9f3a463e8e5c203114fc048"
+          test "$(git rev-parse HEAD)" = "05b10c93a15e92b37de269744610b965675ea992"
           git merge-base --is-ancestor 178c324820edb485a41674bf212e5807a7c265a4 HEAD
           git diff --exit-code 178c324820edb485a41674bf212e5807a7c265a4 HEAD -- backend backend-patches/dit
           python3 - <<'PY'
           import subprocess
-          expected=set([".github/workflows/h3-camera-adaptive-package-694.yml",".github/workflows/h3-ref2v-candidate-check.yml",".github/workflows/h3-ref2v-sampler-audit.yml","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vSchedule.kt","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vScheduleTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt","docs/H3-REF2V-RAW-COMPARISON.md","docs/H3-REF2V-ROOT-CAUSE.md","docs/H3-REF2V-SAMPLER-AUDIT.md","tools/h3_ref2v_download_integration.py","tools/h3_ref2v_integration.py","tools/h3_ref2v_schedule_integration.py",".github/workflows/h3-ref2v-package-695.yml","tools/h3_ref2v_fusion_integration.py"])
+          expected=set([".github/workflows/h3-camera-adaptive-package-694.yml",".github/workflows/h3-ref2v-candidate-check.yml",".github/workflows/h3-ref2v-sampler-audit.yml","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vSchedule.kt","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vScheduleTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt","docs/H3-REF2V-RAW-COMPARISON.md","docs/H3-REF2V-ROOT-CAUSE.md","docs/H3-REF2V-SAMPLER-AUDIT.md","tools/h3_ref2v_download_integration.py","tools/h3_ref2v_integration.py","tools/h3_ref2v_schedule_integration.py",".github/workflows/h3-ref2v-package-695.yml","tools/h3_ref2v_fusion_integration.py",".github/workflows/h3-ref2v-fusion-package-696.yml"])
           actual=set(subprocess.check_output(['git','diff','--no-renames','--name-only','178c324820edb485a41674bf212e5807a7c265a4','HEAD'],text=True).splitlines())
           assert actual==expected, (actual-expected, expected-actual)
           PY
@@ -106,7 +106,6 @@ jobs:
           python3 tools/h3_handoff_abi113.py app .
           python3 tools/h3_camera_integration.py .
           python3 tools/h3_ref2v_integration.py .
-          python3 tools/h3_ref2v_download_integration.py .
           python3 tools/h3_ref2v_schedule_integration.py .
           python3 tools/h3_ref2v_fusion_integration.py .
           # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
@@ -207,7 +206,7 @@ jobs:
           from pathlib import Path
           import subprocess
           native='5537ad077fad5bced92c56314c8111c1c0ed96c7'
-          candidate='6d5250b6674a1975d9f3a463e8e5c203114fc048'
+          candidate='05b10c93a15e92b37de269744610b965675ea992'
           assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==candidate
           additional={
               '.github/workflows/h3-camera-diagnostics-package-693.yml',
@@ -241,7 +240,7 @@ jobs:
               'backend-patches/dit/spike-h3-av-soundtrack-android.patch',
               'tools/h3_handoff_abi113.py',
           }
-          additional.update([".github/workflows/h3-camera-adaptive-package-694.yml",".github/workflows/h3-ref2v-candidate-check.yml",".github/workflows/h3-ref2v-sampler-audit.yml","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vSchedule.kt","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vScheduleTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt","docs/H3-REF2V-RAW-COMPARISON.md","docs/H3-REF2V-ROOT-CAUSE.md","docs/H3-REF2V-SAMPLER-AUDIT.md","tools/h3_ref2v_download_integration.py","tools/h3_ref2v_integration.py","tools/h3_ref2v_schedule_integration.py",".github/workflows/h3-ref2v-package-695.yml","tools/h3_ref2v_fusion_integration.py"])
+          additional.update([".github/workflows/h3-camera-adaptive-package-694.yml",".github/workflows/h3-ref2v-candidate-check.yml",".github/workflows/h3-ref2v-sampler-audit.yml","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vSchedule.kt","app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vScheduleTest.kt","app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt","docs/H3-REF2V-RAW-COMPARISON.md","docs/H3-REF2V-ROOT-CAUSE.md","docs/H3-REF2V-SAMPLER-AUDIT.md","tools/h3_ref2v_download_integration.py","tools/h3_ref2v_integration.py","tools/h3_ref2v_schedule_integration.py",".github/workflows/h3-ref2v-package-695.yml","tools/h3_ref2v_fusion_integration.py",".github/workflows/h3-ref2v-fusion-package-696.yml"])
           # Confirm precisely the reviewed patch targets, and the log-only handoff change.
           def original(commit,path):
               return subprocess.check_output(['git','show',commit+':'+path],text=True)
@@ -326,13 +325,13 @@ jobs:
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
               for name in ('H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson', 'H3Ref2vTurbo', 'H3Ref2vSchedule'):
                   assert ('Lcom/abrah/nightmare/npu/'+name+';').encode() in dex, name+' missing'
-              for marker in (b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_adapter=', b'Download H3 Fusion Lite (819 MB)', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
+              for marker in (b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_builtin_fusion=', b'H3 built-in Fusion Lite', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
           cp "$APK" verified-package/H3-Studio-AV-1.6.387-h3studioav.19.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
-          printf '%s\n' "Install over existing builds 688–695 on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No store publication. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over existing builds 688–695 on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. Open Models and repair MiniMax H3 Reference once to replace only its built-in turbo adapter; no LoRA picker selection. No store publication. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
