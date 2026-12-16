@@ -84,7 +84,7 @@ object H3FollowPerson {
 
     /** Retry only the failed shot, without accumulating competing camera rules.
      * Preserve the exact action, references, duration and soundscape sections. */
-    fun retryGuide(prompt: String, missing: Int, edge: Int): String {
+    fun retryGuide(prompt: String, missing: Int, edge: Int, horizontal: String? = null, direction: String? = null): String {
         val guided = guide(prompt, true)
         val scale = when (composition(prompt)) {
             Composition.FULL_BODY -> "Use a wide full-body composition with both people, generous margins and their combined centre as the camera target. Widen rather than cut off either person."
@@ -99,13 +99,14 @@ object H3FollowPerson {
             edge > 0 -> "Preserve the intended facial composition; lower-body edges are not a reason to widen."
             else -> "Keep the moving group centred in the frame rather than following scenery."
         }
-        val rule = "$MARKER $scale $evidence Honor deliberate shot-specific camera movement and timing. Do not redirect toward incidental props or scenery unless explicitly requested. Preserve the original action and soundtrack."
+        val feedback = H3CameraRule.feedback(horizontal, direction, !allowsRecentering(prompt))
+        val rule = "$MARKER $scale $evidence$feedback Honor deliberate shot-specific camera movement and timing. Do not redirect toward incidental props or scenery unless explicitly requested. Preserve the original action and soundtrack."
         val line = guided.lineSequence().firstOrNull { it.trimStart().startsWith(MARKER) } ?: return guided
         return guided.replaceFirst(line, rule)
     }
 
-    fun guide(prompt: String, twoPeople: Boolean): String {
-        if (MARKER in prompt) return prompt
+    fun guide(rawPrompt: String, twoPeople: Boolean): String {
+        val prompt = H3CameraRule.strip(rawPrompt)
         val people = if (twoPeople) "Both principal people (S1 and S2)" else "All principal people"
         val mode = composition(prompt)
         val transition = transitionStart(prompt)
@@ -126,10 +127,7 @@ object H3FollowPerson {
                 "Generate recognizable facial features and natural hair detail at the changing scale; do not merely enlarge a soft face from the wide shot. " +
                 "Allow natural profile views and partial facial occlusion during close contact without losing the subjects' identities. " +
                 "Keep the shared centre of the people as the camera target, not detached clothing, hands or scenery. Keep the action and soundtrack unchanged."
-        } else "$MARKER $people remain visible together, normally from head to toe with room around limbs. " +
-            "For full-body shots, keep the combined bounding area of the principal people near the image centre, with generous headroom, footroom and side margins. Honor deliberate shot-specific camera direction; move or widen the view only as needed for that framing and the requested movement. At the end of each shot retain the intended subjects for continuity. " +
-            "The camera follows the people, not their hands, detached clothing, thrown objects or scenery. When an object leaves their hands, let it leave the frame while the camera stays with the people. During movement, keep the intended subjects visible rather than tracking an isolated limb or incidental subject. " +
-            "Full-body framing takes priority unless the current shot explicitly requests a deliberate close-up. A directed medium shot or extreme close-up is also an intentional exception to full-body framing. Respect the requested transition timing: lower bodies may leave frame in tighter shots, and shoulders and arms need not be visible in an extreme close-up. Keep all principal faces in frame together; never zoom early. Keep the action and soundtrack unchanged."
+        } else H3CameraRule.wide(people)
         val section = visualSection.find(prompt)
         if (section == null) return "$rule\n$prompt"
         val end = section.range.last + 1
