@@ -24,6 +24,8 @@ class H3Ref2vTurboTest {
     @Test fun invalidCandidateCombinationsAreRefused() {
         val bad = listOf(
             listOf(candidate to 0.5),
+            listOf("/loras/minimax_h3_ref2v_turbo_4step_v1.0_768p_bf16.safetensors" to 1.0),
+            listOf(candidate to 1.0, candidate.removeSuffix(".safetensors").plus("_copy.safetensors") to 1.0),
             listOf(candidate to 1.0, candidate to 1.0),
             listOf(candidate to 1.0, legacy to 1.0),
             listOf(candidate to 1.0, "/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors" to 1.0)
