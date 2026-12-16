@@ -24,6 +24,17 @@ class H3RetentionTest {
         assertTrue(once.contains("unless the shot explicitly specifies a close-up"))
     }
 
+    @Test fun sceneRetentionPreservesHistoricalLightingAndDynamicWeather() {
+        val input = "retention_analysis:\nVictorian gas streetlamps with warm flames. Continuous snowfall.\ndetailed_description:\n[Shot 1] Camera tracks the dancers.\nnon_diegetic_music:\nContinue tango."
+        val out = H3Retention.merge(input, guide, true)
+        assertTrue(out.contains("Victorian gas streetlamps with warm flames. Continuous snowfall."))
+        assertTrue(out.contains("do not substitute a generic modern equivalent"))
+        assertTrue(out.contains("allow parallax, moving weather and intentional camera changes"))
+        assertTrue(out.contains("Honor explicit scene or lighting changes in the current shot"))
+        assertTrue(out.endsWith("non_diegetic_music:\nContinue tango."))
+        assertEquals(out, H3Retention.merge(out, guide, true))
+    }
+
     @Test fun singleCharacterDoesNotReceiveTwoCharacterInstructions() {
         val result = H3Retention.merge("One person walks.", "Picture 1: identity.", false)
         assertFalse(result.contains("S1 and S2"))
