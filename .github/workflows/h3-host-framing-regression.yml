@@ -31,3 +31,38 @@ jobs:
           done
       - name: Check integration script syntax
         run: python -m py_compile tools/h3_camera_integration.py
+      - name: Apply complete source-only generation integration
+        run: |
+          set -euo pipefail
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          python3 tools/h3_handoff_abi113.py app .
+          python3 tools/h3_camera_integration.py .
+          python3 tools/h3_ref2v_integration.py .
+          python3 tools/h3_ref2v_schedule_integration.py .
+          python3 tools/h3_ref2v_fusion_integration.py .
+          python3 tools/h3_reference_fidelity_integration.py .
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt")
+          s = p.read_text()
+          for token in (
+              "H3FollowPerson.guide(referencePrompt, twoPeople)",
+              "referencedParts.map { H3FollowPerson.guide(it, twoPeople) }",
+              "var c = renderPart(prompts[pi], shotSeed)",
+              "H3AudioPrompt.apply(shotPrompt) else shotPrompt",
+              "H3FollowPerson.retryGuide(prompts[pi], missingSamples, edgeSamples, horizontalStatus, horizontalDirection)",
+              "c = renderPart(retryPrompt, retrySeed)",
+              "H3FollowPerson.fullBodyUntil(shotPrompt)",
+              "H3FollowPerson.fullBodyUntil(promptText)",
+              "referenceAudio = soundtrack?.window(pi, frames, fps)",
+              "headDiagnostics = true, bridgeReleased = headBridgeReleased",
+              "h3_follow_policy=9",
+          ):
+              assert token in s, "missing staged generation contract: " + token
+          assert "H3FollowPerson.transitionStart(" not in s
+          print("12/12 staged camera-generation contract checks passed")
+          PY
