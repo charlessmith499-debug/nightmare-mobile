@@ -126,4 +126,24 @@ class H3FollowPersonTest {
         assertNull(H3FollowPerson.transitionStart(shot("Close-up from the beginning.")))
         assertNull(H3FollowPerson.transitionStart(shot("[Camera framing: full-body] Zoom in. [Camera transition: 70%]")))
     }
+
+    @Test fun currentShotRegeneratesStaleCameraRule() {
+        val prompt = "detailed_description:\nCamera framing priority: Wide full body.\n[Shot 1] [Camera framing: close-up] The couple kisses.\nnon_diegetic_music: tango"
+        val out = H3FollowPerson.guide(prompt, true)
+        assertFalse(out.contains("Wide full body."))
+        assertTrue(out.contains("heads and shoulders"))
+        assertTrue(out.endsWith("non_diegetic_music: tango"))
+        assertEquals(1, Regex("Camera framing priority:").findAll(out).count())
+        assertEquals(out, H3FollowPerson.guide(out, true))
+    }
+
+    @Test fun horizontalEvidenceTargetsRetryWithoutChangingDirectedCamera() {
+        val tracking = "detailed_description:\n[Shot 1] Camera tracks both dancers.\nnon_diegetic_music: tango"
+        assertTrue(H3FollowPerson.retryGuide(tracking, 6, 5, "EDGE_RISK", "LEFT").contains("toward the left"))
+        assertTrue(H3FollowPerson.retryGuide(tracking, 6, 0, "NO_EDGE_EVIDENCE").contains("existing horizontal composition"))
+        val close = "detailed_description:\n[Shot 1] Camera zooms in to their faces."
+        assertFalse(H3FollowPerson.retryGuide(close, 6, 5, "EDGE_RISK", "LEFT").contains("toward the left"))
+        val orbit = "detailed_description:\n[Shot 1] Camera orbits both dancers."
+        assertFalse(H3FollowPerson.retryGuide(orbit, 6, 5, "EDGE_RISK", "LEFT").contains("toward the left"))
+    }
 }
