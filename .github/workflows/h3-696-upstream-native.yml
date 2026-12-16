@@ -1,0 +1,309 @@
+name: H3 Studio 696 upstream Qwen native validation
+on:
+  push:
+    branches: [h3-studio-av-fusion-696-dev]
+    paths: ['.github/workflows/h3-696-upstream-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: h3-696-upstream-native-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.ref == 'refs/heads/h3-studio-av-fusion-696-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reclaim disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Test bounded NMV1 reader on host
+        run: |
+          set -euo pipefail
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_nmv_reader.cpp -o "$RUNNER_TEMP/test-nmv-reader"
+          "$RUNNER_TEMP/test-nmv-reader"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_tile_output.cpp -o "$RUNNER_TEMP/test-tile-output"
+          "$RUNNER_TEMP/test-tile-output"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_split_budget.cpp -o "$RUNNER_TEMP/test-split-budget"
+          "$RUNNER_TEMP/test-split-budget"
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/h3-vae-runtime/test_bounded_copy.cpp -o "$RUNNER_TEMP/test-bounded-copy"
+          "$RUNNER_TEMP/test-bounded-copy"
+
+      - name: Resolve exact shipping source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          cd local-dream
+          sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          git ls-tree HEAD "$sub"
+          git submodule update --init --recursive --depth 1 -- "$sub"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+          out="$GITHUB_WORKSPACE/audit"
+          git rev-parse HEAD > "$out/local-dream.sha"
+          git -C "$sub" rev-parse HEAD > "$out/sdcpp.sha"
+          git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
+          git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
+          git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          # The upstream tag is ABI 5, not the shipping ABI 111 engine.
+          # Replay the ordered repository series plus the current NPU release's 106-108 additions.
+          root="$GITHUB_WORKSPACE"
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch$' "$root/backend-patches/dit/series")
+          test "${#patches[@]}" -gt 0
+          for n in 106 107 108; do
+            if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
+            mapfile -t matches < <(find "$root/backend-patches/dit" -maxdepth 1 -name "$n-*.patch" -printf '%P\n' | sort)
+            test "${#matches[@]}" -eq 1
+            patches+=("backend-patches/dit/${matches[0]}")
+          done
+          printf '%s\n' "${patches[@]}" > "$out/patch-series.txt"
+          for rel in "${patches[@]}"; do
+            case "$rel" in
+              *.ggml.patch) target="$sub/ggml"; args=() ;;
+              *.sdcpp.patch) target="$sub"; args=() ;;
+              *) target="."; args=(--directory=app/src/main/cpp) ;;
+            esac
+            git -C "$target" add -A -N
+            before=$(git -C "$target" diff | sha256sum)
+            git -C "$target" apply "${args[@]}" "$root/$rel"
+            git -C "$target" add -A -N
+            after=$(git -C "$target" diff | sha256sum)
+            test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
+          done
+          # Exact upstream Qwen2/Qwen3-VL pretokenization fix; do not import unrelated Anima/MOSS runtime.
+          qwen="$root/backend-patches/dit/111-h3-qwen-pretokenize-hf.sdcpp.patch"
+          git -C "$sub" apply --check "$qwen"
+          git -C "$sub" apply "$qwen"
+          grep -F 'Qwen2Tokenizer::token_split' "$sub/src/tokenizers/qwen2_tokenizer.cpp"
+          git -C "$sub" diff --check
+          printf '%s\n' "$qwen" >> "$out/patch-series.txt"
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111
+          git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
+          # Stage ABI 112 only in this disposable audit checkout; never publish it.
+          bridge="$root/backend-patches/dit/spike-h3-av-audio-abi112.patch"
+          git apply --check --directory=app/src/main/cpp "$bridge"
+          git apply --directory=app/src/main/cpp "$bridge"
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' app/src/main/cpp/include/DitEngine.h
+          git diff --check -- app/src/main/cpp/include/DitEngine.h app/src/main/cpp/dit/DitEngine.cpp
+          echo "ABI 112 independent image/audio bridge applied; native compilation remains unverified"
+          # Test the mixed start/reference patch against the reconstructed engine.
+          mixed="$root/backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch"
+          git -C "$sub" apply --check "$mixed"
+          git -C "$sub" apply "$mixed"
+          git -C "$sub" diff --check
+          git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
+          echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
+      - name: Stage experimental H3 video-latent split
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          python3 tools/h3_native_split.py "$sub"
+          python3 tools/h3_vae_only.py "$sub"
+          python3 tools/h3_native_handoff.py "$sub"
+          python3 tools/h3_vae_stream_output.py "$sub"
+          python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
+          python3 tools/h3_phone_stream_frames.py local-dream/app/src/main/cpp
+          grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
+          git -C "$sub" diff --check
+          grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_vae_new' "$sub/include/stable-diffusion.h"
+          echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Execute native RPC memory-budget and recovery tests on host
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-rpc-host" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release -DSTUDIO_H3_RPC=ON -DSTUDIO_H3_VULKAN=OFF
+          cmake --build "$RUNNER_TEMP/h3-rpc-host" --target studio_h3_rpc test_studio_rpc -j 2
+          python3 tools/h3-vae-runtime/test_rpc_budget.py "$RUNNER_TEMP/h3-rpc-host"
+          python3 tools/h3-vae-runtime/test_rpc_cooling.py "$RUNNER_TEMP/h3-rpc-host"
+          python3 tools/h3-vae-runtime/test_rpc_transfer.py "$RUNNER_TEMP/h3-rpc-host"
+          rm -rf "$RUNNER_TEMP/h3-rpc-host"
+
+      - name: Install pinned Android NDK
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK" --licenses >/dev/null 2>&1 || true
+          "$SDK" "ndk;29.0.14206865" || "$SDK" --channel=3 "ndk;29.0.14206865"
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          test -d "$NDK"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+      - name: Compile standalone ARM64 H3 VAE CPU decoder
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-vae-arm64" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static -DSTUDIO_H3_VULKAN=OFF -DSTUDIO_H3_RPC=ON
+          cmake --build "$RUNNER_TEMP/h3-vae-arm64" --target studio_h3_vae studio_h3_rpc -j 2
+          test -s "$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_rpc.so"
+          decoder="$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_vae.so"
+          test -s "$decoder"
+          file "$decoder"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$decoder"
+          echo "Standalone ARM64 CPU decoder compiled; real VAE weights and physical device decode remain untested" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install host shader compiler and SPIR-V headers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y glslc spirv-headers libvulkan-dev
+          glslc --version
+      - name: Compile optional ARM64 Vulkan H3 VAE decoder
+        run: |
+          set -euo pipefail
+          sub="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          sysroot="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          spirv="$(find /usr/share /usr/lib -iname 'SPIRV-HeadersConfig.cmake' -o -iname 'spirv-headers-config.cmake' | head -1)"
+          test -n "$spirv"
+          # Android's NDK provides the C headers/loader, not the Vulkan-Hpp
+          # C++ bindings used by this pinned ggml backend. Stage the complete
+          # header directory without adding host libc headers to target search.
+          test -f /usr/include/vulkan/vulkan.hpp
+          mkdir -p "$RUNNER_TEMP/studio-vulkan-headers"
+          cp -a /usr/include/vulkan "$RUNNER_TEMP/studio-vulkan-headers/"
+          test -f /usr/include/spirv/unified1/spirv.hpp
+          cp -a /usr/include/spirv "$RUNNER_TEMP/studio-vulkan-headers/"
+          if [ -d /usr/include/vk_video ]; then cp -a /usr/include/vk_video "$RUNNER_TEMP/studio-vulkan-headers/"; fi
+          cmake -S tools/h3-vae-runtime -B "$RUNNER_TEMP/h3-vae-vulkan" -G Ninja \
+            -DSDCPP_DIR="$sub" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_static -DSTUDIO_H3_VULKAN=ON \
+            -DVulkan_GLSLC_EXECUTABLE="$(command -v glslc)" \
+            -DVulkan_INCLUDE_DIR="$RUNNER_TEMP/studio-vulkan-headers" \
+            -DVulkan_LIBRARY="$sysroot/usr/lib/aarch64-linux-android/28/libvulkan.so" \
+            -DSPIRV-Headers_DIR="$(dirname "$spirv")"
+          cmake --build "$RUNNER_TEMP/h3-vae-vulkan" --target studio_h3_vae -j 2
+          decoder="$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
+          test -s "$decoder"
+          file "$decoder"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h -d "$decoder"
+          echo "Vulkan decoder cross-compiled; GPU smoke test and actual H3 output comparison require a physical device" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Extract the Hexagon SDK
+        run: |
+          set -euo pipefail
+          # A transient registry reset must not waste the completed VAE builds.
+          sdk_image=ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+          for attempt in 1 2 3 4; do
+            if docker pull "$sdk_image"; then break; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
+          docker create --pull=never --name hexsdk "$sdk_image"
+          DEST="$RUNNER_TEMP/hexsdk"
+          mkdir -p "$DEST"
+          # NOT plain `docker cp DIR DEST`. That replays the image's own modes as
+          # it extracts, and this SDK has directories without an owner-write bit,
+          # so the copy creates 6.6.0.0 read-only and then fails on the very next
+          # entry with "mkdir .../6.6.0.0/build: permission denied" -- which it
+          # does whether the destination is root-owned or ours, because the
+          # destination was never the problem.
+          #
+          # Streaming the tar and unpacking it ourselves applies our umask
+          # instead, and a chmod afterwards makes sure the toolchain can write
+          # its own temporaries.
+          docker cp hexsdk:/opt/hexagon - | tar -x -C "$DEST" --no-same-permissions --no-same-owner
+          docker rm hexsdk
+          chmod -R u+rwX "$DEST"
+          # The SDK root is a versioned directory (6.6.0.0 in image tag v0.7);
+          # find it rather than hardcode a version that moves with the tag.
+          # (`dirname` rather than a `find -printf` format: the format string has
+          # to survive YAML, and a doubled backslash makes printf emit a literal
+          # escape instead of a newline.)
+          MARK=$(find "$DEST" -maxdepth 3 -name setup_sdk_env.source | sort -V | tail -1)
+          if [ -n "$MARK" ]; then
+            ROOT=$(dirname "$MARK")
+          else
+            ROOT=$(find "$DEST" -mindepth 2 -maxdepth 2 -type d -name '[0-9]*' | sort -V | tail -1)
+          fi
+          if [ -z "$ROOT" ]; then
+            echo "::error::no Hexagon SDK root under $DEST"; find "$DEST" -maxdepth 3 | head -40; exit 1
+          fi
+          echo "HEXAGON_SDK_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "found SDK at $ROOT"
+          ls -ld "$ROOT" "$ROOT/build" 2>&1 | head -4
+          du -sh "$ROOT" || true
+
+      - name: Compile experimental ABI 113 H3 engine
+        run: |
+          set -euo pipefail
+          cd local-dream/app/src/main/cpp
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 113' include/DitEngine.h
+          bash dit/build.sh
+          cd ..
+          test -s jniLibs/arm64-v8a/libdit_engine.so
+          test -s assets/ditlibs/libggml-htp-v81.so
+          file jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
+          sha256sum jniLibs/arm64-v8a/libdit_engine.so assets/ditlibs/libggml-htp-v81.so
+          echo "Experimental split compiled into test engine; decoder-only initialization and device inference not tested" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify and stage exact-revision native inputs
+        run: |
+          set -euo pipefail
+          python3 tools/stage_h3_bridge_inputs.py collect . bridge-native-inputs \
+            local-dream/app/src/main \
+            "$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_vae.so" \
+            "$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
+          (cd bridge-native-inputs && sha256sum -c SHA256SUMS)
+          echo "All matching ABI113 native components staged and checksummed; no APK assembled." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify RPC worker integration before allowing any APK build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$GITHUB_WORKSPACE/bridge-native-inputs"
+          checkout="$RUNNER_TEMP/h3-rpc-staging-check"
+          git worktree add --detach "$checkout" HEAD
+          trap 'git worktree remove --force "$checkout"' EXIT
+          python3 tools/stage_h3_bridge_inputs.py embed "$checkout" "$bundle"
+          worker="$checkout/app/src/main/jniLibs/arm64-v8a/libstudio_h3_rpc.so"
+          manifest="$checkout/app/src/main/assets/h3-rpc-runtime/manifest.txt"
+          test -s "$worker" && test -s "$manifest"
+          cmp "$worker" "$bundle/libstudio_h3_rpc.so"
+          grep -F 'keepDebugSymbols += "**/libstudio_h3_rpc.so"' "$checkout/app/build.gradle.kts"
+          grep -F 'h3-rpc-runtime/manifest.txt' "$checkout/app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt"
+          grep -F 'libstudio_h3_rpc.so' "$checkout/app/src/main/java/com/abrah/nightmare/bridge/StudioRpcAssist.kt"
+          python3 - "$bundle" "$worker" "$manifest" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          bundle, worker, manifest = map(Path, sys.argv[1:])
+          source = (bundle / "source.txt").read_text().split()
+          assert manifest.read_text().split() == ["v1", source[1], hashlib.sha256(worker.read_bytes()).hexdigest()]
+          PY
+          # Deliberately damage a copy of the worker and require rejection.
+          broken="$RUNNER_TEMP/h3-rpc-bad-bundle"
+          cp -a "$bundle" "$broken"
+          rm "$broken/libstudio_h3_rpc.so"
+          if python3 tools/stage_h3_bridge_inputs.py embed "$checkout" "$broken"; then
+            echo "::error::Missing RPC worker accepted"; exit 1
+          fi
+          cp "$bundle/libstudio_h3_rpc.so" "$broken/libstudio_h3_rpc.so"
+          printf 'invalid' >> "$broken/libstudio_h3_rpc.so"
+          if python3 tools/stage_h3_bridge_inputs.py embed "$checkout" "$broken"; then
+            echo "::error::Corrupt RPC worker accepted"; exit 1
+          fi
+          rm -rf "$broken"
+          echo "RPC worker staging, signed manifest contract, missing and corrupted input rejection verified before APK assembly." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: h3-abi113-qwen111-native-inputs
+          path: bridge-native-inputs/
+          retention-days: 14
+          if-no-files-found: error
