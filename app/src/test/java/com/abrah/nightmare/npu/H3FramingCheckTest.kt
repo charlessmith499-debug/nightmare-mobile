@@ -283,4 +283,30 @@ class H3FramingCheckTest {
         assertEquals(0,report.unverifiedTight)
         assertEquals(1,report.facesVerified)
     }
+
+    @Test fun corroboratedOccludedPairCanRetainSafeEndpointWithoutEnablingCrop() {
+        fun person(box: FloatArray, score: Float, x: Float, ankle: Float = 365f) =
+            com.abrah.nightmare.pose.PoseModel.PersonCandidate(box,score,x,180f,3,ankle,
+                com.abrah.nightmare.pose.PoseModel.FaceEvidence(x,70f,22f,3))
+        val a = person(floatArrayOf(215f,35f,345f,383f),.8f,270f)
+        val b = person(floatArrayOf(255f,35f,395f,383f),.16f,320f)
+        val pair = requireNotNull(H3FramingCheck.corroboratedPair(listOf(a,b),640,384))
+        val samples = (0..10).map { H3FramingCheck.Sample(it*5,null,a.box,
+            bottomMarginSupported=true,corroboratedPair=pair) }
+        assertFalse(H3FramingCheck.sustainedLoss(samples,640,384))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,H3FramingCheck.endpointStatus(samples.takeLast(3),640,384,false))
+        assertNull(H3FramingCheck.plan(640,384,51,24,samples))
+        assertEquals(11,H3FramingCheck.compositionReport(samples,640,384,false).corroboratedPairs)
+        assertNull(H3FramingCheck.corroboratedPair(listOf(a),640,384))
+        assertNull(H3FramingCheck.corroboratedPair(listOf(a,b,b),640,384))
+        assertNull(H3FramingCheck.corroboratedPair(listOf(a,b.copy(face=a.face)),640,384))
+        assertNull(H3FramingCheck.corroboratedPair(listOf(a,b.copy(torsoJoints=2)),640,384))
+        assertNull(H3FramingCheck.corroboratedPair(listOf(a,b.copy(lowestAnkleY=380f)),640,384))
+        val left = person(floatArrayOf(0f,35f,130f,383f),.8f,45f)
+        val leftWeak = person(floatArrayOf(35f,35f,170f,383f),.16f,90f)
+        assertNull(H3FramingCheck.corroboratedPair(listOf(left,leftWeak),640,384))
+        val missing = samples.map { it.copy(corroboratedPair=null) }
+        assertTrue(H3FramingCheck.sustainedLoss(missing,640,384))
+        assertEquals(H3FramingCheck.Endpoint.RISK,H3FramingCheck.endpointStatus(missing.takeLast(3),640,384,false))
+    }
 }
