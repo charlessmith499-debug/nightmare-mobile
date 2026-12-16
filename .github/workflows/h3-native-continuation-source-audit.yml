@@ -1,0 +1,154 @@
+name: H3 native continuation source audit
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-native-continuation-source-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/h3-studio-av-horizontal-evidence-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve exact shipping source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          cd local-dream
+          sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          git ls-tree HEAD "$sub"
+          git submodule update --init --recursive --depth 1 -- "$sub"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+          out="$GITHUB_WORKSPACE/audit"
+          git rev-parse HEAD > "$out/local-dream.sha"
+          git -C "$sub" rev-parse HEAD > "$out/sdcpp.sha"
+          git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
+          git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
+          git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          # The upstream tag is ABI 5, not the shipping ABI 111 engine.
+          # Replay the ordered repository series plus the current NPU release's 106-108 additions.
+          root="$GITHUB_WORKSPACE"
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch$' "$root/backend-patches/dit/series")
+          test "${#patches[@]}" -gt 0
+          for n in 106 107 108; do
+            if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
+            mapfile -t matches < <(find "$root/backend-patches/dit" -maxdepth 1 -name "$n-*.patch" -printf '%P\n' | sort)
+            test "${#matches[@]}" -eq 1
+            patches+=("backend-patches/dit/${matches[0]}")
+          done
+          printf '%s\n' "${patches[@]}" > "$out/patch-series.txt"
+          for rel in "${patches[@]}"; do
+            case "$rel" in
+              *.ggml.patch) target="$sub/ggml"; args=() ;;
+              *.sdcpp.patch) target="$sub"; args=() ;;
+              *) target="."; args=(--directory=app/src/main/cpp) ;;
+            esac
+            git -C "$target" add -A -N
+            before=$(git -C "$target" diff | sha256sum)
+            git -C "$target" apply "${args[@]}" "$root/$rel"
+            git -C "$target" add -A -N
+            after=$(git -C "$target" diff | sha256sum)
+            test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
+          done
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111$' app/src/main/cpp/include/DitEngine.h
+          git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
+          # Stage ABI 112 only in this disposable audit checkout; never publish it.
+          bridge="$root/backend-patches/dit/spike-h3-av-audio-abi112.patch"
+          git apply --check --directory=app/src/main/cpp "$bridge"
+          git apply --directory=app/src/main/cpp "$bridge"
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' app/src/main/cpp/include/DitEngine.h
+          git diff --check -- app/src/main/cpp/include/DitEngine.h app/src/main/cpp/dit/DitEngine.cpp
+          echo "ABI 112 independent image/audio bridge applied; native compilation remains unverified"
+          # Test the mixed start/reference patch against the reconstructed engine.
+          mixed="$root/backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch"
+          git -C "$sub" apply --check "$mixed"
+          git -C "$sub" apply "$mixed"
+          git -C "$sub" diff --check
+          git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
+          echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
+      - name: Stage experimental H3 video-latent split
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          python3 tools/h3_native_split.py "$sub"
+          python3 tools/h3_vae_only.py "$sub"
+          python3 tools/h3_native_handoff.py "$sub"
+          python3 tools/h3_vae_stream_output.py "$sub"
+          python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
+          python3 tools/h3_phone_stream_frames.py local-dream/app/src/main/cpp
+          grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
+          git -C "$sub" diff --check
+          grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_vae_new' "$sub/include/stable-diffusion.h"
+          echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect effective sampler and LoRA source evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          out="$GITHUB_WORKSPACE/audit"
+          grep -F 'DIT_ENGINE_ABI_VERSION 113' local-dream/app/src/main/cpp/include/DitEngine.h
+          git -C "$sub" grep -n -i -E 'audio.{0,24}(sigma|shift)|video.{0,24}(sigma|shift)|h3.{0,32}(sigma|shift)|pdd_num_inference_steps|adaln_curve_grid|audio_scale' -- src include > "$out/sampler-symbols.txt"
+          cp "$sub/src/pipeline/video.cpp" "$out/video.cpp"
+          cp "$sub/src/model/diffusion/minimax_h3.hpp" "$out/minimax_h3.hpp"
+          cp local-dream/app/src/main/cpp/dit/DitEngine.cpp "$out/DitEngine.cpp"
+          cp local-dream/app/src/main/cpp/include/DitEngine.h "$out/DitEngine.h"
+          git -C "$sub" grep -n -i -E 'lora.{0,24}(alpha|rank)|lora_unet|lora_A|lora_B' -- src > "$out/lora-symbols.txt" || test "$?" = 1
+          sha256sum "$out/"*.cpp "$out/"*.hpp "$out/"*.h > "$out/source-checksums.txt"
+          cat "$out/sampler-symbols.txt"
+          echo "Source reconstruction only; no compilation, model download, packaging or render." >> "$GITHUB_STEP_SUMMARY"
+      - name: Audit native conditioning order and resource invariants
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          test "$(git -C "$sub" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git diff --exit-code cac115dedaf0471c7f44e18c76ca73b8dc1a9b2f HEAD -- backend backend-patches/dit tools/h3_handoff_abi113.py tools/h3_native_split.py tools/h3_native_handoff.py tools/h3_phone_stream_frames.py tools/h3_vae_only.py tools/h3_vae_stream_output.py
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path("local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp")
+          video=(root/"src/pipeline/video.cpp").read_text()
+          model=(root/"src/model/diffusion/minimax_h3.hpp").read_text()
+          cond=(root/"src/conditioning/conditioner.hpp").read_text()
+          def require(source, token):
+              assert token in source, "missing native invariant: "+token
+          for token in ("latents.ref_latents.push_back(add_visual_noise(std::move(latent)))",
+                        'latents.keyframe_indices.push_back(frame_index)',
+                        'add_keyframe(start_image, 0, "start")',
+                        'embeds.cond.c_reference_blocks = latents.minimax_reference_blocks',
+                        'condition_params.minimax_h3_references = &latents.minimax_presentation_refs'):
+              require(video,token)
+          for token in ("GGML_ASSERT(count_keys == 1 && count_keys <= condition_videos.size())",
+                        "const size_t index = condition_videos.size() - count_keys",
+                        "GGML_ASSERT(keyframe_indices[0] == 0)",
+                        "append_position(cursor, h, w)",
+                        "SequenceKind::TARGET_VIDEO"):
+              require(model,token)
+          # Prove the mixed anchor is packed before target video at the same
+          # temporal cursor; the intervening audio packing must not advance it.
+          start=model.index("const size_t index = condition_videos.size() - count_keys")
+          target=model.index("int64_t video_start = row",start)
+          between=model[start:target]
+          assert "append_position(cursor, h, w)" in between
+          assert "cursor +=" not in between and "cursor = " not in between
+          require(model,"VISUAL_COND_TIMESTEP")
+          require(cond,"conditioner_params.minimax_h3_references")
+          require(cond,"else if (conditioner_params.ref_images != nullptr)")
+          print("Native source invariants passed; not proof of camera stability or runtime memory.")
+          PY
+          cp "$sub/src/conditioning/conditioner.hpp" audit/conditioner.hpp
+          echo "Native continuation is a visual condition, not a hard camera lock. No binary compiled." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-native-continuation-source-audit
+          path: audit/
+          if-no-files-found: error
