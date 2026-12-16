@@ -30,7 +30,18 @@ object H3ReferenceBudget {
         require(budget >= sources.size * GRID.toLong() * GRID)
         // A/B candidate: spend more of the existing budget on two identities.
         // Do not change the output size, reference count, maximum side or total cap.
-        val characterWeight = if (identity.size == 3 && identity.count { it } == 2) 3 else 2
+        val baseline = allocateWeighted(budget, identity, sources, 2)
+        if (identity.size != 3 || identity.count { it } != 2) return baseline
+        val candidate = allocateWeighted(budget, identity, sources, 3)
+        // Grid rounding and source-size limits can consume the entire nominal gain.
+        // In that case, keep the guide at its original resolution.
+        val gainsIdentityDetail = identity.indices.any { identity[it] && candidate[it].pixels > baseline[it].pixels }
+        val losesIdentityDetail = identity.indices.any { identity[it] && candidate[it].pixels < baseline[it].pixels }
+        return if (gainsIdentityDetail && !losesIdentityDetail) candidate else baseline
+    }
+
+    private fun allocateWeighted(budget: Long, identity: List<Boolean>,
+                                 sources: List<Shape>, characterWeight: Int): List<Shape> {
         val weights = identity.map { if (it) characterWeight else 1 }
         val reserved = sources.size * GRID.toLong() * GRID
         val remaining = budget - reserved
