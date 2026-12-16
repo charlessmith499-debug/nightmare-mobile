@@ -12,7 +12,13 @@ internal object H3Ref2vTurbo {
 
     /** The existing video ABI accepts the video shift; audio remains 3 in H3. */
     fun candidateShift(loras: List<Pair<String, Double>>): Double? {
-        val candidate = loras.filter { File(it.first).name == CANDIDATE }
+        val v1 = loras.filter {
+            File(it.first).name.startsWith("minimax_h3_ref2v_turbo_4step_v1.0", ignoreCase = true)
+        }
+        require(v1.all { File(it.first).name == CANDIDATE }) {
+            "Use the exact verified Ref2VA v1.0 ComfyUI BF16 adapter; renamed or alternate formats are not supported"
+        }
+        val candidate = v1
         if (candidate.isEmpty()) return null
         require(candidate.size == 1 && candidate.single().second == 1.0) {
             "Ref2VA v1.0 requires exactly one candidate adapter at strength 1.0"
@@ -24,7 +30,7 @@ internal object H3Ref2vTurbo {
         return 6.0
     }
 
-    /** Verify once at installation, using a bounded buffer; no model-size allocation. */
+    /** Verify the selected file before a render, using a bounded buffer. */
     fun verifyCandidate(file: File): Boolean = file.isFile && file.name == CANDIDATE &&
         runCatching { digest(file) == SHA256 }.getOrDefault(false)
 
