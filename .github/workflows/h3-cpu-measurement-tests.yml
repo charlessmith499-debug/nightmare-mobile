@@ -1,0 +1,19 @@
+name: H3 CPU measurement regression
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths:
+      - 'tools/framing-regression/*measure_cpu_inference.py'
+      - '.github/workflows/h3-cpu-measurement-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/framing-regression/test_measure_cpu_inference.py -v
