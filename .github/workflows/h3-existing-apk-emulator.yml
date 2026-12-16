@@ -36,7 +36,15 @@ jobs:
           set -euo pipefail
           mkdir -p emulator-evidence
           (cd retained-apk && sha256sum -c SHA256SUMS.txt)
-          sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
+          : "${ANDROID_HOME:?Android SDK not configured}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          dirname "$SDKMANAGER" >> "$GITHUB_PATH"
+          "$SDKMANAGER" --version | tee emulator-evidence/sdk-version.txt
+          "$SDKMANAGER" "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
           apk=retained-apk/H3-Studio-AV-1.6.389-h3studioav.21.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > emulator-evidence/apk-badging.txt
           grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='698'" emulator-evidence/apk-badging.txt
