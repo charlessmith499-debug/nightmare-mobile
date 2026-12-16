@@ -145,9 +145,11 @@ jobs:
           PY
           export NM_H3_CLIPPROJ="$PWD/weights/clipproj.safetensors"
           test -s "$NM_H3_CLIPPROJ"
-          trap 'find cpu-evidence -maxdepth 1 -type f -name "*.log" -exec tail -n 100 {} \\;' EXIT
+          trap 'for log in cpu-evidence/*.log; do if [ -f "$log" ]; then tail -n 100 "$log" || true; fi; done' EXIT
           python3 tools/framing-regression/measure_cpu_inference.py --report cpu-evidence/inference.json --timeout 3600 -- "$cli" -M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -p 'A red square from <Picture 1> moves slowly to the right. <lora:fusion:1>' -r reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 256 --fps 24 --video-frames 5 -o cpu-evidence/probe.mp4
           test -s cpu-evidence/probe.mp4
+          ffprobe -v error -show_streams -show_format -of json cpu-evidence/probe.mp4 > cpu-evidence/probe-media.json
+          ffmpeg -v error -i cpu-evidence/probe.mp4 -map 0:v:0 -f null -
           echo "Small CPU probe produced a file; quality and native anchor comparison remain unverified." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
