@@ -34,16 +34,7 @@ if command -v rustup >/dev/null; then
     rustup target list --installed | grep -qx aarch64-linux-android''')
     s = once(s, '# --- NDK --------------------------------------------------------------------------------------',
         '''# Upstream #166: fixed paths in Rust objects, including cargo dependencies.
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(native "${CARGO_HOME:-$HOME/.cargo}")=/cargo""--remap-path-prefix=$(native "$HERE")=backend"
-unset RUSTFLAGS
-
-# --- NDK --------------------------------------------------------------------------------------''')
-    cmake.write_bytes(c)
-    build.write_text(s, encoding="utf-8")
-
-if __name__ == "__main__":
-    integrate(sys.argv[1] if len(sys.argv) > 1 else ".")
-\x1f'"--remap-path-prefix=$(native "$HERE")=backend"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(native "${CARGO_HOME:-$HOME/.cargo}")=/cargo$(printf '\\037')--remap-path-prefix=$(native "$HERE")=backend"
 unset RUSTFLAGS
 
 # --- NDK --------------------------------------------------------------------------------------''')
