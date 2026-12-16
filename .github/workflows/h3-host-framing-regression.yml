@@ -34,6 +34,8 @@ jobs:
           set -euo pipefail
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/framing-regression/native/test_continuation_anchor.cpp -o /tmp/h3-native-anchor
           /tmp/h3-native-anchor
+      - name: Test device comparison manifest safeguards
+        run: python3 -m unittest discover -s tools/framing-regression -p test_h3_device_ab_gate.py -v
       - name: Check integration script syntax
         run: python -m py_compile tools/h3_camera_integration.py
       - name: Apply complete source-only generation integration
