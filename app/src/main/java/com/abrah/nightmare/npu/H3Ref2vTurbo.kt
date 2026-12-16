@@ -3,13 +3,14 @@ package com.abrah.nightmare.npu
 import java.io.File
 import java.security.MessageDigest
 
-/** Pinned opt-in Ref2VA candidates; never stack turbo distillations. */
+/** Pinned Ref2VA adapter identities; the model catalog supplies Fusion Lite by default. */
 internal object H3Ref2vTurbo {
     const val LEGACY = "ref2v_turbo4.safetensors"
     const val CANDIDATE = "minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors"
     const val SHA256 = "b4da466e43588004097dfbcde245ccc439c34a26bc997cb76a0b53a1d549ea0d"
-    const val URL = "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/30f485e/" + CANDIDATE
+    const val URL = "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/30f485ed874aa44c8183348ad361c5eabad318da/" + CANDIDATE
     const val FUSION = "minimax_h3_ref2v_turbo_fusion_4step_v1.0_lite_r32_pruned_comfyui.safetensors"
+    const val FUSION_BYTES = 818_925_468L
     const val FUSION_SHA256 = "fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81"
     const val FUSION_URL = "https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion/resolve/660ce29d8082a504bc14bf6b7299e60441c05633/pruned/" + FUSION
 
