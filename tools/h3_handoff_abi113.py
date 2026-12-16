@@ -579,27 +579,12 @@ elif mode=="app":
     edit(wan, "        val avReferences = if (studio) {",
          """        val studioControl=kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
         studioControl?.checkpoint()
-        val referencePrepStart=System.nanoTime()
         val avReferences = if (studio) {""")
     edit(wan, '            if (remote != null) ctx.say("  Studio bridge: paired device prepared independent H3 references")',
          """            if (remote != null) {
                 studioControl?.helperRefs=true
                 ctx.say("  Studio bridge: paired device prepared independent H3 references")
             }""")
-    # Report the exact reference footprint without logging any image pixels.
-    edit(wan, "            remote ?: H3ReferenceSheet.encodeIndependent(w, h, studioRoles, ::referenceBitmap)",
-         """            val prepared = remote ?: H3ReferenceSheet.encodeIndependent(w, h, studioRoles, ::referenceBitmap)
-            val referenceRoles = H3ReferenceSheet.ports.filter { it in studioRoles }
-            check(prepared.size == referenceRoles.size)
-            val dimensions = referenceRoles.zip(prepared).joinToString("; ") { (role, ref) ->
-                // Diagnostics must not retrieve or decode the source bitmap again.
-                val source = inputs[role] as? Value.Image
-                val declared = source?.let { "${it.width}x${it.height}" } ?: "unknown"
-                "$role: declared $declared -> ${ref.width}x${ref.height}"
-            }
-            val actualPixels = prepared.sumOf { it.width.toLong() * it.height }
-            ctx.say("  H3 reference fidelity: $dimensions; pixels=$actualPixels/${H3ReferenceBudget.totalPixels(w, h)}; helper=${remote != null}; preparationMs=${(System.nanoTime()-referencePrepStart)/1_000_000}; rgbBytes=${actualPixels*3}")
-            prepared""")
     edit(wan, "        val preparedSoundtrack = soundtrackSource?.let { source ->",
          """        studioControl?.checkpoint()
         val preparedSoundtrack = soundtrackSource?.let { source ->""")
