@@ -68,8 +68,7 @@ def stage(root):
                 ++nm_h3_updates;
             }
         }''')
-    source = once(source, '    auto x0_opt = sample_k_diffusion(method, denoise, x_t, sigmas, sampler_rng, eta, is_flow_denoiser, extra_sample_args, denoiser);', '''    auto x0_opt = sample_k_diffusion(method, denoise, x_t, sigmas, sampler_rng, eta, is_flow_denoiser, extra_sample_args, denoiser);
-    if (nm_h3_requested) {
+    source = once(source, '    if (x0_opt.empty()) {', '''    if (nm_h3_requested) {
         if (nm_h3_admitted && nm_h3_updates == 4 && !x0_opt.empty()) {
             LOG_INFO("Nightmare H3 experimental continuation anchor: valid comparison, updates=4/4");
         } else if (nm_h3_admitted) {
@@ -77,7 +76,8 @@ def stage(root):
         } else {
             LOG_INFO("Nightmare H3 experimental continuation anchor: not applied; eligibility or start-anchor check not met");
         }
-    }''')
+    }
+    if (x0_opt.empty()) {''')
     header.write_text((Path(__file__).resolve().parent / "framing-regression/native/continuation_anchor.hpp").read_text())
     path.write_text(source)
 
