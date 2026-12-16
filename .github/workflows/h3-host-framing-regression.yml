@@ -2,7 +2,7 @@ name: H3 host-only framing regression
 on:
   push:
     branches: [h3-studio-av-horizontal-evidence-dev]
-    paths: ['.github/workflows/h3-host-framing-regression.yml', 'tools/framing-regression/**', 'app/src/main/java/com/abrah/nightmare/npu/H3CameraRule.kt', 'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt', 'tools/h3_camera_integration.py']
+    paths: ['.github/workflows/h3-host-framing-regression.yml', 'tools/framing-regression/**', 'app/src/main/java/com/abrah/nightmare/npu/H3CameraRule.kt', 'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt', 'tools/h3_camera_integration.py', 'tools/h3_anchor_request_integration.py', 'app/src/main/java/com/abrah/nightmare/npu/H3AnchorRequest.kt']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,8 +25,8 @@ jobs:
           kotlinc -version
           src=app/src/main/java/com/abrah/nightmare/npu
           reg=tools/framing-regression
-          kotlinc "$src/H3CameraRule.kt" "$src/H3FollowPerson.kt" "$src/H3HorizontalEvidence.kt" "$src/H3HeadTemporal.kt" "$src/H3HeadAcceptance.kt" "$src/H3HeadGuard.kt" "$src/H3FootClearance.kt" "$reg/Replay.kt" "$reg/HeadTemporalReplay.kt" "$reg/GuardReplay.kt" "$reg/BridgeReplay.kt" "$reg/FootReplay.kt" "$reg/CameraPreventionReplay.kt" -include-runtime -d /tmp/h3-replay.jar
-          for main in Replay HeadTemporalReplay GuardReplay BridgeReplay FootReplay CameraPreventionReplay; do
+          kotlinc "$src/H3CameraRule.kt" "$src/H3FollowPerson.kt" "$src/H3HorizontalEvidence.kt" "$src/H3HeadTemporal.kt" "$src/H3HeadAcceptance.kt" "$src/H3HeadGuard.kt" "$src/H3FootClearance.kt" "$reg/Replay.kt" "$reg/HeadTemporalReplay.kt" "$reg/GuardReplay.kt" "$reg/BridgeReplay.kt" "$reg/FootReplay.kt" "$reg/CameraPreventionReplay.kt" "$src/H3AnchorRequest.kt" "$reg/AnchorRequestReplay.kt" -include-runtime -d /tmp/h3-replay.jar
+          for main in Replay HeadTemporalReplay GuardReplay BridgeReplay FootReplay CameraPreventionReplay AnchorRequestReplay; do
             java -cp /tmp/h3-replay.jar "com.abrah.nightmare.npu.${main}Kt"
           done
       - name: Test experimental native anchor arithmetic
@@ -71,3 +71,22 @@ jobs:
           assert "H3FollowPerson.transitionStart(" not in s
           print("12/12 staged camera-generation contract checks passed")
           PY
+      - name: Validate experimental request staging and cache isolation
+        run: |
+          set -euo pipefail
+          python3 tools/h3_anchor_request_integration.py .
+          python3 - <<'PY'
+          from pathlib import Path
+          base=Path("app/src/main/java/com/abrah/nightmare")
+          w=(base/"npu/WanVideoNode.kt").read_text()
+          n=(base/"npu/H3Node.kt").read_text()
+          b=(base/"Backend.kt").read_text()
+          assert w.count("H3AnchorRequest.cacheTag(nativeAnchor)")==1
+          assert w.count("H3AnchorRequest.sampler(prof.sampler, nativeAnchor, pi, start != null,")==1
+          assert "H3FollowPerson.allowsRecentering(shotPrompt)), sigmas = prof.sigmas" in w
+          assert 'Widget(H3AnchorRequest.PARAM, "bool", "false"' in n
+          assert b.count("H3AnchorRequest.isEuler(sampleMethod)")==2
+          assert "nativeAnchor" not in (base/"BackendProcess.kt").read_text()
+          print("6/6 staged request/cache contracts passed")
+          PY
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- app/src
