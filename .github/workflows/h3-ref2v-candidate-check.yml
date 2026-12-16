@@ -2,7 +2,7 @@ name: H3 Ref2VA v1 candidate Android validation
 on:
   push:
     branches: [h3-studio-av-ref2v-v1-root-cause-dev]
-    paths: ['.github/workflows/h3-ref2v-candidate-check.yml', 'tools/h3_ref2v_integration.py', 'tools/h3_ref2v_download_integration.py', 'app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt', 'app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt']
+    paths: ['.github/workflows/h3-ref2v-candidate-check.yml', 'tools/h3_ref2v_integration.py', 'tools/h3_ref2v_download_integration.py', 'tools/h3_ref2v_schedule_integration.py', 'app/src/main/java/com/abrah/nightmare/npu/H3Ref2vSchedule.kt', 'app/src/test/java/com/abrah/nightmare/npu/H3Ref2vScheduleTest.kt', 'app/src/main/java/com/abrah/nightmare/npu/H3Ref2vTurbo.kt', 'app/src/test/java/com/abrah/nightmare/npu/H3Ref2vTurboTest.kt']
   workflow_dispatch:
 permissions:
   contents: read
@@ -83,6 +83,7 @@ jobs:
           python3 tools/h3_camera_integration.py .
           python3 tools/h3_ref2v_integration.py .
           python3 tools/h3_ref2v_download_integration.py .
+          python3 tools/h3_ref2v_schedule_integration.py .
           # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
       - name: Install pinned Android build prerequisites
@@ -132,7 +133,7 @@ jobs:
           git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
           grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
