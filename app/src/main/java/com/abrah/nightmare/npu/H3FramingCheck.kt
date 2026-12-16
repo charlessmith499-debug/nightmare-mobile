@@ -24,13 +24,14 @@ object H3FramingCheck {
     data class Sample(val index: Int, val group: FloatArray?, val single: FloatArray? = null,
         val weakPair: FloatArray? = null, val bottomMarginSupported: Boolean = false,
         val facesVisible: Boolean = false, val fullBodyRequired: Boolean = false,
-        val wideFallback: Boolean = false)
+        val wideFallback: Boolean = false,
+        val corroboratedPair: FloatArray? = null)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class CompositionReport(val fullBodySamples: Int = 0, val tightSamples: Int = 0,
         val facesVerified: Int = 0, val wideFallbacks: Int = 0, val unverifiedTight: Int = 0,
         val corroboratedBottomMargins: Int = 0, val missingFullBody: Int = 0,
-        val unsafeFullBody: Int = 0)
+        val unsafeFullBody: Int = 0, val corroboratedPairs: Int = 0)
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
         val recovery: Plan? = null, val composition: CompositionReport = CompositionReport())
@@ -66,7 +67,7 @@ object H3FramingCheck {
     }
 
     private fun safeFraming(sample: Sample, w: Int, h: Int): Boolean {
-        val b = sample.group ?: return false
+        val b = sample.group ?: sample.corroboratedPair ?: return false
         return !farOffCentre(b, w) && b[0] > .025f * w && b[1] > .025f * h &&
             b[2] < .975f * w && (b[3] < .975f * h || sample.bottomMarginSupported)
     }
@@ -104,9 +105,11 @@ object H3FramingCheck {
         val tight = samples.filter { closeUp && !it.fullBodyRequired }
         val faces = tight.count { it.facesVisible }
         val fallback = tight.count { !it.facesVisible && it.wideFallback && safeFraming(it,w,h) }
-        val bottom = full.count { it.bottomMarginSupported && (it.group?.get(3) ?: 0f) >= .975f*h && safeFraming(it,w,h) }
+        val bottom = full.count { it.bottomMarginSupported && ((it.group ?: it.corroboratedPair)?.get(3) ?: 0f) >= .975f*h && safeFraming(it,w,h) }
         return CompositionReport(full.size,tight.size,faces,fallback,tight.size-faces-fallback,bottom,
-            full.count { it.group == null }, full.count { it.group != null && !safeFraming(it,w,h) })
+            full.count { it.group == null && it.corroboratedPair == null },
+            full.count { (it.group != null || it.corroboratedPair != null) && !safeFraming(it,w,h) },
+            full.count { it.corroboratedPair != null && safeFraming(it,w,h) })
     }
 
     /** Before the directed transition protect head-to-toe framing. After it
@@ -140,6 +143,24 @@ object H3FramingCheck {
             }
         }.singleOrNull() ?: return null
         return group(listOf(a.box, weak.box), 2)
+    }
+
+    /** A low instance score can be caused by mutual occlusion, not missing pixels.
+     * Require independent heads, reliable torso landmarks and safe full-body geometry
+     * from exactly two existing slots. Do not synthesize a partner from a single box.
+     * This evidence can validate retention, but is never used for a corrective crop. */
+    fun corroboratedPair(candidates: List<PoseModel.PersonCandidate>, w: Int, h: Int): FloatArray? {
+        if (w <= 0 || h <= 0) return null
+        val pair = candidates.filter { it.score >= .12f }
+        if (pair.size != 2 || pair.count { it.score >= .2f } != 1) return null
+        if (pair.any { it.torsoJoints < 3 || !it.torsoX.isFinite() || !it.torsoY.isFinite() }) return null
+        if (!facesVisible(pair, 2, w, h)) return null
+        val a = pair[0].box
+        val b = pair[1].box
+        if (area(a) <= 0f || area(b) <= 0f || area(b) !in (.35f*area(a))..(2.8f*area(a))) return null
+        val envelope = group(pair.map { it.box }, 2) ?: return null
+        return envelope.takeIf { safeFraming(Sample(0, null,
+            bottomMarginSupported = bottomMarginSupported(pair, 2, h), corroboratedPair = it), w, h) }
     }
 
     /** A short merged detection can occur during a close embrace. Only discount it
@@ -184,7 +205,7 @@ object H3FramingCheck {
         if (retained(last,w,h,closeUp)) return Endpoint.CLEAR
         // A detected but unsafe full-body envelope is positive risk. A missing
         // facial detection alone is uncertainty; inspect the immediate tail.
-        if ((!closeUp || last.fullBodyRequired) && last.group != null) return Endpoint.RISK
+        if ((!closeUp || last.fullBodyRequired) && (last.group != null || last.corroboratedPair != null)) return Endpoint.RISK
         val prior = tail.dropLast(1)
         val bad = prior.count { !retained(it,w,h,closeUp) }
         return if (bad >= 1) Endpoint.RISK else Endpoint.UNCERTAIN
@@ -404,10 +425,12 @@ object H3FramingCheck {
                         val strong = candidates.filter { it.score >= .2f }
                         val boxes = strong.map { it.box }
                         if (countSample) counter.add(boxes)
+                        val corroborated = if (expected == 2) corroboratedPair(candidates, w, h) else null
+                        val marginCandidates = if (corroborated != null) candidates.filter { it.score >= .12f } else strong
                         val sample = Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
                             if (expected == 2) weakPair(candidates, w, h) else null,
-                            expected == 2 && bottomMarginSupported(strong, expected, h),
-                            closeUp && facesVisible(candidates, expected, w, h))
+                            expected == 2 && bottomMarginSupported(marginCandidates, expected, h),
+                            closeUp && facesVisible(candidates, expected, w, h), corroboratedPair = corroborated)
                         return if (closeUp) transitionSample(sample, count, transitionStart) else sample
                     }
                     for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
