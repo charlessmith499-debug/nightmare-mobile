@@ -29,6 +29,11 @@ jobs:
           for main in Replay HeadTemporalReplay GuardReplay BridgeReplay FootReplay CameraPreventionReplay; do
             java -cp /tmp/h3-replay.jar "com.abrah.nightmare.npu.${main}Kt"
           done
+      - name: Test experimental native anchor arithmetic
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/framing-regression/native/test_continuation_anchor.cpp -o /tmp/h3-native-anchor
+          /tmp/h3-native-anchor
       - name: Check integration script syntax
         run: python -m py_compile tools/h3_camera_integration.py
       - name: Apply complete source-only generation integration
