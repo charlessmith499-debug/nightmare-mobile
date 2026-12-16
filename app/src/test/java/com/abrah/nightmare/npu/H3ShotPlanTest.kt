@@ -14,7 +14,7 @@ class H3ShotPlanTest {
             val result=H3Retention.merge(prompt,guide,true)
             assertTrue(result.contains("Preserve both identities and clothing."))
             assertTrue(result.contains("Picture 3: pose only."))
-            assertTrue(result.contains("exactly two distinct recurring people"))
+            assertTrue(result.contains("S1 and S2 are distinct recurring subjects"))
             assertTrue(result.contains("No generated music."))
             assertEquals(result,H3Retention.merge(result,guide,true))
         }
@@ -22,7 +22,7 @@ class H3ShotPlanTest {
         val result=H3Retention.merge(original,guide,true)
         assertFalse(result.contains("Picture 1: keep the subject's identity"))
         val one=H3Retention.merge(original,"Picture 1: S1.",false)
-        assertFalse(one.contains("exactly two distinct recurring people"))
+        assertFalse(one.contains("S1 and S2 are distinct recurring subjects"))
         val custom="subject_definitions:\nS1 and S2.\nretention_analysis:\nKeep snow, flame lamps, jeans and white hoodie.\ndetailed_description:\n[Shot 1] Dance."
         val kept=H3Retention.merge(custom,guide,true)
         assertTrue(kept.contains("Keep snow, flame lamps, jeans and white hoodie."))
@@ -167,6 +167,33 @@ class H3ShotPlanTest {
         assertNull(H3ShotPlan.compile(inline.replace("[Shot 2] Pivot.\n", ""), 56))
     }
 
+    @Test fun officialMultimodalPromptSplitsOnlyVisualActionsAndRetimesEachShot() {
+        val official = """
+            integrated_multimodal_description:
+            The target video lasts 30.00 seconds.
+            A cyclist in a futuristic city.
+            [Shot 1] The cyclist arrives.
+            [Shot 2] The cyclist removes a helmet.
+            overall_soundscape: Quiet traffic.
+            non_diegetic_music: Continue the supplied score.
+        """.trimIndent()
+        val plan = H3ShotPlan.compile(official, 56)!!
+        assertEquals(2, plan.count)
+        for (shot in plan.prompts) {
+            assertTrue(shot.startsWith("integrated_multimodal_description:"))
+            assertTrue(shot.contains("The target video lasts 2.33 seconds."))
+            assertTrue(shot.contains("A cyclist in a futuristic city."))
+            assertTrue(shot.contains("overall_soundscape: Quiet traffic."))
+            assertTrue(shot.contains("non_diegetic_music: Continue the supplied score."))
+            assertFalse(shot.contains("subject_definitions:"))
+        }
+        assertTrue(plan.prompts[0].contains("[Shot 1] The cyclist arrives."))
+        assertFalse(plan.prompts[0].contains("removes a helmet"))
+        assertTrue(plan.prompts[1].contains("[Shot 1] The cyclist removes a helmet."))
+        assertFalse(plan.prompts[1].contains("cyclist arrives"))
+        assertNull(H3ShotPlan.compile(official.replace("[Shot 2] The cyclist removes a helmet.\n", ""), 56))
+    }
+
     @Test fun automaticFirstShotMatchesEquivalentManualSixSectionPrompt() {
         val manual = master.substringBefore("[Shot 2]") + "\n" +
             master.substring(master.indexOf("overall_soundscape:"))
@@ -204,8 +231,14 @@ class H3ShotPlanTest {
             assertTrue(final.contains(guide))
             assertTrue(final.contains("Continue the supplied soundtrack without restarting."))
             assertTrue(final.contains("Audio 1 is the supplied soundtrack segment"))
-            assertTrue(final.contains("Full-body framing takes priority unless the current shot explicitly requests a deliberate close-up."))
-            assertTrue(final.contains("never zoom early"))
+            if (i == actions.lastIndex) {
+                assertTrue(final.contains("natural hair detail"))
+                assertFalse(final.contains("normally from head to toe"))
+                assertTrue(final.contains("only when they kiss"))
+            } else {
+                assertTrue(final.contains("normally from head to toe"))
+                assertTrue(final.contains("never zoom early"))
+            }
             assertEquals(final, H3AudioPrompt.apply(final))
         }
     }
