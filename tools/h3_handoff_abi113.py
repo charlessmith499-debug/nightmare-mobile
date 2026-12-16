@@ -585,6 +585,18 @@ elif mode=="app":
                 studioControl?.helperRefs=true
                 ctx.say("  Studio bridge: paired device prepared independent H3 references")
             }""")
+    # Report the exact reference footprint without logging any image pixels.
+    edit(wan, "            remote ?: H3ReferenceSheet.encodeIndependent(w, h, studioRoles, ::referenceBitmap)",
+         """            val prepared = remote ?: H3ReferenceSheet.encodeIndependent(w, h, studioRoles, ::referenceBitmap)
+            val referenceRoles = H3ReferenceSheet.ports.filter { it in studioRoles }
+            check(prepared.size == referenceRoles.size)
+            val dimensions = referenceRoles.zip(prepared).joinToString("; ") { (role, ref) ->
+                val source = referenceBitmap(role)
+                "$role: ${source.width}x${source.height} -> ${ref.width}x${ref.height}"
+            }
+            val actualPixels = prepared.sumOf { it.width.toLong() * it.height }
+            ctx.say("  H3 reference fidelity: $dimensions; pixels=$actualPixels/${H3ReferenceBudget.totalPixels(w, h)}; helper=${remote != null}")
+            prepared""")
     edit(wan, "        val preparedSoundtrack = soundtrackSource?.let { source ->",
          """        studioControl?.checkpoint()
         val preparedSoundtrack = soundtrackSource?.let { source ->""")
