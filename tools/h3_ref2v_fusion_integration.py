@@ -1,69 +1,74 @@
 #!/usr/bin/env python3
-"""Extend package 695's staged Ref2VA integration without touching native ABI.
+"""Replace the built-in H3 Ref2VA turbo, not the user's LoRA selection.
 
-Run after h3_ref2v_schedule_integration.py. Existing v1 and legacy adapters
-remain selectable. The new download uses the verified existing downloader.
+Run after the existing sampler integrations. Keep the model ID and canonical
+filename; only the pinned adapter changes. Never resume into old weight bytes.
 """
 from pathlib import Path
 import sys
 
-
 def integrate(root):
     base = Path(root) / "app/src/main/java/com/abrah/nightmare"
     edits = {
+        "ModelCatalog.kt": [
+            ('RemoteFile(HF + "Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", H3_REF_LORA, 1_956_193_000L)',
+             'RemoteFile(com.abrah.nightmare.npu.H3Ref2vTurbo.FUSION_URL, H3_REF_LORA, com.abrah.nightmare.npu.H3Ref2vTurbo.FUSION_BYTES)'),
+        ],
+        "ModelInstaller.kt": [
+            ("val have = out.takeIf { it.isFile }?.length() ?: 0L\n                when {",
+             """val have = if (spec.id == "minimax_h3_ref" && f.name == ModelCatalog.H3_REF_LORA) {
+                    File(modelDir, f.name + ".fusion-upgrade").length().coerceAtMost(f.bytes)
+                } else out.takeIf { it.isFile }?.length() ?: 0L
+                when {"""),
+            ("""                } else if (convert == null) {
+                    fetch(f.url, out, f.bytes, "downloading", { p ->""",
+             """                } else if (spec.id == "minimax_h3_ref" && f.name == ModelCatalog.H3_REF_LORA) {
+                    val adapter = com.abrah.nightmare.npu.H3Ref2vTurbo
+                    check(f.url == adapter.FUSION_URL && f.bytes == adapter.FUSION_BYTES)
+                    val staged = File(modelDir, f.name + ".fusion-upgrade")
+                    fetch(f.url, staged, f.bytes, "downloading", { p ->
+                        onProgress(Progress(p.phase, before + p.done, total))
+                    }, isCancelled)
+                    onProgress(Progress("verifying", before + f.bytes, total))
+                    if (LoraInstall.sha256(staged, isCancelled) != adapter.FUSION_SHA256) {
+                        staged.delete()
+                        throw IOException("H3 Fusion Lite checksum mismatch; original adapter retained")
+                    }
+                    if (isCancelled()) throw Cancelled()
+                    if (BackendProcess.launchedKey?.model == spec.id) BackendProcess.stop()
+                    // Atomic same-directory replacement; no copy and no retained second adapter.
+                    android.system.Os.rename(staged.absolutePath, out.absolutePath)
+                    Log.i(TAG, "Installed verified H3 Fusion Lite; previous built-in adapter replaced")
+                } else if (convert == null) {
+                    fetch(f.url, out, f.bytes, "downloading", { p ->"""),
+        ],
+        "ModelSpec.kt": [
+            ("""val have = File(own, f.name).takeIf { it.isFile }?.length() ?: 0L
+                (f.bytes - have).coerceAtLeast(0L)""",
+             """val have = File(own, f.name).takeIf { it.isFile }?.length() ?: 0L
+                if (id == "minimax_h3_ref" && f.name == ModelCatalog.H3_REF_LORA && have != f.bytes)
+                    (f.bytes - File(own, f.name + ".fusion-upgrade").length()).coerceAtLeast(0L)
+                else (f.bytes - have).coerceAtLeast(0L)"""),
+        ],
         "npu/WanVideoNode.kt": [
-            ("val ref2vCandidateShift = H3Ref2vTurbo.candidateShift(loras)\n        if (ref2vCandidateShift != null) {",
-             "val ref2vAdapter = H3Ref2vTurbo.selected(loras)\n        val ref2vCandidateShift = ref2vAdapter?.shift\n        if (ref2vAdapter != null) {"),
-            ("File(loras.single { File(it.first).name == H3Ref2vTurbo.CANDIDATE }.first)",
-             "File(loras.single { File(it.first).name == ref2vAdapter.name }.first)"),
-            ("Ref2VA v1.0 requires MiniMax H3 Reference with a wired reference",
-             "Ref2VA candidate requires MiniMax H3 Reference with a wired reference"),
-            ("Ref2VA v1.0 file checksum mismatch; install the verified ComfyUI BF16 adapter",
-             "Ref2VA candidate checksum mismatch; install the verified adapter"),
-            ('ctx.say("  H3 Ref2VA candidate v1.0: Euler 4, CFG 1, video shift 6, audio shift 3")',
-             'ctx.say("  H3 Ref2VA candidate ${ref2vAdapter.name}: Euler 4, CFG 1, video shift ${ref2vAdapter.shift}, audio shift 3")'),
-            ("ref2vCandidateShift != null && it.name == H3Ref2vTurbo.CANDIDATE",
-             "it.name == ref2vAdapter?.name"),
-            ("Ref2VA v1.0 requires the native four-step Euler schedule; remove any diagnostic sigma override",
-             "Ref2VA candidate requires the native four-step Euler schedule; remove any diagnostic sigma override"),
-            ('ref2vCandidateShift?.let { "ref2v_v1=${H3Ref2vTurbo.SHA256}/shift=$it" },',
-             'ref2vAdapter?.let { "ref2v_adapter=${it.sha256}/shift=${it.shift}" },'),
-        ],
-        "Backend.kt": [
-            ("Ref2VA v1.0 requires four Euler evaluations on its training grid",
-             "Ref2VA candidate requires four Euler evaluations on its training grid"),
-        ],
-        "LoraSources.kt": [
-            ("""file.name == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE &&
-                file.url == com.abrah.nightmare.npu.H3Ref2vTurbo.URL &&
-                file.sha256 == com.abrah.nightmare.npu.H3Ref2vTurbo.SHA256""",
-             """com.abrah.nightmare.npu.H3Ref2vTurbo.isPinned(file.name, file.url, file.sha256)"""),
-        ],
-        "LoraInstall.kt": [
-            ("""base == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE &&
-            file.sha256 == com.abrah.nightmare.npu.H3Ref2vTurbo.SHA256 &&
-            file.url == com.abrah.nightmare.npu.H3Ref2vTurbo.URL""",
-             """com.abrah.nightmare.npu.H3Ref2vTurbo.isPinned(base, file.url, file.sha256)"""),
-            ("name == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE",
-             "com.abrah.nightmare.npu.H3Ref2vTurbo.byName(name) != null"),
-            ("Could not atomically install H3 Ref2VA v1.0; retry the download",
-             "Could not atomically install H3 Ref2VA adapter; retry the download"),
-        ],
-        "HarnessViewModel.kt": [
-            ('downloadLora("H3 Ref2VA Turbo v1.0 (experimental)", LoraSources.Version(',
-             'downloadLora("H3 Ref2VA Fusion Lite (experimental)", LoraSources.Version('),
-            ('id = "h3-ref2v-turbo-v1-30f485e",', 'id = "h3-ref2v-fusion-lite-660ce29",'),
-            ('name = "H3 Ref2VA Turbo v1.0",', 'name = "H3 Ref2VA Fusion Lite v1.0",'),
-            ("LoraSources.LoraFile(adapter.CANDIDATE, 0L, adapter.SHA256, adapter.URL)",
-             "LoraSources.LoraFile(adapter.FUSION, 0L, adapter.FUSION_SHA256, adapter.FUSION_URL)"),
-        ],
-        "ui/SettingsScreen.kt": [
-            ("it.name == com.abrah.nightmare.npu.H3Ref2vTurbo.CANDIDATE",
-             "it.name == com.abrah.nightmare.npu.H3Ref2vTurbo.FUSION"),
-            ('"Verify / repair H3 Ref2VA v1.0" else "Download H3 Ref2VA v1.0 (1.96 GB)"',
-             '"Verify / repair H3 Fusion Lite" else "Download H3 Fusion Lite (819 MB)"'),
-            ('"Experimental four-step adapter. Original model stays installed. Select v1.0 at 1.0 in the H3 LoRA picker to test."',
-             '"Experimental four-step Ref2VA adapter for pruned H3 Reference. Original weights stay installed. Select Fusion Lite at strength 1.0 in the H3 LoRA picker. MiniMax H3 community license applies; separate authorization is required for excluded territories."'),
+            ("val ref2vCandidateShift = H3Ref2vTurbo.candidateShift(loras)",
+             """val ref2vCandidateShift = H3Ref2vTurbo.candidateShift(loras)
+        if (spec.id == ModelCatalog.MINIMAX_H3_REF.id) {
+            require(ref2vCandidateShift == null && loras.none {
+                val name = File(it.first).name
+                name == H3Ref2vTurbo.LEGACY || name.startsWith("minimax_h3_ref2v_turbo", ignoreCase = true)
+            }) { "H3 Reference includes its own Fusion Lite turbo; remove extra turbo adapters from the picker" }
+            if (!H3Node.probeNoOwnLora) {
+                val builtIn = spec.ownLoraFile(spec.dir(android))
+                require(builtIn?.length() == H3Ref2vTurbo.FUSION_BYTES) {
+                    "Update MiniMax H3 Reference in Models before generating"
+                }
+                ctx.say("  H3 built-in Fusion Lite: Euler 4, CFG 1, video shift 12, audio shift 3")
+            }
+        }"""),
+            ('ref2vRecipeActive?.let { "ref2v_training_grid_v1=${it.sigmas.joinToString(",")}" },',
+             '''ref2vRecipeActive?.let { "ref2v_training_grid_v1=${it.sigmas.joinToString(",")}" },
+                H3Ref2vTurbo.FUSION_SHA256.takeIf { spec.id == ModelCatalog.MINIMAX_H3_REF.id && !H3Node.probeNoOwnLora }?.let { "ref2v_builtin_fusion=$it" },'''),
         ],
     }
     staged = {}
@@ -78,7 +83,6 @@ def integrate(root):
         staged[path] = source
     for path, source in staged.items():
         path.write_text(source, encoding="utf-8")
-
 
 if __name__ == "__main__":
     integrate(sys.argv[1] if len(sys.argv) > 1 else ".")
