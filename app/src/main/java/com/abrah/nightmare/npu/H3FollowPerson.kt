@@ -99,7 +99,7 @@ object H3FollowPerson {
             edge > 0 -> "Preserve the intended facial composition; lower-body edges are not a reason to widen."
             else -> "Keep the moving group centred in the frame rather than following scenery."
         }
-        val rule = "$MARKER $scale $evidence Honor deliberate shot-specific camera movement and timing. Do not redirect toward hats, other props or scenery. Preserve the original dance and soundtrack."
+        val rule = "$MARKER $scale $evidence Honor deliberate shot-specific camera movement and timing. Do not redirect toward incidental props or scenery unless explicitly requested. Preserve the original action and soundtrack."
         val line = guided.lineSequence().firstOrNull { it.trimStart().startsWith(MARKER) } ?: return guided
         return guided.replaceFirst(line, rule)
     }
@@ -124,11 +124,11 @@ object H3FollowPerson {
             else "Honor the requested opening composition and transition timing; do not force full-body framing on a directed tighter shot."
             "$MARKER $people stay within the intended composition. $scale $timing " +
                 "Generate recognizable facial features and natural hair detail at the changing scale; do not merely enlarge a soft face from the wide shot. " +
-                "Allow natural profile views and partial facial occlusion during close contact without losing either person's identity. " +
+                "Allow natural profile views and partial facial occlusion during close contact without losing the subjects' identities. " +
                 "Keep the shared centre of the people as the camera target, not detached clothing, hands or scenery. Keep the action and soundtrack unchanged."
         } else "$MARKER $people remain visible together, normally from head to toe with room around limbs. " +
             "For full-body shots, keep the combined bounding area of the principal people near the image centre, with generous headroom, footroom and side margins. Honor deliberate shot-specific camera direction; move or widen the view only as needed for that framing and the requested movement. At the end of each shot retain the intended subjects for continuity. " +
-            "The camera follows the people, not their hands, detached clothing, thrown objects or scenery. When an object leaves their hands, let it leave the frame while the camera stays with the people. During a turn, spin or dip, keep the entire group visible rather than tracking one moving limb or one person alone. " +
+            "The camera follows the people, not their hands, detached clothing, thrown objects or scenery. When an object leaves their hands, let it leave the frame while the camera stays with the people. During movement, keep the intended subjects visible rather than tracking an isolated limb or incidental subject. " +
             "Full-body framing takes priority unless the current shot explicitly requests a deliberate close-up. A directed medium shot or extreme close-up is also an intentional exception to full-body framing. Respect the requested transition timing: lower bodies may leave frame in tighter shots, and shoulders and arms need not be visible in an extreme close-up. Keep all principal faces in frame together; never zoom early. Keep the action and soundtrack unchanged."
         val section = visualSection.find(prompt)
         if (section == null) return "$rule\n$prompt"
