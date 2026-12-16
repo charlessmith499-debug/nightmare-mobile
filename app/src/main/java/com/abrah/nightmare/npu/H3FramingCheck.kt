@@ -34,7 +34,8 @@ object H3FramingCheck {
         val unsafeFullBody: Int = 0, val corroboratedPairs: Int = 0)
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
-        val recovery: Plan? = null, val composition: CompositionReport = CompositionReport())
+        val recovery: Plan? = null, val composition: CompositionReport = CompositionReport(),
+        val horizontalStatus: String? = null, val horizontalDirection: String? = null)
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -451,19 +452,20 @@ object H3FramingCheck {
                     }
                     // Separate horizontal escape evidence from missing person slots.
                     // Diagnostic only: do not turn a centered single box into a verified pair.
-                    if (expected == 2 && !closeUp) {
-                        val horizontal = H3HorizontalEvidence.assess(samples.map { sample ->
+                    val horizontal = if (expected == 2 && !closeUp) {
+                        H3HorizontalEvidence.assess(samples.map { sample ->
                             val box = sample.group ?: sample.corroboratedPair ?: sample.single
                             box?.let { H3HorizontalEvidence.Observation(sample.index, it[0] / w, it[2] / w) }
-                        }, fps)
-                        android.util.Log.i("H3FramingCheck", "Horizontal evidence: ${horizontal.status}, firstWarning=${horizontal.firstWarning}")
-                    }
+                        }, fps).also {
+                            android.util.Log.i("H3FramingCheck", "Horizontal evidence: ${it.status}, firstWarning=${it.firstWarning}")
+                        }
+                    } else null
                     val loss = sustainedLoss(samples, w, h, closeUp)
                     val recovery = if (expected == 2 && loss && !closeUp && endpoint == Endpoint.CLEAR && recenterShots.isEmpty())
                         recoveryPlan(w,h,count,fps,samples) else null
                     return Scan(counter.report(), crop, loss,
                         if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint, recovery,
-                        compositionReport(samples,w,h,closeUp))
+                        compositionReport(samples,w,h,closeUp), horizontal?.status?.name, horizontal?.firstWarning?.direction?.name)
                 } finally { bitmap.recycle() }
             }
         }
