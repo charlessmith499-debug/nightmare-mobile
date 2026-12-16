@@ -24,7 +24,14 @@ jobs:
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
-          echo no | avdmanager create avd --force --name h3-test --package "system-images;android-34;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/h3-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          printf "no\n" | avdmanager create avd --force --name h3-test --path "$ANDROID_AVD_HOME/h3-test.avd" --package "system-images;android-34;google_apis;x86_64"
+          ls -la "$ANDROID_AVD_HOME"
+          test -s "$ANDROID_AVD_HOME/h3-test.ini"
+          test -s "$ANDROID_AVD_HOME/h3-test.avd/config.ini"
+          emulator -list-avds | grep -Fx h3-test
       - name: Execute cold boot diagnostic
         run: bash tools/boot-virtual-phone.sh h3-test
       - name: Preserve diagnostic logs
