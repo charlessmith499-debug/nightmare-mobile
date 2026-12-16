@@ -38,7 +38,11 @@ def stage(root):
     if b.count(old)!=2:
         raise ValueError("Expected exactly two Ref2VA Euler schedule predicates")
     b=b.replace(old,'steps == 4 && com.abrah.nightmare.npu.H3AnchorRequest.isEuler(sampleMethod) && sigmas.isEmpty()')
-    for path,data in [(wan,w),(node,n),(backend,b)]:
+    test=root/"app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt"
+    t=test.read_text()
+    t=once(t, 'H3Node.SOUNDTRACK_WAV, H3ShotSeeds.PARAM) + WanParts.KNOBS,',
+        'H3Node.SOUNDTRACK_WAV, H3ShotSeeds.PARAM, H3AnchorRequest.PARAM) + WanParts.KNOBS,')
+    for path,data in [(wan,w),(node,n),(backend,b),(test,t)]:
         path.write_text(data)
 if __name__=="__main__":
     stage(Path(sys.argv[1]))
