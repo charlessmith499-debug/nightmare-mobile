@@ -391,7 +391,7 @@ object H3FramingCheck {
     /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
     fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false,
         shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false,
-        transitionStart: Float? = null, headDiagnostics: Boolean = false, bridgeReleased: Boolean = false): Scan? {
+        transitionStart: Float? = null, headDiagnostics: Boolean = false, bridgeReleased: () -> Boolean = { false }): Scan? {
         val headFrames = ArrayList<H3HeadTemporal.Frame>()
         val headBodyVerified = ArrayList<Boolean>()
         var headFps = 0
