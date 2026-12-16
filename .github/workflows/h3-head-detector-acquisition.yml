@@ -1,0 +1,30 @@
+name: H3 head detector acquisition only
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-head-detector-acquisition.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  retrieve:
+    if: github.ref == 'refs/heads/h3-studio-av-horizontal-evidence-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch pinned public model
+        run: |
+          mkdir -p candidate
+          curl --fail --location --retry 2 --max-time 120 'https://huggingface.co/tinylens/head-detector-small/resolve/c9ec90d7414daf7e2453577437ccd18dd392ae4d/onnx/model_quantized.onnx' -o candidate/model_quantized.onnx
+          test "$(stat -c%s candidate/model_quantized.onnx)" -gt 5000000
+          test "$(stat -c%s candidate/model_quantized.onnx)" -lt 12000000
+          cd candidate
+          sha256sum model_quantized.onnx > SHA256SUMS
+          printf '%s\n' 'tinylens/head-detector-small@c9ec90d7414daf7e2453577437ccd18dd392ae4d' 'Apache-2.0; evaluation only' > SOURCE.txt
+      - name: Package model for local evaluation
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-head-detector-candidate
+          path: candidate/
+          retention-days: 7
+          compression-level: 0
