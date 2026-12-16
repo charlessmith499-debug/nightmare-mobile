@@ -1,0 +1,33 @@
+name: H3 host-only framing regression
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-host-framing-regression.yml', 'tools/framing-regression/**', 'app/src/main/java/com/abrah/nightmare/npu/H3CameraRule.kt', 'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt', 'tools/h3_camera_integration.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/h3-studio-av-horizontal-evidence-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile host-only Kotlin regression code
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v kotlinc >/dev/null; then
+            curl -fL --retry 2 --max-time 120 https://github.com/JetBrains/kotlin/releases/download/v2.1.21/kotlin-compiler-2.1.21.zip -o /tmp/kotlin.zip
+            unzip -q /tmp/kotlin.zip -d /tmp/h3-kotlin
+            export PATH="/tmp/h3-kotlin/kotlinc/bin:$PATH"
+          fi
+          kotlinc -version
+          src=app/src/main/java/com/abrah/nightmare/npu
+          reg=tools/framing-regression
+          kotlinc "$src/H3CameraRule.kt" "$src/H3FollowPerson.kt" "$src/H3HorizontalEvidence.kt" "$src/H3HeadTemporal.kt" "$src/H3HeadAcceptance.kt" "$src/H3HeadGuard.kt" "$src/H3FootClearance.kt" "$reg/Replay.kt" "$reg/HeadTemporalReplay.kt" "$reg/GuardReplay.kt" "$reg/BridgeReplay.kt" "$reg/FootReplay.kt" "$reg/CameraPreventionReplay.kt" -include-runtime -d /tmp/h3-replay.jar
+          for main in Replay HeadTemporalReplay GuardReplay BridgeReplay FootReplay CameraPreventionReplay; do
+            java -cp /tmp/h3-replay.jar "com.abrah.nightmare.npu.${main}Kt"
+          done
+      - name: Check integration script syntax
+        run: python -m py_compile tools/h3_camera_integration.py
