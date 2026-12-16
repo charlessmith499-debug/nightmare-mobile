@@ -1,8 +1,5 @@
 name: H3 measured CPU inference (no APK)
 on:
-  push:
-    branches: [h3-studio-av-horizontal-evidence-dev]
-    paths: ['.github/workflows/h3-linux-cpu-inference.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -143,7 +140,9 @@ jobs:
           rows=b''.join(b'\x00'+b''.join(bytes((220,60,40) if 64<x<192 and 64<y<192 else (30,80,120)) for x in range(w)) for y in range(h))
           open('reference.png','wb').write(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b''))
           PY
-          python3 tools/framing-regression/measure_cpu_inference.py --report cpu-evidence/inference.json --timeout 3600 -- "$cli" -M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -p 'A red square from <Picture 1> moves slowly to the right. <lora:fusion:1>' -r reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 256 --fps 24 --video-frames 8 -o cpu-evidence/probe.mp4
+          export NM_H3_CLIPPROJ="$PWD/weights/clipproj.safetensors"
+          test -s "$NM_H3_CLIPPROJ"
+          python3 tools/framing-regression/measure_cpu_inference.py --report cpu-evidence/inference.json --timeout 3600 -- "$cli" -M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -p 'A red square from <Picture 1> moves slowly to the right. <lora:fusion:1>' -r reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 256 --fps 24 --video-frames 5 -o cpu-evidence/probe.mp4
           test -s cpu-evidence/probe.mp4
           echo "Small CPU probe produced a file; quality and native anchor comparison remain unverified." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
