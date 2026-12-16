@@ -35,7 +35,8 @@ object H3FramingCheck {
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
         val recovery: Plan? = null, val composition: CompositionReport = CompositionReport(),
-        val horizontalStatus: String? = null, val horizontalDirection: String? = null)
+        val horizontalStatus: String? = null, val horizontalDirection: String? = null,
+        val headStatus: String? = null, val headPairs: Int = 0, val probableOcclusions: Int = 0)
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -389,9 +390,11 @@ object H3FramingCheck {
     /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
     fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false,
         shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false,
-        transitionStart: Float? = null): Scan? {
+        transitionStart: Float? = null, headDiagnostics: Boolean = false, bridgeReleased: Boolean = false): Scan? {
+        val headFrames = ArrayList<H3HeadTemporal.Frame>()
+        var headFps = 0
         val detector = PoseModel.open(context) ?: return null
-        detector.use { model ->
+        val baseline = detector.use { model ->
             RandomAccessFile(raw, "r").use { file ->
                 val head = ByteArray(20).also { file.readFully(it) }
                 check(String(head, 0, 4, Charsets.US_ASCII) == "NMV1")
@@ -445,6 +448,15 @@ object H3FramingCheck {
                             endpointStatus(tail, w, h, closeUp)
                         }
                     }
+                    if (headDiagnostics && expected == 2 && !closeUp) {
+                        headFps = fps
+                        for (s in samples) {
+                            val b = s.group ?: s.corroboratedPair ?: s.single
+                            val people = if (s.group != null || s.corroboratedPair != null) 2 else if (s.single != null) 1 else 0
+                            headFrames.add(H3HeadTemporal.Frame(s.index, people,
+                                b?.let { H3HeadTemporal.Box(it[0]/w,it[1]/h,it[2]/w,it[3]/h) }))
+                        }
+                    }
                     val crop = when {
                         closeUp -> null
                         recenterShots.isNotEmpty() -> segmentedPlan(w, h, count, fps, samples, shotFrames, recenterShots)
@@ -463,11 +475,23 @@ object H3FramingCheck {
                     val loss = sustainedLoss(samples, w, h, closeUp)
                     val recovery = if (expected == 2 && loss && !closeUp && endpoint == Endpoint.CLEAR && recenterShots.isEmpty())
                         recoveryPlan(w,h,count,fps,samples) else null
-                    return Scan(counter.report(), crop, loss,
+                    Scan(counter.report(), crop, loss,
                         if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint, recovery,
                         compositionReport(samples,w,h,closeUp), horizontal?.status?.name, horizontal?.firstWarning?.direction?.name)
                 } finally { bitmap.recycle() }
             }
         }
+        // The original pose session and bitmap are closed before a conditional pass can start.
+        if (headFrames.isEmpty()) return baseline
+        val heads = try {
+            H3HeadValidation.run(context, raw, headFrames, headFps, bridgeReleased, cancelled)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("H3FramingCheck", "Head evidence unavailable", e)
+            H3HeadValidation.Summary("UNAVAILABLE")
+        }
+        // Shadow evidence only: preserve loss, endpoint and crop until device validation.
+        return baseline.copy(headStatus = heads.status, headPairs = heads.pairs, probableOcclusions = heads.occlusions)
     }
 }
