@@ -13,6 +13,20 @@ class H3ReferenceBudgetTest {
         assertTrue(result[0].pixels > result[2].pixels)
         assertTrue(result.all { it.width % 32 == 0 && it.height % 32 == 0 })
     }
+    @Test fun twoCharactersAndOneGuidePrioritizeIdentityWithinExistingCap() {
+        val result = H3ReferenceBudget.allocate(640, 384, listOf(true, true, false),
+            List(3) { H3ReferenceBudget.Shape(1024, 1024) })
+        assertEquals(listOf(H3ReferenceBudget.Shape(320, 320),
+            H3ReferenceBudget.Shape(320, 320), H3ReferenceBudget.Shape(160, 160)), result)
+        assertEquals(230400L, result.sumOf { it.pixels })
+        assertTrue(result.sumOf { it.pixels } <= H3ReferenceBudget.totalPixels(640, 384))
+    }
+    @Test fun otherRoleCombinationsKeepPriorAllocation() {
+        val result = H3ReferenceBudget.allocate(640, 384, listOf(true, false, false),
+            List(3) { H3ReferenceBudget.Shape(1024, 1024) })
+        assertEquals(listOf(H3ReferenceBudget.Shape(320, 320),
+            H3ReferenceBudget.Shape(224, 224), H3ReferenceBudget.Shape(224, 224)), result)
+    }
     @Test fun portraitAndLandscapeStayWithinBudget() {
         val result = H3ReferenceBudget.allocate(640, 384, listOf(true, true),
             listOf(H3ReferenceBudget.Shape(768, 1024), H3ReferenceBudget.Shape(1024, 768)))
