@@ -300,3 +300,5 @@ jobs:
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
 # Explicitly requested in-place Fusion Lite candidate update 696. Tests must pass before signing.
+
+# Final assembly authorized after both native validation jobs passed; exact artifact inputs checked above.
