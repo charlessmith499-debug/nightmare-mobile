@@ -1,0 +1,31 @@
+name: H3 virtual phone cold boot diagnostic
+on:
+  push:
+    branches: [h3-virtual-phone-boot-repair-dev]
+    paths: ['.github/workflows/h3-virtual-phone-boot.yml', 'tools/boot-virtual-phone.sh']
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Prepare Android virtual device
+        run: |
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          echo no | avdmanager create avd --force --name h3-test --package "system-images;android-34;google_apis;x86_64"
+      - name: Execute cold boot diagnostic
+        run: bash tools/boot-virtual-phone.sh h3-test
+      - name: Preserve diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-virtual-phone-boot-logs
+          path: virtual-phone-logs/
