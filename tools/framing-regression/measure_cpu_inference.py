@@ -3,6 +3,7 @@
 import argparse
 import json
 import pathlib
+import resource
 import subprocess
 import time
 
@@ -42,7 +43,8 @@ def main():
                 break
             time.sleep(0.25)
         rc = proc.wait()
-    result = dict(exit_code=rc, timed_out=timed_out, elapsed_seconds=round(time.monotonic()-start, 2),
+    kernel_peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    result = dict(kernel_peak_child_rss_kib=kernel_peak, exit_code=rc, timed_out=timed_out, elapsed_seconds=round(time.monotonic()-start, 2),
                   sampled_peak_process_rss_kib=peak_rss, sampled_peak_process_swap_kib=peak_swap,
                   minimum_system_available_kib=min_available, samples=samples,
                   output_quality_verified=False)
