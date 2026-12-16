@@ -36,7 +36,8 @@ object H3FramingCheck {
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
         val recovery: Plan? = null, val composition: CompositionReport = CompositionReport(),
         val horizontalStatus: String? = null, val horizontalDirection: String? = null,
-        val headStatus: String? = null, val headPairs: Int = 0, val probableOcclusions: Int = 0)
+        val headStatus: String? = null, val headPairs: Int = 0, val probableOcclusions: Int = 0,
+        val headDecision: String = "BASELINE")
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -392,6 +393,7 @@ object H3FramingCheck {
         shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false,
         transitionStart: Float? = null, headDiagnostics: Boolean = false, bridgeReleased: Boolean = false): Scan? {
         val headFrames = ArrayList<H3HeadTemporal.Frame>()
+        val headBodyVerified = ArrayList<Boolean>()
         var headFps = 0
         val detector = PoseModel.open(context) ?: return null
         val baseline = detector.use { model ->
@@ -453,6 +455,7 @@ object H3FramingCheck {
                         for (s in samples) {
                             val b = s.group ?: s.corroboratedPair ?: s.single
                             val people = if (s.group != null || s.corroboratedPair != null) 2 else if (s.single != null) 1 else 0
+                            headBodyVerified.add(safeFraming(s,w,h))
                             headFrames.add(H3HeadTemporal.Frame(s.index, people,
                                 b?.let { H3HeadTemporal.Box(it[0]/w,it[1]/h,it[2]/w,it[3]/h) }))
                         }
@@ -484,7 +487,8 @@ object H3FramingCheck {
         // The original pose session and bitmap are closed before a conditional pass can start.
         if (headFrames.isEmpty()) return baseline
         val heads = try {
-            H3HeadValidation.run(context, raw, headFrames, headFps, bridgeReleased, cancelled)
+            H3HeadValidation.run(context, raw, headFrames, headFps, bridgeReleased, cancelled, headBodyVerified,
+                baseline.sustainedLoss || baseline.endpoint == Endpoint.RISK, baseline.endpoint == Endpoint.CLEAR)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -492,6 +496,7 @@ object H3FramingCheck {
             H3HeadValidation.Summary("UNAVAILABLE")
         }
         // Shadow evidence only: preserve loss, endpoint and crop until device validation.
-        return baseline.copy(headStatus = heads.status, headPairs = heads.pairs, probableOcclusions = heads.occlusions)
+        return baseline.copy(headStatus = heads.status, headPairs = heads.pairs, probableOcclusions = heads.occlusions,
+            headDecision = heads.decision)
     }
 }
