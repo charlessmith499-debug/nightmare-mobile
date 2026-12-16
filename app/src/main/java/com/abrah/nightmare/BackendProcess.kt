@@ -1076,6 +1076,13 @@ object BackendProcess {
                         // ⭐ The trial ([Prefs.v69Npu]): at most 3 workers + main on v69, or main's HVX deadlocks (HexAnima's
                         // `docs/PITFALLS.md`).
                         if (Prefs.v69Npu && belowDitNpu(DeviceProbe.caps())) put("GGML_HEXAGON_NHVX", "3")
+                         // Upstream 1.6.377 (#169/#186): four HVX threads resolve video color grids on RedMagic 10 Pro.
+                         // Restrict to reported device; preserve v81 and other devices' existing throughput.
+                         else if (spec?.family == Family.WAN &&
+                             (android.os.Build.MODEL.equals("NX789J", ignoreCase = true) ||
+                              android.os.Build.MODEL.contains("RedMagic 10 Pro", ignoreCase = true))) {
+                             put("GGML_HEXAGON_NHVX", "4")
+                         }
                         // ⭐⭐ …unless the GPU takes it ([DitGpu]): there, and wherever the person turned it on, a
                         // measured model renders on the Adreno with `dit/080`'s cuts and the tiny decoder (backend 052).
                         // ⚠ Not for a render that asked for the NPU ([ContextKey.npu]): the GPU route's tiny decoder
