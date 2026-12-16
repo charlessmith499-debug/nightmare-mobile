@@ -1,0 +1,37 @@
+name: H3 development generation resource preflight
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-generation-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Measure available inference resources without downloading weights
+        run: |
+          set -eu
+          mkdir -p evidence
+          python3 - <<'PY' | tee evidence/resources.txt
+          import os, shutil, pathlib
+          mem=dict((l.split(':')[0],int(l.split()[1])*1024) for l in pathlib.Path('/proc/meminfo').read_text().splitlines() if l.startswith(('MemTotal:', 'MemAvailable:')))
+          disk=shutil.disk_usage('.').free
+          print('CPU threads:',os.cpu_count())
+          print('RAM:',mem)
+          print('Free disk bytes:',disk)
+          print('GPU device nodes:',list(pathlib.Path('/dev').glob('nvidia*')))
+          print('Vulkan render nodes:',list(pathlib.Path('/dev/dri').glob('renderD*')))
+          print('Reference DiT bytes alone:',11564180576)
+          print('Conservative screening thresholds (not measured model peak): 32 GiB available RAM, 30 GiB free disk')
+          if mem['MemAvailable']<32*1024**3 or disk<30*1024**3:
+              print('BLOCKED: conservative resource screen failed; do not download model or attempt full inference on this runner.')
+          else:
+              print('RESOURCE SCREEN PASSED: actual model peak and runtime still unverified; no inference attempted.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h3-generation-resource-evidence
+          path: evidence/
