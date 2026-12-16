@@ -21,7 +21,7 @@ class H3RetentionTest {
         assertTrue(once.contains("detailed_description:\nS1 removes S2's baseball cap."))
         assertTrue(once.contains("non_diegetic_music:\nContinue the original soundtrack."))
         assertTrue(once.contains("do not repeat a completed action or reintroduce a removed item"))
-        assertTrue(once.contains("unless the shot explicitly specifies a close-up"))
+        assertTrue(once.contains("honor requested tighter compositions"))
     }
 
     @Test fun sceneRetentionPreservesHistoricalLightingAndDynamicWeather() {
@@ -33,6 +33,24 @@ class H3RetentionTest {
         assertTrue(out.contains("Honor explicit scene or lighting changes in the current shot"))
         assertTrue(out.endsWith("non_diegetic_music:\nContinue tango."))
         assertEquals(out, H3Retention.merge(out, guide, true))
+    }
+
+    @Test fun singleSubjectRetainsIdentityAndIntentionalChanges() {
+        val input = "A cyclist removes a helmet and rides onward."
+        val out = H3Retention.merge(input, "Picture 1: identity.", false)
+        assertTrue(out.contains(input))
+        assertTrue(out.contains("Keep each referenced subject's distinguishing features"))
+        assertTrue(out.contains("do not repeat a completed action or reintroduce a removed item"))
+        assertFalse(out.contains("S1 and S2"))
+        assertEquals(out, H3Retention.merge(out, "Picture 1: identity.", false))
+    }
+
+    @Test fun additionalRequestedSubjectsAndSceneChangesRemainAllowed() {
+        val input = "Two recurring characters meet a third person in a futuristic station."
+        val out = H3Retention.merge(input, guide, true)
+        assertTrue(out.contains(input))
+        assertTrue(out.contains("Additional subjects are allowed only when requested by the user"))
+        assertTrue(out.contains("Honor explicit scene or lighting changes in the current shot"))
     }
 
     @Test fun singleCharacterDoesNotReceiveTwoCharacterInstructions() {
