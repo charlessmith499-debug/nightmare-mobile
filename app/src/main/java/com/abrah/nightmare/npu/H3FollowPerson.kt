@@ -116,7 +116,10 @@ object H3FollowPerson {
                 Composition.EXTREME_CLOSE_UP -> "Frame the intended faces and heads; shoulders and limbs may leave the frame."
                 else -> error("Unexpected close composition")
             }
-            val timing = if (transition != null && transition > 0f)
+            val hasFullBodyOpening = shotAction(prompt).split('.', '!', '?', ';', '\n').any {
+                fullBodyOpening.containsMatchIn(it) && !negative.containsMatchIn(it)
+            }
+            val timing = if (transition != null && transition > 0f && hasFullBodyOpening)
                 "Preserve the requested opening full-body composition until the specified transition, then move smoothly into the tighter shot."
             else "Honor the requested opening composition and transition timing; do not force full-body framing on a directed tighter shot."
             "$MARKER $people stay within the intended composition. $scale $timing " +
