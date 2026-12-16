@@ -10,7 +10,7 @@ name: H3 Studio 696 reproducible ABI113 core
 on:
   push:
     branches: [h3-studio-av-fusion-696-dev]
-    paths: ['.github/workflows/h3-696-upstream-repro.yml']
+    paths: ['.github/workflows/h3-696-upstream-repro.yml', 'tools/h3_upstream_reproducible.py']
   workflow_dispatch:
 
 permissions:
@@ -79,7 +79,9 @@ jobs:
             git apply "$p"
           done
           python3 tools/h3_handoff_abi113.py app .
+          python3 -m py_compile tools/h3_upstream_reproducible.py
           python3 tools/h3_upstream_reproducible.py .
+          bash -n backend/build.sh
           grep -F 'DIT_ENGINE_ABI_VERSION 113' backend/src/DitEngine.h
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src
       - name: Build
