@@ -1,0 +1,94 @@
+name: H3 existing APK emulator smoke test (no new package)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths: ['.github/workflows/h3-existing-apk-emulator.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: h3-existing-apk-emulator
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/h3-studio-av-horizontal-evidence-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify retained signed package source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49829188680" | jq -e '.head_sha == "9dc79695e6268ef79b1d08fa10d461e32fe7b27b" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: H3-Studio-AV-1.6.389-h3studioav.21
+          run-id: 49829188680
+          github-token: ${{ github.token }}
+          path: retained-apk
+      - name: Verify APK checksum and identity
+        run: |
+          set -euo pipefail
+          mkdir -p emulator-evidence
+          (cd retained-apk && sha256sum -c SHA256SUMS.txt)
+          sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
+          apk=retained-apk/H3-Studio-AV-1.6.389-h3studioav.21.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > emulator-evidence/apk-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='698'" emulator-evidence/apk-badging.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > emulator-evidence/cert.txt
+          grep -F 'Signer #1 certificate SHA-256 digest: fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f' emulator-evidence/cert.txt
+      - name: Boot actual Android emulator and test existing APK
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo "BLOCKED: runner lacks KVM"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          emulator -accel-check | tee emulator-evidence/acceleration.txt
+          echo no | avdmanager create avd --force --name h3-smoke --package 'system-images;android-35;google_apis;x86_64'
+          emulator -avd h3-smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on -memory 3072 > emulator-evidence/emulator.log 2>&1 &
+          emu_pid=$!
+          trap 'adb logcat -d > emulator-evidence/logcat.txt 2>&1 || true; adb emu kill || true; kill "$emu_pid" 2>/dev/null || true' EXIT
+          timeout 180 adb wait-for-device
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell getprop > emulator-evidence/getprop.txt
+          adb shell getprop ro.product.cpu.abilist | tee emulator-evidence/abi.txt
+          adb shell getprop ro.dalvik.vm.native.bridge | tee emulator-evidence/native-bridge.txt
+          # Do not pretend an x86-only emulator can run an ARM64-only APK.
+          grep -q arm64-v8a emulator-evidence/abi.txt || { echo "BLOCKED: no ARM64 translation in this emulator image"; exit 1; }
+          apk=retained-apk/H3-Studio-AV-1.6.389-h3studioav.21.apk
+          app=com.abrah.nightmare.h3studioav
+          adb install --abi arm64-v8a "$apk" | tee emulator-evidence/install.txt
+          grep -Fx Success emulator-evidence/install.txt
+          adb shell dumpsys package "$app" > emulator-evidence/installed-package.txt
+          grep -F 'versionCode=698' emulator-evidence/installed-package.txt
+          adb shell input keyevent 82
+          adb logcat -c
+          component="$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$app" | tr -d '\r' | tail -1)"
+          [[ "$component" == "$app/"* ]]
+          adb shell am start -W -n "$component" | tee emulator-evidence/launch.txt
+          grep -F 'Status: ok' emulator-evidence/launch.txt
+          sleep 10
+          adb shell pidof "$app" | tee emulator-evidence/pid.txt
+          test -s emulator-evidence/pid.txt
+          adb shell uiautomator dump /sdcard/h3-ui.xml
+          adb pull /sdcard/h3-ui.xml emulator-evidence/ui.xml
+          adb exec-out screencap -p > emulator-evidence/startup.png
+          adb logcat -d -b crash > emulator-evidence/crashes.txt
+          if grep -F "Process: $app," emulator-evidence/crashes.txt; then exit 1; fi
+          echo "Existing signed 698 APK installed and launched. No new APK built. Snapdragon NPU, model inference, thermal behavior and camera drift are NOT tested by this smoke check." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-existing-apk-emulator-evidence
+          path: emulator-evidence/
+          if-no-files-found: warn
+          retention-days: 14
