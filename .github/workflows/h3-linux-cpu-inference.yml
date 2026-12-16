@@ -157,6 +157,24 @@ jobs:
           ffprobe -v error -show_streams -show_format -of json cpu-evidence/probe.avi > cpu-evidence/probe-media.json
           ffmpeg -v error -xerror -i cpu-evidence/probe.avi -map 0:v:0 -map 0:a:0 -f null -
           echo "Small CPU probe produced a file; quality and native anchor comparison remain unverified." >> "$GITHUB_STEP_SUMMARY"
+      - name: Paired continuation anchor experiment
+        run: |
+          set -euo pipefail
+          cli="$(find "$RUNNER_TEMP/h3-cpu" -type f -name sd-cli -executable | head -1)"
+          export NM_H3_CLIPPROJ="$PWD/weights/clipproj.safetensors"
+          ffmpeg -v error -i cpu-evidence/probe.avi -vf "select=eq(n\\,4)" -frames:v 1 cpu-evidence/continuation.png
+          test -s cpu-evidence/continuation.png
+          common=(-M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -p 'A red square from <Picture 1> continues moving slowly to the right. <lora:fusion:1>' -i cpu-evidence/continuation.png -r reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 256 --fps 24 --video-frames 5)
+          for mode in baseline corrected; do
+            extra=()
+            if [ "$mode" = corrected ]; then extra=(--extra-sample-args nm_h3_continuation_anchor=1); fi
+            python3 tools/framing-regression/measure_cpu_inference.py --report "cpu-evidence/$mode.json" --timeout 3600 -- "$cli" "${common[@]}" "${extra[@]}" -o "cpu-evidence/$mode.avi"
+            ffprobe -v error -show_streams -show_format -of json "cpu-evidence/$mode.avi" > "cpu-evidence/$mode-media.json"
+            ffmpeg -v error -xerror -i "cpu-evidence/$mode.avi" -map 0:v:0 -map 0:a:0 -f null -
+          done
+          if grep -F 'valid comparison, updates=4/4' cpu-evidence/baseline.log; then exit 1; fi
+          grep -F 'Nightmare H3 experimental continuation anchor: valid comparison, updates=4/4' cpu-evidence/corrected.log
+          echo "Anchor activation verified on synthetic square fixture only; human framing and release remain unverified." >> "$GITHUB_STEP_SUMMARY"
       - name: Audit continuation CLI and anchor eligibility
         if: always()
         run: |
