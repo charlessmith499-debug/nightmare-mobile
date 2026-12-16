@@ -2,7 +2,7 @@ name: H3 anchor Android validation (no APK)
 on:
   push:
     branches: [h3-studio-av-horizontal-evidence-dev]
-    paths: ['.github/workflows/h3-anchor-android-validation.yml']
+    paths: ['.github/workflows/h3-anchor-android-validation.yml', 'app/src/main/java/com/abrah/nightmare/npu/H3CameraRule.kt', 'app/src/main/java/com/abrah/nightmare/npu/H3FollowPerson.kt', 'tools/h3_anchor_request_integration.py']
   workflow_dispatch:
 permissions:
   contents: read
