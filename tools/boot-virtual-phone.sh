@@ -25,7 +25,13 @@ while (( SECONDS < deadline )); do
   boot=$(timeout 10 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
   if [[ "$boot" == 1 ]] && timeout 10 adb -s "$serial" shell pm path android | grep -q '^package:'; then
     echo "Android boot and package manager ready"
+    abi=$(adb -s "$serial" shell getprop ro.product.cpu.abilist | tr -d "\r")
+    bridge=$(adb -s "$serial" shell getprop ro.dalvik.vm.native.bridge | tr -d "\r")
+    printf "ABI=%s\nNative bridge=%s\n" "$abi" "$bridge" | tee "$out/abi.log"
     if [[ -n "$apk" ]]; then
+      [[ ",$abi," == *,arm64-v8a,* ]] || { echo "ARM64 not supported"; exit 1; }
+      test -s "$apk"
+      sha256sum "$apk" | tee "$out/apk.sha256"
       timeout 180 adb -s "$serial" install -r "$apk" | tee "$out/install.log"
       grep -qx Success "$out/install.log"
     fi
