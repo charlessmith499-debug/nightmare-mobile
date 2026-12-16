@@ -112,6 +112,13 @@ class H3FollowPersonTest {
         assertFalse(H3FollowPerson.allowsRecentering(out))
     }
 
+    @Test fun transitionTimeAloneDoesNotForceFullBodyOpening() {
+        val prompt = "detailed_description:\n[Shot 1] Start medium shot. Zoom in to faces only. [Camera transition: 70%]"
+        val out = H3FollowPerson.guide(prompt, true)
+        assertFalse(out.contains("Preserve the requested opening full-body composition"))
+        assertEquals(.7f, H3FollowPerson.transitionStart(out)!!, .001f)
+    }
+
     @Test fun transitionTimingIsLocalAndDoesNotOverrideExplicitFullBody() {
         fun shot(a: String) = "detailed_description:\n[Shot 1] $a\nnon_diegetic_music: tango"
         assertEquals(.7f, H3FollowPerson.transitionStart(shot("Start full-body. Zoom in to faces only. [Camera transition: 70%]"))!!, .001f)
