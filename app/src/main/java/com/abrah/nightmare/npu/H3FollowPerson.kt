@@ -89,8 +89,8 @@ object H3FollowPerson {
         val scale = when (composition(prompt)) {
             Composition.FULL_BODY -> "Use a wide full-body composition with both people, generous margins and their combined centre as the camera target. Widen rather than cut off either person."
             Composition.MEDIUM -> "Keep both principal faces and the intended upper-body area visible; allow lower-body cropping at the requested timing."
-            Composition.CLOSE_UP -> "Keep both principal faces visible together at the requested close-up scale and timing. Heads and shoulders are sufficient; lower bodies may leave the frame."
-            Composition.EXTREME_CLOSE_UP -> "Keep both principal faces visible at the requested extreme close-up scale and timing; shoulders and limbs may leave the frame."
+            Composition.CLOSE_UP -> "Keep both principal faces in the intended composition at the requested close-up scale and timing. Heads and shoulders are sufficient; lower bodies may leave the frame. Natural profiles and partial facial occlusion are allowed during close contact."
+            Composition.EXTREME_CLOSE_UP -> "Keep both principal faces in the intended extreme close-up composition and timing; shoulders and limbs may leave the frame. Natural profiles and partial facial occlusion are allowed during close contact."
         }
         val evidence = when {
             missing > 0 && edge > 0 -> "Maintain both people in the frame, including during their overlap and movement near the edges."
@@ -107,7 +107,23 @@ object H3FollowPerson {
     fun guide(prompt: String, twoPeople: Boolean): String {
         if (MARKER in prompt) return prompt
         val people = if (twoPeople) "Both principal people (S1 and S2)" else "All principal people"
-        val rule = "$MARKER $people remain visible together, normally from head to toe with room around limbs. " +
+        val mode = composition(prompt)
+        val transition = transitionStart(prompt)
+        val rule = if (mode != Composition.FULL_BODY) {
+            val scale = when (mode) {
+                Composition.MEDIUM -> "Frame the intended upper bodies and faces."
+                Composition.CLOSE_UP -> "Frame the intended faces, heads and shoulders together."
+                Composition.EXTREME_CLOSE_UP -> "Frame the intended faces and heads; shoulders and limbs may leave the frame."
+                else -> error("Unexpected close composition")
+            }
+            val timing = if (transition != null && transition > 0f)
+                "Preserve the requested opening full-body composition until the specified transition, then move smoothly into the tighter shot."
+            else "Honor the requested opening composition and transition timing; do not force full-body framing on a directed tighter shot."
+            "$MARKER $people stay within the intended composition. $scale $timing " +
+                "Generate recognizable facial features and natural hair detail at the changing scale; do not merely enlarge a soft face from the wide shot. " +
+                "Allow natural profile views and partial facial occlusion during close contact without losing either person's identity. " +
+                "Keep the shared centre of the people as the camera target, not detached clothing, hands or scenery. Keep the action and soundtrack unchanged."
+        } else "$MARKER $people remain visible together, normally from head to toe with room around limbs. " +
             "For full-body shots, keep the combined bounding area of the principal people near the image centre, with generous headroom, footroom and side margins. Honor deliberate shot-specific camera direction; move or widen the view only as needed for that framing and the requested movement. At the end of each shot retain the intended subjects for continuity. " +
             "The camera follows the people, not their hands, detached clothing, thrown objects or scenery. When an object leaves their hands, let it leave the frame while the camera stays with the people. During a turn, spin or dip, keep the entire group visible rather than tracking one moving limb or one person alone. " +
             "Full-body framing takes priority unless the current shot explicitly requests a deliberate close-up. A directed medium shot or extreme close-up is also an intentional exception to full-body framing. Respect the requested transition timing: lower bodies may leave frame in tighter shots, and shoulders and arms need not be visible in an extreme close-up. Keep all principal faces in frame together; never zoom early. Keep the action and soundtrack unchanged."
