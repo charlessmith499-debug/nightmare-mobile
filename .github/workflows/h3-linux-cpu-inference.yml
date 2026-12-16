@@ -151,6 +151,16 @@ jobs:
           ffprobe -v error -show_streams -show_format -of json cpu-evidence/probe.avi > cpu-evidence/probe-media.json
           ffmpeg -v error -i cpu-evidence/probe.avi -map 0:v:0 -f null -
           echo "Small CPU probe produced a file; quality and native anchor comparison remain unverified." >> "$GITHUB_STEP_SUMMARY"
+      - name: Audit continuation CLI and anchor eligibility
+        if: always()
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          mkdir -p cpu-evidence
+          git -C "$sub" grep -n -E 'start_image|ref_images|extra_sample_args|video_frames' -- examples > cpu-evidence/continuation-cli-source.txt
+          git -C "$sub" grep -n -E 'c_reference_blocks|c_position_ids|c_ref_images' -- src/pipeline > cpu-evidence/continuation-conditioning-source.txt
+          grep -n -E 'start|reference|extra-sample-args' cpu-evidence/cli-help.txt > cpu-evidence/continuation-cli-options.txt
+          echo "Interface audit only; no anchor comparison claimed." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
