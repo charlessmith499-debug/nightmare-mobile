@@ -16,7 +16,7 @@ import java.security.MessageDigest
 internal object H3ConditionalHeads {
     private const val SIZE=640
     private const val HASH="e9e89a5620b6e1eef42eaf8379580b8c97ede0f965b77896194010fc1a2d12db"
-    private fun verified(file: File): Boolean {
+    fun verified(file: File): Boolean {
         if (!file.isFile || file.length()!=7103728L) return false
         val sha=MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -67,7 +67,7 @@ internal object H3ConditionalHeads {
                                         val boxes=(result.get("boxes").get() as OnnxTensor).floatBuffer
                                         require(scores.remaining()==300 && boxes.remaining()==1200)
                                         (0 until 300).mapNotNull { i ->
-                                            if(scores.get(i)<=.4f) null else {
+                                            if(!scores.get(i).isFinite() || scores.get(i)<=.4f) null else {
                                                 val j=4*i; val x=boxes.get(j); val y=boxes.get(j+1)
                                                 val w=boxes.get(j+2); val h=boxes.get(j+3)
                                                 H3HeadTemporal.Box(x-w/2,y-h/2,x+w/2,y+h/2).takeIf { it.valid() }
