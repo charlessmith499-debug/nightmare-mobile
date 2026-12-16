@@ -32,6 +32,7 @@ internal object H3HeadValidation {
         if (first != H3HeadGuard.Reason.READY) return Summary(first.name)
         val model = File(BackendProcess.modelsDir(context), "h3_head_detector/model_quantized.onnx")
         if (!model.isFile) return Summary("MODEL_MISSING")
+        if (!H3ConditionalHeads.verified(model)) return Summary("MODEL_INVALID")
         return RandomAccessFile(raw,"r").use { file ->
             val header = ByteArray(20).also { file.readFully(it) }
             check(String(header,0,4,Charsets.US_ASCII)=="NMV1")
