@@ -1316,6 +1316,20 @@ object BackendProcess {
         }.apply { isDaemon = true; name = "backend-monitor" }.start()
     }
 
+    /** Non-blocking lease for an optional CPU check after an existing backend release.
+     * The process reference is cleared BEFORE stop() waits, so processId alone
+     * is insufficient. Hold the launch lock until the caller releases its CPU session.
+     * Never initiate a stop or reload solely for this optional check. */
+    internal fun <T : Any> withReleasedBackendForHeadCheck(action: () -> T): T? {
+        if (!launchLock.tryLock()) return null
+        try {
+            if (process != null || stopping?.isAlive == true) return null
+            return action()
+        } finally {
+            launchLock.unlock()
+        }
+    }
+
     fun stop(): Unit = launchLock.withLock {
         val p = synchronized(this) {
             val was = process
