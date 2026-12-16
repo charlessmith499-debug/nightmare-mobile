@@ -21,6 +21,21 @@ class H3ReferenceBudgetTest {
         assertEquals(230400L, result.sumOf { it.pixels })
         assertTrue(result.sumOf { it.pixels } <= H3ReferenceBudget.totalPixels(640, 384))
     }
+    @Test fun portraitReferencesKeepGuideWhenIdentityWeightingCannotImproveDetail() {
+        val result = H3ReferenceBudget.allocate(640, 384, listOf(true, true, false),
+            listOf(H3ReferenceBudget.Shape(768, 1024), H3ReferenceBudget.Shape(768, 1024),
+                H3ReferenceBudget.Shape(1024, 768)))
+        assertEquals(listOf(H3ReferenceBudget.Shape(256, 352),
+            H3ReferenceBudget.Shape(256, 352), H3ReferenceBudget.Shape(256, 192)), result)
+        assertTrue(result.sumOf { it.pixels } <= H3ReferenceBudget.totalPixels(640, 384))
+    }
+    @Test fun smallIdentitySourcesDoNotStarvePoseGuide() {
+        val result = H3ReferenceBudget.allocate(640, 384, listOf(true, true, false),
+            listOf(H3ReferenceBudget.Shape(128, 192), H3ReferenceBudget.Shape(128, 192),
+                H3ReferenceBudget.Shape(1024, 1024)))
+        assertEquals(listOf(H3ReferenceBudget.Shape(128, 192),
+            H3ReferenceBudget.Shape(128, 192), H3ReferenceBudget.Shape(192, 192)), result)
+    }
     @Test fun otherRoleCombinationsKeepPriorAllocation() {
         val result = H3ReferenceBudget.allocate(640, 384, listOf(true, false, false),
             List(3) { H3ReferenceBudget.Shape(1024, 1024) })
