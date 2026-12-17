@@ -1,0 +1,49 @@
+name: H3 saved human prior endpoint audit (no APK or model render)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths:
+      - '.github/workflows/h3-saved-human-prior-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/framing-regression
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-human-continuation-evidence
+          run-id: 50059591761
+          github-token: ${{ github.token }}
+          path: saved
+      - name: Verify provenance of retrieved clip and original CPU logs
+        run: |
+          cd saved
+          sha256sum -c <<'HASHES'
+          3f06372ae4b675b522d5d7107bbf68915cbd4c6f5b537e0e9b2d30bf3562ebbb  human-probe.avi
+          3cf653b81c3fb55c250bf5439de09fc8758ba7a383a00671004edbf467f4167a  human-probe.log
+          20db1b996c666f283dddb33714f396b93ee7b2c98030afecef7774f27ac2daee  human-probe.json
+          6de67c03266ba24431d78ac4457dd4570783f309c38e09eac77a95cf4066e89a  human-reference.png
+          HASHES
+      - name: Install same pose environment and media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m venv "$RUNNER_TEMP/pose"
+          "$RUNNER_TEMP/pose/bin/python" -m pip install -r saved/fixture/measurement-dependencies.txt
+      - name: Audit all decoded frames and the actual final frame
+        run: |
+          "$RUNNER_TEMP/pose/bin/python" tools/framing-regression/audit_h3_saved_prior.py --evidence saved --output review --width 256 --height 384 --requested 9
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-saved-human-endpoint-audit
+          path: review/
+          if-no-files-found: warn

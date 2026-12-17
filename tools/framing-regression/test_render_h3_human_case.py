@@ -1,5 +1,5 @@
 import unittest
-from render_h3_human_case import plan_case, CAMERA_PROMPTS
+from render_h3_human_case import plan_case, CAMERA_PROMPTS, resolve_native_frames
 from audit_h3_paired_evidence import command_fingerprint
 
 
@@ -28,6 +28,24 @@ class PlanTests(unittest.TestCase):
                             command_fingerprint(b)["normalized_argv_sha256"])
         self.assertEqual(a[a.index("-W")+1],"384")
         self.assertEqual(a[a.index("-H")+1],"256")
+
+    def test_observed_alignment(self):
+        log = "align video frames from 9 to 22 for MiniMax-H3\ngenerate_video 256x384x22"
+        self.assertEqual(resolve_native_frames(log,256,384,9),22)
+
+    def test_unaligned(self):
+        self.assertEqual(resolve_native_frames("generate_video 256x384x5",256,384,5),5)
+
+    def test_reject_unexplained_or_ambiguous_alignment(self):
+        for log in ("generate_video 256x384x22",
+                    "align video frames from 9 to 21 for MiniMax-H3\ngenerate_video 256x384x22",
+                    "align video frames from 8 to 22 for MiniMax-H3\ngenerate_video 256x384x22",
+                    "align video frames from 9 to 22 for MiniMax-H3\n"*2+"generate_video 256x384x22",
+                    "generate_video 256x384x9\ngenerate_video 256x384x9",
+                    "generate_video 384x256x9",
+                    "generate_video 256x384x5"):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                resolve_native_frames(log,256,384,9)
 
     def test_bad_dimensions(self):
         with self.assertRaises(ValueError):

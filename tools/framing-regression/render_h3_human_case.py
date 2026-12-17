@@ -4,10 +4,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
-from audit_h3_paired_evidence import audit_media, audit_pair
+from audit_h3_paired_evidence import audit_media, audit_pair, audit_log
 
 ROOT = Path(__file__).resolve().parent
 CASES = ("prior", "fixed-baseline", "fixed-corrected", "zoom-baseline", "zoom-corrected")
@@ -45,6 +46,36 @@ def plan_case(case, cli, width, height):
     return name,frames,argv
 
 
+def resolve_native_frames(log, width, height, requested):
+    """Accept exactly one explicit H3 alignment, never infer it from output size."""
+    dimensions = re.findall(r"generate_video (\d+)x(\d+)x(\d+)", log)
+    aligns = re.findall(r"align video frames from (\d+) to (\d+) for MiniMax-H3", log)
+    if len(dimensions) != 1:
+        raise ValueError("missing or ambiguous native render dimensions")
+    w, h, frames = map(int, dimensions[0])
+    if (w, h) != (width, height) or frames < requested or requested <= 0:
+        raise ValueError("unexpected native dimensions or truncated render")
+    if frames != requested:
+        if aligns != [(str(requested), str(frames))]:
+            raise ValueError("frame alignment not uniquely explained by native log")
+    elif aligns:
+        raise ValueError("unexpected alignment record for unchanged frame count")
+    return frames
+
+
+def verify_render(evidence, name, width, height, requested, corrected=False):
+    log = (evidence/(name+".log")).read_text()
+    timing = json.loads((evidence/(name+".json")).read_text())
+    if timing.get("exit_code") != 0 or timing.get("timed_out") is not False:
+        raise ValueError("inference did not complete")
+    frames = resolve_native_frames(log, width, height, requested)
+    native = audit_log(log, corrected, (width, height, frames))
+    if native["failures"]:
+        raise ValueError("native log audit failed: "+str(native["failures"]))
+    decoded = audit_media(evidence/(name+".avi"), (width, height, frames), 24)
+    return {"requested_frames":requested, "actual_frames":frames, "native":native, **decoded}
+
+
 def run(cmd, **kwargs):
     return subprocess.run(cmd, check=True, **kwargs)
 
@@ -70,7 +101,8 @@ def main():
     media=evidence/(name+".avi")
     with (evidence/(name+"-media.json")).open("w") as f:
         run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(media)],stdout=f)
-    decoded=audit_media(media,(width,height,frames),24)
+    decoded=verify_render(evidence,name,width,height,frames,args.case.endswith("-corrected"))
+    requested,frames=frames,decoded["actual_frames"]
     (evidence/(name+"-decoded.json")).write_text(json.dumps(decoded,indent=2)+"\n")
     measure=ROOT/"measure_human_continuation.py"
     if args.case=="prior":
@@ -80,6 +112,9 @@ def main():
     elif args.case.endswith("-corrected"):
         scenario=args.case.split("-")[0]
         baseline,corrected=f"{scenario}-baseline",f"{scenario}-corrected"
+        baseline_media=verify_render(evidence,baseline,width,height,requested)
+        if baseline_media["actual_frames"] != frames:
+            raise ValueError("paired renders have different aligned lengths")
         record=audit_pair(evidence,baseline,corrected,(width,height,frames),24)
         (evidence/(scenario+"-strict-audit.json")).write_text(json.dumps(record,indent=2)+"\n")
         if not record["paired_comparison_admissible"]:
