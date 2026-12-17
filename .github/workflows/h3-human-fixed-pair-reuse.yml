@@ -1,0 +1,231 @@
+name: H3 paired human fixed camera from validated endpoint (CPU only, no APK)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths:
+      - '.github/workflows/h3-human-fixed-pair-reuse.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0159acad7f4cb214847c27212b407f3fd9ce9f3c
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-human-continuation-evidence
+          run-id: 50059591761
+          github-token: ${{ github.token }}
+          path: archived-prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-saved-human-endpoint-audit
+          run-id: 50068884540
+          github-token: ${{ github.token }}
+          path: archived-audit
+      - name: Validate archived real endpoint and original reference before model setup
+        run: |
+          set -euo pipefail
+          sha256sum -c <<'HASHES'
+          3f06372ae4b675b522d5d7107bbf68915cbd4c6f5b537e0e9b2d30bf3562ebbb  archived-prior/human-probe.avi
+          6de67c03266ba24431d78ac4457dd4570783f309c38e09eac77a95cf4066e89a  archived-prior/human-reference.png
+          df68fc879b5db051f09dec5be66ff62833166fa1e94fc8798c9b7a7b798d3b3a  archived-prior/model-sha256.txt
+          933d74539cbcf6123cbc584ce4c1a8e7483377b88ce7bfab03d2a661aa7ef7fd  archived-audit/actual-endpoint.png
+          e2d89b0ad91042f62b9d5298fd7f02716fb6e5452b77b5d0723a3517986d5927  archived-audit/endpoint-audit.json
+          HASHES
+          python3 - <<'CHECK'
+          import json
+          a=json.load(open("archived-audit/endpoint-audit.json"))
+          assert a["eligible_for_paired_continuation"] is True
+          assert a["release_approved"] is False
+          assert a["used_endpoint_index"] == a["native_and_media"]["actual_frames"]-1 == 21
+          assert a["prior_pose"]["visible_landmarks"] == 17 and not a["prior_pose"]["edge"]
+          CHECK
+          test "$(cat archived-prior/source-commit.txt)" = "$(git rev-parse HEAD)"
+      - name: Resolve exact shipping source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          cd local-dream
+          sub=app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          git ls-tree HEAD "$sub"
+          git submodule update --init --recursive --depth 1 -- "$sub"
+          test "$(git -C "$sub" rev-parse HEAD)" = "$(git ls-tree HEAD "$sub" | awk '{print $3}')"
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+          out="$GITHUB_WORKSPACE/audit"
+          git rev-parse HEAD > "$out/local-dream.sha"
+          git -C "$sub" rev-parse HEAD > "$out/sdcpp.sha"
+          git -C "$sub" remote get-url origin > "$out/sdcpp.remote"
+          git -C "$sub" ls-tree HEAD ggml > "$out/ggml.pin"
+          git -C "$sub" grep -n -i -E 'ref_audio|ref_video|audio_guide|video_guide|guide_frame|audio_latent|sd_audio_t' -- include src examples > "$out/conditioning-symbols.txt" || test "$?" = 1
+          # The upstream tag is ABI 5, not the shipping ABI 111 engine.
+          # Replay the ordered repository series plus the current NPU release's 106-108 additions.
+          root="$GITHUB_WORKSPACE"
+          mapfile -t patches < <(grep -E '^backend-patches/dit/[^[:space:]]+\.patch$' "$root/backend-patches/dit/series")
+          test "${#patches[@]}" -gt 0
+          for n in 106 107 108; do
+            if printf '%s\n' "${patches[@]}" | grep -q "/$n-"; then continue; fi
+            mapfile -t matches < <(find "$root/backend-patches/dit" -maxdepth 1 -name "$n-*.patch" -printf '%P\n' | sort)
+            test "${#matches[@]}" -eq 1
+            patches+=("backend-patches/dit/${matches[0]}")
+          done
+          printf '%s\n' "${patches[@]}" > "$out/patch-series.txt"
+          for rel in "${patches[@]}"; do
+            case "$rel" in
+              *.ggml.patch) target="$sub/ggml"; args=() ;;
+              *.sdcpp.patch) target="$sub"; args=() ;;
+              *) target="."; args=(--directory=app/src/main/cpp) ;;
+            esac
+            git -C "$target" add -A -N
+            before=$(git -C "$target" diff | sha256sum)
+            git -C "$target" apply "${args[@]}" "$root/$rel"
+            git -C "$target" add -A -N
+            after=$(git -C "$target" diff | sha256sum)
+            test "$before" != "$after" || { echo "::error::No changes from $rel"; exit 1; }
+          done
+          # Exact upstream Qwen2/Qwen3-VL pretokenization fix; do not import unrelated Anima/MOSS runtime.
+          qwen="$root/backend-patches/dit/111-h3-qwen-pretokenize-hf.sdcpp.patch"
+          git -C "$sub" apply --check "$qwen"
+          git -C "$sub" apply "$qwen"
+          grep -F 'Qwen2Tokenizer::token_split' "$sub/src/tokenizers/qwen2_tokenizer.cpp"
+          git -C "$sub" diff --check
+          printf '%s\n' "$qwen" >> "$out/patch-series.txt"
+          grep -Eq '^#define DIT_ENGINE_ABI_VERSION 111$' app/src/main/cpp/include/DitEngine.h
+          git -C "$sub" grep -n -i -E 'ref_images|start_image|ref_audio|ref_video|audio_guide|video_guide|ref2va|sd_audio_t' -- include src > "$out/patched-conditioning-symbols.txt" || test "$?" = 1
+          # Stage ABI 112 only in this disposable audit checkout; never publish it.
+          bridge="$root/backend-patches/dit/spike-h3-av-audio-abi112.patch"
+          git apply --check --directory=app/src/main/cpp "$bridge"
+          git apply --directory=app/src/main/cpp "$bridge"
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 112' app/src/main/cpp/include/DitEngine.h
+          git diff --check -- app/src/main/cpp/include/DitEngine.h app/src/main/cpp/dit/DitEngine.cpp
+          echo "ABI 112 independent image/audio bridge applied; native compilation remains unverified"
+          # Test the mixed start/reference patch against the reconstructed engine.
+          mixed="$root/backend-patches/dit/spike-h3-av-mixed-start-reference.sdcpp.patch"
+          git -C "$sub" apply --check "$mixed"
+          git -C "$sub" apply "$mixed"
+          git -C "$sub" diff --check
+          git -C "$sub" diff -- src/pipeline/video.cpp src/model/diffusion/minimax_h3.hpp > "$out/mixed-conditioning-diff.txt"
+          echo "Mixed start/reference patch applied; compilation and device inference remain unverified"
+      - name: Stage experimental H3 video-latent split
+        run: |
+          set -euo pipefail
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          python3 tools/h3_native_split.py "$sub"
+          python3 tools/h3_vae_only.py "$sub"
+          python3 tools/h3_native_handoff.py "$sub"
+          python3 tools/h3_vae_stream_output.py "$sub"
+          python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
+          python3 tools/h3_phone_stream_frames.py local-dream/app/src/main/cpp
+          test "$(git -C "$sub" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          python3 tools/h3_native_anchor_experiment.py "$sub"
+          grep -F 'h3_anchor_euler_v1' local-dream/app/src/main/cpp/dit/DitEngine.cpp
+          git -C "$sub" diff --check
+          grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
+          git -C "$sub" diff --check
+          grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_decode_file' "$sub/include/stable-diffusion.h"
+          grep -F 'studio_h3_vae_new' "$sub/include/stable-diffusion.h"
+          echo "Experimental H3 split applied; no Android integration or device verification claimed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compile CPU-only CLI and measure build memory
+        run: |
+          set -euo pipefail
+          mkdir -p cpu-evidence
+          sub=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          cmake -S "$sub" -B "$RUNNER_TEMP/h3-cpu" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_EXAMPLES=ON -DSD_CUDA=OFF -DSD_VULKAN=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_NATIVE=OFF
+          /usr/bin/time -v -o cpu-evidence/build-time.txt cmake --build "$RUNNER_TEMP/h3-cpu" --target sd-cli -j 2
+          cli="$(find "$RUNNER_TEMP/h3-cpu" -type f -name sd-cli -executable | head -1)"
+          test -n "$cli"
+          "$cli" --help > cpu-evidence/cli-help.txt 2>&1
+          for option in --mmap --vae-tiling --extra-sample-args --threads; do grep -F -- "$option" cpu-evidence/cli-help.txt; done
+          ldd "$cli" > cpu-evidence/dependencies.txt
+          git rev-parse HEAD > cpu-evidence/source-commit.txt
+          echo "CPU CLI compiled. No model loaded; build memory is not inference memory." >> "$GITHUB_STEP_SUMMARY"
+      - name: Download catalog model files and verify lengths
+        run: |
+          set -euo pipefail
+          mkdir -p weights
+          get() {
+            curl --fail --location --retry 2 --connect-timeout 30 --max-time 1800 "$2" -o "weights/$1"
+            test "$(stat -c %s "weights/$1")" = "$3"
+          }
+          get dit.gguf https://huggingface.co/AbrahamPJ/minimax-h3-ref2va-pruned-q4_0-gguf/resolve/main/h3_ref2va_pruned_q4_0.gguf 11564180576
+          get vae.gguf https://huggingface.co/ZawShiShawn/Gestura-MiniMax-H3-VAE-GGUF/resolve/main/split/vae/minimax_h3_video_vae_Q8_0.gguf 2936962688
+          get audio_vae.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors 605254808
+          get llm.gguf https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen_Qwen3-VL-4B-Instruct-Q4_0.gguf 2375774112
+          get llm_vision.gguf https://huggingface.co/bartowski/Qwen_Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen_Qwen3-VL-4B-Instruct-f16.gguf 836180256
+          get clipproj.safetensors https://huggingface.co/NicoLab28/ClipProj-MiniMax-H3/resolve/main/mmh3-4b-ClipProj-v3.1.safetensors 26256128
+          get fusion.safetensors https://huggingface.co/lightx2v/Minimax-H3-Turbo-Fusion/resolve/660ce29d8082a504bc14bf6b7299e60441c05633/pruned/minimax_h3_ref2v_turbo_fusion_4step_v1.0_lite_r32_pruned_comfyui.safetensors 818925468
+          echo 'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81  weights/fusion.safetensors' | sha256sum -c
+          sha256sum weights/* > cpu-evidence/model-sha256.txt
+          cmp cpu-evidence/model-sha256.txt archived-prior/model-sha256.txt
+      - name: Install and verify media validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffprobe -version
+          ffmpeg -version
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: experiment-tools
+          sparse-checkout: tools/framing-regression
+      - name: Recheck archived reference and actual final frame with unchanged pose gate
+        run: |
+          set -euo pipefail
+          mkdir -p cpu-evidence
+          cp archived-prior/human-probe.avi cpu-evidence/human-probe.avi
+          cp archived-prior/human-reference.png cpu-evidence/human-reference.png
+          cp archived-prior/fixture/fixture-attribution.txt cpu-evidence/fixture-attribution.txt
+          cp archived-audit/actual-endpoint.png cpu-evidence/human-prior.png
+          cp archived-audit/endpoint-audit.json cpu-evidence/endpoint-audit.json
+          python3 -m venv "$RUNNER_TEMP/human-env"
+          py="$RUNNER_TEMP/human-env/bin/python"
+          "$py" -m pip install -r archived-prior/fixture/measurement-dependencies.txt
+          script=experiment-tools/tools/framing-regression/measure_human_continuation.py
+          "$py" "$script" --prior cpu-evidence/human-reference.png --preflight --report cpu-evidence/fixture-pose.json
+          "$py" "$script" --prior cpu-evidence/human-prior.png --preflight --report cpu-evidence/prior-pose.json
+          echo "Verified saved true endpoint; no repeat prior rendering." >> "$GITHUB_STEP_SUMMARY"
+      - name: Generate fixed-camera baseline
+        id: fixed_baseline
+        run: |
+          set -euo pipefail
+          cli="$(find "$RUNNER_TEMP/h3-cpu" -type f -name sd-cli -executable | head -1)"
+          test -x "$cli"
+          "$RUNNER_TEMP/human-env/bin/python" experiment-tools/tools/framing-regression/render_h3_human_case.py --cli "$cli" --case fixed-baseline
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && (steps.fixed_baseline.outcome == 'success' || steps.fixed_baseline.outcome == 'failure') }}
+        with:
+          name: h3-reused-prior-fixed-baseline
+          path: |
+            cpu-evidence/fixed-baseline*
+          if-no-files-found: warn
+      - name: Generate fixed-camera corrected clip and audit the pair
+        id: fixed_corrected
+        run: |
+          set -euo pipefail
+          cli="$(find "$RUNNER_TEMP/h3-cpu" -type f -name sd-cli -executable | head -1)"
+          test -x "$cli"
+          "$RUNNER_TEMP/human-env/bin/python" experiment-tools/tools/framing-regression/render_h3_human_case.py --cli "$cli" --case fixed-corrected
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && (steps.fixed_corrected.outcome == 'success' || steps.fixed_corrected.outcome == 'failure') }}
+        with:
+          name: h3-reused-prior-fixed-corrected
+          path: |
+            cpu-evidence/fixed-corrected*
+            cpu-evidence/fixed-strict-audit.json
+            cpu-evidence/fixed-comparison.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-reused-prior-paired-evidence
+          path: cpu-evidence/
+          if-no-files-found: warn
