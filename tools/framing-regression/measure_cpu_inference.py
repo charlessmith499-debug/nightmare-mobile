@@ -6,6 +6,7 @@ import pathlib
 import resource
 import subprocess
 import time
+from audit_h3_paired_evidence import command_fingerprint, reference_fingerprints
 
 def main():
     p = argparse.ArgumentParser()
@@ -17,6 +18,8 @@ def main():
     if not cmd or a.timeout <= 0:
         p.error("provide a command and positive timeout")
     a.report.parent.mkdir(parents=True, exist_ok=True)
+    fingerprint = command_fingerprint(cmd)
+    fingerprint['input_images'] = reference_fingerprints(cmd)
     peak_rss = peak_swap = 0
     min_available = None
     samples = 0
@@ -47,7 +50,7 @@ def main():
     result = dict(kernel_peak_child_rss_kib=kernel_peak, exit_code=rc, timed_out=timed_out, elapsed_seconds=round(time.monotonic()-start, 2),
                   sampled_peak_process_rss_kib=peak_rss, sampled_peak_process_swap_kib=peak_swap,
                   minimum_system_available_kib=min_available, samples=samples,
-                  output_quality_verified=False)
+                  output_quality_verified=False, command_fingerprint=fingerprint)
     a.report.write_text(json.dumps(result, indent=2)+"\n")
     print(json.dumps(result))
     return 124 if timed_out else (0 if rc == 0 else 1)

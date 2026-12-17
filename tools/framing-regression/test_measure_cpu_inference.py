@@ -17,6 +17,8 @@ class MeasurementTest(unittest.TestCase):
             self.assertEqual(p.returncode, expected, p.stderr)
             data = json.loads(report.read_text())
             self.assertFalse(data["output_quality_verified"])
+            self.assertEqual(len(data["command_fingerprint"]["normalized_argv_sha256"]),64)
+            self.assertEqual(data["command_fingerprint"]["anchor_option_count"],0)
             self.assertGreater(data["kernel_peak_child_rss_kib"], 0)
             return data, report.with_suffix(".log").read_text()
 

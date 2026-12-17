@@ -1,5 +1,7 @@
 import unittest
-from audit_h3_paired_evidence import audit_log, command_fingerprint, ANCHOR
+import tempfile
+from pathlib import Path
+from audit_h3_paired_evidence import audit_log, command_fingerprint, reference_fingerprints, matching_input_files, ANCHOR
 
 BASE = """Version: MiniMax-H3
 running in MiniMax H3 AV FLOW mode
@@ -38,6 +40,20 @@ class AuditTest(unittest.TestCase):
         self.assertTrue(self.check(CORRECTED.replace("256x384x17","256x384x9")))
         self.assertTrue(self.check(CORRECTED.replace("| 3/4","| 1/4")))
         self.assertTrue(self.check(CORRECTED.replace("save result video to","failed to write")))
+
+    def test_reference_bytes_not_just_filename(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"start.png"
+            r=Path(d)/"ref.png"
+            p.write_bytes(b"start")
+            r.write_bytes(b"ref")
+            args=["sd-cli","-i",str(p),"-r",str(r)]
+            old={"input_images":reference_fingerprints(args)}
+            self.assertTrue(matching_input_files(old,{"input_images":reference_fingerprints(args)}))
+            p.write_bytes(b"changed")
+            self.assertFalse(matching_input_files(old,{"input_images":reference_fingerprints(args)}))
+            p.unlink()
+            self.assertFalse(matching_input_files(old,{"input_images":reference_fingerprints(args)}))
 
     def test_command_parity(self):
         original=["sd-cli","--seed","1234","-p","public fixture","-i","prior.png","-o","baseline.avi"]

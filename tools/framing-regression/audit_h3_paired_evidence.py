@@ -35,6 +35,27 @@ def command_fingerprint(argv):
             "output_option_count":outputs,"anchor_option_count":anchors}
 
 
+def reference_fingerprints(argv):
+    """Hash the actual initial/reference images before execution, no paths or prompts."""
+    flags={"-i":"start","--init-img":"start","-r":"reference","--ref-image":"reference"}
+    out=[]
+    for i, arg in enumerate(argv[:-1]):
+        if arg in flags:
+            path=Path(argv[i+1])
+            digest=None
+            if path.is_file():
+                digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            out.append({"kind":flags[arg],"sha256":digest})
+    return out
+
+
+def matching_input_files(b,c):
+    inputs=b.get("input_images")
+    return (isinstance(inputs,list) and inputs==c.get("input_images")
+            and {i.get("kind") for i in inputs}=={"start","reference"}
+            and all(i.get("sha256") for i in inputs))
+
+
 def audit_log(log, corrected, expected):
     messages = re.findall(re.escape(ANCHOR) + r"[^\r\n]*", log)
     dimensions = [tuple(map(int,m)) for m in re.findall(r"generate_video (\d+)x(\d+)x(\d+)",log)]
@@ -105,10 +126,11 @@ def audit_pair(root, baseline, corrected, expected, fps):
         parity = "UNRECORDED: verify paired settings against exact workflow source"
     elif (b.get("normalized_argv_sha256")==c.get("normalized_argv_sha256")
           and b.get("output_option_count")==c.get("output_option_count")==1
-          and b.get("anchor_option_count")==0 and c.get("anchor_option_count")==1):
-        parity = "PASS: same command apart from output filename and anchor option"
+          and b.get("anchor_option_count")==0 and c.get("anchor_option_count")==1
+          and matching_input_files(b,c)):
+        parity = "PASS: same normalized command and source-image bytes apart from output filename and anchor option"
     else:
-        parity = "FAIL: command fingerprint or expected anchor/output options differ"
+        parity = "FAIL: command fingerprint, source-image bytes or expected options differ"
     passed = all(not item["failures"] for item in pairs.values()) and not parity.startswith("FAIL")
     return {"paired_render_evidence_valid":passed,
             "command_parity":parity,"paired_input_parity_verified":parity.startswith("PASS"),
