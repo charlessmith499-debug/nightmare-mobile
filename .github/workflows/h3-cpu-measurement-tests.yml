@@ -4,6 +4,9 @@ on:
     branches: [h3-studio-av-horizontal-evidence-dev]
     paths:
       - 'tools/framing-regression/*measure_cpu_inference.py'
+      - 'tools/framing-regression/human_motion_metrics.py'
+      - 'tools/framing-regression/test_human_motion_metrics.py'
+      - 'tools/framing-regression/measure_human_continuation.py'
       - '.github/workflows/h3-cpu-measurement-tests.yml'
   workflow_dispatch:
 permissions:
@@ -17,3 +20,10 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tools/framing-regression/test_measure_cpu_inference.py -v
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install numpy==1.26.4
+          python tools/framing-regression/test_human_motion_metrics.py -v
+          python -m py_compile tools/framing-regression/measure_human_continuation.py
