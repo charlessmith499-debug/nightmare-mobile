@@ -7,7 +7,79 @@ on:
 permissions:
   contents: read
 jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/framing-regression
+      - name: Preflight several public full-body references before model setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fixture-evidence/candidates
+          python3 -m venv "$RUNNER_TEMP/human-env"
+          py="$RUNNER_TEMP/human-env/bin/python"
+          "$py" -m pip install numpy==1.26.4 opencv-contrib-python==4.10.0.84 mediapipe==0.10.21
+          "$py" -m pip freeze > fixture-evidence/measurement-dependencies.txt
+          script=tools/framing-regression/measure_human_continuation.py
+          "$py" -m py_compile "$script"
+          selected=""
+          # Fixed candidate order; selection uses only the reference, never generated outputs.
+          # All four PHIL photos: CDC / Amanda Mills, 2011, public domain with attribution.
+          for id in 14111 14112 14113 14105; do
+            d="fixture-evidence/candidates/$id"
+            mkdir -p "$d"
+            printf 'Source: CDC Public Health Image Library %s; CDC/Amanda Mills, 2011. https://wwwn.cdc.gov/phil/Details.aspx?pid=%s\n' "$id" "$id" > "$d/attribution.txt"
+            if ! curl -fL --retry 2 --max-time 60 "https://wwwn.cdc.gov/phil/PHIL_Images/$id/${id}_lores.jpg" -o "$d/source.jpg"; then
+              echo DOWNLOAD_FAILED > "$d/result.txt"
+              continue
+            fi
+            sha256sum "$d/source.jpg" > "$d/source.sha256"
+            # Use a centered portrait canvas rather than left-aligned square padding.
+            if ! "$py" - "$d/source.jpg" "$d/reference.png" <<'PY'
+          import cv2, sys
+          src = cv2.imread(sys.argv[1])
+          if src is None: raise SystemExit("unreadable source")
+          h,w = src.shape[:2]
+          s = min(256/w,384/h)
+          nw,nh = round(w*s), round(h*s)
+          img = cv2.resize(src,(nw,nh),interpolation=cv2.INTER_AREA if s<1 else cv2.INTER_CUBIC)
+          l,t = (256-nw)//2,(384-nh)//2
+          img = cv2.copyMakeBorder(img,t,384-nh-t,l,256-nw-l,cv2.BORDER_CONSTANT,value=(0,0,0))
+          if not cv2.imwrite(sys.argv[2],img): raise SystemExit("write failed")
+          PY
+            then
+              echo PREPROCESS_FAILED > "$d/result.txt"
+              continue
+            fi
+            if "$py" "$script" --prior "$d/reference.png" --preflight --report "$d/pose.json" > "$d/preflight.log" 2>&1; then
+              echo PASS > "$d/result.txt"
+              if [ -z "$selected" ]; then selected="$id"; fi
+            else
+              echo REJECTED > "$d/result.txt"
+            fi
+            cat "$d/result.txt"
+            if [ -f "$d/pose.json" ]; then cat "$d/pose.json"; fi
+          done
+          test -n "$selected" || { echo "::error::No fixture meets unchanged pose and background criteria"; exit 1; }
+          d="fixture-evidence/candidates/$selected"
+          echo "$selected" > fixture-evidence/selected-id.txt
+          cp "$d/reference.png" fixture-evidence/human-reference.png
+          cp "$d/source.jpg" fixture-evidence/source.jpg
+          cp "$d/pose.json" fixture-evidence/fixture-pose.json
+          cp "$d/attribution.txt" fixture-evidence/fixture-attribution.txt
+          echo "Preflight selected PHIL $selected" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-human-fixture-preflight
+          path: fixture-evidence/
+          if-no-files-found: error
   compile:
+    needs: fixture
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -143,19 +215,19 @@ jobs:
           ref: ${{ github.sha }}
           path: experiment-tools
           sparse-checkout: tools/framing-regression
-      - name: Install independent pose measurement and preflight public fixture
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-human-fixture-preflight
+          path: cpu-evidence/fixture
+      - name: Install independent pose measurement and verify selected reference
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/human-env"
           py="$RUNNER_TEMP/human-env/bin/python"
-          "$py" -m pip install numpy==1.26.4 opencv-contrib-python==4.10.0.84 mediapipe==0.10.21
+          "$py" -m pip install -r cpu-evidence/fixture/measurement-dependencies.txt
           script=experiment-tools/tools/framing-regression/measure_human_continuation.py
           "$py" -m py_compile "$script"
-          "$py" -m pip freeze > cpu-evidence/measurement-dependencies.txt
-          curl -fL --retry 2 --max-time 120 https://wwwn.cdc.gov/phil/PHIL_Images/14105/14105_lores.jpg -o cpu-evidence/source.jpg
-          printf '%s\n' 'Source: CDC Public Health Image Library 14105, photographer Amanda Mills, 2011; public domain, CDC attribution required. https://wwwn.cdc.gov/PHIL/Details.aspx?pid=14105' > cpu-evidence/fixture-attribution.txt
-          sha256sum cpu-evidence/source.jpg > cpu-evidence/fixture-sha256.txt
-          ffmpeg -v error -i cpu-evidence/source.jpg -vf "scale=170:256,pad=256:256:0:0:black" -frames:v 1 cpu-evidence/human-reference.png
+          cp cpu-evidence/fixture/human-reference.png cpu-evidence/human-reference.png
           "$py" "$script" --prior cpu-evidence/human-reference.png --preflight --report cpu-evidence/fixture-pose.json
       - name: Generate human prior shot and paired continuation cases
         run: |
@@ -164,22 +236,22 @@ jobs:
           export NM_H3_CLIPPROJ="$PWD/weights/clipproj.safetensors"
           py="$RUNNER_TEMP/human-env/bin/python"
           script=experiment-tools/tools/framing-regression/measure_human_continuation.py
-          common=(-M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -r cpu-evidence/human-reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 256 --fps 24)
+          common=(-M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -r cpu-evidence/human-reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 384 --fps 24)
           measure() {
             local name="$1"; shift
             python3 tools/framing-regression/measure_cpu_inference.py --report "cpu-evidence/$name.json" --timeout 3600 -- "$cli" "${common[@]}" "$@" -o "cpu-evidence/$name.avi"
             ffprobe -v error -show_streams -show_format -of json "cpu-evidence/$name.avi" > "cpu-evidence/$name-media.json"
             ffmpeg -v error -xerror -i "cpu-evidence/$name.avi" -map 0:v:0 -map 0:a:0 -f null -
           }
-          measure human-probe --video-frames 9 -p 'Full-body view of the woman from <Picture 1> gently starting a resistance-band curl. Stationary camera, head and shoes fully visible. <lora:fusion:1>'
+          measure human-probe --video-frames 9 -p 'Full-body view of the woman from <Picture 1> gently starting to bend her elbows and lift her hands. Stationary camera, head and shoes fully visible. <lora:fusion:1>'
           ffmpeg -v error -i cpu-evidence/human-probe.avi -vf "select=eq(n\,8)" -frames:v 1 cpu-evidence/human-prior.png
           test -s cpu-evidence/human-prior.png
           "$py" "$script" --prior cpu-evidence/human-prior.png --preflight --report cpu-evidence/prior-pose.json
           for scenario in fixed zoom; do
             if [ "$scenario" = fixed ]; then
-              prompt='The woman from <Picture 1> continues curling the resistance band by bending her elbows and lifting her hands. Her feet stay planted. Keep camera position and background fixed; her head and both shoes remain fully in frame. <lora:fusion:1>'
+              prompt='The woman from <Picture 1> continues the exercise by bending her elbows and lifting her hands. Her feet stay planted. Keep camera position and background fixed; her head and both shoes remain fully in frame. <lora:fusion:1>'
             else
-              prompt='The woman from <Picture 1> continues curling the resistance band by bending her elbows and lifting her hands. Her feet stay planted. Camera gently zooms toward her by about ten percent while retaining her full body and both shoes in view. <lora:fusion:1>'
+              prompt='The woman from <Picture 1> continues the exercise by bending her elbows and lifting her hands. Her feet stay planted. Camera gently zooms toward her by about ten percent while retaining her full body and both shoes in view. <lora:fusion:1>'
             fi
             printf '%s\n' "$prompt" > "cpu-evidence/$scenario-prompt.txt"
             for mode in baseline corrected; do
