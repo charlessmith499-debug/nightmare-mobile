@@ -4,6 +4,8 @@ on:
     branches: [h3-studio-av-horizontal-evidence-dev]
     paths:
       - 'tools/framing-regression/*measure_cpu_inference.py'
+      - 'tools/framing-regression/render_h3_human_case.py'
+      - 'tools/framing-regression/test_render_h3_human_case.py'
       - 'tools/framing-regression/audit_h3_paired_evidence.py'
       - 'tools/framing-regression/test_audit_h3_paired_evidence.py'
       - 'tools/framing-regression/human_motion_metrics.py'
@@ -23,6 +25,7 @@ jobs:
           persist-credentials: false
       - run: python3 tools/framing-regression/test_measure_cpu_inference.py -v
       - run: python3 tools/framing-regression/test_audit_h3_paired_evidence.py -v
+      - run: python3 tools/framing-regression/test_render_h3_human_case.py -v
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
