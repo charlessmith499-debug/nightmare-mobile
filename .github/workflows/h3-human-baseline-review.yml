@@ -1,0 +1,69 @@
+name: H3 independent human baseline review (CPU diagnostics only, no APK)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths:
+      - '.github/workflows/h3-human-baseline-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/framing-regression
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50069333909
+          github-token: ${{ github.token }}
+          name: h3-reused-prior-fixed-baseline
+          path: baseline
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50068884540
+          github-token: ${{ github.token }}
+          name: h3-saved-human-endpoint-audit
+          path: actual-endpoint
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50059591761
+          github-token: ${{ github.token }}
+          name: h3-human-continuation-evidence
+          path: original
+      - name: Verify baseline and immutable prior inputs
+        run: |
+          sha256sum -c <<'HASHES'
+          ec6c3b4758ba0acd3b2aae25d8890bd77a8d694342c2ef4ee331bcf089502270  baseline/fixed-baseline.avi
+          d22aa09a5a77ed4addda9fd2af4d535d176730ec4270b1fe17ed938de3a4b5b1  baseline/fixed-baseline.json
+          c4d3bd8a7f79684754ffef05bf5ccca6dd51abdc68ca2527bd46933f35ead0dc  baseline/fixed-baseline.log
+          933d74539cbcf6123cbc584ce4c1a8e7483377b88ce7bfab03d2a661aa7ef7fd  actual-endpoint/actual-endpoint.png
+          6de67c03266ba24431d78ac4457dd4570783f309c38e09eac77a95cf4066e89a  original/human-reference.png
+          HASHES
+      - name: Install original pinned pose and media environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m venv "$RUNNER_TEMP/pose"
+          "$RUNNER_TEMP/pose/bin/python" -m pip install -r original/fixture/measurement-dependencies.txt
+      - name: Inspect native and all decoded baseline frames
+        run: |
+          p="$RUNNER_TEMP/pose/bin/python"
+          "$p" tools/framing-regression/test_audit_h3_fixed_baseline.py -v
+          tools=tools/framing-regression
+          "$p" "$tools/review_h3_pair_visual.py" --directory baseline --output visual --prior actual-endpoint/actual-endpoint.png --reference original/human-reference.png --width 256 --height 384 --requested 17 --baseline-only
+          "$p" "$tools/audit_h3_fixed_baseline.py" --evidence baseline --prior actual-endpoint/actual-endpoint.png --reference original/human-reference.png --frames-dir visual/baseline --report diagnostics/strict-baseline.json
+          "$p" "$tools/review_h3_background.py" --reference actual-endpoint/actual-endpoint.png --frames-dir visual/baseline --frames 22 --report diagnostics/supplemental-background.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-human-fixed-baseline-independent-measurements
+          path: |
+            diagnostics/
+            visual/visual-review.json
+            visual/frames-*.png
+          if-no-files-found: warn
