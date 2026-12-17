@@ -1,0 +1,73 @@
+name: H3 archived camera re-audit (diagnostics only, no APK)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths:
+      - '.github/workflows/h3-camera-reaudit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  camera-re-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fixed, zoom]
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f203373ee896becd2091df8e7551f9581f72e8bf
+          persist-credentials: false
+          path: original-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-${{ matrix.scenario }}-challenge-evidence
+          run-id: 50090679532
+          github-token: ${{ github.token }}
+          path: archived-challenge
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-human-continuation-evidence
+          run-id: 50059591761
+          github-token: ${{ github.token }}
+          path: archived-prior
+      - name: Prepare the archived measurement dependencies (no model, no APK)
+        run: |
+          set -euo pipefail
+          command -v ffmpeg || { sudo apt-get update; sudo apt-get install -y ffmpeg; }
+          python3 -m venv "$RUNNER_TEMP/camera-env"
+          "$RUNNER_TEMP/camera-env/bin/python" -m pip install -r archived-prior/fixture/measurement-dependencies.txt
+          mkdir -p camera-reaudit
+          "$RUNNER_TEMP/camera-env/bin/python" -m pip freeze > camera-reaudit/dependencies.txt
+          git rev-parse HEAD > camera-reaudit/diagnostic-source.txt
+          git -C original-tools rev-parse HEAD > camera-reaudit/original-source.txt
+      - name: Run independently calibrated camera diagnostic tests
+        run: |
+          set -euo pipefail
+          cd tools/framing-regression/camera-reaudit
+          "$RUNNER_TEMP/camera-env/bin/python" -m unittest -v test_h3_camera_patch_audit 2>&1 | tee "$GITHUB_WORKSPACE/camera-reaudit/calibration-tests.txt"
+      - name: Re-measure exactly the archived 39 frames and export inlier overlays
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/camera-env/bin/python" tools/framing-regression/camera-reaudit/review_archived_camera.py "$SCENARIO" archived-challenge camera-reaudit/patch-review
+      - name: Locate exact original rejection stages without changing the original estimator
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/original-tools/tools/framing-regression"
+          "$RUNNER_TEMP/camera-env/bin/python" tools/framing-regression/camera-reaudit/trace_original_camera.py "$SCENARIO" archived-challenge camera-reaudit/original-rejections.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-${{ matrix.scenario }}-camera-reaudit
+          path: camera-reaudit/
+          if-no-files-found: error
