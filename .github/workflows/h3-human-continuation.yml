@@ -28,27 +28,45 @@ jobs:
           "$py" -m py_compile "$script"
           selected=""
           # Fixed candidate order; selection uses only the reference, never generated outputs.
-          # All four PHIL photos: CDC / Amanda Mills, 2011, public domain with attribution.
-          for id in 14111 14112 14113 14105; do
+          # PHIL photos and clearly licensed Wikimedia photos; all provenance stored.
+          for id in 14077 14076 14102 warrior clinic band 14111 14112 14113 14105; do
             d="fixture-evidence/candidates/$id"
             mkdir -p "$d"
-            printf 'Source: CDC Public Health Image Library %s; CDC/Amanda Mills, 2011. https://wwwn.cdc.gov/phil/Details.aspx?pid=%s\n' "$id" "$id" > "$d/attribution.txt"
-            if ! curl -fL --retry 2 --max-time 60 "https://wwwn.cdc.gov/phil/PHIL_Images/$id/${id}_lores.jpg" -o "$d/source.jpg"; then
+            case "$id" in
+              warrior)
+                url='https://upload.wikimedia.org/wikipedia/commons/0/06/Warrior_II.jpg'
+                printf '%s\n' 'Warrior II.jpg | lululemon athletica | CC BY 2.0 https://creativecommons.org/licenses/by/2.0/ | https://commons.wikimedia.org/wiki/File:Warrior_II.jpg | Resized/padded; experimental video adaptation.' > "$d/attribution.txt"
+                ;;
+              clinic)
+                url='https://upload.wikimedia.org/wikipedia/commons/a/a7/Workout_session_in_a_fitness_clinic_room_with_a_woman_using_a_bar.jpg'
+                printf '%s\n' 'Workout session in a fitness clinic room with a woman using a bar.jpg | Shixart1985 | CC BY 2.0 https://creativecommons.org/licenses/by/2.0/ | https://commons.wikimedia.org/wiki/File:Workout_session_in_a_fitness_clinic_room_with_a_woman_using_a_bar.jpg | Resized/padded; experimental video adaptation.' > "$d/attribution.txt"
+                ;;
+              band)
+                url='https://upload.wikimedia.org/wikipedia/commons/8/80/Woman_exercising_with_resistance_band_in_a_gym_setting.jpg'
+                printf '%s\n' 'Woman exercising with resistance band in a gym setting.jpg | Shixart1985 | CC BY 2.0 https://creativecommons.org/licenses/by/2.0/ | https://commons.wikimedia.org/wiki/File:Woman_exercising_with_resistance_band_in_a_gym_setting.jpg | Resized/padded; experimental video adaptation.' > "$d/attribution.txt"
+                ;;
+              *)
+                url="https://wwwn.cdc.gov/phil/PHIL_Images/$id/${id}_lores.jpg"
+                printf 'Source: CDC Public Health Image Library %s; CDC/Amanda Mills, 2011. https://wwwn.cdc.gov/phil/Details.aspx?pid=%s\n' "$id" "$id" > "$d/attribution.txt"
+                ;;
+            esac
+            if ! curl -fL --retry 2 --max-time 60 -A 'NightmareMobile-H3-CPU-validation/1.0 (public research fixture)' "$url" -o "$d/source.jpg"; then
               echo DOWNLOAD_FAILED > "$d/result.txt"
               continue
             fi
             sha256sum "$d/source.jpg" > "$d/source.sha256"
-            # Use a centered portrait canvas rather than left-aligned square padding.
+            # Preserve landscape/portrait orientation and aspect ratio without cropping.
             if ! "$py" - "$d/source.jpg" "$d/reference.png" <<'PY'
           import cv2, sys
           src = cv2.imread(sys.argv[1])
           if src is None: raise SystemExit("unreadable source")
           h,w = src.shape[:2]
-          s = min(256/w,384/h)
+          cw,ch = (384,256) if w>h else (256,384)
+          s = min(cw/w,ch/h)
           nw,nh = round(w*s), round(h*s)
           img = cv2.resize(src,(nw,nh),interpolation=cv2.INTER_AREA if s<1 else cv2.INTER_CUBIC)
-          l,t = (256-nw)//2,(384-nh)//2
-          img = cv2.copyMakeBorder(img,t,384-nh-t,l,256-nw-l,cv2.BORDER_CONSTANT,value=(0,0,0))
+          l,t = (cw-nw)//2,(ch-nh)//2
+          img = cv2.copyMakeBorder(img,t,ch-nh-t,l,cw-nw-l,cv2.BORDER_CONSTANT,value=(0,0,0))
           if not cv2.imwrite(sys.argv[2],img): raise SystemExit("write failed")
           PY
             then
@@ -71,7 +89,7 @@ jobs:
           cp "$d/source.jpg" fixture-evidence/source.jpg
           cp "$d/pose.json" fixture-evidence/fixture-pose.json
           cp "$d/attribution.txt" fixture-evidence/fixture-attribution.txt
-          echo "Preflight selected PHIL $selected" >> "$GITHUB_STEP_SUMMARY"
+          echo "Preflight selected $selected" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -236,14 +254,17 @@ jobs:
           export NM_H3_CLIPPROJ="$PWD/weights/clipproj.safetensors"
           py="$RUNNER_TEMP/human-env/bin/python"
           script=experiment-tools/tools/framing-regression/measure_human_continuation.py
-          common=(-M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -r cpu-evidence/human-reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W 256 -H 384 --fps 24)
+          read -r width height < <("$py" -c 'import cv2; h,w=cv2.imread("cpu-evidence/human-reference.png").shape[:2]; print(w,h)')
+          test "$width" -eq 256 -o "$width" -eq 384
+          test "$height" -eq 256 -o "$height" -eq 384
+          common=(-M vid_gen --diffusion-model weights/dit.gguf --vae weights/vae.gguf --audio-vae weights/audio_vae.safetensors --llm weights/llm.gguf --llm_vision weights/llm_vision.gguf --lora-model-dir weights -r cpu-evidence/human-reference.png --cfg-scale 1 --mmap --vae-tiling --threads 4 --sampling-method euler --flow-shift 12 --steps 4 --seed 1234 -W "$width" -H "$height" --fps 24)
           measure() {
             local name="$1"; shift
             python3 tools/framing-regression/measure_cpu_inference.py --report "cpu-evidence/$name.json" --timeout 3600 -- "$cli" "${common[@]}" "$@" -o "cpu-evidence/$name.avi"
             ffprobe -v error -show_streams -show_format -of json "cpu-evidence/$name.avi" > "cpu-evidence/$name-media.json"
             ffmpeg -v error -xerror -i "cpu-evidence/$name.avi" -map 0:v:0 -map 0:a:0 -f null -
           }
-          measure human-probe --video-frames 9 -p 'Full-body view of the woman from <Picture 1> gently starting to bend her elbows and lift her hands. Stationary camera, head and shoes fully visible. <lora:fusion:1>'
+          measure human-probe --video-frames 9 -p 'Full-body view of the woman from <Picture 1> gently starting a slow controlled arm movement. Stationary camera, head and shoes fully visible. <lora:fusion:1>'
           ffmpeg -v error -i cpu-evidence/human-probe.avi -vf "select=eq(n\,8)" -frames:v 1 cpu-evidence/human-prior.png
           test -s cpu-evidence/human-prior.png
           "$py" "$script" --prior cpu-evidence/human-prior.png --preflight --report cpu-evidence/prior-pose.json
