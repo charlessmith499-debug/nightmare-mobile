@@ -32,3 +32,23 @@ endpoint scale approximately 1.0007; zoom 2/5, frame 10 scale approximately
 original prospective gate. More complete re-audit is necessary. These are
 retrospective samples on one fixture, not proof of the anchor's efficacy or release.
 The earlier human pair's native 4/4 evidence remains valid as activation evidence only.
+
+## Full local archive remeasure (December 17, 2026)
+
+All 78 archived frames were decoded from both AVIs and independently checked
+against the archived PNGs, pixel for pixel.
+
+- Fixed: 39/39 usable; 28/28 overlapping original strict/supplemental
+  estimates agreed (28 method/frame comparisons, not 28 unique frames).
+  Max normalized frame-wide displacement 0.00125344 (0.125344%),
+  endpoint scale 1.000719. The intended fixed camera does not demonstrate
+  a meaningful 4% drift challenge.
+- Zoom: 19/39 usable (all frames 1–19), scale 1.073090 at frame 10,
+  1.167360 at frame 19 (8 inlier pairs, median reprojection error 0.741 px).
+  No endpoint or independent original-method cross-check, thus still
+  inconclusive. The measured partial zoom is not an endpoint zoom or
+  evidence that the requested 10% is preserved.
+- Calibration 6/6 passed locally. No corrected challenge render was
+  triggered. The original challenge thresholds and 4/4 native anchor
+  implementation remain unchanged. CI replays the original rejection
+  functions and independently repeats the archive remeasure.
