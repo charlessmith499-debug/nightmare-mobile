@@ -21,12 +21,12 @@ def pose_frame(pose, frame):
 
 def geometry(a):
     if a is None or not np.isfinite(a).all():
-        return {"detected":False,"full_body":False,"edge":None}
+        return {"detected":False,"full_body":False,"edge":None,"missing_landmarks":BODY.copy()}
     good = a[BODY,2] >= .5
     pts = a[BODY,:2][good]
     torso_ok = bool(np.all(a[TORSO,2] >= .5))
     if not torso_ok or len(pts) < 4:
-        return {"detected":False,"full_body":False,"edge":None}
+        return {"detected":False,"full_body":False,"edge":None,"missing_landmarks":[i for i in BODY if a[i,2] < .5]}
     lo,hi = pts.min(axis=0),pts.max(axis=0)
     center = a[TORSO,:2].mean(axis=0)
     scale = float(np.linalg.norm(a[[11,12],:2].mean(axis=0)-a[[23,24],:2].mean(axis=0)))
@@ -34,7 +34,8 @@ def geometry(a):
     edge = bool(np.any(lo < .03) or np.any(hi > .97))
     return {"detected":True,"full_body":full,"edge":edge,"center":center.tolist(),
             "bbox":[*lo.tolist(),*hi.tolist()],"torso_scale":scale,
-            "visible_landmarks":int(good.sum())}
+            "visible_landmarks":int(good.sum()),
+            "missing_landmarks":[i for i,ok in zip(BODY,good) if not ok]}
 
 def articulation(a,b):
     if a is None or b is None:
@@ -170,8 +171,12 @@ def main():
     with mp.solutions.pose.Pose(static_image_mode=True,model_complexity=1,min_detection_confidence=.5) as pose:
         if a.preflight:
             g=geometry(pose_frame(pose,prior))
-            Path(a.report).write_text(json.dumps(g,indent=2))
-            if not g["full_body"] or g["edge"]: raise SystemExit("Fixture does not have reliable full-body pose")
+            g["background_self_match"] = camera(prior,prior,g,g)
+            Path(a.report).write_text(json.dumps(g,indent=2,allow_nan=False))
+            if not g["full_body"] or g["edge"]:
+                raise SystemExit("Fixture does not have reliable full-body pose")
+            if g["background_self_match"] is None:
+                raise SystemExit("Fixture has insufficient independent background features")
             return
         b=evaluate(pose,prior,read_video(a.baseline),a.frames)
         c=evaluate(pose,prior,read_video(a.corrected),a.frames)
