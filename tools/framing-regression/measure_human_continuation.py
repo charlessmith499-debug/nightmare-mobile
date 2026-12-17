@@ -6,6 +6,8 @@ from pathlib import Path
 import cv2
 import mediapipe as mp
 import numpy as np
+from human_motion_metrics import (camera_transform_metrics, joint_angle_changes,
+                                  expanded_camera_diagnostic)
 
 # MediaPipe pose indices; head proxy, shoulders, elbows, wrists, hips, knees, ankles, heels, feet.
 BODY = [0,11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32]
@@ -84,10 +86,7 @@ def camera(a,b,ga,gb):
     support=x[inliers.ravel().astype(bool)]
     if np.ptp(support[:,0])<.25*w or np.ptp(support[:,1])<.15*h:
         return None
-    c=np.array([w/2,h/2])
-    delta=(mat[:,:2]@c+mat[:,2]-c)/[w,h]
-    return {"center_shift":delta.tolist(),"shift_magnitude":float(np.linalg.norm(delta)),
-            "scale":float(np.hypot(mat[0,0],mat[1,0])),
+    return {**camera_transform_metrics(mat,w,h),
             "inliers":int(inliers.sum()),"match_count":len(good)}
 
 def read_video(path):
@@ -105,12 +104,15 @@ def evaluate(pose,prior,frames,expected):
     p0=pose_frame(pose,prior)
     g0=geometry(p0)
     rows=[]
+    h,w=prior.shape[:2]
     prev=prior
     for i,f in enumerate(frames):
         a=pose_frame(pose,f)
         g=geometry(a)
+        angle_changes=joint_angle_changes(p0,a,w,h)
         rows.append({"frame":i,**g,"camera":camera(prior,f,g0,g),
                      "articulation_vs_prior":articulation(p0,a),
+                     "joint_angle_changes_degrees":angle_changes,
                      "pixel_mae_vs_prior":float(np.abs(f.astype(float)-prior).mean()),
                      "pixel_mae_vs_previous":float(np.abs(f.astype(float)-prev).mean())})
         prev=f
@@ -124,10 +126,16 @@ def evaluate(pose,prior,frames,expected):
             "edge_fraction":sum(r["edge"] is True for r in rows)/len(rows),
             "camera_coverage":len(cam)/len(rows),
             "peak_camera_shift":max((c["shift_magnitude"] for c in cam),default=None),
+            "peak_frame_displacement":max((c["max_frame_displacement"] for c in cam),default=None),
+            "peak_abs_camera_roll_degrees":max((abs(c["roll_degrees"]) for c in cam),default=None),
+            "camera_scale_min":min((c["scale"] for c in cam),default=None),
+            "camera_scale_max":max((c["scale"] for c in cam),default=None),
             "endpoint_camera":rows[-1]["camera"],
             "peak_subject_displacement":float(max(centers)) if centers else None,
             "articulation_coverage":len(motions)/len(rows),
             "peak_articulation":max(motions,default=None),
+            "joint_angle_coverage":sum(len(r["joint_angle_changes_degrees"])>=2 for r in rows)/len(rows),
+            "peak_joint_angle_change_degrees":max((v for r in rows for v in r["joint_angle_changes_degrees"].values()),default=None),
             "opening_mae":rows[0]["pixel_mae_vs_prior"],
             "endpoint_mae":rows[-1]["pixel_mae_vs_prior"],
             "frames":rows}
@@ -181,8 +189,10 @@ def main():
         b=evaluate(pose,prior,read_video(a.baseline),a.frames)
         c=evaluate(pose,prior,read_video(a.corrected),a.frames)
     report={"scenario":a.scenario,"baseline":b,"corrected":c,
-            "diagnostic_verdict":verdict(b,c,a.scenario),"release_approved":False,
-            "limitations":"Single-subject pose proxy and background affine estimate; not identity, action, or Android validation."}
+            "diagnostic_verdict":verdict(b,c,a.scenario),
+            "expanded_camera_diagnostic":expanded_camera_diagnostic(b,c,a.scenario),
+            "release_approved":False,
+            "limitations":"Single-subject pose proxy, projected joint angles, and background affine estimate; not identity, action, or Android validation. Both diagnostic verdicts and manual review must be considered together."}
     Path(a.report).write_text(json.dumps(report,indent=2,allow_nan=False))
     print(report["diagnostic_verdict"])
 
