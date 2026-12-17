@@ -1,0 +1,75 @@
+name: H3 verified human paired supplemental camera review (no APK)
+on:
+  push:
+    branches: [h3-studio-av-horizontal-evidence-dev]
+    paths:
+      - '.github/workflows/h3-human-paired-background-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/framing-regression
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50069333909
+          github-token: ${{ github.token }}
+          name: h3-reused-prior-paired-evidence
+          path: paired
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50059591761
+          github-token: ${{ github.token }}
+          name: h3-human-continuation-evidence
+          path: original
+      - name: Verify exact rendered pair, native logs and original input bytes
+        run: |
+          cd paired
+          sha256sum -c <<'HASHES'
+          ec6c3b4758ba0acd3b2aae25d8890bd77a8d694342c2ef4ee331bcf089502270  fixed-baseline.avi
+          32b2249b6b2607a0ed5b5a37002d301024851403963a5ad309c8b6c8b5b3c1e3  fixed-corrected.avi
+          c4d3bd8a7f79684754ffef05bf5ccca6dd51abdc68ca2527bd46933f35ead0dc  fixed-baseline.log
+          b7d76f05a017a9eb35a32f79b5c5a8cfcef1fd76d33c964e8d1abcd5c8cb5d8f  fixed-corrected.log
+          d22aa09a5a77ed4addda9fd2af4d535d176730ec4270b1fe17ed938de3a4b5b1  fixed-baseline.json
+          6818a47ac083944434ab442b476507354364330fc340cf70d72e3db06d47c91b  fixed-corrected.json
+          933d74539cbcf6123cbc584ce4c1a8e7483377b88ce7bfab03d2a661aa7ef7fd  human-prior.png
+          6de67c03266ba24431d78ac4457dd4570783f309c38e09eac77a95cf4066e89a  human-reference.png
+          df68fc879b5db051f09dec5be66ff62833166fa1e94fc8798c9b7a7b798d3b3a  model-sha256.txt
+          HASHES
+      - name: Install exact measurement dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m venv "$RUNNER_TEMP/pose"
+          "$RUNNER_TEMP/pose/bin/python" -m pip install -r original/fixture/measurement-dependencies.txt
+      - name: Audit both matched clips and compare only common measured timestamps
+        run: |
+          p="$RUNNER_TEMP/pose/bin/python"
+          tools=tools/framing-regression
+          "$p" "$tools/test_compare_h3_background_evidence.py" -v
+          "$p" "$tools/review_h3_pair_visual.py" --directory paired --output visual --prior paired/human-prior.png --reference paired/human-reference.png --width 256 --height 384 --requested 17
+          "$p" - <<'CHECK'
+          import json
+          r=json.load(open("visual/visual-review.json"))
+          assert r["paired_comparison_admissible"] and r["anchor_4_of_4_verified"] and not r["release_approved"]
+          CHECK
+          for case in baseline corrected; do
+            "$p" "$tools/review_h3_background.py" --reference paired/human-prior.png --frames-dir "visual/$case" --frames 22 --report "diagnostics/$case.json"
+          done
+          "$p" "$tools/compare_h3_background_evidence.py" --baseline diagnostics/baseline.json --corrected diagnostics/corrected.json --frames 22 --report diagnostics/paired-background.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3-human-verified-pair-supplemental-measurements
+          path: |
+            diagnostics/
+            visual/frames-*.png
+            visual/visual-review.json
+          if-no-files-found: warn
