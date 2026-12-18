@@ -25,15 +25,16 @@
 // nightmare (051): a render waits between steps while this is set, for the app's battery-heat pause. POST /pause
 // {"paused": true|false} sets it; the step callback below sleeps on it and sends a "paused" progress event every
 // few seconds, so the client's read timeout never fires on a long wait. A client gone ends the wait (and the render).
-static std::atomic<bool> g_video_paused{false};
+#include "VideoPause.hpp"
+static VideoPause g_video_paused;
 
 static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                   std::mutex &generation_mutex) {
   svr.Post("/pause", [](const httplib::Request &request, httplib::Response &res) {
     try {
       const auto json = nlohmann::json::parse(request.body);
-      g_video_paused.store(json.value("paused", false));
-      res.set_content(nlohmann::json{{"paused", g_video_paused.load()}}.dump(), "application/json");
+      const bool paused = g_video_paused.set(json.value("paused", false));
+      res.set_content(nlohmann::json{{"paused", paused}}.dump(), "application/json");
     } catch (const std::exception &e) {
       res.status = 400;
       res.set_content(nlohmann::json{{"error", e.what()}}.dump(), "application/json");
@@ -164,21 +165,19 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
             try {
               std::lock_guard<std::mutex> generation_lock(generation_mutex);
               // nightmare (051): a pause left set by a client that went away never holds the next clip.
-              g_video_paused.store(false);
+              g_video_paused.set(false);
               std::ofstream file;
               auto result = pipeline->generateVideo(
                   *req,
                   [&sink, &req](int s, int t, const std::string &img) {
                     // nightmare (051): the battery-heat pause, between steps.
-                    for (int waited = 0; g_video_paused.load(); ++waited) {
-                      if (waited % 10 == 0) {
+                    const auto held = g_video_paused.wait([&] {
                         const std::string hb = "event: progress\ndata: " +
                             nlohmann::json{{"type", "progress"}, {"step", s}, {"total_steps", t}, {"paused", true}}.dump() + "\n\n";
                         if (!sink.is_writable() || !sink.write(hb.c_str(), hb.size()))
                           throw std::runtime_error("Client disconnected, generation aborted");
-                      }
-                      std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                    }
+                    });
+                    if (held) std::fprintf(stderr, "H3PERF step=%d thermal_wait_us=%lld\n", s, held);
                     nlohmann::json p = {
                         {"type", "progress"}, {"step", s}, {"total_steps", t}};
                     if (!img.empty()) {

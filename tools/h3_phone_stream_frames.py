@@ -1093,5 +1093,51 @@ edit(manager_src,
      """    const auto capacity = check_capacity(request, required_states);
     if (capacity.fits()) return true;
     LOG_WARN("model manager cannot make enough memory available""")
+# Separate overlapping preload from synchronized execution without a device fence.
+edit(runner, "    size_t studio_preload_attempts = 0, studio_preload_successes = 0;",
+     """    size_t studio_preload_attempts = 0, studio_preload_successes = 0;
+    int64_t compute_us = 0, preload_us = 0, upload_us = 0, alloc_scope_us = 0;
+    size_t cpu_nodes = 0, assigned_nodes = 0;""")
+edit(runner, "        // Preparing weights can execute LoRA graphs and reclaim an idle workspace.",
+     "        const auto alloc_start = ggml_time_us();")
+edit(runner, "        const auto input_us=ggml_time_us()-input_start;",
+     """        const auto input_us=ggml_time_us()-input_start;
+        upload_us += input_us;
+        alloc_scope_us += input_start - alloc_start;
+        if (!studio_segmented && workspace_.scheduler()) {
+            for (int i = 0; i < ggml_graph_n_nodes(segment_graph); ++i) {
+                auto backend = ggml_backend_sched_get_tensor_backend(workspace_.scheduler(), ggml_graph_node(segment_graph, i));
+                if (backend) {
+                    ++assigned_nodes;
+                    cpu_nodes += sd_backend_is_cpu(backend);
+                }
+            }
+        }""")
+edit(runner, """            std::thread worker([&] { executed = execute_segment(segment_graph, n_threads); });
+            if (weights.preload_next(index, prefetch_requests.front()))
+                ++studio_preload_successes;
+            worker.join();
+        } else {
+            executed = execute_segment(segment_graph, n_threads);""",
+     """            std::thread worker([&] {
+                const auto start = ggml_time_us();
+                executed = execute_segment(segment_graph, n_threads);
+                compute_us += ggml_time_us() - start;
+            });
+            const auto preload_start = ggml_time_us();
+            if (weights.preload_next(index, prefetch_requests.front()))
+                ++studio_preload_successes;
+            preload_us += ggml_time_us() - preload_start;
+            worker.join();
+        } else {
+            executed = execute_segment(segment_graph, n_threads);
+            compute_us += ggml_time_us() - studio_exec_start;""")
+edit(runner, "        const int64_t total = ggml_time_us() - studio_start;",
+     """        const int64_t total = ggml_time_us() - studio_start;
+        if (!studio_segmented) {
+            LOG_INFO("H3PERF backend=%s compute_us=%lld preload_us=%lld upload_us=%lld alloc_scope_us=%lld scheduler_cpu_nodes=%zu assigned=%zu",
+                     ggml_backend_name(runtime_backend), (long long)compute_us, (long long)preload_us,
+                     (long long)upload_us, (long long)alloc_scope_us, cpu_nodes, assigned_nodes);
+        }""")
 for p,s in pending.items(): p.write_text(s)
 print("Staged remote and local handoff file-backed output, preserving normal array fallback")

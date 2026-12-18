@@ -1,0 +1,12 @@
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -1300,7 +1300,8 @@
+             });
+         }
+ 
+-        while (true) {
++        // Silent streaming needs only the joins below.
++        while (log_progress) {
+             size_t current_idx = tensor_idx.load();
+             if (current_idx >= tensors_to_process.size() || failed) {
+                 break;

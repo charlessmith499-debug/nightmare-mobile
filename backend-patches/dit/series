@@ -89,3 +89,5 @@ backend-patches/dit/103-flux1-schedule-seq-len.sdcpp.patch
 backend-patches/dit/102-h3-image-spectral-sampler.sdcpp.patch
 backend-patches/dit/104-h3-spectral-request.patch
 backend-patches/dit/105-hexagon-npu-failures.ggml.patch
+backend-patches/dit/112-ggml-hexagon.cpp.ggml.patch
+backend-patches/dit/112-model_loader.cpp.sdcpp.patch

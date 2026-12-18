@@ -1,0 +1,91 @@
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -769,16 +769,6 @@
+ 
+ // ** Repack helpers for tiled quantized weights
+ 
+-static void unpack_q4_0_quants(uint8_t * qs, const block_q4_0 * x, unsigned int bi) {
+-    static const int qk = QK4_0;
+-
+-    for (unsigned int i = 0; i < qk / 2; ++i) {
+-        const int x0             = (x->qs[i] & 0x0F);
+-        const int x1             = (x->qs[i] >> 4);
+-        qs[bi * qk + i + 0]      = x0;
+-        qs[bi * qk + i + qk / 2] = x1;
+-    }
+-}
+ 
+ static void pack_q4_0_quants(block_q4_0 * x, const uint8_t * qs, unsigned int bi) {
+     static const int qk = QK4_0;
+@@ -844,14 +834,19 @@
+         }
+         return;
+     }
++    // The synchronous caller owns the final disjoint range.
++    const auto run = [&](int w) {
++        const int end = (int) ((int64_t) n * (w + 1) / n_threads);
++        for (int i = (int) ((int64_t) n * w / n_threads); i < end; ++i) {
++            fn(i);
++        }
++    };
+     std::vector<std::thread> workers;
+-    for (int w = 0; w < n_threads; ++w) {
+-        workers.emplace_back([&, w]() {
+-            for (int i = (int) ((int64_t) n * w / n_threads); i < (int) ((int64_t) n * (w + 1) / n_threads); ++i) {
+-                fn(i);
+-            }
+-        });
++    workers.reserve(n_threads - 1);
++    for (int w = 0; w < n_threads - 1; ++w) {
++        workers.emplace_back(run, w);
+     }
++    run(n_threads - 1);
+     for (auto & w : workers) {
+         w.join();
+     }
+@@ -887,27 +882,27 @@
+             for (int kt = 0; kt < n_k_tiles; kt++) {
+                 uint8_t * tile_dst = matrix_dst + (ct * n_k_tiles + kt) * tile_size;
+ 
+-                uint8_t tile_quants[32][32];
+-                for (int row = 0; row < 32; row++) {
+-                    int64_t r = ct * 32 + row;
+-                    if (r < ne1 && kt < ne0 / 32) {
+-                        unpack_q4_0_quants(tile_quants[row], &src_slice[r * (ne0 / 32) + kt], 0);
+-                    } else {
+-                        memset(tile_quants[row], 8, 32);
++                // GGML stores columns i and i+16 in one byte. Pair adjacent
++                // columns directly into HTP planes, keeping scale bits intact.
++                ggml_half * scale_dst = (ggml_half *)(tile_dst + 512);
++                for (int row = 0; row < 32; ++row) {
++                    const int64_t r = ct * 32 + row;
++                    if (r >= ne1 || kt >= ne0 / 32) {
++                        for (int cp = 0; cp < 16; ++cp) {
++                            tile_dst[cp * 32 + row] = 0x88;
++                        }
++                        scale_dst[row] = 0;
++                        continue;
+                     }
+-                }
+-
+-                for (int cp = 0; cp < 16; cp++) {
+-                    for (int row = 0; row < 32; row++) {
+-                        tile_dst[cp * 32 + row] = (tile_quants[row][2 * cp + 1] << 4) | tile_quants[row][2 * cp];
++                    const block_q4_0 & block = src_slice[r * (ne0 / 32) + kt];
++                    scale_dst[row] = block.d;
++                    for (int cp = 0; cp < 8; ++cp) {
++                        const uint8_t a = block.qs[2 * cp];
++                        const uint8_t b = block.qs[2 * cp + 1];
++                        tile_dst[cp * 32 + row] = (a & 15) | (b << 4);
++                        tile_dst[(cp + 8) * 32 + row] = (a >> 4) | (b & 0xf0);
+                     }
+                 }
+-
+-                ggml_half * scale_dst = (ggml_half *)(tile_dst + 512);
+-                for (int row = 0; row < 32; row++) {
+-                    int64_t r = ct * 32 + row;
+-                    scale_dst[row] = (r < ne1 && kt < ne0 / 32) ? src_slice[r * (ne0 / 32) + kt].d : 0;
+-                }
+             }
+         });
+     }
