@@ -28,6 +28,22 @@ object BatteryHeat {
     fun resumeAt(pauseAt: Double) = pauseAt - RESUME_GAP
     private const val POLL_MS = 10_000L
 
+    // Watch more closely only within one degree of the active edge.
+    internal fun intervalMs(enabled: Boolean, paused: Boolean, c: Double?, limit: Double): Long {
+        if (!enabled || c == null || !c.isFinite()) return POLL_MS
+        val near = if (paused) c <= resumeAt(limit) + 1 else c >= limit - 1
+        return if (near) 2_000L else POLL_MS
+    }
+
+    private fun remainingNwh(context: Context): Long? = runCatching {
+        val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        if (status != BatteryManager.BATTERY_STATUS_DISCHARGING) return null
+        context.getSystemService(BatteryManager::class.java)
+            ?.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
+            ?.takeIf { it > 0 }
+    }.getOrNull()
+
     /** The battery's temperature in °C, or null where the phone does not say. */
     fun celsius(context: Context): Double? = runCatching {
         val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
@@ -76,15 +92,19 @@ object BatteryHeat {
         sharedPolicy: ((Double) -> Boolean)? = null,
         render: suspend () -> T,
     ): T {
+        val began = android.os.SystemClock.elapsedRealtime()
+        val initialEnergy = remainingNwh(context)
         val start = warnIfWarm(context, ctx)
         var peak = start ?: 0.0
         var paused = false
         return try {
             coroutineScope {
                 val watcher = launch {
+                    var last = start
                     while (true) {
-                        delay(POLL_MS)
+                        delay(intervalMs(pause, paused, last, pauseAt))
                         val c = celsius(context) ?: continue
+                        last = c
                         peak = maxOf(peak, c)
                         if (!pause) continue
                         val next = sharedPolicy?.invoke(c) ?: nextPaused(paused, c, pauseAt)
@@ -107,6 +127,14 @@ object BatteryHeat {
             }
         } finally {
             if (paused) runCatching { setPaused(false) }
+            val end = celsius(context)
+            if (end != null) peak = maxOf(peak, end)
+            val finalEnergy = if (initialEnergy != null) remainingNwh(context) else null
+            val delta = if (initialEnergy != null && finalEnergy != null && initialEnergy > finalEnergy)
+                initialEnergy - finalEnergy else null
+            val elapsed = android.os.SystemClock.elapsedRealtime() - began
+            val high = peak.takeIf { it > 0 }
+            android.util.Log.i("H3PERF", "clip_ms=$elapsed start_c=$start peak_c=$high end_c=$end battery_delta_nwh=$delta")
             warnIfHot(peak, ctx, pauseAt)
         }
     }

@@ -31,4 +31,14 @@ class BatteryHeatTest {
         assertFalse(BatteryHeat.nextPaused(true, 45.0, 50.0))
         assertEquals(listOf(40, 45, 50), Prefs.HEAT_PAUSE_STOPS)
     }
+
+    @Test
+    fun fasterSamplingOnlyNearTheActiveEdge() {
+        assertEquals(10_000L, BatteryHeat.intervalMs(true, false, 43.9, 45.0))
+        assertEquals(2_000L, BatteryHeat.intervalMs(true, false, 44.0, 45.0))
+        assertEquals(10_000L, BatteryHeat.intervalMs(true, true, 41.1, 45.0))
+        assertEquals(2_000L, BatteryHeat.intervalMs(true, true, 41.0, 45.0))
+        assertEquals(10_000L, BatteryHeat.intervalMs(false, false, 45.0, 45.0))
+        assertEquals(10_000L, BatteryHeat.intervalMs(true, true, null, 45.0))
+    }
 }
