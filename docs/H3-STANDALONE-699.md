@@ -34,3 +34,7 @@ Run python3 tools/h3_standalone_compare.py baseline.json candidate.json with ffm
     {"package":698,"inputs_sha256":"<64 lowercase hex digits>","phone":"A","standalone":true,"completed":true,"steps":4,"wall_ms":0,"start_c":0,"video":"control.mp4","log":"control.log"}
 
 The tool rejects mismatched controls and checks decoded audio and video with timestamps. Manually inspect any differences, identity, pose, framing, motion, audio sync and continuity at cuts. Byte differences can result from encoding. Even a matching short clip cannot validate long-run thermal behavior. Project 36 times the measured representative time ratio in hours only after steady thermal behavior has been observed.
+
+## Independent checks
+
+[Native build 50337274607](https://github.com/charlessmith499-debug/nightmare-mobile/actions/runs/50337274607) passed ARM64, Hexagon, RPC and VAE gates. The independent CI host median Q4 batch took 43.65 ms on the original and 16.04 ms on the candidate (five samples each). [Core 50337274482](https://github.com/charlessmith499-debug/nightmare-mobile/actions/runs/50337274482) produced matching binaries after retrying a truncated NDK download. [Android 50337577759](https://github.com/charlessmith499-debug/nightmare-mobile/actions/runs/50337577759) passed targeted tests including BatteryHeat. The package workflow pins native source 33aaad32634d8e4010e75c083b59526b8e61e255 and restores the tested app tree from f210d95622c4255e83edc300c2118caab9baf058. The only app changes from 698 are BatteryHeat and its tests.
