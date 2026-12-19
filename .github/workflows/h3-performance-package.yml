@@ -107,7 +107,7 @@ jobs:
           python3 tools/h3_reference_fidelity_integration.py .
           # Overlay the reviewed power delta only after 699 native and reference staging.
           base=0d435079706f07a54d184bce493fa4a2ef7645b5
-          power=633701b7353f057425f2a61ba53eef941cb4a02b
+          power=5e98303c814fb6ca533e2a0f208c63b5d479ba00
           git merge-base --is-ancestor "$base" "$power"
           git merge-base --is-ancestor "$power" "$GITHUB_SHA"
           git diff --exit-code "$power" "$GITHUB_SHA" -- app tools
