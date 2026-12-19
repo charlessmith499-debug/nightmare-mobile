@@ -1,0 +1,8 @@
+f1dbc308ed23cbc988b0d284b619b31289dbeb0e7b8bdbec67b0afb1c6c462f1  130-hexagon-attn-kv-tiles-kept.ggml.patch
+995c14acbed467a7a0fcdf7011aa13bb8e7172b7c0e52c2cbec95b84dc548ec6  141-hexagon-fa-br-env.ggml.patch
+c8135772ea109616b3cb1125be0e0717e820500d4edaebd493f7758000668ba7  143-hexagon-fa-chunk-cost.ggml.patch
+22455952d954d4ac5b968f52d2481a624c5868d4ed942f8ca3a3a023066a4dec  145-hexagon-fa-keep-kv-layout.ggml.patch
+4cb8e1c70d19ff9cbd4c44cf2622521a81573b3777a14b42814060bf4b8d52e2  147-hexagon-repack-neon.ggml.patch
+32f78f7b1ce8c6500449b8502348edd31394aa2d75da72eba7fcd8b0c37cdb94  152-hexagon-mmap-table-lock.ggml.patch
+1e02e89d0a67c64ec2ff99f33c5e5321dbdac55ee05de55d8da6eea1dfbb0f26  156-evict-unread-first.sdcpp.patch
+a0a5b947054ed9afaceeadcef9081145154421b1ab908da163709af69ed9c48b  159-decode-check-retry.sdcpp.patch
