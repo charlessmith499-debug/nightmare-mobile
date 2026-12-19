@@ -46,7 +46,7 @@ object RunResume {
         val key=state.getString("job",null) ?: return false
         if(!key.matches(Regex("[0-9a-f]{16}")))return false
         val marker=java.io.File(context.noBackupFilesDir,"h3-parts/$key/wan_$key.parts")
-        if(!marker.isFile || marker.length() !in 1L..1024L)return false
+        if(!marker.isFile || marker.length() !in 1L..262144L)return false
         val seed=runCatching { marker.readLines().getOrNull(1)?.removePrefix("700 ")?.toLongOrNull() }.getOrNull() ?: return false
         return nodes.any { it.type==H3Node.name && (rolled[it.id]?.toLong() ?: it.params["seed"]?.toLongOrNull()) == seed }
     }

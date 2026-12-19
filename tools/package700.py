@@ -21,17 +21,26 @@ edit('''        } finally {
         } finally {
             session?.close()
             if(delivered && persistent){
+                if(File(renderDir,"restored").exists()){
+                    RenderCheckpoint.archive(renderDir)
+                }else{
                 File(renderDir,"wan_$key.parts").delete()
                 File(renderDir,"wan_$key.audio").delete()
                 File(renderDir,"wan_$key.audio.fmt").delete()
                 raw.delete()
+                }
                 val prefs=com.abrah.nightmare.PowerMonitor.settings(android)
                 if(prefs.getString("job","")==key)prefs.edit().remove("job").remove("checkpoint").apply()
             }
             if ((!persistent || delivered) && followPeople && twoPeople && partCount > 1) {''')
 edit('''        val resume = WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)''','''        val durable = node.type == H3Node.name''')
-edit('''        if (resume == null) { audioRaw.delete(); audioFmt.delete() }''','''        val resume = if(durable) RenderCheckpoint.restore(marker,raw,audioRaw,audioFmt,n,frames,bytes.toLong(),HEADER_BYTES,used)
+edit('''        if (resume == null) { audioRaw.delete(); audioFmt.delete() }''','''        val resume = if(durable) try { RenderCheckpoint.restore(marker,raw,audioRaw,audioFmt,n,frames,bytes.toLong(),HEADER_BYTES,used,w,h,fps,soundtrack!=null)
             ?.let { it[0] to it[1] }
+        } catch(e:java.io.IOException){
+            Log.e(TAG,"Checkpoint recovery failed: ${e.message}",e)
+            ctx.say("  ${e.message}")
+            throw e
+        }
             else WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() },n)
         fun progress(done:Int){
             if(!durable)return
@@ -54,7 +63,7 @@ edit('''                    val shotSeed = H3ShotSeeds.seed''','''              
 edit('''                    marker.writeText("${pi + 1} $total")
                     showSoFar''','''                    if(durable){
                         check(total==1L+(pi+1L)*(frames-1L)){"Unexpected frame count. Previous checkpoint retained."}
-                        RenderCheckpoint.commit(marker,pi+1,total,audioRaw,audioFmt,used)
+                        RenderCheckpoint.save(marker,raw,pi+1,total,audioRaw,audioFmt,used,frames,bytes.toLong())
                         progress(pi+1)
                     }else marker.writeText("${pi + 1} $total")
                     showSoFar'''.replace('total==1L','total.toLong()==1L'))
@@ -66,4 +75,5 @@ p=d/'AudioMux.kt'
 s=p.read_text()
 edit('fun finishParts(into: File, fmt: File, out: File): File?', 'fun finishParts(into: File, fmt: File, out: File, retain:Boolean=false): File?')
 edit('        into.delete()\n        fmt.delete()', '        if(!retain){into.delete();fmt.delete()}')
+edit('fmt.writeText(','RenderCheckpoint.atomic(fmt,')
 p.write_text(s)

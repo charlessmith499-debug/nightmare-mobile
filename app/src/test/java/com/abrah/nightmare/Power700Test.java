@@ -72,4 +72,68 @@ public class Power700Test {
         assertThrows(IOException.class,()->RenderCheckpoint.restore(m,r,a,f,85,56,3,20,17));
         assertEquals(188,r.length());
     }
+    private final String key="0123456789abcdef",stem="wan_"+key;
+    private File dir,m,r,a,f;
+    private void init() throws Exception{
+        dir=tmp.newFolder();
+        m=new File(dir,stem+".parts");r=new File(dir,stem+".nmv");
+        a=new File(dir,stem+".audio");f=new File(dir,stem+".audio.fmt");
+    }
+    private int[] load(boolean score)throws Exception{
+        return RenderCheckpoint.restore(m,r,a,f,85,56,3,20,17,1,1,24,score);
+    }
+    private void video(int shots)throws Exception{
+        int count=1+55*shots;
+        Files.write(r.toPath(),java.nio.ByteBuffer.allocate(20).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x31564d4e).putInt(1).putInt(1).putInt(count).putInt(24).array());
+        length(r,20+3*count);
+    }
+    @Test public void freshAndMissingMarker()throws Exception{
+        init();assertNull(load(true));
+        length(r,20);assertNull(load(true));
+        video(3);
+        assertThrows(IOException.class,()->load(false));
+        assertArrayEquals(new int[]{3,166},load(true));
+        assertArrayEquals(new int[]{3,166},load(true));
+        assertThrows(IOException.class,()->RenderCheckpoint.restore(m,r,a,f,85,56,3,20,18,1,1,24,true));
+        assertThrows(IOException.class,()->RenderCheckpoint.restore(m,r,a,f,85,56,3,20,17,1,1,30,true));
+    }
+    @Test public void splitMigrationAndShort700()throws Exception{
+        init();File old=tmp.newFolder(),root=tmp.newFolder();
+        File dest=RenderCheckpoint.folder(root,old,key);
+        video(4);Files.move(r.toPath(),new File(old,r.getName()).toPath());
+        m=new File(dest,m.getName());r=new File(dest,r.getName());
+        RenderCheckpoint.commit(m,4,221,a,f,17);
+        assertTrue(assertThrows(IOException.class,()->load(true)).getMessage().contains("missing RGB"));
+        RenderCheckpoint.folder(root,old,key);
+        length(r,20+3*166+2);
+        assertArrayEquals(new int[]{3,166},load(true));
+        assertEquals(1,dest.listFiles(file->file.getName().contains(".original-")&&file.length()==520).length);
+        assertArrayEquals(new int[]{3,166},load(true));
+    }
+    @Test public void interruptedSaveAndDamagedMiddleShot()throws Exception{
+        init();video(1);
+        for(int i=1;i<=4;i++){
+            length(r,20+3*(1+55*i));length(a,80*i);
+            RenderCheckpoint.atomic(f,"24000 2 "+10*i);
+            RenderCheckpoint.save(m,r,i,1+55*i,a,f,17,56,3);
+            assertEquals(i,load(false)[0]);
+        }
+        Files.write(new File(dir,"pending-crash.tmp").toPath(),"5".getBytes());
+        length(r,800);length(a,400);
+        assertEquals(4,load(false)[0]);assertEquals(320,a.length());
+        try(RandomAccessFile x=new RandomAccessFile(r,"rw")){x.seek(360);x.write(42);}
+        assertEquals(2,load(false)[0]);assertEquals(160,a.length());
+        assertEquals(2,load(false)[0]);
+    }
+    @Test public void migrationWithGeneratedAudio()throws Exception{
+        init();video(3);length(a,240);
+        RenderCheckpoint.atomic(f,"24000 2 30");RenderCheckpoint.atomic(m,"3 166");
+        assertEquals(3,load(false)[0]);
+        length(r,683);length(a,320);RenderCheckpoint.atomic(f,"24000 2 40");
+        RenderCheckpoint.save(m,r,4,221,a,f,17,56,3);
+        assertEquals(4,load(false)[0]);
+        length(a,300);
+        assertEquals(3,load(false)[0]);assertEquals(240,a.length());
+    }
 }

@@ -1,85 +1,244 @@
 package com.abrah.nightmare.npu;
 
 import java.io.*;
+import java.nio.*;
+import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.Arrays;
 
-/** Private checkpoint group. The marker commits only synced RGB and PCM prefixes. */
+/** One atomic commit for RGB, PCM and the ordered list of accepted shot boundaries. */
 public final class RenderCheckpoint {
-    private static void require(boolean ok) throws IOException {
-        if(!ok) throw new IOException("Incomplete render checkpoint. Preserved existing files. Check storage and original workflow.");
+    private static void check(boolean ok,String why)throws IOException{
+        if(!ok) throw new IOException("Checkpoint: "+why+". Existing data retained.");
     }
-    private static String text(File f)throws IOException{
-        require(f.isFile()&&f.length()<=1024);
-        return new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8).trim();
+    private static String text(File file)throws IOException{
+        check(file.isFile() && file.length()<=262144,"missing or oversized "+file);
+        return new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8).trim();
     }
-    private static void atomic(File target,String value)throws IOException{
-        File next=new File(target.getPath()+".new");
-        try(FileOutputStream out=new FileOutputStream(next)){
-            out.write(value.getBytes(StandardCharsets.UTF_8));out.getFD().sync();
+    private static void syncDir(File dir)throws IOException{
+        try(FileChannel channel=FileChannel.open(dir.toPath(),StandardOpenOption.READ)){
+            channel.force(true);
         }
-        Files.move(next.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
     }
-    // Adopt a 699 group without copying gigabytes. Marker moves last. A retry
-    // after process death skips files already moved and never replaces a file.
+    private static void replace(File next,File target)throws IOException{
+        Files.move(next.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        syncDir(target.getParentFile());
+    }
+    public static void atomic(File target,String value)throws IOException{
+        File next=File.createTempFile("pending-", ".tmp",target.getParentFile());
+        try(FileOutputStream out=new FileOutputStream(next)){
+            out.write(value.getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        }
+        replace(next,target);
+    }
     public static File folder(File root,File old,String key)throws IOException{
-        require(key.matches("[a-fA-F0-9]{16}"));
+        check(key.matches("[a-fA-F0-9]{16}"),"invalid workflow key");
         File dest=new File(root,"h3-parts/"+key);
-        require(dest.isDirectory()||dest.mkdirs());
+        check(dest.isDirectory()||dest.mkdirs(),"cannot create "+dest);
+        syncDir(root);
+        syncDir(dest.getParentFile());
         String stem="wan_"+key;
-        File legacy=new File(old,stem+".parts");
-        if(legacy.isFile()&&!new File(dest,legacy.getName()).exists()){
-            File[] group=old.listFiles();
-            require(group!=null);
-            for(File f:group){
-                String name=f.getName();
-                if(!name.startsWith(stem))continue;
-                String suffix=name.substring(stem.length());
-                if(!suffix.matches("[.](nmv|audio|audio[.]fmt|nmv[.]recovered-[0-9]+)"))continue;
-                File target=new File(dest,name);
-                require(!target.exists());
-                Files.move(f.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
-            }
-            Files.move(legacy.toPath(),new File(dest,legacy.getName()).toPath(),StandardCopyOption.ATOMIC_MOVE);
+        File[] group=old.listFiles();
+        check(group!=null,"cannot inspect legacy directory "+old);
+        // A 700 marker can survive even if migration of the raw file did not.
+        for(int pass=0;pass<2;pass++) for(File f:group){
+            String name=f.getName();
+            if(!name.startsWith(stem))continue;
+            String suffix=name.substring(stem.length());
+            if(pass==0?!suffix.matches("[.](nmv|audio|audio[.]fmt|nmv[.]recovered-[0-9]+)"):!suffix.equals(".parts"))continue;
+            File target=new File(dest,name);
+            if(target.exists())continue;
+            Files.move(f.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            syncDir(dest);
+            syncDir(old);
         }
         return dest;
     }
     static long samples(String fmt)throws IOException{
         if(fmt.equals("-"))return 0;
         String[] v=fmt.split(" ");
-        require(v.length==3);
-        int rate=Integer.parseInt(v[0]),channels=Integer.parseInt(v[1]);
-        long count=Long.parseLong(v[2]);
-        require(rate>0&&channels>0&&channels<=8&&count>=0);
-        return Math.multiplyExact(count,channels*4L);
+        check(v.length==3,"PCM format needs rate, channels and sample count");
+        try{
+            int rate=Integer.parseInt(v[0]),channels=Integer.parseInt(v[1]);
+            long count=Long.parseLong(v[2]);
+            check(rate>0&&channels>0&&channels<=8&&count>=0,"invalid PCM format "+fmt);
+            return Math.multiplyExact(count,channels*4L);
+        }catch(RuntimeException e){throw new IOException("Invalid PCM numbers: "+fmt,e);}
+    }
+    private static String sound(File pcm,File fmt)throws IOException{
+        String info=fmt.exists()?text(fmt):"-";
+        long bytes=samples(info);
+        check(bytes==pcm.length(),"PCM expected "+bytes+" bytes, found "+pcm.length());
+        if(bytes>0)try(RandomAccessFile audio=new RandomAccessFile(pcm,"rw")){audio.getFD().sync();}
+        return info;
+    }
+    private static String record(int done,int total,long seed,String info){
+        return done+" "+total+"\n700 "+seed+"\n"+info;
     }
     public static void commit(File marker,int done,int total,File pcm,File fmt,long seed)throws IOException{
-        String info=fmt.isFile()?text(fmt):"-";
-        long bytes=samples(info);
-        require(bytes==pcm.length());
-        if(bytes>0)try(RandomAccessFile audio=new RandomAccessFile(pcm,"rw")){audio.getFD().sync();}
-        atomic(marker,done+" "+total+"\n700 "+seed+"\n"+info);
+        atomic(marker,record(done,total,seed,sound(pcm,fmt)));
+    }
+    private static String digest(File file,long start,long end)throws IOException{
+        if(start==end)return "-";
+        check(end>start && file.isFile() && file.length()>=end,"invalid byte range "+start+".."+end+" in "+file);
+        MessageDigest md;
+        try{md=MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new IOException(e);}
+        try(RandomAccessFile in=new RandomAccessFile(file,"r")){
+            in.seek(start);
+            byte[] buf=new byte[262144];
+            while(start<end){
+                int n=(int)Math.min(buf.length,end-start);
+                in.readFully(buf,0,n);
+                md.update(buf,0,n);
+                start+=n;
+            }
+        }
+        return java.util.Base64.getEncoder().encodeToString(md.digest());
+    }
+    // Caller has synced the appended frames. Keep the previous commit until both streams are durable.
+    public static void save(File marker,File raw,int done,int total,File pcm,File fmt,long seed,int frames,long stride)throws IOException{
+        String info=sound(pcm,fmt);
+        String previous=marker.exists()?text(marker):"";
+        String[] lines=previous.split("\n",4);
+        int before=done==1?0:total-frames+1;
+        check(done==1?previous.isEmpty():lines.length>=3 && lines[0].equals((done-1)+" "+before)
+                && lines[1].equals("700 "+seed),"shot "+done+" does not follow the committed sequence");
+        long from=done==1?0:samples(lines[2]);
+        check(raw.length()==20+stride*total,"RGB size at shot "+done+" is "+raw.length()+", expected "+(20+stride*total));
+        String row=done+"|"+info+"|"+digest(raw,20+stride*before,raw.length())+"|"+digest(pcm,from,pcm.length());
+        atomic(marker,record(done,total,seed,info)+"\n"+(lines.length==4?lines[3]+"\n":"")+row);
+    }
+    // Keep the entire original inode before switching to a shorter working copy.
+    private static void prefix(File f,long bytes)throws IOException{
+        if(f.length()==bytes)return;
+        check(f.length()>bytes,"short "+f);
+        File dir=f.getParentFile();
+        check(dir.getUsableSpace()>bytes,"need "+bytes+" free bytes to preserve "+f);
+        File staged=File.createTempFile("prefix-", ".tmp",dir);
+        try(FileInputStream in=new FileInputStream(f);FileOutputStream out=new FileOutputStream(staged)){
+            byte[] buf=new byte[262144];
+            for(long left=bytes;left>0;){
+                int n=in.read(buf,0,(int)Math.min(left,buf.length));
+                if(n<=0)throw new EOFException(f.toString());
+                out.write(buf,0,n);
+                left-=n;
+            }
+            out.getFD().sync();
+        }
+        Files.createLink(new File(dir,f.getName()+".original-"+staged.getName()).toPath(),f.toPath());
+        syncDir(dir);
+        replace(staged,f);
+    }
+    public static void archive(File directory)throws IOException{
+        File target=new File(directory.getParentFile(),directory.getName()+"-finished-"+System.nanoTime());
+        check(!target.exists(),"archive collision "+target);
+        Files.move(directory.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
+        syncDir(target.getParentFile());
+    }
+    private static int headerCount(File raw,int w,int h,int fps)throws IOException{
+        byte[] data=new byte[20];
+        try(DataInputStream in=new DataInputStream(new FileInputStream(raw))){in.readFully(data);}
+        if(Arrays.equals(data,new byte[20]))return 0; // preview not yet written
+        ByteBuffer b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        check(b.getInt()==0x31564d4e,"invalid NMV1 magic in "+raw);
+        check(b.getInt()==w && b.getInt()==h,"NMV dimensions differ from "+w+"x"+h);
+        int count=b.getInt();
+        check(b.getInt()==fps,"NMV frame rate differs from "+fps);
+        check(count>0,"invalid NMV count "+count);
+        return count;
+    }
+    private static int number(String s,String component)throws IOException{
+        try{return Integer.parseInt(s);}catch(NumberFormatException e){throw new IOException("Invalid "+component+": "+s,e);}
     }
     public static int[] restore(File marker,File raw,File pcm,File fmt,int parts,int frames,long stride,int header,long seed)throws IOException{
-        if(!marker.exists())return null;
-        String[] lines=text(marker).split("\n");
-        require(lines.length==1||lines.length==3);
-        String[] progress=lines[0].split(" ");
-        require(progress.length==2);
-        int done=Integer.parseInt(progress[0]),total=Integer.parseInt(progress[1]);
-        require(done>=1&&done<=parts&&frames>1&&total==1L+done*(frames-1L));
-        long bytes=Math.addExact(header,Math.multiplyExact(stride,total));
-        require(raw.isFile()&&raw.length()>=bytes);
-        if(lines.length==3)require(lines[1].equals("700 "+seed));
-        String info=lines.length==3?lines[2]:(fmt.isFile()?text(fmt):"-");
+        return restore(marker,raw,pcm,fmt,parts,frames,stride,header,seed,0,0,0,false);
+    }
+    public static int[] restore(File marker,File raw,File pcm,File fmt,int parts,int frames,long stride,int header,long seed,
+                                int w,int h,int fps,boolean external)throws IOException{
+        check(frames>1 && stride>0 && header==20,"invalid workflow frame layout");
+        boolean marked=marker.exists() && marker.length()!=0;
+        if(!marked && !marker.exists() && !pcm.exists() && !fmt.exists() && (!raw.exists()||raw.isFile()&&raw.length()==0))return null;
+        String[] lines=marked?text(marker).split("\n"):new String[0];
+        int done=0,total=0;
+        if(marked){
+            check(lines.length==1||lines.length>=3,"missing audio boundary in "+marker);
+            String[] progress=lines[0].split(" ");
+            check(progress.length==2,"invalid shot/frame pair in "+marker);
+            done=number(progress[0],"shot index");
+            total=number(progress[1],"frame count");
+            check(done>=1&&done<=parts&&total==1L+done*(frames-1L),"inconsistent progress "+lines[0]+" for "+parts+" shots of "+frames);
+            if(lines.length>=3)check(lines[1].equals("700 "+seed),"seed mismatch for "+marker);
+        }
+        long expected=header+stride*total;
+        check(raw.isFile(),(raw.exists()?"not a regular file ":"missing RGB file ")+raw+" expected "+expected+" bytes");
+        check(raw.length()>=header,"short NMV header: "+raw.length()+" bytes, expected "+expected);
+        int count=w==0?0:headerCount(raw,w,h,fps);
+        if(!marked && !marker.exists() && w!=0 && count==0 && raw.length()==header && !pcm.exists() && !fmt.exists())return null;
+        check(count==0||count>1&&(count-1)%(frames-1)==0&&(count-1)/(frames-1)<=parts,"NMV frame count outside shot sequence: "+count);
+        if(!marked){
+            check(count>1 && raw.length()>=header+stride*count,"missing progress and no complete NMV preview boundary");
+            check(external && !pcm.exists() && !fmt.exists(),"missing progress: cannot establish generated PCM boundary");
+            total=count;
+            done=(count-1)/(frames-1);
+        }
+        String info=lines.length>=3?lines[2]:(fmt.exists()?text(fmt):"-");
         long audio=samples(info);
-        require(pcm.length()>=audio);
-        if(lines.length==1)require(audio==pcm.length());
-        // Upgrade a legacy checkpoint before the next append, including its audio boundary.
-        if(lines.length==1)commit(marker,done,total,pcm,fmt,seed);
-        if(raw.length()>bytes)try(RandomAccessFile f=new RandomAccessFile(raw,"rw")){f.setLength(bytes);}
-        if(pcm.length()>audio)try(RandomAccessFile f=new RandomAccessFile(pcm,"rw")){f.setLength(audio);}
-        if(!info.equals("-"))atomic(fmt,info);else Files.deleteIfExists(fmt.toPath());
+        check(!external||info.equals("-"),"unexpected generated PCM with source soundtrack");
+        if(lines.length<3)check(audio==pcm.length(),"legacy PCM size "+pcm.length()+" expected "+audio);
+        int original=done;
+        StringBuilder history=new StringBuilder();
+        if(lines.length>3){
+            int first=number(lines[3].split("[|]")[0],"first journal shot");
+            check(first>=1&&first+lines.length-4==done,"journal does not cover committed shots");
+            long start=header; // first record covers the entire migrated prefix
+            long offset=0;
+            for(int i=3;i<lines.length;i++){
+                String[] row=lines[i].split("[|]",-1);
+                int shot=first+i-3;
+                check(row.length==4&&row[0].equals(""+shot),"journal gap at shot "+shot);
+                long end=header+stride*(1L+shot*(frames-1L)),next=samples(row[1]);
+                String problem=end>raw.length()?"short RGB":next>pcm.length()?"short PCM":
+                    !digest(raw,start,end).equals(row[2])?"RGB checksum mismatch":
+                    !digest(pcm,offset,next).equals(row[3])?"PCM checksum mismatch":null;
+                if(problem!=null){
+                    System.err.println("Checkpoint: "+problem+" at shot "+shot+" in "+marker);
+                    check(i>3,problem+" at shot "+shot+" expected RGB "+end+" found "+raw.length()+" PCM "+next+" found "+pcm.length());
+                    done=shot-1;
+                    info=lines[i-1].split("[|]")[1];
+                    break;
+                }
+                history.append("\n").append(lines[i]);
+                start=end;
+                offset=next;
+                if(shot==original)check(row[1].equals(info),"journal PCM boundary mismatch");
+            }
+        }else if(raw.length()<expected){
+            long have=((raw.length()-header)/stride-1)/(frames-1);
+            check(have>=1 && info.equals("-") && pcm.length()==0,"short RGB "+raw+" expected "+expected+" found "+raw.length()+"; no complete synchronized prefix");
+            done=(int)have;
+        }
+        total=1+done*(frames-1);
+        long bytes=header+stride*total;
+        audio=samples(info);
+        check(pcm.length()>=audio,"short PCM expected "+audio+" found "+pcm.length());
+        if(done!=original)System.err.println("Checkpoint rollback at shot "+(done+1)+" RGB expected "+expected+" found "+raw.length()+" PCM found "+pcm.length());
+        if(lines.length<=3 && w!=0){
+            history.append("\n").append(done).append("|").append(info).append("|")
+                .append(digest(raw,header,bytes)).append("|").append(digest(pcm,0,audio));
+        }
+        String value=record(done,total,seed,info)+history;
+        if(!marked || !text(marker).equals(value)){
+            if(marker.exists())atomic(new File(marker.getPath()+".prior-"+System.nanoTime()),text(marker));
+            atomic(marker,value);
+        }
+        prefix(raw,bytes);
+        prefix(pcm,audio);
+        if(!info.equals("-"))atomic(fmt,info);
+        else if(fmt.exists())Files.move(fmt.toPath(),new File(fmt.getPath()+".prior-"+System.nanoTime()).toPath());
+        if(w!=0)atomic(new File(raw.getParentFile(),"restored"),"verified through shot "+done);
         return new int[]{done,total};
     }
 }
