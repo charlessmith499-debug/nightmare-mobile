@@ -1,7 +1,7 @@
-name: H3 Studio 699 standalone validation candidate
+name: H3 Studio 700 battery and recovery update
 on:
   push:
-    branches: [perf/standalone-699]
+    branches: [fix/battery-700]
     paths: ['.github/workflows/h3-performance-package.yml']
   workflow_dispatch:
 permissions:
@@ -14,7 +14,7 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/perf/standalone-699' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-699]'))
+    if: github.ref == 'refs/heads/fix/battery-700' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-700]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +105,17 @@ jobs:
           python3 tools/h3_ref2v_schedule_integration.py .
           python3 tools/h3_ref2v_fusion_integration.py .
           python3 tools/h3_reference_fidelity_integration.py .
+          # Overlay the reviewed power delta only after 699 native and reference staging.
+          base=0d435079706f07a54d184bce493fa4a2ef7645b5
+          power=633701b7353f057425f2a61ba53eef941cb4a02b
+          git merge-base --is-ancestor "$base" "$power"
+          git merge-base --is-ancestor "$power" "$GITHUB_SHA"
+          git diff --exit-code "$power" "$GITHUB_SHA" -- app tools
+          git diff --binary "$base" "$power" -- app tools/package700.py tools/RechargeTest.java | git apply -
+          python3 tools/package700.py
+          mkdir -p "$RUNNER_TEMP/power-tests"
+          javac -d "$RUNNER_TEMP/power-tests" app/src/main/java/com/abrah/nightmare/Recharge.java tools/RechargeTest.java
+          java -cp "$RUNNER_TEMP/power-tests" RechargeTest
           # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
       - name: Install pinned Android build prerequisites
@@ -171,7 +182,7 @@ jobs:
           git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
           grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
       - uses: actions/download-artifact@v4
         with:
           name: h3-696-core
@@ -210,7 +221,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 699').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.390-h3studioav.22"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 700').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.391-h3studioav.23"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -230,7 +241,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='699' versionName='1.6.390-h3studioav.22'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='700' versionName='1.6.391-h3studioav.23'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -257,20 +268,20 @@ jobs:
               dex=b''.join(apk.read(f) for f in apk.namelist() if f.endswith('.dex'))
               for name in ('StudioBridge', 'StudioUsb', 'DirectConnections', 'Duplex'):
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
-              for name in ('H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson', 'H3Ref2vTurbo', 'H3Ref2vSchedule'):
+              for name in ('RenderCheckpoint', 'H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson', 'H3Ref2vTurbo', 'H3Ref2vSchedule'):
                   assert ('Lcom/abrah/nightmare/npu/'+name+';').encode() in dex, name+' missing'
               for marker in (b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'corroboratedPair', b'corroboratedPairs', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_builtin_fusion=', b'H3 built-in Fusion Lite', b'H3 reference fidelity:', b'Independent reference mapping:', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.390-h3studioav.22.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.391-h3studioav.23.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
-          printf '%s\n' "Install over package 698 on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Performance validation candidate. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over package 699 only after stopping generation. Do not clear cache or app data. Use the exact workflow, original seed and soundtrack. Set resume at or below the phone charging cap. Install on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Power and recovery candidate. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.390-h3studioav.22
+          name: H3-Studio-AV-1.6.391-h3studioav.23
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
