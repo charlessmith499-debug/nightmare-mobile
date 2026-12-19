@@ -132,6 +132,7 @@ object BatteryHeat {
                         if(thermal)"Cooling to ${format(resumeAt(pauseAt))} °C" else null,
                         if(manual)"Manual hold" else null,
                         if(gate?.paused==true)"Bridge paused" else null).joinToString(" + ")
+                    com.abrah.nightmare.npu.H3Review.power(PowerMonitor.reasons)
                     Recharge.blocked(charge, thermal, manual || gate?.paused == true)
                 }
                 var waiting = false
