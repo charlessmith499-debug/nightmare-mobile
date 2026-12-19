@@ -6,10 +6,10 @@
 # Reproducible (GitHub #166): the build runs twice, from two different folders with two different cargo
 # homes, and the two files must be byte-identical. The first one's artifact is what a release stages
 # (tools/stage_backend.ps1 -FromCI), so the SHA-256 in this run's summary is the one inside the APK.
-name: H3 Studio standalone performance reproducible ABI113 core
+name: H3 Studio standalone performance reproducible ABI114 core
 on:
   push:
-    branches: [perf/standalone-699]
+    branches: [feature/h3-guides-706]
     paths: ['.github/workflows/h3-performance-repro.yml', 'tools/h3_upstream_reproducible.py']
   workflow_dispatch:
 
@@ -71,7 +71,7 @@ jobs:
           path: ${{ matrix.dir }}/backend/3rdparty
           key: backend-3rdparty-${{ hashFiles(format('{0}/backend/deps.lock', matrix.dir), format('{0}/backend/qairt-*.sha256', matrix.dir), format('{0}/backend/patches/**', matrix.dir)) }}
 
-      - name: Stage existing H3 ABI113 core and upstream reproducibility settings
+      - name: Stage existing H3 ABI114 core and upstream reproducibility settings
         run: |
           set -euo pipefail
           for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
@@ -79,10 +79,11 @@ jobs:
             git apply "$p"
           done
           python3 tools/h3_handoff_abi113.py app .
+          python3 tools/h3_guides.py core .
           python3 -m py_compile tools/h3_upstream_reproducible.py
           python3 tools/h3_upstream_reproducible.py .
           bash -n backend/build.sh
-          grep -F 'DIT_ENGINE_ABI_VERSION 113' backend/src/DitEngine.h
+          grep -F 'DIT_ENGINE_ABI_VERSION 114' backend/src/DitEngine.h
           git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src
       - name: Build
         run: bash backend/build.sh --no-stage
