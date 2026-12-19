@@ -13,7 +13,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    # Only called after an explicit candidate request on the owned branch.
+    # Validation only. No APK assembly or signing.
     if: github.ref == 'refs/heads/feature/h3-guides-706'
     timeout-minutes: 90
     steps:
@@ -69,7 +69,7 @@ jobs:
               }
           }
           GRADLE
-      - name: Apply staged ABI 113 core and Android patches
+      - name: Apply ABI 114 and validate production H3 request routing
         run: |
           set -euo pipefail
           for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
