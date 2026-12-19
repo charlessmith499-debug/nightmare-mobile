@@ -704,6 +704,30 @@ fun SettingsScreen(
                             lowRam.ditSpectrum, { onLowRam(Prefs.KEY_DIT_SPECTRUM, it) },
                         )
                     }
+                    StudioCard {
+                        val powerCtx = androidx.compose.ui.platform.LocalContext.current
+                        val prefs = com.abrah.nightmare.PowerMonitor.settings(powerCtx)
+                        var enabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getBoolean("enabled",true)) }
+                        var low by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("pause",10)) }
+                        var high by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("resume",100)) }
+                        SectionHeading("Battery protection", "A charging limit below the resume percentage will keep rendering paused.")
+                        com.abrah.nightmare.canvas.BoolKnobRow("Pause on low charge", "Manual and temperature holds remain independent.",enabled,{
+                            enabled=it
+                            prefs.edit().putBoolean("enabled",it).apply()
+                        })
+                        if (enabled) {
+                            listOf(true,false).forEach { lower ->
+                                com.abrah.nightmare.canvas.SliderRow(
+                                    widget=com.abrah.nightmare.Widget(
+                                        name=if(lower)"pause" else "resume",type="int",default=if(lower)"10" else "100",
+                                        min=if(lower)1.0 else 51.0,max=if(lower)50.0 else 100.0,step=1),
+                                    current=(if(lower)low else high).toString(),
+                                    onSet={ value -> if(lower) low=value.toIntOrNull() ?: low else high=value.toIntOrNull() ?: high },
+                                    onCommit={prefs.edit().putInt("pause",low).putInt("resume",high).apply()},
+                                    label=if(lower)"Pause at" else "Resume at",unit=" %")
+                            }
+                        }
+                    }
                     // ⭐ Heat on a video render ([com.abrah.nightmare.BatteryHeat]): the battery's sake, opt-in.
                     StudioCard {
                         SectionHeading(stringResource(R.string.heat_title), stringResource(R.string.heat_note))

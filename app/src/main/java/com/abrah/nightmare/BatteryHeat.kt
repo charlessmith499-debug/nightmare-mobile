@@ -16,6 +16,12 @@ import kotlinx.coroutines.launch
  * from [Prefs.heatPauseAt] until it cools 5 °C lower ([resumeAt]; backend 051's `/pause`). An app cannot set clocks; waiting is what
  * it can do. The battery's own sensor (`ACTION_BATTERY_CHANGED`, no permission), the one the tester asked for.
  */
+internal class PartGuard(val check: () -> Boolean) :
+    kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<PartGuard>
+    suspend fun awaitClear() { while (check()) delay(2_000) }
+}
+
 object BatteryHeat {
 
     const val WARN_AT = 40.0
@@ -87,7 +93,7 @@ object BatteryHeat {
         context: Context,
         pause: Boolean,
         ctx: NodeCtx,
-        setPaused: suspend (Boolean) -> Unit,
+        setPaused: suspend (Boolean) -> Boolean,
         pauseAt: Double = Prefs.heatPauseAt.toDouble(),
         sharedPolicy: ((Double) -> Boolean)? = null,
         render: suspend () -> T,
@@ -99,28 +105,49 @@ object BatteryHeat {
         var paused = false
         return try {
             coroutineScope {
-                val watcher = launch {
-                    var last = start
-                    while (true) {
-                        delay(intervalMs(pause, paused, last, pauseAt))
-                        val c = celsius(context) ?: continue
+                val gate = coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+                var thermal = false
+                var charge = false
+                var last = start
+                val guardLock = Any()
+                fun restricted(): Boolean = synchronized(guardLock) {
+                    val c = celsius(context)
+                    if (c != null) {
                         last = c
                         peak = maxOf(peak, c)
-                        if (!pause) continue
-                        val next = sharedPolicy?.invoke(c) ?: nextPaused(paused, c, pauseAt)
-                        if (next && !paused) {
-                            ctx.warn(ctx.text(R.string.run_heat_paused,
-                                "Paused: the battery is at %1\$s °C. The clip carries on when it cools to %2\$s °C",
-                                format(c), format(resumeAt(pauseAt))))
-                        } else if (!next && paused) {
-                            ctx.say("  battery at ${format(c)} °C: carrying on")
+                        thermal = pause && (sharedPolicy?.invoke(c) ?: nextPaused(thermal, c, pauseAt))
+                    }
+                    val nextCharge = PowerMonitor.held(context)
+                    if (nextCharge && !charge) ctx.warn("Battery low. Waiting for the configured charge target.")
+                    charge = nextCharge
+                    Recharge.blocked(charge, thermal, gate?.paused == true)
+                }
+                var waiting = false
+                while (restricted()) {
+                    if (!waiting) ctx.warn("Waiting for power, temperature or manual pause before starting")
+                    waiting = true
+                    delay(2_000)
+                }
+                val watcher = launch {
+                    while (true) {
+                        delay(if (paused) 2_000 else intervalMs(pause, thermal, last, pauseAt))
+                        val next = restricted()
+                        if (next != paused) {
+                            if (next) ctx.warn("Pause requested. Charge=$charge, thermal=$thermal, manual=${gate?.paused == true}")
+                            else ctx.say("Power and manual restrictions cleared")
                         }
-                        if (next || paused) runCatching { setPaused(next) }
-                        paused = next
+                        if (next || paused) {
+                            val accepted = try { setPaused(next) }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (_: Exception) { false }
+                            if (!accepted && !paused) ctx.warn("Waiting for native pause acknowledgement")
+                            // Repeat a missed release. Never assume that the backend resumed.
+                            paused = next || !accepted
+                        }
                     }
                 }
                 try {
-                    render()
+                    kotlinx.coroutines.withContext(PartGuard(::restricted)) { render() }
                 } finally {
                     watcher.cancel()
                 }

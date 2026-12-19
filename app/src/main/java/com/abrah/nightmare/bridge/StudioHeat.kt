@@ -14,6 +14,7 @@ internal class StudioHeat(val job:String,val enabled:Boolean,val limit:Int) {
     private var paused=false
     private var since=0L
     private var elapsed=0L
+    private var chargeHold=false
     private var sampledAt:Long?=null
     fun attach(msg:JSONObject):JSONObject {
         require(msg.getString("job")==job)
@@ -32,9 +33,10 @@ internal class StudioHeat(val job:String,val enabled:Boolean,val limit:Int) {
         (elapsed+if(paused)(now-since).coerceAtLeast(0) else 0L)/1_000_000L
     @Synchronized fun cooling(context:Context):Boolean {
         val now=System.nanoTime()
-        if(sampledAt?.let{now-it<1_000_000_000L}==true)return paused
+        if(sampledAt?.let{now-it<1_000_000_000L}==true)return paused || chargeHold
         sampledAt=now
-        return sample(BatteryHeat.celsius(context))
+        chargeHold=com.abrah.nightmare.PowerMonitor.held(context)
+        return sample(BatteryHeat.celsius(context)) || chargeHold
     }
     companion object {
         fun receive(msg:JSONObject,authorized:String,previous:StudioHeat?):StudioHeat {
