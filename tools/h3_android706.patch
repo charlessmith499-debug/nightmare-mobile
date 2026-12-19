@@ -1,0 +1,539 @@
+diff --git a/app/src/main/java/com/abrah/nightmare/Backend.kt b/app/src/main/java/com/abrah/nightmare/Backend.kt
+index d38f10c..8e3692b 100644
+--- a/app/src/main/java/com/abrah/nightmare/Backend.kt
++++ b/app/src/main/java/com/abrah/nightmare/Backend.kt
+@@ -1019,7 +1019,7 @@ object Ops {
+      *
+      * @param startPng image to video: the start frame, already at exactly [width]x[height].
+      */
+-    data class AvReference(val width: Int, val height: Int, val rgb: ByteArray)
++    data class AvReference(val width: Int, val height: Int, val rgb: ByteArray, val frameIndex:Int = -1000)
+ 
+     suspend fun video(
+         prompt: String,
+@@ -1044,9 +1044,14 @@ object Ops {
+         avReferences: List<AvReference> = emptyList(),
+         referenceAudio: com.abrah.nightmare.npu.H3Soundtrack.Window? = null,
+     ): Result<Clip> {
+-        require(avReferences.size <= 4)
++        require(avReferences.size <= 8)
++        val offsets = avReferences.dropWhile { it.frameIndex == -1000 }.map { it.frameIndex }
++        require(offsets.size <= 4 && avReferences.size - offsets.size <= 4)
++        require(offsets.isEmpty() || avReferences.first().frameIndex == -1000)
++        require(offsets.zipWithNext().all { (a,b) -> a<b })
++        require(offsets.all { it in -2 until frames && (it>0 || (it==0)==(startPng==null)) })
+         require(avReferences.isEmpty() || (controlVideo == null && refPng == null))
+-        require(avReferences.sumOf { it.width.toLong() * it.height } <= 1024L * 1024)
++        require(avReferences.sumOf { it.width.toLong() * it.height } <= 2L * 1024 * 1024)
+         for (ref in avReferences) {
+             require(ref.width in 32..1024 && ref.height in 32..1024)
+             require(ref.rgb.size == ref.width * ref.height * 3)
+@@ -1092,7 +1097,7 @@ object Ops {
+                     put("ref_image", android.util.Base64.encodeToString(refPng, android.util.Base64.NO_WRAP))
+                 }
+                 if (avReferences.isNotEmpty()) put("av_references", org.json.JSONArray().apply {
+-                    for (ref in avReferences) put(JSONObject()
++                    for (ref in avReferences) put(JSONObject().put("frame_index",ref.frameIndex)
+                         .put("width", ref.width).put("height", ref.height)
+                         .put("rgb8", android.util.Base64.encodeToString(ref.rgb, android.util.Base64.NO_WRAP)))
+                 })
+diff --git a/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt b/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt
+index dc6aeea..c3cef58 100644
+--- a/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt
++++ b/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt
+@@ -4,7 +4,7 @@ import android.content.Context
+ import java.io.File
+ import java.security.MessageDigest
+ 
+-/** Test APK's own ABI 112 engine. Only the signed APK can provide this asset.
++/** Test APK's own ABI 114 engine. Only the signed APK can provide this asset.
+  * Verify before publishing to internal runtime storage; never use ABI 111 downloads.
+  */
+ internal object H3BundledEngine {
+@@ -13,7 +13,7 @@ internal object H3BundledEngine {
+     private data class Manifest(val bytes: Long, val digest: String)
+     private fun manifest(context: Context): Manifest {
+         val words = context.assets.open("$ROOT/manifest.txt").bufferedReader().use { it.readText() }.trim().split(Regex("\\s+"))
+-        require(words.size == 3 && words[0] == "113") { "H3 AV requires ABI 112" }
++        require(words.size == 3 && words[0] == "114") { "H3 AV requires ABI 114" }
+         val bytes = words[1].toLong()
+         require(bytes in 1..(128L shl 20) && words[2].matches(Regex("[0-9a-f]{64}"))) { "Invalid bundled engine manifest" }
+         return Manifest(bytes, words[2])
+@@ -48,17 +48,17 @@ internal object H3BundledEngine {
+                         val n = input.read(buffer)
+                         if (n < 0) break
+                         total += n
+-                        check(total <= expected.bytes) { "Bundled ABI 112 engine exceeds manifest" }
++                        check(total <= expected.bytes) { "Bundled ABI 114 engine exceeds manifest" }
+                         md.update(buffer, 0, n)
+                         output.write(buffer, 0, n)
+                     }
+                     output.fd.sync()
+                 }
+             }
+-            check(total == expected.bytes && hex(md) == expected.digest) { "Bundled ABI 112 engine checksum failed" }
++            check(total == expected.bytes && hex(md) == expected.digest) { "Bundled ABI 114 engine checksum failed" }
+             part.setReadable(true, false)
+             part.setExecutable(true, false)
+-            check(part.renameTo(target)) { "Cannot install bundled ABI 112 engine" }
++            check(part.renameTo(target)) { "Cannot install bundled ABI 114 engine" }
+         } finally { part.delete() }
+     }
+ }
+diff --git a/app/src/main/java/com/abrah/nightmare/bridge/StudioHandoffEntry.kt b/app/src/main/java/com/abrah/nightmare/bridge/StudioHandoffEntry.kt
+index 3a61936..cbf1e37 100644
+--- a/app/src/main/java/com/abrah/nightmare/bridge/StudioHandoffEntry.kt
++++ b/app/src/main/java/com/abrah/nightmare/bridge/StudioHandoffEntry.kt
+@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
+ import kotlin.coroutines.coroutineContext
+ 
+-/** The ABI113 validation build alone calls this entry point.
++/** The ABI114 validation build alone calls this entry point.
+  * Local file-backed decode requires a verified engine. Remote decode also
+  * requires matching signed decoder and VAE weight contracts.
+  */
+@@ -21,7 +21,7 @@ internal object StudioHandoffEntry {
+         val ctx=launch.context.applicationContext
+         val manifest=ctx.assets.open("h3-av-engine/manifest.txt").bufferedReader().use{it.readText()}
+             .trim().split(Regex("\\s+"))
+-        require(manifest.size==3 && manifest[0]=="113" && launch.engine.length()==manifest[1].toLong())
++        require(manifest.size==3 && manifest[0]=="114" && launch.engine.length()==manifest[1].toLong())
+         require(manifest[2].matches(Regex("[0-9a-f]{64}")))
+         val stamp=EngineStamp(launch.engine.canonicalPath,launch.engine.length(),launch.engine.lastModified(),manifest[2])
+         if(verifiedEngine!=stamp) {
+diff --git a/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt b/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt
+index a5fa19b..e159a88 100644
+--- a/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt
++++ b/app/src/main/java/com/abrah/nightmare/canvas/NodeInspector.kt
+@@ -2920,7 +2920,7 @@ internal fun NodeInspectorBody(
+                         // being edited — attached to the box, above the keyboard.
+                         // ⚠ Not on Part prompts: tags mean nothing to umT5, and the readout below must stay in view.
+                         if (w.name == com.abrah.nightmare.npu.WanParts.PART_PROMPTS && why == null) {
+-                            PartPromptsNote(partMainPrompt, if (wanted || isProse) seeded.value.text else current, com.abrah.nightmare.npu.WanParts.countOf(node.params))
++                            PartPromptsNote(partMainPrompt, if (wanted || isProse) seeded.value.text else current, if (node.type == com.abrah.nightmare.npu.H3Node.name) node.params[com.abrah.nightmare.npu.WanParts.PARTS]?.toIntOrNull()?.coerceIn(1,120) ?: 1 else com.abrah.nightmare.npu.WanParts.countOf(node.params))
+                         } else if (isProse && proseFocused && why == null) {
+                             val apply: ((String, Int) -> Pair<String, Int>?) -> Unit = { edit ->
+                                 val v = seeded.value
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Guides.kt b/app/src/main/java/com/abrah/nightmare/npu/H3Guides.kt
+new file mode 100644
+index 0000000..623654a
+--- /dev/null
++++ b/app/src/main/java/com/abrah/nightmare/npu/H3Guides.kt
+@@ -0,0 +1,82 @@
++package com.abrah.nightmare.npu
++
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.RectF
++import com.abrah.nightmare.Ops
++import java.io.RandomAccessFile
++
++/** Timings are per shot, in decoded frames. Identity and legacy pose ports never become guides. */
++internal object H3Guides {
++    const val MOTION = "motion_context"
++    val ports = (1..4).map { "guide_$it" }
++    data class Cue(val port:String, val shot:Int, val frame:Int)
++    fun parse(params:Map<String,String>, connected:Set<String>, shots:Int, frames:Int,
++              opening:Boolean, motion:Boolean):List<Cue> {
++        require(!motion || shots > 1) { "Motion context needs multiple H3 shots." }
++        val cues = ports.flatMap { port ->
++            val raw = params[port+"_timing"].orEmpty().trim()
++            require((port in connected) == raw.isNotEmpty()) { "$port needs both an image and a shot:frame timing." }
++            if(raw.isEmpty()) emptyList() else {
++                require(raw.length <= 4096) { "$port timing list is too long." }
++                raw.split(',').map { item ->
++                    val pair = item.trim().split(':')
++                    val shot = pair.first().toIntOrNull()
++                    val frame = pair.last().toIntOrNull()
++                    require(pair.size==2 && shot!=null && shot in 1..shots && frame!=null && frame in 0 until frames) {
++                        "$port needs shot 1–$shots and frame 0–${frames-1}, for example 1:12."
++                    }
++                    require(frame!=0 || (shot==1 && !opening)) { "Opening frame already supplied for shot $shot." }
++                    Cue(port,shot,frame)
++                }
++            }
++        }
++        require(cues.distinctBy { it.shot to it.frame }.size==cues.size) { "Use only one guide per frame." }
++        if(motion) require(cues.filter { it.shot>1 }.groupBy { it.shot }.values.all { it.size<=2 }) {
++            "Motion context reserves two guides after the first shot. Use at most two additional guides per shot."
++        }
++        return cues.sortedWith(compareBy({it.shot},{it.frame}))
++    }
++
++    // Fit without cutting off hands or feet. Do not stretch either dancer.
++    fun pixels(source:Bitmap,w:Int,h:Int):Ops.AvReference {
++        val scale=minOf(w.toFloat()/source.width,h.toFloat()/source.height)
++        val x=(w-source.width*scale)/2
++        val y=(h-source.height*scale)/2
++        val fit=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
++        try {
++            fit.eraseColor(0xff808080.toInt())
++            Canvas(fit).drawBitmap(source,null,RectF(x,y,w-x,h-y),Paint(Paint.FILTER_BITMAP_FLAG))
++            val rgb=ByteArray(w*h*3)
++            val row=IntArray(w)
++            var i=0
++            for(r in 0 until h) {
++                fit.getPixels(row,0,w,0,r,w,1)
++                for(c in row) {
++                    rgb[i++]=(c ushr 16).toByte()
++                    rgb[i++]=(c ushr 8).toByte()
++                    rgb[i++]=c.toByte()
++                }
++            }
++            return Ops.AvReference(w,h,rgb)
++        } finally { fit.recycle() }
++    }
++
++    data class Plan(val cues:List<Cue>,val images:Map<String,Ops.AvReference>,val motion:Boolean) {
++        fun shot(number:Int) = cues.filter { it.shot==number }.map { images.getValue(it.port).copy(frameIndex=it.frame) }
++        fun history(file:RandomAccessFile,header:Long,total:Int,w:Int,h:Int):List<Ops.AvReference> {
++            if(!motion) return emptyList()
++            require(total>=3) { "Motion context needs three committed frames." }
++            val size=w*h*3
++            return (-2..-1).map { offset ->
++                val rgb=ByteArray(size)
++                file.seek(header+(total-1L+offset)*size)
++                file.readFully(rgb)
++                Ops.AvReference(w,h,rgb,offset)
++            }
++        }
++        fun address() = if(!motion && cues.isEmpty()) null else H3Review.hash(
++            "guides-v1/$motion/$cues/"+images.map { (key,img)->key+H3Review.hash(img.rgb) })
++    }
++}
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt b/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
+index e01a6a4..dce0d7b 100644
+--- a/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/H3Node.kt
+@@ -27,12 +27,12 @@ object H3Node : NodeType {
+     override val version = "1"
+     /**
+      * ⭐ [REFERENCE] (GitHub #82): a picture whose subject the clip keeps in a new scene (H3's Ref2VA), on
+-     * [ModelCatalog.MINIMAX_H3_REF]. ⚠ Not with `image`: sd.cpp refuses a first frame and references in one run.
++     * [ModelCatalog.MINIMAX_H3_REF]. The opening image and timed guides are independent of identity inputs.
+      */
+     const val REFERENCE = "reference"
+     const val SOUNDTRACK_WAV = "soundtrack_wav"
+ 
+-    override val inputs = listOf(Port("prompt", "PROMPT"), Port("image", "IMAGE")) + H3ReferenceSheet.ports.map { Port(it, "IMAGE") }
++    override val inputs = listOf(Port("prompt", "PROMPT"), Port("image", "IMAGE")) + (H3ReferenceSheet.ports + H3Guides.ports).map { Port(it, "IMAGE") }
+ 
+     fun hasReference(node: Node): Boolean = H3ReferenceSheet.ports.any { node.inputs[it] != null }
+     fun isStudio(node: Node): Boolean = H3ReferenceSheet.extraPorts.any { node.inputs[it] != null }
+@@ -97,6 +97,7 @@ object H3Node : NodeType {
+         Widget("seed", "int", "0", hintRes = R.string.hint_seed_clip),
+         Widget(H3ShotSeeds.PARAM, "string", H3ShotSeeds.SEQUENTIAL, options = H3ShotSeeds.OPTIONS,
+             hint = "Shot seed strategy: Fixed repeats the starting seed, Sequential increments it, Random varies it reproducibly. A failed framing check may retry with an alternate seed."),
++        Widget(H3Guides.MOTION, "bool", "false", hint = "Experimental motion context. Keep two earlier frames alongside each opening frame. Requires H3 references and multiple shots."),
+         Widget("seconds", "string", label(framesFor(DEFAULT_SECONDS)), options = LENGTH_LABELS, hintRes = R.string.hint_h3_seconds),
+         // ⭐ Every video node's (the user, 2026-10-29): the soundtrack keeps its length, so it stays in sync.
+         Widget(WanFun.FOLLOW, "bool", "false", hintRes = R.string.hint_h3_follow),
+@@ -105,7 +106,10 @@ object H3Node : NodeType {
+         // ⭐ Parts (the user, 2026-10-30): each part starts on the last frame of the one before, as Wan's, now that a
+         // wired picture works as H3's first frame; the soundtracks join with the frames. Then the framing of a wired picture.
+         // ⭐ LoRAs since 1.6.269 (a tester's ask): CivitAI's H3 LoRAs bind ([WanVideoNode.runClip]).
+-    ) + WanVideoNode.widgets.filter { it.name in WanParts.KNOBS || it.name in FRAMING || it.name == com.abrah.nightmare.SdSampler.LORAS }
++    ) + H3Guides.ports.map { port ->
++        Widget(port+"_timing","string","",hint="Connect $port. Enter shot:frame, e.g. 1:12,2:36. Shots start at 1, frames at 0.")
++    } + WanVideoNode.widgets.filter { it.name in WanParts.KNOBS || it.name in FRAMING || it.name == com.abrah.nightmare.SdSampler.LORAS }
++        .map { if(it.name==WanParts.PARTS) it.copy(max=120.0) else it }
+ 
+     private val FRAMING = setOf("x", "y", "w", "h")
+ 
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Review.kt b/app/src/main/java/com/abrah/nightmare/npu/H3Review.kt
+index d0faa35..1634446 100644
+--- a/app/src/main/java/com/abrah/nightmare/npu/H3Review.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/H3Review.kt
+@@ -11,7 +11,8 @@ import org.json.JSONObject
+ 
+ /** Review is explicit and fail-closed. A planned state alone is never proof of an observation. */
+ internal object H3Review {
+-    val nextRun = java.util.concurrent.atomic.AtomicBoolean(false)
++    enum class Mode { NORMAL, SHORT, REVIEW }
++    val nextRun = java.util.concurrent.atomic.AtomicReference(Mode.NORMAL)
+     data class Question(val title:String,val detail:String,val image:File?,val result:CompletableDeferred<Boolean>)
+     data class Import(val choices:List<H3Sequence.Legacy>,val pose:Boolean,
+                       val result:CompletableDeferred<H3Sequence.Plan> = CompletableDeferred())
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanParts.kt b/app/src/main/java/com/abrah/nightmare/npu/WanParts.kt
+index f329b45..8cf81cc 100644
+--- a/app/src/main/java/com/abrah/nightmare/npu/WanParts.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/WanParts.kt
+@@ -62,7 +62,7 @@ object WanParts {
+             }
+         }
+         val unused = ls.drop((n - 1).coerceAtLeast(0)).count { it.isNotEmpty() }
+-        val needed = (ls.indexOfLast { it.isNotEmpty() } + 2).coerceIn(n, MAX)
++        val needed = (ls.indexOfLast { it.isNotEmpty() } + 2).coerceIn(n, maxOf(n, MAX))
+         return Readout(rows, unused, needed)
+     }
+ 
+diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+index bc327e5..a8a98aa 100644
+--- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
++++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+@@ -680,7 +680,10 @@ object WanVideoNode : NodeType {
+                 "node \"${node.id}\": ${w}x$h is larger than this Wan's limit of 1280x${sizeProf.maxArea / 1280} worth of pixels. Make it smaller"
+             )
+         }
+-        val frames = framesOf(node, p)
++        val diagnostic = if(node.type==H3Node.name && driving==null)
++            H3Review.nextRun.getAndSet(H3Review.Mode.NORMAL) else H3Review.Mode.NORMAL
++        val shortTest = diagnostic==H3Review.Mode.SHORT
++        val frames = if(shortTest) H3Node.LENGTHS.first() else framesOf(node, p)
+         // ⭐ MiniMax H3 reads a STRUCTURED prompt: its stated length set to the clip's, a plain one wrapped ([H3Prompt]).
+         val studioRoles = if (node.type == H3Node.name) H3ReferenceSheet.ports.filter { inputs[it] != null }.toSet() else emptySet()
+         val studio = studioRoles.isNotEmpty()
+@@ -772,7 +775,7 @@ object WanVideoNode : NodeType {
+         // ⭐⭐ The picture starts the clip. On Motion transfer it is ALSO the reference (identity, the model's `ref_conv`):
+         // as the first frame too it kept the strap and brooch the reference alone lost (the user's "A", 2026-10-27).
+         val startPng = framedPng
+-        // ABI 112: preserve independent references on every generated part.
++        // ABI 114: preserve independent references on every generated part.
+         val studioControl=kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]
+         studioControl?.checkpoint()
+         val referencePrepStart=System.nanoTime()
+@@ -847,7 +850,7 @@ object WanVideoNode : NodeType {
+ 
+         // ⭐⭐ Parts ([WanParts]): not Motion transfer (its own parts), not a one-frame still.
+         val sequence = if (node.type == H3Node.name && driving == null && frames > 1 &&
+-            H3Review.nextRun.compareAndSet(true,false))
++            diagnostic==H3Review.Mode.REVIEW)
+             requireNotNull(H3Review.resolve(pos.text,p[WanParts.PART_PROMPTS],p[WanParts.PARTS]?.toInt() ?: 1,frames,fps,
+                 H3ReferenceSheet.POSE in studioRoles)) { "No diagnostic sequence found. Review cancelled." } else null
+         val offset = (sequence?.range?.first ?: 1)-1
+@@ -859,9 +862,13 @@ object WanVideoNode : NodeType {
+         // The existing reference/continuation guard remains until native guide support is proven.
+         val shotPlan = if (sequence == null && node.type == H3Node.name && driving == null && frames > 1)
+             H3ShotPlan.compile(pos.text, frames, H3.fps) else null
+-        val partCount = sequence?.range?.count() ?: shotPlan?.count ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
++        val partCount = if(shortTest) 1 else sequence?.range?.count() ?: shotPlan?.count ?: when {
++            driving!=null || frames<=1 -> 1
++            node.type==H3Node.name -> (p[WanParts.PARTS]?.toIntOrNull() ?: 1).also { require(it in 1..120) }
++            else -> WanParts.countOf(p)
++        }
+         val shotSeedStrategy = if (node.type == H3Node.name) H3ShotSeeds.policy(p[H3ShotSeeds.PARAM]) else H3ShotSeeds.SEQUENTIAL
+-        // Experimental mixed-conditioning ABI 112 is required for referenced continuations.
++        // Experimental mixed-conditioning ABI 114 is required for referenced continuations.
+         val basePartPrompts = if (sequence != null) emptyList() else shotPlan?.prompts ?: WanParts.promptsFor(
+             pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
+         ).let { ps ->
+@@ -873,6 +880,25 @@ object WanVideoNode : NodeType {
+         val referencedParts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
+         val partPrompts = allPrompts?.subList(offset, offset+partCount) ?: if (followPeople) referencedParts.map { H3FollowPerson.guide(it, twoPeople) } else referencedParts
+         val timelineCount = sequence?.shots?.size ?: partCount
++        val motionContext = node.type == H3Node.name && p[H3Guides.MOTION]=="true"
++        val guidePorts = H3Guides.ports.filter { inputs[it]!=null }.toSet()
++        val cues = H3Guides.parse(p,guidePorts,timelineCount,frames,startPng!=null,motionContext)
++        if(motionContext || cues.isNotEmpty()) {
++            require(studio && driving==null && frames>=3 && w in 32..1024 && h in 32..1024) {
++                "Guides require H3 Reference with a wired reference and output sides up to 1024."
++            }
++            require(sequence==null) { "Timed guides and motion context require normal generation. Scoped review cannot reconstruct the preceding frames." }
++            val extra = (1..timelineCount).maxOf { shot ->
++                cues.count { it.shot==shot } + if(motionContext && shot>1) 2 else 0
++            }
++            require(avReferences.sumOf { it.width.toLong()*it.height }+extra*w.toLong()*h <= 2097152L) {
++                "Combined H3 references and guides exceed the pixel budget. Reduce output dimensions or guide count."
++            }
++        }
++        val guidePlan = H3Guides.Plan(cues,guidePorts.associateWith { port ->
++            val image = inputs[port] as? Value.Image ?: error("$port requires an image")
++            H3Guides.pixels(requireNotNull(ctx.images.get(image.id)) { "$port is missing" },w,h)
++        },motionContext)
+         val soundtrackSource = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() } else null
+         studioControl?.checkpoint()
+         val preparedSoundtrack = soundtrackSource?.let { source ->
+@@ -893,9 +919,12 @@ object WanVideoNode : NodeType {
+             // Reference inputs are grid-aligned and no larger than target area; each adds at least one spatial latent.
+             val referenceVisual = avReferences.sumOf { (it.width.toLong() / 32) * (it.height / 32) }
+             val continuationVisual = if (partCount > 1 || startPng != null) (w.toLong() / 32) * (h / 32) else 0L
+-            val visualFloor = targetVisual + referenceVisual + continuationVisual
++            val guideVisual = (1..timelineCount).maxOf { shot ->
++                (cues.count { it.shot==shot } + if(motionContext && shot>1) 2 else 0) * (w.toLong()/32) * (h/32)
++            }
++            val visualFloor = targetVisual + referenceVisual + continuationVisual + guideVisual
+             val measuredCeiling = if (arch in 1..78) prof.lowArchMaxTokens else prof.maxTokens
+-            ctx.say("  H3 AV visual tokens (estimate): target=$targetVisual, references=$referenceVisual, continuation=$continuationVisual, total=$visualFloor; audio/text not included")
++            ctx.say("  H3 AV visual tokens (estimate): target=$targetVisual, references=$referenceVisual, continuation=$continuationVisual, guides=$guideVisual, total=$visualFloor; audio/text not included")
+             if (measuredCeiling > 0 && visualFloor > measuredCeiling) {
+                 ctx.warn("H3 AV conditioning exceeds the measured baseline visual-token ceiling ($measuredCeiling). Reduce per-shot duration or resolution before retrying a memory failure.")
+             }
+@@ -923,7 +952,8 @@ object WanVideoNode : NodeType {
+                 },
+                 soundtrackFingerprint?.let { "soundtrack=$it/${H3AudioPrompt.VERSION}" },
+                 "smooth=2x".takeIf { smooth },
+-                sequence?.let { H3Review.hash(it.address()+"|$fps|$shotSeedStrategy|$clipLoras|$allPrompts|ABI113") },
++                sequence?.let { H3Review.hash(it.address()+"|$fps|$shotSeedStrategy|$clipLoras|$allPrompts|ABI114") },
++                guidePlan.address(), "short-h3".takeIf { shortTest },
+                 "h3_follow_policy=7".takeIf { followPeople },
+                 "h3_shot_seed=$shotSeedStrategy".takeIf { partCount > 1 && node.type == H3Node.name && shotSeedStrategy != H3ShotSeeds.SEQUENTIAL },
+                 // ⭐ Parts: their count, prompts and colour lock make different frames.
+@@ -943,7 +973,7 @@ object WanVideoNode : NodeType {
+         if(sequence!=null){
+             ctx.say("H3 ${sequence.source} $timelineCount shots / ${sequence.total} frames • diagnostic ${sequence.range}")
+             H3Review.preflight(android,key,sequence,requireNotNull(allPrompts),orderedRoles,avReferences,used,shotSeedStrategy,
+-                soundtrackFingerprint,neg.text,"${spec.id} ${w}x$h $frames frames @ $fps | $clipLoras | ABI113 | ${prof.steps} ${prof.sampler} | ${ref2vRecipeActive?.sigmas}")
++                soundtrackFingerprint,neg.text,"${spec.id} ${w}x$h $frames frames @ $fps | $clipLoras | ABI114 | ${prof.steps} ${prof.sampler} | ${ref2vRecipeActive?.sigmas}")
+         }
+         val renderDir = if(persistent) RenderCheckpoint.folder(android.noBackupFilesDir,dir,key) else dir
+         val raw = File(renderDir, "wan_$key.nmv")
+@@ -1004,19 +1034,20 @@ object WanVideoNode : NodeType {
+         val soundtrack = soundtrackFile?.let(::H3Soundtrack)
+         try {
+         check(soundtrack?.fingerprint == soundtrackFingerprint) { "Soundtrack changed during preflight" }
+-        if ((motion == null || plan == null) && partCount > 1) runParts(
++        if ((motion == null || plan == null) && (partCount > 1 || sequence!=null)) runParts(
+             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
+             startPng, clipLoras, vaeTile, renderDir, key, raw, ::unwrap, avReferences, soundtrack,
+-            guardPair = followPeople && twoPeople, cancelled = cancelled, shotSeedStrategy = shotSeedStrategy, sequence=sequence, roles=orderedRoles,
++            guardPair = followPeople && twoPeople, cancelled = cancelled, shotSeedStrategy = shotSeedStrategy, sequence=sequence, roles=orderedRoles, guidePlan=guidePlan,
+         ) else if (motion == null || plan == null) unwrap(
+             ctx.host.videoAv(
+-                prompt = if (soundtrack != null) H3AudioPrompt.apply(promptText) else promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
++                prompt = (if(shortTest) partPrompts.first() else promptText).let { if(soundtrack!=null) H3AudioPrompt.apply(it) else it },
++                negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
+                 // ⚠ No tiling args = no temporal tiling: H3's VAE decodes in its own chunks ([WanProfile.sound]).
+                 seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = if (sound) "" else TILING,
+                 out = raw.absolutePath, startPng = startPng, loras = clipLoras,
+                 onProgress = { pr -> ctx.onProgress(pr) },
+                 vaeTileSize = vaeTile,
+-                avReferences = avReferences,
++                avReferences = avReferences + guidePlan.shot(1),
+                 referenceAudio = soundtrack?.window(0, clipFrames, fps),
+             ),
+             raw,
+@@ -1306,7 +1337,7 @@ object WanVideoNode : NodeType {
+         soundtrack: H3Soundtrack?,
+         guardPair: Boolean = false, cancelled: () -> Boolean = { false },
+         shotSeedStrategy: String = H3ShotSeeds.SEQUENTIAL,
+-        sequence:H3Sequence.Plan?=null, roles:List<String> = emptyList(),
++        sequence:H3Sequence.Plan?=null, roles:List<String> = emptyList(), guidePlan:H3Guides.Plan,
+     ): Ops.Clip {
+         val bytes = w * h * 3
+         val marker = File(dir, "wan_$key.parts")
+@@ -1384,7 +1415,9 @@ object WanVideoNode : NodeType {
+                 }
+                 ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
+                 val globalIndex=pi+(sequence?.range?.first ?: 1)-1
+-                val selected=sequence?.indices(roles,globalIndex)?.map { avReferences[it] } ?: avReferences
++                val history = if(pi>0) guidePlan.history(all,HEADER_BYTES.toLong(),total,w,h) else emptyList()
++                val selected=sequence?.indices(roles,globalIndex)?.map { avReferences[it] }
++                    ?: (avReferences + history + guidePlan.shot(globalIndex+1))
+                 val partRaw = File(dir, "wan_${key}_p$pi.nmv")
+                 val recoveryMarker = H3FramingCheck.recoveryMarker(raw, pi)
+                 // Only a resumed, already accepted part may retain its recovery marker.
+diff --git a/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt b/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
+index 9483100..b0b6e43 100644
+--- a/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
++++ b/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
+@@ -103,10 +103,13 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+                 TextButton(onClick={save()}){Text("Save redacted status")}
+                 Text(note)
+                 var armed by remember { mutableStateOf(H3Review.nextRun.get()) }
+-                TextButton(onClick={
+-                    armed = !H3Review.nextRun.get()
+-                    H3Review.nextRun.set(armed)
+-                }) { Text(if(armed) "Cancel next H3 shot review" else "Review next H3 sequence only") }
++                for ((mode,label) in listOf(H3Review.Mode.SHORT to "First 22 frames only",
++                    H3Review.Mode.REVIEW to "Review selected shots")) {
++                    TextButton(onClick={
++                        armed = if(armed==mode) H3Review.Mode.NORMAL else mode
++                        H3Review.nextRun.set(armed)
++                    }) { Text(if(armed==mode) "Cancel • $label" else "$label • next H3 run") }
++                }
+                 Text("Private ZIP includes current log plus selected plan, prompts and review images. Session times are UTC milliseconds.")
+                 if(jobs.isEmpty())TextButton(onClick={save(privateData=true)}){Text("Save private live log")}
+                 jobs.forEach { job -> TextButton(onClick={save(job,privateData=true)}){Text("Save private ${job.parentFile?.name} / ${job.name}")} }
+diff --git a/app/src/test/java/com/abrah/nightmare/npu/H3GuidesTest.kt b/app/src/test/java/com/abrah/nightmare/npu/H3GuidesTest.kt
+new file mode 100644
+index 0000000..41ee14b
+--- /dev/null
++++ b/app/src/test/java/com/abrah/nightmare/npu/H3GuidesTest.kt
+@@ -0,0 +1,63 @@
++package com.abrah.nightmare.npu
++
++import com.abrah.nightmare.Ops
++import org.junit.Assert.*
++import org.junit.Test
++import java.io.File
++import java.io.RandomAccessFile
++
++class H3GuidesTest {
++    @Test fun independentImagesAndOffsetsAcross85Shots() {
++        val timings=mapOf("guide_1_timing" to "1:0,85:72","guide_2_timing" to "1:72,85:24")
++        val ports=setOf("guide_1","guide_2")
++        val cues=H3Guides.parse(timings,ports,85,73,false,true)
++        val refs=listOf(Ops.AvReference(32,32,ByteArray(3072){1}),Ops.AvReference(32,32,ByteArray(3072){2}))
++        val plan=H3Guides.Plan(cues,ports.zip(refs).toMap(),true)
++        val f=File.createTempFile("h3-guide",".nmv")
++        try {
++            RandomAccessFile(f,"rw").use { io ->
++                io.write(ByteArray(32))
++                for(i in 0..72) io.write(ByteArray(3072){i.toByte()})
++                for(shot in 1..85) {
++                    val history=if(shot>1) plan.history(io,32,73,32,32) else emptyList()
++                    val request=refs+history+plan.shot(shot)
++                    assertSame(refs[0],request[0])
++                    assertSame(refs[1],request[1])
++                    if(shot>1) assertEquals(listOf(70,71),history.map { it.rgb.first().toInt() })
++                    val expected=when(shot) {
++                        1 -> listOf(0,72)
++                        85 -> listOf(-2,-1,24,72)
++                        else -> listOf(-2,-1)
++                    }
++                    assertEquals(expected,request.drop(2).map { it.frameIndex })
++                }
++                io.setLength(64)
++                assertThrows(java.io.EOFException::class.java){plan.history(io,32,73,32,32)}
++            }
++        } finally { f.delete() }
++        assertNotEquals(plan.address(),plan.copy(motion=false).address())
++        assertNotEquals(plan.address(),plan.copy(cues=cues.drop(1)).address())
++    }
++    @Test fun rejectAmbiguousOrUnavailableGuides() {
++        for(bad in listOf("","1:-1","2:0","1:73","0:1","86:1","1:3,1:3","1:1:2","abc")) {
++            assertThrows(IllegalArgumentException::class.java) {
++                H3Guides.parse(mapOf("guide_1_timing" to bad),setOf("guide_1"),85,73,false,true)
++            }
++        }
++        assertThrows(IllegalArgumentException::class.java) {
++            H3Guides.parse(mapOf("guide_1_timing" to "1:0"),setOf("guide_1"),85,73,true,false)
++        }
++        assertThrows(IllegalArgumentException::class.java) {
++            H3Guides.parse(emptyMap(),emptySet(),1,73,false,true)
++        }
++        assertEquals("false",H3Node.widgets.single { it.name==H3Guides.MOTION }.default)
++    }
++    @Test fun preservesNumberedSequenceAndManualCount() {
++        val actions=(1..85).joinToString("\n") { "[Shot $it] action-$it." }
++        val plan=requireNotNull(H3ShotPlan.compile("integrated_multimodal_description:\n$actions\nsummary:\nshared",73))
++        assertEquals(85,plan.count)
++        plan.prompts.forEachIndexed { i,s -> assertTrue("action-${i+1}." in s) }
++        assertEquals(120.0,H3Node.widgets.single { it.name==WanParts.PARTS }.max!!,0.0)
++        assertEquals(85,WanParts.readout("one","two",85).rows.size)
++    }
++}
+diff --git a/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt b/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt
+index 41c30ea..9b9df9b 100644
+--- a/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt
++++ b/app/src/test/java/com/abrah/nightmare/npu/H3NodeTest.kt
+@@ -191,7 +191,7 @@ class H3NodeTest {
+     @Test
+     fun theNodeHasOnePromptBoxAndAnOptionalPicture() {
+         // ⭐ A wired picture is the first frame (H3's keyframe); nothing wired is text to video.
+-        assertEquals(listOf("prompt", "image") + H3ReferenceSheet.ports, H3Node.inputs.map { it.name })
++        assertEquals(listOf("prompt", "image") + H3ReferenceSheet.ports + H3Guides.ports, H3Node.inputs.map { it.name })
+         // ⭐ A wired reference (GitHub #82) runs the Ref2VA weights, everywhere a node's model is asked.
+         val ref = Node("v", H3Node.name, inputs = mapOf(H3Node.REFERENCE to com.abrah.nightmare.Source("img")))
+         assertEquals("Reference to video with sound", H3Node.titleFor(ref))
+@@ -207,7 +207,7 @@ class H3NodeTest {
+         // ⚠ ONE prompt box, the Prompt node's (the user, 2026-10-30): no sentence fields on this node; the framing as Wan's.
+         // ⭐ LoRAs since 1.6.269 (a tester's ask): CivitAI's H3 LoRAs bind (`docs/MINIMAX-H3.md` §5g).
+         assertEquals(
+-            setOf("width", "height", "seed", "seconds", WanFun.FOLLOW, WanVideoNode.SMOOTH, "x", "y", "w", "h", com.abrah.nightmare.SdSampler.LORAS, H3Node.SOUNDTRACK_WAV, H3ShotSeeds.PARAM) + WanParts.KNOBS,
++            setOf("width", "height", "seed", "seconds", WanFun.FOLLOW, WanVideoNode.SMOOTH, "x", "y", "w", "h", com.abrah.nightmare.SdSampler.LORAS, H3Node.SOUNDTRACK_WAV, H3ShotSeeds.PARAM, H3Guides.MOTION) + WanParts.KNOBS + H3Guides.ports.map { it+"_timing" },
+             knobs.keys,
+         )
+         assertEquals(VideoPrompts.H3_I2V, VideoPrompts.forType(H3Node.name, i2v = true))
