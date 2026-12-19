@@ -81,12 +81,13 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
     val pending=H3Review.pendingImport.value
     fun save(session:File?=null,video:File?=null,privateData:Boolean=false){
         val snapshot=if(privateData)log() else ""
+        result=null
         note="Saving…"
         scope.launch {
             try {
                 result=withContext(Dispatchers.IO){export(ctx,snapshot,session,video,privateData,status)}
-                note=result?.second.orEmpty()
-            }catch(e:Exception){note=e.message?:"Export failed"}
+                note="Saved to "+result?.second.orEmpty()
+            }catch(e:Exception){note="Export failed: "+e.message.orEmpty()}
         }
     }
     Row(Modifier.horizontalScroll(rememberScrollState())){
@@ -100,12 +101,17 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
         AlertDialog(onDismissRequest={open=false},title={Text("Diagnostics • $status")},text={
             Column(Modifier.verticalScroll(rememberScrollState())){
                 TextButton(onClick={save()}){Text("Save redacted status")}
+                Text(note)
+                var armed by remember { mutableStateOf(H3Review.nextRun.get()) }
+                TextButton(onClick={
+                    armed = !H3Review.nextRun.get()
+                    H3Review.nextRun.set(armed)
+                }) { Text(if(armed) "Cancel next H3 shot review" else "Review next H3 sequence only") }
                 Text("Private ZIP includes current log plus selected plan, prompts and review images. Session times are UTC milliseconds.")
                 if(jobs.isEmpty())TextButton(onClick={save(privateData=true)}){Text("Save private live log")}
                 jobs.forEach { job -> TextButton(onClick={save(job,privateData=true)}){Text("Save private ${job.parentFile?.name} / ${job.name}")} }
                 if(videos.isEmpty())Text("No cumulative MP4 in app cache. It may have been evicted or never encoded.")
                 videos.forEach { f -> TextButton(onClick={save(video=f)}){Text("Copy video ${f.name} • ${java.util.Date(f.lastModified())}")} }
-                Text(note)
                 result?.let { pair -> TextButton(onClick={
                     val send=Intent(Intent.ACTION_SEND).apply {
                         type=ctx.contentResolver.getType(pair.first)
