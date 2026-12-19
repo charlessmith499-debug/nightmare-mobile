@@ -30,6 +30,7 @@ class RunResumeTest {
             RunResume.keyOf(listOf(motion.copy(params = motion.params + ("seconds" to "5")))),
         )
         assertTrue(RunResume.resumable(listOf(other, motion)))
+        assertTrue(RunResume.resumable(listOf(Node("video",H3Node.name,mapOf("seed" to "0")))))
         assertTrue(!RunResume.resumable(listOf(other)))
     }
 }

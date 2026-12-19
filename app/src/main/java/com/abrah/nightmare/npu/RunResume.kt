@@ -21,8 +21,8 @@ object RunResume {
     /** ⚠ A day: a record older than that is from a run nobody is coming back to, and must not word a later crash. */
     private const val KEEP_MS = 24 * 60 * 60 * 1000L
 
-    /** ⭐ Only Motion transfer resumes across a kill today ([WanFunNode]'s parts). */
-    fun resumable(nodes: List<Node>): Boolean = nodes.any { it.type == WanFunNode.name }
+    /** ⭐ Motion transfer and H3 use seed-specific part markers ([WanFunNode]'s parts). */
+    fun resumable(nodes: List<Node>): Boolean = nodes.any { it.type == WanFunNode.name || it.type == H3Node.name }
 
     /** ⚠ What the flow IS, unrolled: ids, types, knobs and wires. A changed knob is a different run. */
     fun keyOf(nodes: List<Node>): String =
@@ -37,6 +37,18 @@ object RunResume {
             .putString(KEY_SEEDS, seeds.entries.joinToString(",") { "${it.key}=${it.value}" })
             .putLong(KEY_AT, System.currentTimeMillis())
             .commit()
+    }
+
+    /** A stopped multipart H3 run must retain rolled seeds if a committed part exists. */
+    fun keepCheckpoint(context: Context, nodes: List<Node>, rolled: Map<String, Int>): Boolean {
+        if(rolled.isEmpty() || nodes.none { it.type == H3Node.name }) return false
+        val state=com.abrah.nightmare.PowerMonitor.settings(context)
+        val key=state.getString("job",null) ?: return false
+        if(!key.matches(Regex("[0-9a-f]{16}")))return false
+        val marker=java.io.File(context.noBackupFilesDir,"h3-parts/$key/wan_$key.parts")
+        if(!marker.isFile || marker.length() !in 1L..1024L)return false
+        val seed=runCatching { marker.readLines().getOrNull(1)?.removePrefix("700 ")?.toLongOrNull() }.getOrNull() ?: return false
+        return nodes.any { it.type==H3Node.name && (rolled[it.id]?.toLong() ?: it.params["seed"]?.toLongOrNull()) == seed }
     }
 
     fun clear(context: Context) {

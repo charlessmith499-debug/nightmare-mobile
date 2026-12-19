@@ -2857,8 +2857,8 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             out?.let { img -> images.get(img.id)?.let { sink.image(it) } }
         }
         } finally {
-            // ⚠ However it ended (done, failed, cancelled): only a killed process keeps the seeds.
-            if (resumable) com.abrah.nightmare.npu.RunResume.clear(ctx)
+            // Keep the exact rolled seed for a failed or cancelled multipart H3 run.
+            if (resumable && !com.abrah.nightmare.npu.RunResume.keepCheckpoint(ctx, runnable.nodes, rolled)) com.abrah.nightmare.npu.RunResume.clear(ctx)
         }
     }
 
