@@ -136,4 +136,39 @@ public class Power700Test {
         length(a,300);
         assertEquals(3,load(false)[0]);assertEquals(240,a.length());
     }
+    @Test public void phoneReportAndCumulativePreview()throws Exception{
+        init();
+        RenderCheckpoint.atomic(m,"28 1541\n700 1234\n-");
+        assertEquals(28,RenderCheckpoint.missingProgress(m,r,85,56,1234));
+        assertThrows(IOException.class,()->RenderCheckpoint.missingProgress(m,r,85,56,1235));
+        assertTrue(assertThrows(IOException.class,()->RenderCheckpoint.restore(m,r,a,f,85,56,921600,20,1234,640,480,24,true)).getMessage().contains("1420185620"));
+        video(28);
+        File staged=new File(dir,"decode.tmp");
+        Files.move(r.toPath(),staged.toPath());
+        File preview=new File(dir,"parts_"+key+"_27.mp4");
+        Files.write(preview.toPath(),new byte[]{1,2,3});
+        assertThrows(IOException.class,()->RenderCheckpoint.installPreview(m,r,staged,new File(dir,"parts_other_27.mp4"),28,56,1234,1,1,24,85));
+        assertFalse(r.exists());
+        RenderCheckpoint.installPreview(m,r,staged,preview,28,56,1234,1,1,24,85);
+        assertArrayEquals(new int[]{28,1541},RenderCheckpoint.restore(m,r,a,f,85,56,3,20,1234,1,1,24,true));
+        assertTrue(preview.exists());
+        assertEquals(1,dir.listFiles(file->file.getName().startsWith("preview-source-")).length);
+    }
+    @Test public void frameTimeline()throws Exception{
+        long[] times=new long[1541];
+        for(int i=0;i<times.length;i++)times[i]=i*1000000L/24;
+        RenderCheckpoint.verifyTimes(times,1541,24);
+        assertThrows(IOException.class,()->RenderCheckpoint.verifyTimes(times,1542,24));
+        times[520]=times[519];
+        assertThrows(IOException.class,()->RenderCheckpoint.verifyTimes(times,1541,24));
+    }
+    @Test public void preferRawBackup()throws Exception{
+        init();video(28);RenderCheckpoint.atomic(m,"28 1541");
+        assertEquals(28,load(true)[0]);
+        File original=new File(dir,r.getName()+".original-1");
+        Files.move(r.toPath(),original.toPath());
+        assertTrue(RenderCheckpoint.recoverBackup(m,r,28,56,1,1,24));
+        assertEquals(28,load(true)[0]);
+        assertTrue(original.exists());
+    }
 }

@@ -712,6 +712,16 @@ fun SettingsScreen(
                         var low by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("pause",10)) }
                         var high by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(prefs.getInt("resume",100)) }
                         SectionHeading("Battery protection", "A charging limit below the resume percentage will keep rendering paused.")
+                        prefs.getString("missingJob",null)?.let { missing ->
+                            var rebuild by androidx.compose.runtime.remember(missing) {
+                                androidx.compose.runtime.mutableStateOf(prefs.getString("rebuildJob",null)==missing)
+                            }
+                            com.abrah.nightmare.canvas.BoolKnobRow("Rebuild missing video",
+                                "Once, only for $missing. If recovery still fails, archive the checkpoint and render from shot 1.",rebuild,{
+                                    rebuild=it
+                                    prefs.edit().putString("rebuildJob",if(it)missing else null).apply()
+                                })
+                        }
                         com.abrah.nightmare.canvas.BoolKnobRow("Pause on low charge", "Manual and temperature holds remain independent.",enabled,{
                             enabled=it
                             prefs.edit().putBoolean("enabled",it).apply()

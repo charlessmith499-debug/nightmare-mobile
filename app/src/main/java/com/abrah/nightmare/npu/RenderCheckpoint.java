@@ -241,4 +241,93 @@ public final class RenderCheckpoint {
         if(w!=0)atomic(new File(raw.getParentFile(),"restored"),"verified through shot "+done);
         return new int[]{done,total};
     }
+    /** Only the same workflow's cumulative previews are eligible. Never count loose part files. */
+    public static int missingProgress(File marker,File raw,int parts,int frames,long seed)throws IOException{
+        if(raw.exists()||!marker.isFile())return 0;
+        String[] lines=text(marker).split("\n");
+        check(lines.length==1||lines.length>=3,"incomplete missing-video marker");
+        String[] pair=lines[0].split(" ");
+        check(pair.length==2,"invalid missing-video progress");
+        int done=number(pair[0],"shot index");
+        check(done>=1 && done<=parts && number(pair[1],"frame count")==1L+done*(frames-1L),"inconsistent missing-video progress");
+        if(lines.length>=3)check(lines[1].equals("700 "+seed),"missing-video seed mismatch");
+        return done;
+    }
+    public static void verifyTimes(long[] times,int count,int fps)throws IOException{
+        check(times.length==count && fps>0,"preview frame count "+times.length+" expected "+count);
+        Arrays.sort(times);
+        for(int i=0;i<count;i++)
+            check(Math.abs(times[i]-i*1000000L/fps)<=1000,"preview timing mismatch at frame "+i);
+    }
+    public static void installPreview(File marker,File raw,File staged,File preview,int done,int frames,
+                                       long seed,int w,int h,int fps,int parts)throws IOException{
+        int limit=missingProgress(marker,raw,parts,frames,seed);
+        int count=1+done*(frames-1);
+        check(done>=1 && done<=limit,"preview beyond marker");
+        String stem=raw.getName().replace(".nmv","");
+        check(stem.matches("wan_[a-f0-9]{16}") && marker.getName().equals(stem+".parts") &&
+              preview.getName().equals("parts_"+stem.substring(4)+"_"+(done-1)+".mp4"),"preview workflow or shot mismatch");
+        check(staged.length()==20L+3L*w*h*count && headerCount(staged,w,h,fps)==count,"decoded preview dimensions or length");
+        String old=text(marker);
+        String[] lines=old.split("\n");
+        check(lines.length==1||lines[2].equals("-"),"cannot replace generated PCM with a preview");
+        File dir=marker.getParentFile();
+        // Retain both inputs before a subsequent preview encoder can remove the previous preview.
+        File backup=Files.createTempDirectory(dir.toPath(),"preview-source-").toFile();
+        atomic(new File(backup,marker.getName()),old);
+        File saved=new File(backup,preview.getName());
+        Files.copy(preview.toPath(),saved.toPath());
+        try(RandomAccessFile f=new RandomAccessFile(saved,"rw")){f.getFD().sync();}
+        check(saved.length()==preview.length() && saved.length()>0,"preview backup incomplete");
+        syncDir(backup);
+        syncDir(dir);
+        check(!raw.exists() && text(marker).equals(old),"checkpoint changed during decoding");
+        // The source was lossy. Never reuse the absent raw file's checksums.
+        // Commit the new boundary only after an entire decoded stream is durable.
+        try(RandomAccessFile f=new RandomAccessFile(staged,"rw")){f.getFD().sync();}
+        if(lines.length>3)atomic(marker,record(limit,1+limit*(frames-1),seed,"-"));
+        Files.move(staged.toPath(),raw.toPath(),StandardCopyOption.ATOMIC_MOVE);
+        syncDir(dir);
+        atomic(marker,record(done,count,seed,"-"));
+    }
+    public static boolean recoverBackup(File marker,File raw,int done,int frames,int w,int h,int fps)throws IOException{
+        File[] backups=raw.getParentFile().listFiles(f->f.getName().startsWith(raw.getName()+".original-"));
+        if(backups==null||backups.length==0)return false;
+        long size=20L+3L*w*h*(1L+done*(frames-1L));
+        String[] lines=text(marker).split("\n");
+        for(File b:backups){
+            if(!b.isFile() || b.length()<size)continue;
+            int count;
+            try{count=headerCount(b,w,h,fps);}catch(IOException e){continue;}
+            if(lines.length<=3 && (count!=1+done*(frames-1)||backups.length!=1))continue;
+            long start=20;
+            boolean valid=true;
+            for(int i=3;i<lines.length;i++){
+                String[] row=lines[i].split("[|]",-1);
+                if(row.length!=4){valid=false;break;}
+                int shot=number(row[0],"backup shot");
+                long end=20L+3L*w*h*(1L+shot*(frames-1L));
+                if(end>size||end<=start||!digest(b,start,end).equals(row[2])){valid=false;break;}
+                start=end;
+            }
+            if(!valid || lines.length>3 && start!=size)continue;
+            check(raw.getParentFile().getUsableSpace()>size,"need "+size+" bytes to recover saved RGB");
+            File staged=File.createTempFile("prefix-", ".tmp",raw.getParentFile());
+            try(FileInputStream in=new FileInputStream(b);FileOutputStream out=new FileOutputStream(staged)){
+                byte[] buf=new byte[262144];
+                for(long left=size;left>0;){
+                    int n=in.read(buf,0,(int)Math.min(left,buf.length));
+                    if(n<=0)throw new EOFException(b.toString());
+                    out.write(buf,0,n);
+                    left-=n;
+                }
+                out.getFD().sync();
+            }
+            check(!raw.exists(),"RGB appeared during backup scan");
+            Files.move(staged.toPath(),raw.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            syncDir(raw.getParentFile());
+            return true;
+        }
+        return false;
+    }
 }

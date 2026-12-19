@@ -34,7 +34,15 @@ edit('''        } finally {
             }
             if ((!persistent || delivered) && followPeople && twoPeople && partCount > 1) {''')
 edit('''        val resume = WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() }, n)''','''        val durable = node.type == H3Node.name''')
-edit('''        if (resume == null) { audioRaw.delete(); audioFmt.delete() }''','''        val resume = if(durable) try { RenderCheckpoint.restore(marker,raw,audioRaw,audioFmt,n,frames,bytes.toLong(),HEADER_BYTES,used,w,h,fps,soundtrack!=null)
+edit('''        if (resume == null) { audioRaw.delete(); audioFmt.delete() }''','''        val resume = if(durable) try {
+            if(!raw.exists() && marker.isFile){
+                ctx.say("  Missing RGB. Checking saved video for $key before generation.")
+                PreviewRecovery.recover(checkNotNull(ctx.android),key,marker,raw,n,frames,used,w,h,fps,soundtrack!=null){
+                    kotlin.coroutines.coroutineContext.ensureActive()
+                    kotlin.coroutines.coroutineContext[com.abrah.nightmare.PartGuard]?.awaitClear()
+                }?.let { ctx.say("  $it") }
+            }
+            RenderCheckpoint.restore(marker,raw,audioRaw,audioFmt,n,frames,bytes.toLong(),HEADER_BYTES,used,w,h,fps,soundtrack!=null)
             ?.let { it[0] to it[1] }
         } catch(e:java.io.IOException){
             Log.e(TAG,"Checkpoint recovery failed: ${e.message}",e)
