@@ -12,7 +12,16 @@ import org.json.JSONObject
 /** Review is explicit and fail-closed. A planned state alone is never proof of an observation. */
 internal object H3Review {
     data class Question(val title:String,val detail:String,val image:File?,val result:CompletableDeferred<Boolean>)
-    val migration=mutableStateOf<String?>(null)
+    data class Import(val choices:List<H3Sequence.Legacy>,val pose:Boolean,
+                      val result:CompletableDeferred<H3Sequence.Plan> = CompletableDeferred())
+    val pendingImport=mutableStateOf<Import?>(null)
+    suspend fun resolve(master:String,manual:String?,count:Int,frames:Int,fps:Int,pose:Boolean):H3Sequence.Plan?{
+        val choices=H3Sequence.legacy(master,manual,count,frames,fps)
+        if(choices.isEmpty())return H3Sequence.resolve(master,manual,count,frames,fps)
+        val pending=Import(choices,pose)
+        synchronized(this){check(pendingImport.value==null);pendingImport.value=pending}
+        try{return pending.result.await()}finally{pendingImport.value=null}
+    }
     val question=mutableStateOf<Question?>(null)
     private suspend fun ask(title:String,detail:String,image:File?=null){
         val q=Question(title,detail,image,CompletableDeferred())
@@ -57,7 +66,6 @@ internal object H3Review {
         synchronized(this){current=plan;root=dir;sequence=0;target="";holds="";began=android.os.SystemClock.elapsedRealtime()}
         val hashes=refs.map { "${it.width}x${it.height} "+hash(it.rgb) }
         check(hashes.size==roles.size)
-        migration.value=null
         val report=buildString{
             appendLine("Diagnostic ${BuildConfig.VERSION_NAME} key=$key ${H3Sequence.VERSION} ${plan.source}")
             appendLine("${plan.shots.size} shots, ${plan.total} unique frames @ ${plan.fps} fps. Test ${plan.range}.")
@@ -67,6 +75,7 @@ internal object H3Review {
             appendLine("Negative (wire field, effect unverified): $negative")
             appendLine("Native tokens, truncation and tensor activation unmeasured.")
             plan.shots.forEachIndexed { i,s ->
+                if(i+1 !in plan.range)return@forEachIndexed
                 val text=if(audio!=null)H3AudioPrompt.apply(prompts[i]) else prompts[i]
                 val mapping=plan.indices(roles,i).mapIndexed { j,k->"Picture ${j+1}=${roles[k]} ${hashes[k]}" }
                 appendLine("\nShot ${i+1} frames ${s.firstFrame}..${s.firstFrame+s.frames-1} seed=${H3ShotSeeds.seed(seed,i,strategy)}")
@@ -76,7 +85,7 @@ internal object H3Review {
             appendLine("Original input (private)\n${plan.original}")
         }
         event(report)
-        ask("Check plan • ${plan.source} • test ${plan.range}",report)
+        ask("Check plan • ${plan.source} • test ${plan.range}",report.substringBefore("Original input (private)"))
         event("Preflight approved. No action accepted yet.")
     }
     @Synchronized fun dispatch(out:String,shot:Int,prompt:String,negative:String,seed:Long,start:ByteArray?,

@@ -80,4 +80,32 @@ non_diegetic_music: first theme"""
         assertTrue(approved.shots.all { "hug" !in it.prompt && "helmet" !in it.prompt && "future bell" !in it.prompt })
         assertEquals(2,approved.shots.size)
     }
+    @Test fun existingProjectNeedsNoPromptRewrite(){
+        val original="subject_definitions: temporary hat at beginning\nsummary: final hug\nretention_analysis: [Shot 7] reminder\ndetailed_description: park\n"+
+            (1..85).joinToString("\n"){"[Shot $it] Motion $it\nline two."}+"\noverall_soundscape: bell\nnon_diegetic_music: theme"
+        val input=H3Sequence.legacy(original,null,1,56,24).single()
+        assertEquals(85,input.actions.size)
+        val edits=input.actions.take(2).map { H3Sequence.Edit(it) }
+        val plan=H3Sequence.reviewed(input,1,edits,"","")
+        assertEquals(original,plan.original)
+        assertEquals(4676,plan.total)
+        assertEquals(1..2,plan.range)
+        assertTrue(plan.shots[0].prompt.contains("Motion 1\nline two."))
+        assertTrue(plan.shots.drop(2).all { it.prompt.isEmpty() })
+        assertFalse(plan.shots.any { "hug" in it.prompt || "temporary hat" in it.prompt })
+        val late=H3Sequence.reviewed(input,84,listOf(H3Sequence.Edit("At 03:10.208 move","held",true),H3Sequence.Edit("Step")),"Park","free")
+        assertEquals(4565,late.shots[83].firstFrame)
+        assertTrue("00:00.000" in late.shots[83].prompt)
+        assertEquals("held",late.shots[84].before["scene"])
+        assertThrows(IllegalArgumentException::class.java){H3Sequence.reviewed(input,85,edits,"","")}
+        assertThrows(IllegalArgumentException::class.java){H3Sequence.reviewed(input,1,edits+edits+edits,"","")}
+    }
+    @Test fun legacyManualIsExplicit(){
+        assertTrue(H3Sequence.legacy("Single clip",null,1,56,24).isEmpty())
+        val input=H3Sequence.legacy("Stand","Step\n\nTurn",4,56,24).single()
+        assertEquals(listOf("Stand","Step","","Turn"),input.actions)
+        assertThrows(IllegalArgumentException::class.java){H3Sequence.reviewed(input,2,listOf(H3Sequence.Edit("Step"),H3Sequence.Edit("")),"","")}
+        assertEquals(2,H3Sequence.legacy("[Shot 1] Stand [Shot 2] Turn","Step",2,56,24).size)
+        assertThrows(IllegalArgumentException::class.java){H3Sequence.legacy("[Shot 1] Stand [Shot 3] Turn",null,1,56,24)}
+    }
 }

@@ -4,7 +4,7 @@ import java.util.Locale
 
 /** One explicit, editable interchange format for H3 and Director. Indices are one-based. */
 object H3Sequence {
-    const val VERSION="sequence-v1-review-703"
+    const val VERSION="sequence-v2-review-704"
     enum class Source { AUTO, MANUAL, DIRECTOR, CONTROL702 }
     data class Shot(val number:Int,val firstFrame:Int,val frames:Int,val action:String,
                     val before:Map<String,String>,val after:Map<String,String>,val event:String?,
@@ -40,6 +40,82 @@ object H3Sequence {
         val shared=(master.take(first)+"\n"+master.drop(end)).lines()
             .filter { it.isNotBlank() }.joinToString("\n"){"@story "+it.trim()}
         return "@h3 AUTO 1-2\n$shared\n@static \n"+master.substring(first,end).trim()
+    }
+    data class Legacy(val original:String,val shared:String,val actions:List<String>,val source:Source,
+                      val frames:Int,val fps:Int,val conflict:Boolean)
+    data class Edit(val action:String,val result:String="",val pose:Boolean=false,val repeat:Boolean=false,val hold:Boolean=false)
+
+    /** Extract candidates without interpreting shared prose or changing the project. */
+    fun legacy(master:String,manual:String?,count:Int,frames:Int,fps:Int):List<Legacy>{
+        val text=master.trim().replace("\r\n","\n")
+        if(text.startsWith("@h3 "))return emptyList()
+        val section=Regex("""(?im)^[ \t]*(?:detailed_description|integrated_multimodal_description):""").find(text)
+        val start=section?.range?.last?.plus(1)?:0
+        val end=field.find(text,start)?.range?.first?:text.length
+        val detail=text.substring(start,end)
+        val marks=label.findAll(detail).toList()
+        val candidates=mutableListOf<Legacy>()
+        val original=if(manual.isNullOrBlank())master else "$master\nManual lines:\n$manual"
+        val shared=if(marks.isEmpty())text else text.take(start+marks.first().range.first)+"\n"+text.drop(end)
+        fun add(rows:List<String>,source:Source){
+            require(rows.size in 2..120){"Review supports 2 to 120 shots"}
+            candidates+=Legacy(original,shared,rows,source,frames,fps,count>1 && count!=rows.size)
+        }
+        if(marks.isNotEmpty()){
+            require(marks.size<=120 && marks.withIndex().all { (i,m)->m.groupValues[1]=="${i+1}" }){
+                "Fix missing or duplicate shot numbers before review"
+            }
+        }
+        fun action(i:Int)=detail.substring(marks[i].range.last+1,marks.getOrNull(i+1)?.range?.first?:detail.length).trim()
+        if(marks.size>=2)add(marks.indices.map(::action),Source.AUTO)
+        if(!manual.isNullOrBlank() || count>1 && marks.size<2){
+            require(count in 1..120)
+            val first=if(marks.isNotEmpty())action(0) else detail.trim()
+            val rows=listOf(first)+manual.orEmpty().lines()
+            add(rows+List((count-rows.size).coerceAtLeast(0)){""},Source.MANUAL)
+        }
+        return candidates
+    }
+
+    fun reviewed(input:Legacy,first:Int,edits:List<Edit>,traits:String,initial:String):Plan{
+        require(first>=1 && edits.size in 2..4 && first<=input.actions.size-edits.size+1){"Choose 2–4 consecutive shots within the project"}
+        fun clean(s:String):String{
+            val value=s.trim()
+            require(!field.containsMatchIn(value) && !label.containsMatchIn(value) &&
+                value.lines().none { it.trimStart().startsWith("@") } && '|' !in value){
+                "Use plain text in each field. Remove section headings or vertical bars."
+            }
+            return value
+        }
+        val range=first..first+edits.size-1
+        val opening=clean(initial).replace('\n',' ')
+        val fixed=clean(traits).replace('\n',' ').ifBlank { "Keep the supplied subject identities and current setting." }
+        val spec=buildString {
+            appendLine("@h3 AUTO ${range.first}-${range.last}")
+            appendLine("@static $fixed")
+            if(opening.isNotEmpty())appendLine("@state scene=$opening")
+            input.actions.indices.forEach { i->
+                append("[Shot ${i+1}] ")
+                if(i+1 !in range){appendLine("@hold");return@forEach}
+                val edit=edits[i+1-first]
+                val action=clean(edit.action)
+                require(action.isNotBlank() || edit.hold){"Shot ${i+1} needs an action or an explicit hold"}
+                require(!edit.hold || action.isBlank()){"Clear movement before selecting Hold"}
+                append(action)
+                if(edit.hold)append(" | @hold")
+                if(edit.pose)append(" | @pose")
+                if(edit.repeat)append(" | @repeat")
+                if(edit.result.isNotBlank()){
+                    require(opening.isNotBlank()){"Add a starting state before scheduling a change"}
+                    append(" | @event change${i+1} | @set scene="+clean(edit.result).replace('\n',' '))
+                }
+                appendLine()
+            }
+        }
+        val plan=requireNotNull(resolve(spec,null,1,input.frames,input.fps))
+        return plan.copy(source=input.source,original=input.original,shots=plan.shots.mapIndexed { i,s ->
+            if(i+1 in range)s else s.copy(action=input.actions[i],before=emptyMap(),after=emptyMap(),prompt="")
+        })
     }
     fun resolve(master:String,manual:String?,count:Int,frames:Int,fps:Int):Plan? {
         val text=master.trim().replace("\r\n","\n")
@@ -154,6 +230,7 @@ object H3Sequence {
         return Plan(source,if(source==Source.MANUAL)"$text\n$manual" else text,shots,range,fps)
     }
     fun condition(shot:Shot,roles:List<String>,follow:Boolean,source:Source=Source.AUTO):String {
+        if(shot.prompt.isEmpty())return ""
         if(source==Source.CONTROL702){
             val active=roles.toSet()
             val base=if(active.isEmpty())shot.prompt else H3Retention.merge(shot.prompt,

@@ -92,13 +92,8 @@ s=p.read_text()
 old=s[s.index('        // H3 AV: numbered shots'):s.index('        val soundtrackSource =')]
 assert 'H3ShotPlan.compile(pos.text, frames, H3.fps)' in old and 'H3Prompt.forPart' in old
 edit(old,'''        val sequence = if (node.type == H3Node.name && driving == null && frames > 1)
-            try {
-                H3Review.migration.value=null
-                H3Sequence.resolve(pos.text,p[WanParts.PART_PROMPTS],p[WanParts.PARTS]?.toInt() ?: 1,frames,fps)
-            } catch(e:IllegalStateException){
-                H3Review.migration.value=H3Sequence.draft(pos.text)
-                throw e
-            } else null
+            H3Review.resolve(pos.text,p[WanParts.PART_PROMPTS],p[WanParts.PARTS]?.toInt() ?: 1,frames,fps,
+                H3ReferenceSheet.POSE in studioRoles) else null
         val offset = (sequence?.range?.first ?: 1)-1
         val partCount = sequence?.range?.count() ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
         val shotSeedStrategy = if (node.type == H3Node.name) H3ShotSeeds.policy(p[H3ShotSeeds.PARAM]) else H3ShotSeeds.SEQUENTIAL
