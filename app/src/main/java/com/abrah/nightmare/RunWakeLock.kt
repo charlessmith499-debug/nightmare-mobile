@@ -33,6 +33,12 @@ object RunWakeLock {
         }
     }
 
+    // Re-arm only an existing run. A stalled render retains the original timeout.
+    @Synchronized
+    fun progress() {
+        if (holders > 0) runCatching { lock?.acquire(MAX_MS) }
+    }
+
     @Synchronized
     fun end() {
         if (holders == 0) return

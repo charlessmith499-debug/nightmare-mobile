@@ -35,6 +35,7 @@ edit('''        if (resume == null) { audioRaw.delete(); audioFmt.delete() }''',
             else WanFun.resumeFrom(marker.takeIf { raw.isFile }?.let { runCatching { it.readText() }.getOrNull() },n)
         fun progress(done:Int){
             if(!durable)return
+            com.abrah.nightmare.RunWakeLock.progress()
             val line="$done/$n saved · ${n-done} remaining · seed $used"
             com.abrah.nightmare.PowerMonitor.progress=line
             ctx.android?.let { platform ->

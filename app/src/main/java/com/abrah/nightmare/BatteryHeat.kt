@@ -140,6 +140,7 @@ object BatteryHeat {
                     waiting = true
                     delay(2_000)
                 }
+                if(waiting) RunWakeLock.progress()
                 val watcher = launch {
                     while (true) {
                         delay(if(paused) 2_000L else minOf(2_000L,intervalMs(pause,thermal,last,pauseAt)))
@@ -154,6 +155,7 @@ object BatteryHeat {
                                 catch (_: Exception) { false }
                             if (!accepted && !paused) ctx.warn("Waiting for native pause acknowledgement")
                             // Repeat a missed release. Never assume that the backend resumed.
+                            if(accepted && !next) RunWakeLock.progress()
                             PowerMonitor.pending = !accepted
                             paused = next || !accepted
                         }
