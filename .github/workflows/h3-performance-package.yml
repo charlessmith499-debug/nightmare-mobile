@@ -107,7 +107,7 @@ jobs:
           python3 tools/h3_reference_fidelity_integration.py .
           # Overlay the reviewed power delta only after 699 native and reference staging.
           base=0d435079706f07a54d184bce493fa4a2ef7645b5
-          power=5e98303c814fb6ca533e2a0f208c63b5d479ba00
+          power=b2958445c7c386cc7090eb1c02a0a7eb9d8128a2
           git merge-base --is-ancestor "$base" "$power"
           git merge-base --is-ancestor "$power" "$GITHUB_SHA"
           git diff --exit-code "$power" "$GITHUB_SHA" -- app tools
@@ -182,7 +182,7 @@ jobs:
           git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
           grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest'
       - uses: actions/download-artifact@v4
         with:
           name: h3-696-core
