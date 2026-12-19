@@ -11,6 +11,7 @@ import org.json.JSONObject
 
 /** Review is explicit and fail-closed. A planned state alone is never proof of an observation. */
 internal object H3Review {
+    val nextRun = java.util.concurrent.atomic.AtomicBoolean(false)
     data class Question(val title:String,val detail:String,val image:File?,val result:CompletableDeferred<Boolean>)
     data class Import(val choices:List<H3Sequence.Legacy>,val pose:Boolean,
                       val result:CompletableDeferred<H3Sequence.Plan> = CompletableDeferred())
