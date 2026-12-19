@@ -37,8 +37,56 @@ index d38f10c..8e3692b 100644
                          .put("width", ref.width).put("height", ref.height)
                          .put("rgb8", android.util.Base64.encodeToString(ref.rgb, android.util.Base64.NO_WRAP)))
                  })
+diff --git a/app/src/main/java/com/abrah/nightmare/DitEngine.kt b/app/src/main/java/com/abrah/nightmare/DitEngine.kt
+index 501bf35..792238e 100644
+--- a/app/src/main/java/com/abrah/nightmare/DitEngine.kt
++++ b/app/src/main/java/com/abrah/nightmare/DitEngine.kt
+@@ -328,7 +328,7 @@ object DitEngine {
+         onProgress: (ModelInstaller.Progress) -> Unit,
+         isCancelled: () -> Boolean = { false },
+     ) = synchronized(installLock) {
+-        check(H3BundledEngine.available(context)) { "Test APK is missing its bundled ABI 112 engine" }
++        check(H3BundledEngine.available(context)) { "Test APK is missing its bundled ABI 114 engine" }
+         H3BundledEngine.ensure(context, dir(context))
+         refresh(context)
+         return@synchronized
+@@ -397,7 +397,7 @@ object DitEngine {
+      * the same bytes under [URL] afterwards changes nothing on a phone that sideloaded them.
+      */
+     fun installFrom(context: Context, archive: File) = synchronized(installLock) {
+-        throw IOException("H3 AV uses its signed bundled ABI 112 engine; external engine archives are not accepted")
++        throw IOException("H3 AV uses its signed bundled ABI 114 engine; external engine archives are not accepted")
+         @Suppress("UNREACHABLE_CODE")
+         val zip = File(dir(context).apply { mkdirs() }, "dit-engine.zip.part")
+         archive.copyTo(zip, overwrite = true)
+diff --git a/app/src/main/java/com/abrah/nightmare/DitGpu.kt b/app/src/main/java/com/abrah/nightmare/DitGpu.kt
+index 3f4814c..8351277 100644
+--- a/app/src/main/java/com/abrah/nightmare/DitGpu.kt
++++ b/app/src/main/java/com/abrah/nightmare/DitGpu.kt
+@@ -26,7 +26,7 @@ object DitGpu {
+     val hasOpenCl: Boolean get() = openClForTest ?: detected
+ 
+     /** ⭐ Whether this phone's DiT renders may use the GPU at all; the engine variant follows it ([DitEngine]). */
+-    fun wanted(caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean = false // ABI 112 test package is NPU-only.
++    fun wanted(caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean = false // ABI 114 test package is NPU-only.
+ 
+     /** ⭐ Whether [spec] renders on the GPU: [wanted] and a model measured there ([ModelSpec.gpu]). */
+     fun runs(spec: ModelSpec?, caps: DeviceProbe.Caps = DeviceProbe.caps()): Boolean =
+diff --git a/app/src/main/java/com/abrah/nightmare/Executor.kt b/app/src/main/java/com/abrah/nightmare/Executor.kt
+index 7f71560..f901fff 100644
+--- a/app/src/main/java/com/abrah/nightmare/Executor.kt
++++ b/app/src/main/java/com/abrah/nightmare/Executor.kt
+@@ -203,7 +203,7 @@ interface OpHost {
+         controlVideo: String? = null, refPng: ByteArray? = null,
+     ): Ops.Result<Ops.Clip> = Ops.Result.Err(501, "this host cannot run a video model")
+ 
+-    /** Separate ABI 112 path; never silently drop references on an older host. */
++    /** Separate ABI 114 path; never silently drop references on an older host. */
+     suspend fun videoAv(
+         prompt: String, negative: String, width: Int, height: Int, frames: Int, fps: Int,
+         seed: Long, steps: Int, sampleMethod: String, sigmas: List<Double>, tilingArgs: String,
 diff --git a/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt b/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt
-index dc6aeea..c3cef58 100644
+index dc6aeea..162a1fc 100644
 --- a/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt
 +++ b/app/src/main/java/com/abrah/nightmare/H3BundledEngine.kt
 @@ -4,7 +4,7 @@ import android.content.Context
@@ -59,6 +107,15 @@ index dc6aeea..c3cef58 100644
          val bytes = words[1].toLong()
          require(bytes in 1..(128L shl 20) && words[2].matches(Regex("[0-9a-f]{64}"))) { "Invalid bundled engine manifest" }
          return Manifest(bytes, words[2])
+@@ -37,7 +37,7 @@ internal object H3BundledEngine {
+         check(dir.isDirectory || dir.mkdirs())
+         val target = File(dir, NAME)
+         if (target.length() == expected.bytes && hash(target) == expected.digest) return
+-        val part = File(dir, "$NAME.av112.part")
++        val part = File(dir, "$NAME.av114.part")
+         try {
+             val md = MessageDigest.getInstance("SHA-256")
+             var total = 0L
 @@ -48,17 +48,17 @@ internal object H3BundledEngine {
                          val n = input.read(buffer)
                          if (n < 0) break
@@ -117,10 +174,10 @@ index a5fa19b..e159a88 100644
                                  val v = seeded.value
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/H3Guides.kt b/app/src/main/java/com/abrah/nightmare/npu/H3Guides.kt
 new file mode 100644
-index 0000000..623654a
+index 0000000..a691b62
 --- /dev/null
 +++ b/app/src/main/java/com/abrah/nightmare/npu/H3Guides.kt
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,89 @@
 +package com.abrah.nightmare.npu
 +
 +import android.graphics.Bitmap
@@ -188,6 +245,13 @@ index 0000000..623654a
 +
 +    data class Plan(val cues:List<Cue>,val images:Map<String,Ops.AvReference>,val motion:Boolean) {
 +        fun shot(number:Int) = cues.filter { it.shot==number }.map { images.getValue(it.port).copy(frameIndex=it.frame) }
++        fun request(refs:List<Ops.AvReference>,number:Int,history:List<Ops.AvReference>):List<Ops.AvReference> {
++            require(refs.all { it.frameIndex == -1000 })
++            require(if(motion && number>1) history.map { it.frameIndex } == listOf(-2,-1) else history.isEmpty()) {
++                "Missing or unexpected committed motion context."
++            }
++            return refs + history + shot(number)
++        }
 +        fun history(file:RandomAccessFile,header:Long,total:Int,w:Int,h:Int):List<Ops.AvReference> {
 +            if(!motion) return emptyList()
 +            require(total>=3) { "Motion context needs three committed frames." }
@@ -270,7 +334,7 @@ index f329b45..8cf81cc 100644
      }
  
 diff --git a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
-index bc327e5..a8a98aa 100644
+index bc327e5..e988e95 100644
 --- a/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 +++ b/app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
 @@ -680,7 +680,10 @@ object WanVideoNode : NodeType {
@@ -319,10 +383,11 @@ index bc327e5..a8a98aa 100644
          val basePartPrompts = if (sequence != null) emptyList() else shotPlan?.prompts ?: WanParts.promptsFor(
              pos.text, p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\n") { PromptLoras.extract(it).text }, partCount,
          ).let { ps ->
-@@ -873,6 +880,25 @@ object WanVideoNode : NodeType {
+@@ -873,6 +880,26 @@ object WanVideoNode : NodeType {
          val referencedParts = if (studio) basePartPrompts.map { H3ReferenceSheet.applyGuidance(it, studioRoles, independent = true) } else basePartPrompts
          val partPrompts = allPrompts?.subList(offset, offset+partCount) ?: if (followPeople) referencedParts.map { H3FollowPerson.guide(it, twoPeople) } else referencedParts
          val timelineCount = sequence?.shots?.size ?: partCount
++        if(shortTest) ctx.say("Explicit H3 test: first $frames frames. Normal generation will resume on the next run.")
 +        val motionContext = node.type == H3Node.name && p[H3Guides.MOTION]=="true"
 +        val guidePorts = H3Guides.ports.filter { inputs[it]!=null }.toSet()
 +        val cues = H3Guides.parse(p,guidePorts,timelineCount,frames,startPng!=null,motionContext)
@@ -345,7 +410,7 @@ index bc327e5..a8a98aa 100644
          val soundtrackSource = if (node.type == H3Node.name) p[H3Node.SOUNDTRACK_WAV]?.trim()?.takeIf { it.isNotEmpty() } else null
          studioControl?.checkpoint()
          val preparedSoundtrack = soundtrackSource?.let { source ->
-@@ -893,9 +919,12 @@ object WanVideoNode : NodeType {
+@@ -893,9 +920,12 @@ object WanVideoNode : NodeType {
              // Reference inputs are grid-aligned and no larger than target area; each adds at least one spatial latent.
              val referenceVisual = avReferences.sumOf { (it.width.toLong() / 32) * (it.height / 32) }
              val continuationVisual = if (partCount > 1 || startPng != null) (w.toLong() / 32) * (h / 32) else 0L
@@ -360,7 +425,12 @@ index bc327e5..a8a98aa 100644
              if (measuredCeiling > 0 && visualFloor > measuredCeiling) {
                  ctx.warn("H3 AV conditioning exceeds the measured baseline visual-token ceiling ($measuredCeiling). Reduce per-shot duration or resolution before retrying a memory failure.")
              }
-@@ -923,7 +952,8 @@ object WanVideoNode : NodeType {
+@@ -919,11 +949,12 @@ object WanVideoNode : NodeType {
+                 // The actual reference pixels affect the result even with identical prompts and seed.
+                 // Key the cache and resume files by content, not just the presence of a reference.
+                 avReferences.takeIf { it.isNotEmpty() }?.joinToString(";") { ref ->
+-                    "h3_av112=${ref.width}x${ref.height}:" + MessageDigest.getInstance("SHA-256").digest(ref.rgb).joinToString("") { "%02x".format(it) }
++                    "h3_av114=${ref.width}x${ref.height}:" + MessageDigest.getInstance("SHA-256").digest(ref.rgb).joinToString("") { "%02x".format(it) }
                  },
                  soundtrackFingerprint?.let { "soundtrack=$it/${H3AudioPrompt.VERSION}" },
                  "smooth=2x".takeIf { smooth },
@@ -370,7 +440,7 @@ index bc327e5..a8a98aa 100644
                  "h3_follow_policy=7".takeIf { followPeople },
                  "h3_shot_seed=$shotSeedStrategy".takeIf { partCount > 1 && node.type == H3Node.name && shotSeedStrategy != H3ShotSeeds.SEQUENTIAL },
                  // ⭐ Parts: their count, prompts and colour lock make different frames.
-@@ -943,7 +973,7 @@ object WanVideoNode : NodeType {
+@@ -943,7 +974,7 @@ object WanVideoNode : NodeType {
          if(sequence!=null){
              ctx.say("H3 ${sequence.source} $timelineCount shots / ${sequence.total} frames • diagnostic ${sequence.range}")
              H3Review.preflight(android,key,sequence,requireNotNull(allPrompts),orderedRoles,avReferences,used,shotSeedStrategy,
@@ -379,7 +449,7 @@ index bc327e5..a8a98aa 100644
          }
          val renderDir = if(persistent) RenderCheckpoint.folder(android.noBackupFilesDir,dir,key) else dir
          val raw = File(renderDir, "wan_$key.nmv")
-@@ -1004,19 +1034,20 @@ object WanVideoNode : NodeType {
+@@ -1004,19 +1035,20 @@ object WanVideoNode : NodeType {
          val soundtrack = soundtrackFile?.let(::H3Soundtrack)
          try {
          check(soundtrack?.fingerprint == soundtrackFingerprint) { "Soundtrack changed during preflight" }
@@ -400,11 +470,11 @@ index bc327e5..a8a98aa 100644
                  onProgress = { pr -> ctx.onProgress(pr) },
                  vaeTileSize = vaeTile,
 -                avReferences = avReferences,
-+                avReferences = avReferences + guidePlan.shot(1),
++                avReferences = guidePlan.request(avReferences,1,emptyList()),
                  referenceAudio = soundtrack?.window(0, clipFrames, fps),
              ),
              raw,
-@@ -1306,7 +1337,7 @@ object WanVideoNode : NodeType {
+@@ -1306,7 +1338,7 @@ object WanVideoNode : NodeType {
          soundtrack: H3Soundtrack?,
          guardPair: Boolean = false, cancelled: () -> Boolean = { false },
          shotSeedStrategy: String = H3ShotSeeds.SEQUENTIAL,
@@ -413,24 +483,100 @@ index bc327e5..a8a98aa 100644
      ): Ops.Clip {
          val bytes = w * h * 3
          val marker = File(dir, "wan_$key.parts")
-@@ -1384,7 +1415,9 @@ object WanVideoNode : NodeType {
+@@ -1384,7 +1416,9 @@ object WanVideoNode : NodeType {
                  }
                  ctx.say("  part ${pi + 1} of $n" + if (pi > 0 && prompts[pi] != prompts[pi - 1]) ": ${prompts[pi].take(60)}" else "")
                  val globalIndex=pi+(sequence?.range?.first ?: 1)-1
 -                val selected=sequence?.indices(roles,globalIndex)?.map { avReferences[it] } ?: avReferences
 +                val history = if(pi>0) guidePlan.history(all,HEADER_BYTES.toLong(),total,w,h) else emptyList()
 +                val selected=sequence?.indices(roles,globalIndex)?.map { avReferences[it] }
-+                    ?: (avReferences + history + guidePlan.shot(globalIndex+1))
++                    ?: guidePlan.request(avReferences,globalIndex+1,history)
                  val partRaw = File(dir, "wan_${key}_p$pi.nmv")
                  val recoveryMarker = H3FramingCheck.recoveryMarker(raw, pi)
                  // Only a resumed, already accepted part may retain its recovery marker.
 diff --git a/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt b/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
-index 9483100..b0b6e43 100644
+index 9483100..48df4d9 100644
 --- a/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
 +++ b/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
-@@ -103,10 +103,13 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+@@ -28,7 +28,7 @@ private fun previews(ctx:Context)=ctx.cacheDir.listFiles().orEmpty().filter {
+     it.isFile && it.name.matches(Regex("parts_[a-f0-9]{16}_[0-9]+[.]mp4"))
+ }.sortedByDescending { it.lastModified() }
+ 
+-private fun export(ctx:Context,log:String,session:File?,preview:File?,privateData:Boolean,status:String):Pair<android.net.Uri,String>{
++private fun export(ctx:Context,log:String,session:File?,preview:File?,privateData:Boolean,status:String,progress:(Int)->Unit):Pair<android.net.Uri,String>{
+     val now=System.currentTimeMillis()
+     val id=preview?.name?.split('_')?.get(1)?:session?.parentFile?.name?:"status"
+     val path="Download/Nightmare/Diagnostics/$id/"
+@@ -36,6 +36,21 @@ private fun export(ctx:Context,log:String,session:File?,preview:File?,privateDat
+     val type=if(preview!=null)"video/mp4" else "application/zip"
+     val files=if(privateData)session?.listFiles()?.filter { it.extension in setOf("txt","jpg") }.orEmpty() else emptyList()
+     val size=preview?.length()?:files.sumOf { it.length() }
++    var copied=0L
++    var shown=-1
++    val buffer=ByteArray(128*1024)
++    fun stream(file:File,out:java.io.OutputStream) {
++        file.inputStream().use { input ->
++            while(true) {
++                val n=input.read(buffer)
++                if(n<0)break
++                out.write(buffer,0,n)
++                copied+=n
++                val percent=(100L*copied/size.coerceAtLeast(1)).coerceIn(0,99).toInt()
++                if(percent!=shown){ progress(percent); shown=percent }
++            }
++        }
++    }
+     check(android.os.Environment.getExternalStorageDirectory().usableSpace>size+16777216){"Insufficient space"}
+     val values=ContentValues().apply{
+         put(MediaStore.MediaColumns.DISPLAY_NAME,title)
+@@ -53,14 +68,15 @@ private fun export(ctx:Context,log:String,session:File?,preview:File?,privateDat
+                     retriever.setDataSource(preview.path)
+                     check((retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)>0){"Preview still writing"}
+                 }finally{retriever.release()}
+-                check(preview.inputStream().use { it.copyTo(out) }==size && size>0){"Preview changed. Retry."}
++                stream(preview,out)
++                check(copied==size && size>0){"Preview changed. Retry."}
+             }else ZipOutputStream(out).use { zip ->
+                 zip.putNextEntry(ZipEntry("snapshot.txt"))
+                 zip.write(("UTC ms=$now version=${BuildConfig.VERSION_NAME} session=${session?.name} job=$id $status\n"+
+                     "charge=${PowerMonitor.charge} holds=${PowerMonitor.reasons}\n"+
+                     if(privateData)log else "Redacted status. No private log or media.").toByteArray())
+                 files.sortedBy { it.name }.forEach { file ->
+-                    zip.putNextEntry(ZipEntry(file.name));file.inputStream().use { it.copyTo(zip) }
++                    zip.putNextEntry(ZipEntry(file.name));stream(file,zip)
+                 }
+             }
+         }
+@@ -79,15 +95,19 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+     var note by remember { mutableStateOf("") }
+     val q=H3Review.question.value
+     val pending=H3Review.pendingImport.value
++    var saving by remember { mutableStateOf(false) }
+     fun save(session:File?=null,video:File?=null,privateData:Boolean=false){
++        if(saving)return
+         val snapshot=if(privateData)log() else ""
++        saving=true
+         result=null
+         note="Saving…"
+         scope.launch {
+             try {
+-                result=withContext(Dispatchers.IO){export(ctx,snapshot,session,video,privateData,status)}
++                result=withContext(Dispatchers.IO){export(ctx,snapshot,session,video,privateData,status){ percent -> note="Saving $percent%" }}
+                 note="Saved to "+result?.second.orEmpty()
+             }catch(e:Exception){note="Export failed: "+e.message.orEmpty()}
++            finally {saving=false}
+         }
+     }
+     Row(Modifier.horizontalScroll(rememberScrollState())){
+@@ -98,15 +118,17 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+     if(open){
+         val jobs=produceState<List<File>>(emptyList()){value=withContext(Dispatchers.IO){sessions(ctx)}}.value
+         val videos=produceState<List<File>>(emptyList()){value=withContext(Dispatchers.IO){previews(ctx)}}.value
+-        AlertDialog(onDismissRequest={open=false},title={Text("Diagnostics • $status")},text={
++        AlertDialog(onDismissRequest={open=false},title={Column{Text("Diagnostics • $status");if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)}},text={
+             Column(Modifier.verticalScroll(rememberScrollState())){
                  TextButton(onClick={save()}){Text("Save redacted status")}
-                 Text(note)
+-                Text(note)
                  var armed by remember { mutableStateOf(H3Review.nextRun.get()) }
 -                TextButton(onClick={
 -                    armed = !H3Review.nextRun.get()
@@ -448,7 +594,7 @@ index 9483100..b0b6e43 100644
                  jobs.forEach { job -> TextButton(onClick={save(job,privateData=true)}){Text("Save private ${job.parentFile?.name} / ${job.name}")} }
 diff --git a/app/src/test/java/com/abrah/nightmare/npu/H3GuidesTest.kt b/app/src/test/java/com/abrah/nightmare/npu/H3GuidesTest.kt
 new file mode 100644
-index 0000000..41ee14b
+index 0000000..d07903a
 --- /dev/null
 +++ b/app/src/test/java/com/abrah/nightmare/npu/H3GuidesTest.kt
 @@ -0,0 +1,63 @@
@@ -474,7 +620,7 @@ index 0000000..41ee14b
 +                for(i in 0..72) io.write(ByteArray(3072){i.toByte()})
 +                for(shot in 1..85) {
 +                    val history=if(shot>1) plan.history(io,32,73,32,32) else emptyList()
-+                    val request=refs+history+plan.shot(shot)
++                    val request=plan.request(refs,shot,history)
 +                    assertSame(refs[0],request[0])
 +                    assertSame(refs[1],request[1])
 +                    if(shot>1) assertEquals(listOf(70,71),history.map { it.rgb.first().toInt() })
