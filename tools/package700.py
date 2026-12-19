@@ -91,19 +91,22 @@ p=d/'WanVideoNode.kt'
 s=p.read_text()
 old=s[s.index('        // H3 AV: numbered shots'):s.index('        val soundtrackSource =')]
 assert 'H3ShotPlan.compile(pos.text, frames, H3.fps)' in old and 'H3Prompt.forPart' in old
-edit(old,'''        val sequence = if (node.type == H3Node.name && driving == null && frames > 1)
-            H3Review.resolve(pos.text,p[WanParts.PART_PROMPTS],p[WanParts.PARTS]?.toInt() ?: 1,frames,fps,
-                H3ReferenceSheet.POSE in studioRoles) else null
+# Preserve the staged production planner including manual prompts, guidance and seed policy.
+assert old.count('val partPrompts =') == old.count('val partCount =') == 1
+production = old.replace('val shotPlan = if (', 'val shotPlan = if (sequence == null && ') \
+    .replace('val partCount = ', 'val partCount = sequence?.range?.count() ?: ') \
+    .replace('val basePartPrompts = ', 'val basePartPrompts = if (sequence != null) emptyList() else ') \
+    .replace('val partPrompts = ', 'val partPrompts = allPrompts?.subList(offset, offset+partCount) ?: ')
+edit(old,'''        val sequence = if (node.type == H3Node.name && driving == null && frames > 1 &&
+            H3Review.nextRun.compareAndSet(true,false))
+            requireNotNull(H3Review.resolve(pos.text,p[WanParts.PART_PROMPTS],p[WanParts.PARTS]?.toInt() ?: 1,frames,fps,
+                H3ReferenceSheet.POSE in studioRoles)) { "No diagnostic sequence found. Review cancelled." } else null
         val offset = (sequence?.range?.first ?: 1)-1
-        val partCount = sequence?.range?.count() ?: if (driving == null && frames > 1) WanParts.countOf(p) else 1
-        val shotSeedStrategy = if (node.type == H3Node.name) H3ShotSeeds.policy(p[H3ShotSeeds.PARAM]) else H3ShotSeeds.SEQUENTIAL
         val orderedRoles = H3ReferenceSheet.ports.filter { it in studioRoles }
         val allPrompts = sequence?.shots?.mapIndexed { i,shot ->
             H3Sequence.condition(shot,sequence.roles(orderedRoles,i),followPeople,sequence.source)
         }
-        val partPrompts = allPrompts?.subList(offset,offset+partCount) ?: if(node.type==H3Node.name) listOf(promptText) else
-            WanParts.promptsFor(pos.text,p[WanParts.PART_PROMPTS]?.lines()?.joinToString("\\n") { PromptLoras.extract(it).text }, partCount)
-        val timelineCount = sequence?.shots?.size ?: partCount
+''' + production + '''        val timelineCount = sequence?.shots?.size ?: partCount
 ''')
 edit('"h3-soundtrack"), partCount,','"h3-soundtrack"), timelineCount,')
 edit('audio.requireCoverage(partCount,','audio.requireCoverage(timelineCount,')
