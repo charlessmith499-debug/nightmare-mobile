@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage ABI113 native inputs into an isolated package checkout.
+"""Stage ABI114 native inputs into an isolated package checkout.
 No signing or APK creation. Exact revision by default; explicitly verified Android-only successors may reuse native inputs.
 Usage: stage_h3_bridge_inputs.py collect|embed <repo> <bundle> [native-root cpu-exe gpu-exe | --verified-native-source SHA]
 """
@@ -25,7 +25,7 @@ def checked_elf(p):
     if p.stat().st_size<4096: raise RuntimeError(f"short ELF: {p.name}")
 def source_id(commit=None):
     # Identify the actual compiled native source, not an Android-only successor.
-    return hashlib.sha256(("studio-h3-abi113-v1\n"+(commit or git("rev-parse","HEAD"))+"\n").encode()).hexdigest()
+    return hashlib.sha256(("studio-h3-abi114-v1\n"+(commit or git("rev-parse","HEAD"))+"\n").encode()).hexdigest()
 
 # Deliberately narrow exception. Native inputs, ABI patches, Gradle, signing,
 # upstream pins, runtime manifests and native-facing Kotlin are NOT allowed.
@@ -90,7 +90,7 @@ elif mode=="embed":
     shutil.copyfile(bundle/names[0],engine/names[0])
     for n in names[1:3]: shutil.copyfile(bundle/n,dsp/n)
     for n in names[3:]: shutil.copyfile(bundle/n,jni/n)
-    (engine/"manifest.txt").write_text(f"113 {(engine/names[0]).stat().st_size} {expected[names[0]]}\n")
+    (engine/"manifest.txt").write_text(f"114 {(engine/names[0]).stat().st_size} {expected[names[0]]}\n")
     (vae/"manifest.txt").write_text(f"v1 {source_id(native_source)} {expected[names[3]]}\n")
     (vae/"vulkan-manifest.txt").write_text(f"v1 {source_id(native_source)} {expected[names[4]]}\n")
     rpc=app/"assets/h3-rpc-runtime"
@@ -105,4 +105,4 @@ elif mode=="embed":
     gradle.write_text(text,encoding="utf-8-sig")
 else:
     raise SystemExit("mode must be collect or embed")
-print("Verified ABI113 native input",mode,"for",git("rev-parse","HEAD"))
+print("Verified ABI114 native input",mode,"for",git("rev-parse","HEAD"))
