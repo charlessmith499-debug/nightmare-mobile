@@ -1,7 +1,7 @@
-name: H3 Studio 704 legacy review diagnostic
+name: H3 Studio 705 production routing
 on:
   push:
-    branches: [fix/review-704]
+    branches: [fix/production-705]
     paths: ['.github/workflows/h3-performance-package.yml']
   workflow_dispatch:
 permissions:
@@ -14,7 +14,7 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/fix/review-704' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-704]'))
+    if: github.ref == 'refs/heads/fix/production-705' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-705]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -107,7 +107,7 @@ jobs:
           python3 tools/h3_reference_fidelity_integration.py .
           # Overlay the reviewed power delta only after 699 native and reference staging.
           base=0d435079706f07a54d184bce493fa4a2ef7645b5
-          power=38b905812ce22f2e2793b53e3c287a91df5acdec
+          power=271ce0720378bf64d4236eb0c85a0d4276b4d9d5
           git merge-base --is-ancestor "$base" "$power"
           git merge-base --is-ancestor "$power" "$GITHUB_SHA"
           git diff --exit-code "$power" "$GITHUB_SHA" -- app tools
@@ -221,7 +221,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 704').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.395-h3studioav.27-diagnostic"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 705').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.396-h3studioav.28"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -241,7 +241,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='704' versionName='1.6.395-h3studioav.27-diagnostic'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='705' versionName='1.6.396-h3studioav.28'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -274,14 +274,14 @@ jobs:
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.395-h3studioav.27-diagnostic.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.396-h3studioav.28.apk
           (cd verified-package && sha256sum *.apk > SHA256SUMS.txt)
-          printf '%s\n' "DIAGNOSTIC ONLY. Do not run production. Install over package 703 only after stopping generation. Do not clear cache or app data. Use the exact workflow, original seed and soundtrack. Set resume at or below the phone charging cap. Install on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Short choreography review only. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over package 704 only after stopping generation. Do not clear cache or app data. Use the exact workflow, original seed and soundtrack. Set resume at or below the phone charging cap. Install on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Timed guides and experimental motion context unavailable. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.395-h3studioav.27-diagnostic
+          name: H3-Studio-AV-1.6.396-h3studioav.28
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
