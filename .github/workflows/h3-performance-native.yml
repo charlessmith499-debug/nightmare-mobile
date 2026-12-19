@@ -1,7 +1,7 @@
 name: H3 Studio standalone performance upstream Qwen native validation
 on:
   push:
-    branches: [perf/standalone-699]
+    branches: [feature/h3-guides-706]
     paths: ['.github/workflows/h3-performance-native.yml']
   workflow_dispatch:
 permissions:
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/perf/standalone-699'
+    if: github.ref == 'refs/heads/feature/h3-guides-706'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -119,6 +119,18 @@ jobs:
           python3 tools/h3_vae_stream_output.py "$sub"
           python3 "$GITHUB_WORKSPACE/tools/h3_handoff_abi113.py" engine local-dream/app/src/main/cpp
           python3 tools/h3_phone_stream_frames.py local-dream/app/src/main/cpp
+          test "$(git -C local-dream rev-parse HEAD)" = 18be9aa6e8365d6efb9601acf7c13f7147214aa7
+          test "$(git -C "$sub" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git clone --depth 1 -b v1.6.428 https://github.com/AbrahamPaulJ/nightmare-mobile.git "$RUNNER_TEMP/upstream"
+          patches="$RUNNER_TEMP/upstream/backend-patches/dit"
+          test "$(git -C "$patches" rev-parse HEAD)" = b0e91921a29c7d52818d0557f1c7b33d14cbae15
+          (cd "$patches" && sha256sum -c "$GITHUB_WORKSPACE/tools/h3_v81.sha256")
+          while read -r digest patch; do
+            target="$sub"
+            if [[ "$patch" == *.ggml.patch ]]; then target="$sub/ggml"; fi
+            git -C "$target" apply "$patches/$patch"
+          done < tools/h3_v81.sha256
+          python3 tools/h3_guides.py engine local-dream/app/src/main/cpp
           grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
           git -C "$sub" diff --check
           grep -F 'studio_h3_sample_file' "$sub/include/stable-diffusion.h"
@@ -246,11 +258,11 @@ jobs:
           ls -ld "$ROOT" "$ROOT/build" 2>&1 | head -4
           du -sh "$ROOT" || true
 
-      - name: Compile experimental ABI 113 H3 engine
+      - name: Compile experimental ABI 114 H3 engine
         run: |
           set -euo pipefail
           cd local-dream/app/src/main/cpp
-          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 113' include/DitEngine.h
+          grep -Fqx '#define DIT_ENGINE_ABI_VERSION 114' include/DitEngine.h
           bash dit/build.sh
           cd ..
           test -s jniLibs/arm64-v8a/libdit_engine.so
@@ -266,7 +278,7 @@ jobs:
             "$RUNNER_TEMP/h3-vae-arm64/stage/libstudio_h3_vae.so" \
             "$RUNNER_TEMP/h3-vae-vulkan/stage/libstudio_h3_vae.so"
           (cd bridge-native-inputs && sha256sum -c SHA256SUMS)
-          echo "All matching ABI113 native components staged and checksummed; no APK assembled." >> "$GITHUB_STEP_SUMMARY"
+          echo "All matching ABI114 native components staged and checksummed; no APK assembled." >> "$GITHUB_STEP_SUMMARY"
       - name: Verify RPC worker integration before allowing any APK build
         shell: bash
         run: |
@@ -307,7 +319,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: h3-abi113-qwen111-native-inputs
+          name: h3-abi114-qwen111-native-inputs
           path: bridge-native-inputs/
           retention-days: 14
           if-no-files-found: error
