@@ -1447,6 +1447,7 @@ private fun RunBar(
         //
         // ⚠ Hidden at zero, which is every single-checkpoint graph: a row that
         // always says "0 model loads" is a row people stop reading.
+        if (busy) com.abrah.nightmare.ui.RenderPower()
         if (plannedLoads > 0 && !busy && !folded) {
             Text(
                 // ⚠ ~3.5 s, the middle of the measured 2.3–5 s. Said as "about"

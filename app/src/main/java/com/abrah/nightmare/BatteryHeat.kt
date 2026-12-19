@@ -102,11 +102,14 @@ object BatteryHeat {
         val initialEnergy = remainingNwh(context)
         val start = warnIfWarm(context, ctx)
         var peak = start ?: 0.0
+        PowerMonitor.progress=""
+        PowerMonitor.active=true
+        val powerPrefs=PowerMonitor.settings(context)
         var paused = false
         return try {
             coroutineScope {
                 val gate = coroutineContext[com.abrah.nightmare.bridge.StudioGate]
-                var thermal = false
+                var thermal = pause && powerPrefs.getBoolean("thermal",false)
                 var charge = false
                 var last = start
                 val guardLock = Any()
@@ -115,12 +118,21 @@ object BatteryHeat {
                     if (c != null) {
                         last = c
                         peak = maxOf(peak, c)
-                        thermal = pause && (sharedPolicy?.invoke(c) ?: nextPaused(thermal, c, pauseAt))
+                        val local = nextPaused(thermal,c,pauseAt)
+                        val nextHeat = pause && ((sharedPolicy?.invoke(c) == true) || local)
+                        if(thermal!=nextHeat) powerPrefs.edit().putBoolean("thermal",nextHeat).apply()
+                        thermal=nextHeat
                     }
                     val nextCharge = PowerMonitor.held(context)
                     if (nextCharge && !charge) ctx.warn("Battery low. Waiting for the configured charge target.")
                     charge = nextCharge
-                    Recharge.blocked(charge, thermal, gate?.paused == true)
+                    val manual=PowerMonitor.manual(context)
+                    PowerMonitor.reasons=listOfNotNull(
+                        if(charge)"Battery hold to ${powerPrefs.getInt("resume",100)}%" else null,
+                        if(thermal)"Cooling to ${format(resumeAt(pauseAt))} °C" else null,
+                        if(manual)"Manual hold" else null,
+                        if(gate?.paused==true)"Bridge paused" else null).joinToString(" + ")
+                    Recharge.blocked(charge, thermal, manual || gate?.paused == true)
                 }
                 var waiting = false
                 while (restricted()) {
@@ -130,7 +142,7 @@ object BatteryHeat {
                 }
                 val watcher = launch {
                     while (true) {
-                        delay(if (paused) 2_000 else intervalMs(pause, thermal, last, pauseAt))
+                        delay(if(paused) 2_000L else minOf(2_000L,intervalMs(pause,thermal,last,pauseAt)))
                         val next = restricted()
                         if (next != paused) {
                             if (next) ctx.warn("Pause requested. Charge=$charge, thermal=$thermal, manual=${gate?.paused == true}")
@@ -142,6 +154,7 @@ object BatteryHeat {
                                 catch (_: Exception) { false }
                             if (!accepted && !paused) ctx.warn("Waiting for native pause acknowledgement")
                             // Repeat a missed release. Never assume that the backend resumed.
+                            PowerMonitor.pending = !accepted
                             paused = next || !accepted
                         }
                     }
@@ -153,7 +166,12 @@ object BatteryHeat {
                 }
             }
         } finally {
-            if (paused) runCatching { setPaused(false) }
+            PowerMonitor.active=false
+            PowerMonitor.reasons=""
+            PowerMonitor.pending=false
+            if (paused) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.withTimeoutOrNull(5000L) { runCatching { setPaused(false) } }
+            }
             val end = celsius(context)
             if (end != null) peak = maxOf(peak, end)
             val finalEnergy = if (initialEnergy != null) remainingNwh(context) else null

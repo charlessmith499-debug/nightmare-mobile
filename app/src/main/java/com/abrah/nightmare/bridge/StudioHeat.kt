@@ -35,7 +35,7 @@ internal class StudioHeat(val job:String,val enabled:Boolean,val limit:Int) {
         val now=System.nanoTime()
         if(sampledAt?.let{now-it<1_000_000_000L}==true)return paused || chargeHold
         sampledAt=now
-        chargeHold=com.abrah.nightmare.PowerMonitor.held(context)
+        chargeHold=com.abrah.nightmare.PowerMonitor.held(context) || com.abrah.nightmare.PowerMonitor.manual(context)
         return sample(BatteryHeat.celsius(context)) || chargeHold
     }
     companion object {

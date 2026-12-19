@@ -705,6 +705,7 @@ fun SettingsScreen(
                         )
                     }
                     StudioCard {
+                        com.abrah.nightmare.ui.RenderPower(settings=true)
                         val powerCtx = androidx.compose.ui.platform.LocalContext.current
                         val prefs = com.abrah.nightmare.PowerMonitor.settings(powerCtx)
                         var enabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getBoolean("enabled",true)) }

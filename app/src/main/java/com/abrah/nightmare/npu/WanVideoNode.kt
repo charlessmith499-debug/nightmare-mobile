@@ -925,7 +925,6 @@ object WanVideoNode : NodeType {
                 for ((pi, part) in parts.withIndex()) {
                     val (first, count) = part
                     if (resume != null && pi < resume.first) continue
-                    kotlin.coroutines.coroutineContext[com.abrah.nightmare.PartGuard]?.awaitClear()
                     coroutineContext.ensureActive()
                     val bytes = w * h * 3
                     // ⭐ A later part starts ON a frame the clip already has (the overlap's start, [WanFun.partsOf]).
@@ -1163,7 +1162,6 @@ object WanVideoNode : NodeType {
             }
             for (pi in 0 until n) {
                 if (resume != null && pi < resume.first) continue
-                kotlin.coroutines.coroutineContext[com.abrah.nightmare.PartGuard]?.awaitClear()
                 kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.checkpoint()
                 kotlin.coroutines.coroutineContext.ensureActive()
                 if (pi > 0) {

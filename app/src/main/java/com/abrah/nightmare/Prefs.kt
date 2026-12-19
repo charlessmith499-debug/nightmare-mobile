@@ -86,7 +86,7 @@ object Prefs {
         samplingOpen = p.getBoolean(KEY_SAMPLING_OPEN, false)
         postOpen = p.getBoolean(KEY_POST_OPEN, false)
         wanStream = p.getBoolean(KEY_WAN_STREAM, false)
-        heatPause = p.getBoolean(KEY_HEAT_PAUSE, false)
+        heatPause = p.getBoolean(KEY_HEAT_PAUSE, true)
         heatPauseAt = p.getInt(KEY_HEAT_PAUSE_AT, HEAT_PAUSE_DEFAULT).takeIf { it in HEAT_PAUSE_STOPS } ?: HEAT_PAUSE_DEFAULT
         runSound = p.getBoolean(KEY_RUN_SOUND, false)
         chipTemps = p.getBoolean(KEY_CHIP_TEMPS, false)
@@ -375,7 +375,7 @@ object Prefs {
     const val KEY_HEAT_PAUSE = "heat_pause"
 
     /** ⚠ [KEY_HEAT_PAUSE] held in memory: a node's run reads it with no Context. Loaded by [load], set by [setLowRam]. */
-    @Volatile var heatPause: Boolean = false
+    @Volatile var heatPause: Boolean = true
         private set
 
     /**
@@ -541,7 +541,7 @@ object Prefs {
         val anima: Boolean,
         val animaSeqDit: Boolean,
         val wanStream: Boolean = false,
-        val heatPause: Boolean = false,
+        val heatPause: Boolean = true,
         val runSound: Boolean = false,
         val chipTemps: Boolean = false,
         val ditGpu: Boolean = false,
@@ -574,7 +574,7 @@ object Prefs {
             anima = read(KEY_ANIMA_LOWRAM, def),
             animaSeqDit = read(KEY_ANIMA_SEQ_DIT, false),
             wanStream = read(KEY_WAN_STREAM, false),
-            heatPause = read(KEY_HEAT_PAUSE, false),
+            heatPause = read(KEY_HEAT_PAUSE, true),
             runSound = read(KEY_RUN_SOUND, false),
             chipTemps = read(KEY_CHIP_TEMPS, false),
             ditGpu = read(KEY_DIT_GPU, ditGpuDefault()),
