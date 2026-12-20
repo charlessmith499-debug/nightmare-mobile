@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: e59e4b6a02526768f10ec36c9f45459d7d2d7310
           fetch-depth: 0
           persist-credentials: false
       - name: Require validated production source before assembly
@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "e59e4b6a02526768f10ec36c9f45459d7d2d7310"
           git merge-base --is-ancestor e59e4b6a02526768f10ec36c9f45459d7d2d7310 "$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/50671015247" |
             jq -e '.conclusion == "success"'
@@ -193,6 +193,16 @@ jobs:
           run-id: 50531905234
           github-token: ${{ github.token }}
           path: av-engine
+      - name: Overlay only validated 707 framing fixes onto native-matched 706 checkout
+        run: |
+          set -euo pipefail
+          # Keep the exact native input revision required by the signed engine.
+          # Apply only the two reviewed framing source changes from the validated branch.
+          git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt > app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
+          git show "$GITHUB_SHA":app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt > app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
+          git diff --check -- app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
+          bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3FramingCheckTest'
+
       - name: Embed the exact tested standalone engine bundle
         run: |
           set -euo pipefail
