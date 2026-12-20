@@ -198,6 +198,12 @@ jobs:
           set -euo pipefail
           # Keep the exact native input revision required by the signed engine.
           # Apply only the two reviewed framing source changes from the validated branch.
+          git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3YuNet.kt > app/src/main/java/com/abrah/nightmare/npu/H3YuNet.kt
+          mkdir -p app/src/main/assets/yunet
+          git show "$GITHUB_SHA":app/src/main/assets/yunet/face_detection_yunet_2026may.onnx > app/src/main/assets/yunet/face_detection_yunet_2026may.onnx
+          git show "$GITHUB_SHA":app/src/main/assets/yunet/LICENSE > app/src/main/assets/yunet/LICENSE
+          test "$(stat -c %s app/src/main/assets/yunet/face_detection_yunet_2026may.onnx)" = 229738
+          echo "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0  app/src/main/assets/yunet/face_detection_yunet_2026may.onnx" | sha256sum -c -
           git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt > app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
           git show "$GITHUB_SHA":app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt > app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
           git diff --check -- app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
