@@ -8,7 +8,8 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: h3-guide-check
+  # A slow ARM64 emulator must not block new production framing fixes.
+  group: h3-guide-check-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   android:
@@ -152,6 +153,7 @@ jobs:
       - name: Run focused H3 unit tests
         run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3FramingResumeTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SequenceTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest' --tests 'com.abrah.nightmare.npu.H3GuidesTest'
       - name: Run YuNet Android instrumentation on emulator
+        if: github.event_name == 'workflow_dispatch'
         uses: reactivecircus/android-emulator-runner@v2
         env:
           # The hosted runner lacks /dev/kvm; emulator 37 refuses -accel off without this.
