@@ -19,6 +19,8 @@ captures/
 *.aab
 *.bin
 *.onnx
+!/app/src/main/assets/yunet/face_detection_yunet_2026may.onnx
+H3-rejected-*.jpg
 *.zip
 models/
 

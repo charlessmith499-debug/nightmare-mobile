@@ -3,6 +3,7 @@ package com.abrah.nightmare.npu
 import android.content.Context
 import android.graphics.Bitmap
 import com.abrah.nightmare.pose.PoseModel
+import kotlin.math.hypot
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -25,7 +26,7 @@ object H3FramingCheck {
         val weakPair: FloatArray? = null, val bottomMarginSupported: Boolean = false,
         val facesVisible: Boolean = false, val fullBodyRequired: Boolean = false,
         val wideFallback: Boolean = false,
-        val corroboratedPair: FloatArray? = null)
+        val corroboratedPair: FloatArray? = null, val supplemental: Boolean = false)
     data class Crop(val left: Float, val top: Float, val right: Float, val bottom: Float)
     enum class Endpoint { CLEAR, UNCERTAIN, RISK }
     data class CompositionReport(val fullBodySamples: Int = 0, val tightSamples: Int = 0,
@@ -34,7 +35,32 @@ object H3FramingCheck {
         val unsafeFullBody: Int = 0, val corroboratedPairs: Int = 0)
     data class Scan(val report: Report, val crop: Plan?, val sustainedLoss: Boolean = false,
         val overlapUncertain: Int = 0, val endpoint: Endpoint = Endpoint.CLEAR,
-        val recovery: Plan? = null, val composition: CompositionReport = CompositionReport())
+        val recovery: Plan? = null, val composition: CompositionReport = CompositionReport(),
+        val unresolved: Boolean = false, val supplementalSamples: Int = 0,
+        val diagnosticEvidence: Map<Int, Evidence> = emptyMap())
+
+    // A failed or unavailable pair check cannot supply a continuation image.
+    internal fun acceptsPair(scan: Scan?): Boolean =
+        scan != null && !scan.sustainedLoss && !scan.unresolved && scan.endpoint == Endpoint.CLEAR
+
+    // Keep the actual boundaries and spread remaining slots across flagged frames.
+    internal fun diagnosticIndices(count: Int, evidence: Map<Int, Evidence>): List<Int> {
+        if (count <= 0) return emptyList()
+        val limit = minOf(12, count)
+        val chosen = sortedSetOf(0, count - 1)
+        val flagged = evidence.filter { (index, status) ->
+            index in 1 until count - 1 && (status == Evidence.LOSS || status == Evidence.UNCERTAIN)
+        }.keys.sorted()
+        val slots = minOf(flagged.size, limit - chosen.size)
+        repeat(slots) { i ->
+            chosen.add(flagged[i * (flagged.size - 1) / (slots - 1).coerceAtLeast(1)])
+        }
+        while (chosen.size < limit) {
+            val gap = chosen.zipWithNext().maxBy { (a,b) -> b - a }
+            chosen.add(gap.first + (gap.second - gap.first) / 2)
+        }
+        return chosen.toList()
+    }
 
     /** Reject repeated evidence of lost framing, not a single uncertain detection.
      * Samples are about 250 ms apart. A bad ending is especially important because
@@ -153,7 +179,8 @@ object H3FramingCheck {
         if (w <= 0 || h <= 0) return null
         val pair = candidates.filter { it.score >= .12f }
         if (pair.size != 2 || pair.count { it.score >= .2f } != 1) return null
-        if (pair.any { it.torsoJoints < 3 || !it.torsoX.isFinite() || !it.torsoY.isFinite() }) return null
+        if (pair.any { !it.lowestAnkleY.isFinite() || it.lowestAnkleY !in it.torsoY..(.97f*h) || it.torsoJoints < 3 || !it.torsoX.isFinite() || !it.torsoY.isFinite() }) return null
+        if (hypot(pair[0].torsoX-pair[1].torsoX,pair[0].torsoY-pair[1].torsoY) < .035f*minOf(w,h)) return null
         if (!facesVisible(pair, 2, w, h)) return null
         val a = pair[0].box
         val b = pair[1].box
@@ -161,6 +188,104 @@ object H3FramingCheck {
         val envelope = group(pair.map { it.box }, 2) ?: return null
         return envelope.takeIf { safeFraming(Sample(0, null,
             bottomMarginSupported = bottomMarginSupported(pair, 2, h), corroboratedPair = it), w, h) }
+    }
+
+    internal fun verifiedGroup(strong: List<PoseModel.PersonCandidate>, expected: Int, w: Int, h: Int): FloatArray? {
+        val envelope = group(strong.map { it.box },expected) ?: return null
+        if (expected == 2) {
+            val (a,b) = strong
+            // Duplicate MoveNet slots may otherwise authorize an encoder crop.
+            if (intersection(a.box,b.box) > .85f*minOf(area(a.box),area(b.box)) &&
+                !(hypot(a.torsoX-b.torsoX,a.torsoY-b.torsoY) >= .035f*minOf(w,h)) &&
+                !facesVisible(strong,2,w,h)) return null
+        }
+        return envelope
+    }
+
+    /** One extra view of the same frame, never a replacement image or crop source.
+     * Keep coordinates in the mirrored view until both poses pass all checks. */
+    internal fun mirrorRetention(sample: Sample, original: PoseModel.PersonCandidate,
+        mirrored: List<PoseModel.PersonCandidate>, w: Int, h: Int): Sample {
+        val head = original.face ?: return sample
+        if (sample.group != null || sample.corroboratedPair != null || sample.single == null ||
+            !interior(original.box,w,h) || !facesVisible(mirrored,2,w,h) || mirrored.size != 2) return sample
+        val (a,b) = mirrored
+        if (mirrored.any { p ->
+            val height = p.box[3]-p.box[1]
+            p.score < .2f || p.torsoJoints != 4 || !interior(p.box,w,h) ||
+                p.lowestAnkleY !in (p.box[3]-.15f*height)..minOf(.95f*h,p.box[3]) ||
+                p.torsoY !in (p.box[1]+.2f*height)..(p.box[1]+.7f*height) ||
+                p.face == null || p.face.y >= p.torsoY
+        }) return sample
+        val scale = minOf(a.box[3]-a.box[1],b.box[3]-b.box[1])
+        if (!(kotlin.math.abs(a.ankleCenterX-b.ankleCenterX) >= .08f*scale) ||
+            !(hypot(a.torsoX-b.torsoX,a.torsoY-b.torsoY) >= .1f*scale) ||
+            area(a.box) !in (.35f*area(b.box))..(2.8f*area(b.box))) return sample
+        if (mirrored.none { p ->
+            val f = requireNotNull(p.face)
+            hypot(w-f.x-head.x,f.y-head.y) <= .1f*scale &&
+                hypot(w-p.torsoX-original.torsoX,p.torsoY-original.torsoY) <= .15f*scale
+        }) return sample
+        val envelope = group(mirrored.map { it.box },2) ?: return sample
+        val mapped = floatArrayOf(w-envelope[2],envelope[1],w-envelope[0],envelope[3])
+        return if (interior(mapped,w,h)) sample.copy(corroboratedPair=mapped) else sample
+    }
+
+    internal fun supplement(sample: Sample, candidates: List<PoseModel.PersonCandidate>,
+        w: Int, h: Int, closeUp: Boolean, detect: () -> List<H3YuNet.Face>?): Sample {
+        val tight = closeUp && !sample.fullBodyRequired
+        if (candidates.count { it.score >= .2f } > 2) return sample
+        if (tight) {
+            if (sample.facesVisible || (sample.wideFallback && safeFraming(sample,w,h))) return sample
+            return if (detect()?.size == 2) sample.copy(facesVisible=true,supplemental=true) else sample
+        }
+        if (sample.group != null || sample.corroboratedPair != null) return sample
+        // A merged slot can support retention only. Never put this envelope in group.
+        if (candidates.size == 1) {
+            val p = candidates.single()
+            val box = sample.single ?: return sample
+            val height = box[3]-box[1]
+            val head = p.face ?: return sample
+            if (p.score < .4f || p.torsoJoints != 4 || !interior(box,w,h) ||
+                height < .45f*h || box[2]-box[0] < .3f*height ||
+                p.torsoY !in (box[1]+.2f*height)..(box[1]+.7f*height) ||
+                p.lowestAnkleY !in (box[3]-.15f*height)..minOf(box[3],.95f*h) ||
+                !(p.ankleSpan >= .06f*height)) return sample
+            val pair = detect() ?: return sample
+            if (pair.size != 2 || pair.any { f ->
+                f.height !in (.065f*height)..(.22f*height) ||
+                    f.left < box[0] || f.left+f.width > box[2] ||
+                    f.top < box[1] || f.y > box[1]+.30f*height ||
+                    f.top+f.height >= p.torsoY
+            }) return sample
+            val (a,b) = pair
+            if (a.height/b.height !in .7f..1.43f ||
+                kotlin.math.abs(a.y-b.y) > maxOf(a.height,b.height) ||
+                kotlin.math.abs(a.x-b.x) !in (.7f*maxOf(a.width,b.width))..(.35f*height) ||
+                pair.none { hypot(head.x-it.x,head.y-it.y) <= it.height*.8f }) return sample
+            return sample.copy(corroboratedPair=box,supplemental=true)
+        }
+        if (candidates.size != 2) return sample
+        val (a,b) = candidates
+        if (candidates.count { it.score >= .2f } != 1 ||
+            candidates.any { it.score < .12f || it.torsoJoints < 3 ||
+                it.lowestAnkleY !in it.torsoY..(.97f*h) } ||
+            hypot(a.torsoX-b.torsoX,a.torsoY-b.torsoY) < .035f*minOf(w,h)) return sample
+        val faces = detect() ?: return sample
+        if (faces.size != 2) return sample
+        fun fits(p: PoseModel.PersonCandidate, f: H3YuNet.Face): Boolean {
+            val box = p.box
+            return f.x in box[0]..box[2] && f.y in box[1]..box[3] &&
+                f.height in (.05f*(box[3]-box[1]))..(.45f*(box[3]-box[1])) &&
+                (p.face == null || hypot(p.face.x-f.x,p.face.y-f.y) <= .75f*f.height)
+        }
+        if (!(fits(a,faces[0]) && fits(b,faces[1]) || fits(a,faces[1]) && fits(b,faces[0]))) return sample
+        val envelope = group(candidates.map { it.box },2) ?: return sample
+        if (area(a.box) !in (.35f*area(b.box))..(2.8f*area(b.box))) return sample
+        val result = sample.copy(corroboratedPair=envelope, supplemental=true,
+            bottomMarginSupported=bottomMarginSupported(candidates,2,h))
+        return if (safeFraming(result,w,h) && faces.all { it.top > .025f*h &&
+            it.left > .025f*w && it.left+it.width < .975f*w && it.top+it.height < .975f*h }) result else sample
     }
 
     /** A short merged detection can occur during a close embrace. Only discount it
@@ -197,21 +322,37 @@ object H3FramingCheck {
         return uncertain
     }
 
-    /** Check the actual final frame and its immediate neighbours only when the
-     * endpoint is suspect. Never substitute an earlier image for continuation.
-     * A lone missing detection is uncertainty, not proof of a lost person. */
+    enum class Evidence { VERIFIED, CORROBORATED, UNCERTAIN, LOSS }
+
+    fun evidence(sample: Sample, w: Int, h: Int, closeUp: Boolean): Evidence {
+        if (retained(sample,w,h,closeUp)) {
+            return if (sample.supplemental || sample.corroboratedPair != null) Evidence.CORROBORATED
+                else Evidence.VERIFIED
+        }
+        return if ((!closeUp || sample.fullBodyRequired) && sample.group != null) Evidence.LOSS
+            else Evidence.UNCERTAIN
+    }
+
     fun endpointStatus(tail: List<Sample>, w: Int, h: Int, closeUp: Boolean): Endpoint {
         val last = tail.lastOrNull() ?: return Endpoint.UNCERTAIN
-        if (retained(last,w,h,closeUp)) return Endpoint.CLEAR
-        // A detected but unsafe full-body envelope is positive risk. A missing
-        // facial detection alone is uncertainty; inspect the immediate tail.
-        if ((!closeUp || last.fullBodyRequired) && (last.group != null || last.corroboratedPair != null)) return Endpoint.RISK
-        val prior = tail.dropLast(1)
-        val bad = prior.count { !retained(it,w,h,closeUp) }
-        return if (bad >= 1) Endpoint.RISK else Endpoint.UNCERTAIN
+        return when (evidence(last,w,h,closeUp)) {
+            Evidence.LOSS -> Endpoint.RISK
+            Evidence.UNCERTAIN -> Endpoint.UNCERTAIN
+            else -> Endpoint.CLEAR
+        }
     }
 
     fun sustainedLoss(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
+        var run = 0
+        for (sample in samples) {
+            run = if (evidence(sample,w,h,closeUp) == Evidence.LOSS) run+1 else 0
+            if (run >= 3) return true
+        }
+        return run >= 2
+    }
+
+    // Keep 706's conservative retry boundary for unresolved gaps separately.
+    fun requiresReview(samples: List<Sample>, w: Int, h: Int, closeUp: Boolean = false): Boolean {
         var run = 0
         val overlap = if (closeUp && samples.none { it.fullBodyRequired }) emptySet() else overlapUncertain(samples, w, h)
         for ((i, sample) in samples.withIndex()) {
@@ -385,10 +526,41 @@ object H3FramingCheck {
         fun report() = Report(samples, missing, edge, longest)
     }
 
-    /** One reusable RGB buffer and bitmap; no second inference model, no frame list. */
+    /** Read only the last committed frame, even if an interrupted write left a tail. */
+    internal fun checkRestoredFrame(raw: RandomAccessFile, total: Int, rgb: ByteArray,
+        verify: (ByteArray) -> Endpoint) {
+        require(total > 0 && rgb.isNotEmpty())
+        raw.seek(20L + (total - 1L) * rgb.size)
+        raw.readFully(rgb)
+        val status = verify(rgb)
+        check(status == Endpoint.CLEAR) {
+            "Follow the person: stored continuation is $status. Completed shots retained."
+        }
+    }
+
+    /** Validate a restored join without changing the saved movie or checkpoint journal. */
+    fun resumeEndpoint(context: Context, rgb: ByteArray, w: Int, h: Int, closeUp: Boolean,
+        cancelled: () -> Boolean): Endpoint {
+        if (cancelled()) throw CancellationException("H3 resume check cancelled")
+        require(rgb.size.toLong() == 3L*w*h)
+        val frame = File.createTempFile("h3-join-", ".nmv", context.cacheDir)
+        try {
+            frame.outputStream().use { out ->
+                out.write(ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                    .put("NMV1".toByteArray()).putInt(w).putInt(h).putInt(1).putInt(1).array())
+                out.write(rgb)
+            }
+            return scan(context,frame,2,cancelled,closeUp,continuation=true)?.endpoint ?: Endpoint.UNCERTAIN
+        } finally {
+            frame.delete()
+        }
+    }
+
+    /** Stream sampled frames through MoveNet. Only eligible gaps use the lazy YuNet session. */
     fun scan(context: Context, raw: File, expected: Int, cancelled: () -> Boolean, closeUp: Boolean = false,
         shotFrames: Int = 0, recenterShots: List<Boolean> = emptyList(), continuation: Boolean = false,
-        transitionStart: Float? = null): Scan? {
+        transitionStart: Float? = null, corroborate: Boolean = true): Scan? {
+        if (cancelled()) throw CancellationException("H3 framing check cancelled")
         val detector = PoseModel.open(context) ?: return null
         detector.use { model ->
             RandomAccessFile(raw, "r").use { file ->
@@ -404,6 +576,7 @@ object H3FramingCheck {
                 check(file.length() >= 20L + count.toLong() * rgb.size)
                 val px = IntArray(w * h)
                 val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val yunet = H3YuNet(context,cancelled)
                 try {
                     val counter = Counter(expected, w, h)
                     val samples = ArrayList<Sample>()
@@ -427,23 +600,49 @@ object H3FramingCheck {
                         if (countSample) counter.add(boxes)
                         val corroborated = if (expected == 2) corroboratedPair(candidates, w, h) else null
                         val marginCandidates = if (corroborated != null) candidates.filter { it.score >= .12f } else strong
-                        val sample = Sample(k, group(boxes, expected), if (expected == 2) boxes.singleOrNull() else null,
+                        val sample = Sample(k, verifiedGroup(strong,expected,w,h), if (expected == 2) boxes.singleOrNull() else null,
                             if (expected == 2) weakPair(candidates, w, h) else null,
                             expected == 2 && bottomMarginSupported(marginCandidates, expected, h),
                             closeUp && facesVisible(candidates, expected, w, h), corroboratedPair = corroborated)
-                        return if (closeUp) transitionSample(sample, count, transitionStart) else sample
+                        val phased = if (closeUp) transitionSample(sample, count, transitionStart) else sample
+                        if (expected != 2 || !corroborate) return phased
+                        val only = candidates.singleOrNull()
+                        val mirrorEligible = only != null && phased.single != null && only.face != null &&
+                            only.torsoJoints >= 3 && interior(only.box,w,h) && (!closeUp || phased.fullBodyRequired)
+                        fun reflectedSample(): Sample {
+                            if (cancelled()) throw CancellationException("H3 mirror check cancelled")
+                            // Reuse the scratch pixels. readCandidates overwrites them on the next sample.
+                            for (row in 0 until h) for (x in 0 until w/2) {
+                                val left = row*w+x
+                                val right = row*w+w-1-x
+                                val tmp = px[left]
+                                px[left] = px[right]
+                                px[right] = tmp
+                            }
+                            bitmap.setPixels(px,0,w,0,0,w,h)
+                            val reflected = model.personCandidates(bitmap,.12f)
+                            if (cancelled()) throw CancellationException("H3 mirror check cancelled")
+                            return mirrorRetention(phased,requireNotNull(only),reflected,w,h)
+                        }
+                        // At joins prefer two independent pose slots over merged evidence.
+                        // YuNet still reads the original RGB if the reflected view fails.
+                        val boundary = k == 0 || k == count-1
+                        if (boundary && mirrorEligible) {
+                            val reflected = reflectedSample()
+                            if (reflected.corroboratedPair != null) return reflected
+                        }
+                        var attempted = false
+                        val result = supplement(phased,candidates,w,h,closeUp) {
+                            attempted = true
+                            val merged = only != null && (!closeUp || phased.fullBodyRequired)
+                            yunet.pair(rgb,w,h,merged,only?.wrists.orEmpty())
+                        }
+                        return if (!boundary && !attempted && mirrorEligible) reflectedSample() else result
                     }
                     for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
-                    val endpoint = if (!continuation && !closeUp) Endpoint.CLEAR else {
-                        val last = samples.last()
-                        val initial = endpointStatus(listOf(last), w, h, closeUp)
-                        if (initial != Endpoint.UNCERTAIN) initial else {
-                            val tail = (maxOf(0, count - 3) until count).map { k ->
-                                samples.firstOrNull { it.index == k } ?: sample(k, readCandidates(k))
-                            }
-                            endpointStatus(tail, w, h, closeUp)
-                        }
-                    }
+                    if (cancelled()) throw CancellationException("H3 framing check cancelled")
+                    val endpoint = if (continuation || closeUp || (expected == 2 && corroborate))
+                        endpointStatus(samples,w,h,closeUp) else Endpoint.CLEAR
                     val crop = when {
                         closeUp -> null
                         recenterShots.isNotEmpty() -> segmentedPlan(w, h, count, fps, samples, shotFrames, recenterShots)
@@ -454,8 +653,11 @@ object H3FramingCheck {
                         recoveryPlan(w,h,count,fps,samples) else null
                     return Scan(counter.report(), crop, loss,
                         if (closeUp) 0 else overlapUncertain(samples, w, h).size, endpoint, recovery,
-                        compositionReport(samples,w,h,closeUp))
-                } finally { bitmap.recycle() }
+                        compositionReport(samples,w,h,closeUp),
+                        !loss && requiresReview(samples,w,h,closeUp), samples.count { it.supplemental },
+                        if (expected == 2 && corroborate) samples.associate { it.index to evidence(it,w,h,closeUp) }
+                        else emptyMap())
+                } finally { bitmap.recycle(); yunet.close() }
             }
         }
     }

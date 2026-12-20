@@ -128,7 +128,10 @@ class PoseModel private constructor(
     data class PersonCandidate(val box: FloatArray, val score: Float, val torsoX: Float,
         val torsoY: Float, val torsoJoints: Int,
         val lowestAnkleY: Float = Float.NaN,
-        val face: FaceEvidence? = null)
+        val face: FaceEvidence? = null,
+        val wrists: List<Pair<Float,Float>> = emptyList(),
+        val ankleSpan: Float = Float.NaN,
+        val ankleCenterX: Float = Float.NaN)
 
     /** Head landmarks from the same pose inference; no extra detector or bitmap. */
     data class FaceEvidence(val x: Float, val y: Float, val span: Float, val landmarks: Int)
@@ -193,10 +196,18 @@ class PoseModel private constructor(
                     FaceEvidence(head.map { it.second }.average().toFloat(),
                         head.map { it.third }.average().toFloat(), maxOf(dx,dy), head.size)
                 } else null
+                fun jointX(j: Int) = px(raw[base+j*3+1],box.dx)
+                val wrists = (9..10).mapNotNull { j ->
+                    val x = jointX(j)
+                    val y = px(raw[base+j*3],box.dy)
+                    if (raw[base+j*3+2] >= .35f && x in x0..x1 && y in y0..y1) x to y else null
+                }
                 boxes.add(PersonCandidate(floatArrayOf(x0, y0, x1, y1), raw[base + STRIDE - 1],
                     if (joints > 0) tx / joints else Float.NaN,
                     if (joints > 0) ty / joints else Float.NaN, joints,
-                    if (ankles.size == 2) ankles.maxOrNull()!! else Float.NaN, face))
+                    if (ankles.size == 2) ankles.maxOrNull()!! else Float.NaN, face, wrists,
+                    if (ankles.size == 2) kotlin.math.abs(jointX(15)-jointX(16)) else Float.NaN,
+                    if (ankles.size == 2) (jointX(15)+jointX(16))*.5f else Float.NaN))
             }
         }
         return boxes.sortedByDescending { (it.box[2] - it.box[0]) * (it.box[3] - it.box[1]) }

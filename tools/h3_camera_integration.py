@@ -5,6 +5,7 @@ Do not change native ABI, audio windows, or independent reference inputs.
 """
 from pathlib import Path
 import sys
+import textwrap
 
 EDITS = [
   [
@@ -45,7 +46,49 @@ EDITS = [
   ],
   ["partPrompts.map { H3FollowPerson.allowsRecentering(it) } else emptyList())","partPrompts.mapIndexed { i, prompt -> H3FollowPerson.allowsRecentering(prompt) && !H3FramingCheck.recoveryMarker(raw, i).isFile } else emptyList())"],
   ["                val partRaw = File(dir, \"wan_${key}_p$pi.nmv\")\n                try {","                val partRaw = File(dir, \"wan_${key}_p$pi.nmv\")\n                val recoveryMarker = H3FramingCheck.recoveryMarker(raw, pi)\n                // Only a resumed, already accepted part may retain its recovery marker.\n                if (guardPair) recoveryMarker.delete()\n                try {"],
-  ["            session?.close()\n            raw.delete()","            session?.close()\n            if (followPeople && twoPeople && partCount > 1) {\n                for (i in 0 until partCount) H3FramingCheck.recoveryMarker(raw, i).delete()\n            }\n            raw.delete()"]
+  ["            session?.close()\n            raw.delete()","            session?.close()\n            if (followPeople && twoPeople && partCount > 1) {\n                for (i in 0 until partCount) H3FramingCheck.recoveryMarker(raw, i).delete()\n            }\n            raw.delete()"],
+  # Use the evidence for this exact attempt, including any corrected pixels.
+  ['var firstImage = "not saved"', 'var firstImage = "not saved"\n                        var diagnosticEvidence = emptyMap<Int, H3FramingCheck.Evidence>()'],
+  ['val indices = (0 until minOf(12, count)).map { it * (count - 1) / (minOf(12, count) - 1).coerceAtLeast(1) }',
+   'val indices = H3FramingCheck.diagnosticIndices(count, diagnosticEvidence)'],
+  ['canvas.drawText("Frame $index",', 'canvas.drawText("Frame $index " + (diagnosticEvidence[index]?.name ?: "unsampled"),'],
+  ['if (scan == null) {', 'diagnosticEvidence = scan?.diagnosticEvidence.orEmpty()\n                            if (scan == null) {'],
+  ['if (verified != null && !verified.sustainedLoss', 'diagnosticEvidence = verified?.diagnosticEvidence.orEmpty()\n                                framingEvidence = "Corrected shot, endpoint=${verified?.endpoint}, loss=${verified?.sustainedLoss}, unresolved=${verified?.unresolved}"\n                                if (verified != null && !verified.sustainedLoss'],
+  ["                val report = scan?.report", """                val report = scan?.report
+                // Multipart and sequence shots were already checked before commit.
+                if (twoPeople && partCount == 1 && sequence == null && !H3FramingCheck.acceptsPair(scan)) {
+                    val detail = if (scan == null) "verification unavailable" else
+                        "endpoint=${scan.endpoint}, loss=${scan.sustainedLoss}, unresolved=${scan.unresolved}"
+                    val diagnostic = saveFramingEvidence(ctx, android, raw, clip.frames, w, h, 0, 1,
+                        detail, scan?.diagnosticEvidence.orEmpty(), cancelled)
+                    error("Follow the person: single shot withheld ($detail). Diagnostic $diagnostic")
+                }"""],
+  # A completed checkpoint can go straight to encoding without entering the shot loop.
+  ["                    lock.apply(buf.copyOf())\n                }",
+   """                    lock.apply(buf.copyOf())
+                }
+                if (guardPair) {
+                    kotlin.coroutines.coroutineContext[com.abrah.nightmare.PartGuard]?.awaitClear()
+                    kotlin.coroutines.coroutineContext[com.abrah.nightmare.bridge.StudioGate]?.checkpoint()
+                    kotlin.coroutines.coroutineContext.ensureActive()
+                    val tight = H3FollowPerson.framing(prompts[resume.first - 1]) == H3FollowPerson.Framing.CLOSE_UP
+                    H3FramingCheck.checkRestoredFrame(all, total, buf) {
+                        H3FramingCheck.resumeEndpoint(checkNotNull(ctx.android), it, w, h, tight, cancelled)
+                    }
+                }"""],
+  # The aggregate encoder pass only consumes MoveNet crops. Never repeat YuNet there.
+  ["shotFrames = clipFrames,", "shotFrames = clipFrames, corroborate = node.type == H3Node.name && partCount == 1 && sequence == null,"],
+  ["if (guardPair && app != null) {", 'if (guardPair) {\n                        checkNotNull(app) { "Follow the person: verification context unavailable" }'],
+  ['ctx.warn("Follow the person: shot framing could not be verified")\n                                return false',
+   'framingEvidence = "verification unavailable"\n                                ctx.warn("Follow the person: shot framing could not be verified")\n                                return true'],
+  ["sustained=${scan.sustainedLoss}", "sustained=${scan.sustainedLoss}, unresolved=${scan.unresolved}, yunet=${scan.supplementalSamples}"],
+  ["final frame unverified; no corroborating loss in adjacent frames", "final frame unverified; withholding continuation"],
+  ["return scan.sustainedLoss || scan.endpoint == H3FramingCheck.Endpoint.RISK",
+   "return !H3FramingCheck.acceptsPair(scan)"],
+  ["!verified.sustainedLoss && verified.endpoint", "!verified.sustainedLoss && !verified.unresolved && verified.endpoint"],
+  ["sustained framing loss in shot", "unsafe or unresolved framing in shot"],
+  ["still loses framing after one retry", "remains unsafe or unverified after one retry"],
+
 ]
 
 def integrate(text):
@@ -53,7 +96,26 @@ def integrate(text):
         if text.count(old) != 1:
             raise ValueError("Camera integration context mismatch: " + old[:160])
         text = text.replace(old, new, 1)
-    return text
+    # Share the 706 sheet writer between single shots and guarded part retries.
+    start = "                        fun saveEvidence(attempt: Int): String {"
+    end = "                        fun lostFraming(shotPrompt: String): Boolean {"
+    anchor = "    private const val HEADER_BYTES = 20"
+    if any(text.count(token) != 1 for token in (start, end, anchor)):
+        raise ValueError("Diagnostic writer context mismatch")
+    writer = text[text.index(start):text.index(end, text.index(start))]
+    if writer.count("c.frames") != 1:
+        raise ValueError("Diagnostic frame count mismatch")
+    body = textwrap.indent(textwrap.dedent(writer).split("{", 1)[1].replace("c.frames", "frameCount"), "    ")
+    method = """    private fun saveFramingEvidence(
+        ctx: NodeCtx, app: android.content.Context, partRaw: File, frameCount: Int,
+        w: Int, h: Int, pi: Int, attempt: Int, framingEvidence: String,
+        diagnosticEvidence: Map<Int,H3FramingCheck.Evidence>, cancelled: () -> Boolean,
+    ): String {""" + body
+    wrapper = """                        fun saveEvidence(attempt: Int) = saveFramingEvidence(
+                            ctx, app, partRaw, c.frames, w, h, pi, attempt, framingEvidence,
+                            diagnosticEvidence, cancelled)
+"""
+    return text.replace(writer, wrapper).replace(anchor, method + "\n" + anchor)
 
 if __name__ == "__main__":
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")

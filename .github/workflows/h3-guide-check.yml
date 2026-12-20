@@ -85,6 +85,15 @@ jobs:
           python3 tools/package700.py
           python3 tools/h3_guides.py core .
           git apply tools/h3_android706.patch
+          # Check the final staged sources before downloading the Android toolchain.
+          model=app/src/main/assets/yunet/face_detection_yunet_2026may.onnx
+          test "$(stat -c %s "$model")" = 229738
+          echo "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0  $model" | sha256sum -c -
+          test -s app/src/main/assets/yunet/LICENSE
+          node=app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt
+          grep -Fq 'H3FramingCheck.checkRestoredFrame(all, total, buf)' "$node"
+          grep -Fq 'return !H3FramingCheck.acceptsPair(scan)' "$node"
+          grep -Fq 'sequence == null && !H3FramingCheck.acceptsPair(scan)' "$node"
           mkdir -p "$RUNNER_TEMP/power-tests"
           javac -d "$RUNNER_TEMP/power-tests" app/src/main/java/com/abrah/nightmare/Recharge.java tools/RechargeTest.java
           java -cp "$RUNNER_TEMP/power-tests" RechargeTest
@@ -141,7 +150,7 @@ jobs:
           git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
           grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SequenceTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest' --tests 'com.abrah.nightmare.npu.H3GuidesTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3FramingResumeTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SequenceTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest' --tests 'com.abrah.nightmare.npu.H3GuidesTest'
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
