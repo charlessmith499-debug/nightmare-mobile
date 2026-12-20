@@ -35,6 +35,20 @@ class H3FramingCheckTest {
             H3FramingCheck.endpointStatus(badJoin.takeLast(3),640,384,false))
     }
 
+    @Test fun corroboratedPairAnchorsBriefMergedDetection() {
+        val pair = floatArrayOf(200f,40f,440f,340f)
+        val merged = floatArrayOf(210f,45f,430f,335f)
+        val samples = listOf(
+            H3FramingCheck.Sample(0,null,corroboratedPair=pair),
+            H3FramingCheck.Sample(6,null,merged),
+            H3FramingCheck.Sample(12,null,merged),
+            H3FramingCheck.Sample(18,null,corroboratedPair=pair))
+        assertEquals(setOf(1,2),H3FramingCheck.overlapUncertain(samples,640,384))
+        assertFalse(H3FramingCheck.requiresReview(samples,640,384))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,H3FramingCheck.endpointStatus(samples.takeLast(2),640,384,false))
+        assertTrue(H3FramingCheck.requiresReview(samples.dropLast(1),640,384))
+    }
+
     @Test fun flagsMissingPartnerAndEdge() {
         val c = H3FramingCheck.Counter(2, 640, 384)
         val left = floatArrayOf(100f,40f,260f,340f)
