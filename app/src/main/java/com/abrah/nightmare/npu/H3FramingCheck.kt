@@ -632,13 +632,20 @@ object H3FramingCheck {
                             val reflected = reflectedSample()
                             if (reflected.corroboratedPair != null) return reflected
                         }
-                        var attempted = false
                         val result = supplement(phased,candidates,w,h,closeUp) {
-                            attempted = true
                             val merged = only != null && (!closeUp || phased.fullBodyRequired)
                             yunet.pair(rgb,w,h,merged,only?.wrists.orEmpty())
                         }
-                        return if (!boundary && !attempted && mirrorEligible) reflectedSample() else result
+                        // A failed YuNet attempt must not suppress the independent
+                        // mirrored MoveNet view. This matters during tango embraces:
+                        // a single merged pose can hide the second dancer from both
+                        // the normal detector and YuNet while the mirrored view
+                        // still resolves two independently supported bodies.
+                        if (!boundary && mirrorEligible && result.corroboratedPair == null) {
+                            val reflected = reflectedSample()
+                            if (reflected.corroboratedPair != null) return reflected
+                        }
+                        return result
                     }
                     for (k in indices) samples.add(sample(k, readCandidates(k), countSample = true))
                     if (cancelled()) throw CancellationException("H3 framing check cancelled")
