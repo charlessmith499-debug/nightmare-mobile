@@ -158,10 +158,11 @@ jobs:
           ANDROID_I_WANT_MY_TCG: 'yes'
         with:
           api-level: 35
-          arch: x86_64
+          # Production APK is arm64-v8a only; x86_64 boots but cannot install it.
+          arch: arm64-v8a
           profile: pixel_4
           disable-animations: true
-          emulator-boot-timeout: 1200
+          emulator-boot-timeout: 1800
           script: bash gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.abrah.nightmare.npu.H3YuNetDeviceTest#dynamicCpuSession
       - name: Upload Android instrumentation results
         if: always()
