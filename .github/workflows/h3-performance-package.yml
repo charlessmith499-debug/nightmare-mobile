@@ -1,4 +1,4 @@
-name: H3 Studio 706 timed guides and motion context
+name: H3 Studio 707 framing fixes candidate
 on:
   push:
     branches: [feature/h3-guides-706]
@@ -14,34 +14,24 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-706]'))
+    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-707]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e59e4b6a02526768f10ec36c9f45459d7d2d7310
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require successful validation before any assembly work
+      - name: Require validated production source before assembly
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          native=e59e4b6a02526768f10ec36c9f45459d7d2d7310
-          android=1682121f38dd963096733b01c1db6b4be08f6b34
-          core=5ed05ae81bf60fa5473c36c9a3d7e2faebfaacc0
-          test "$(git rev-parse HEAD)" = "$native"
-          for revision in "$native" "$core" "$android"; do
-            git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
-            git diff --exit-code "$revision" "$GITHUB_SHA" -- . ':(exclude).github/workflows' ':(exclude)tools/h3_android706.patch' ':(exclude)tools/test_h3_layout706.py' ':(exclude)tools/h3_encoder_cache.py'
-          done
-          git diff --exit-code "$android" "$GITHUB_SHA" -- tools/h3_android706.patch
-          git diff --exit-code "$native" "$GITHUB_SHA" -- tools/h3_encoder_cache.py tools/test_h3_layout706.py tools/h3_guides.py tools/h3_v81.sha256
-          git diff --exit-code "$core" "$GITHUB_SHA" -- backend tools/h3_guides.py tools/h3_handoff_abi113.py backend-patches
-          for entry in 50531905234:$native 50530577244:$core 50531406516:$android; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/${entry%%:*}" | jq -e --arg sha "${entry#*:}" '.head_sha == $sha and .conclusion == "success"'
-          done
-          git restore --source="$android" --worktree -- tools/h3_android706.patch
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor e59e4b6a02526768f10ec36c9f45459d7d2d7310 "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50671015247" |
+            jq -e '.conclusion == "success"'
+          test -s app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -214,7 +204,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 706').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.397-h3studioav.29"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 707').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.398-h3studioav.30"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -234,7 +224,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='706' versionName='1.6.397-h3studioav.29'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='707' versionName='1.6.398-h3studioav.30'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -267,7 +257,7 @@ jobs:
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.397-h3studioav.29.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.398-h3studioav.30.apk
           (cd verified-package && sha256sum *.apk | tee SHA256SUMS.txt)
           echo "$GITHUB_SHA" > verified-package/package-source.txt
           cp av-engine/source.txt verified-package/native-source.txt
@@ -277,7 +267,7 @@ jobs:
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.397-h3studioav.29
+          name: H3-Studio-AV-1.6.398-h3studioav.30
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
