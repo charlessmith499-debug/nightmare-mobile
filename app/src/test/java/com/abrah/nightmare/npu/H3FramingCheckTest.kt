@@ -9,6 +9,32 @@ class H3FramingCheckTest {
         assertEquals(11, H3FramingCheck.sampleIndices(56,24).size)
         assertEquals(listOf(0), H3FramingCheck.sampleIndices(1,24))
     }
+    @Test fun repeatedSpinOutReturnAndLiftKeepVerifiedJoinButRejectMissingPartner() {
+        val pair = floatArrayOf(155f,38f,490f,344f)
+        val overlap = floatArrayOf(195f,40f,440f,342f)
+        val single = floatArrayOf(205f,42f,330f,340f)
+        fun good(i: Int) = H3FramingCheck.Sample(i*6,pair)
+        fun occluded(i: Int) = H3FramingCheck.Sample(i*6,null,single,overlap)
+        // Three outward turns, three return turns, then a rotating lift.
+        // Each brief overlap is bracketed by independently verified pairs.
+        val turns = listOf(good(0),occluded(1),good(2),occluded(3),good(4),
+            occluded(5),good(6),occluded(7),good(8),occluded(9),good(10),
+            occluded(11),good(12),occluded(13),good(14))
+        assertFalse(H3FramingCheck.requiresReview(turns,640,384))
+        assertEquals(H3FramingCheck.Endpoint.CLEAR,
+            H3FramingCheck.endpointStatus(turns.takeLast(3),640,384,false))
+        assertNull(H3FramingCheck.plan(640,384,85,24,turns))
+        // A real missing partner or an unverified final join must not be accepted.
+        val missing = turns.toMutableList().apply {
+            this[11] = H3FramingCheck.Sample(66,null,single)
+            this[12] = H3FramingCheck.Sample(72,null,single)
+        }
+        assertTrue(H3FramingCheck.requiresReview(missing,640,384))
+        val badJoin = turns.dropLast(1) + occluded(14)
+        assertEquals(H3FramingCheck.Endpoint.UNCERTAIN,
+            H3FramingCheck.endpointStatus(badJoin.takeLast(3),640,384,false))
+    }
+
     @Test fun flagsMissingPartnerAndEdge() {
         val c = H3FramingCheck.Counter(2, 640, 384)
         val left = floatArrayOf(100f,40f,260f,340f)
