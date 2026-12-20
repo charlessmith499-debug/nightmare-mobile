@@ -2,7 +2,7 @@ name: H3 Studio 706 guide validation
 on:
   push:
     branches: [feature/h3-guides-706]
-    paths: ['.github/workflows/h3-guide-check.yml']
+    paths: ['.github/workflows/h3-guide-check.yml', 'app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt']
   workflow_dispatch:
 permissions:
   contents: read
