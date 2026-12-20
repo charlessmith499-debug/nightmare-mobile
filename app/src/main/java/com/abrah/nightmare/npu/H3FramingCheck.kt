@@ -295,12 +295,13 @@ object H3FramingCheck {
     fun overlapUncertain(samples: List<Sample>, w: Int, h: Int): Set<Int> {
         val uncertain = mutableSetOf<Int>()
         var i = 0
+        fun confirmed(s: Sample): FloatArray? = s.group ?: s.corroboratedPair
         while (i < samples.size) {
-            if (samples[i].group != null) { i++; continue }
+            if (confirmed(samples[i]) != null) { i++; continue }
             val start = i
-            while (i < samples.size && samples[i].group == null) i++
-            val before = samples.getOrNull(start - 1)?.group ?: continue
-            val after = samples.getOrNull(i)?.group ?: continue
+            while (i < samples.size && confirmed(samples[i]) == null) i++
+            val before = samples.getOrNull(start - 1)?.let(::confirmed) ?: continue
+            val after = samples.getOrNull(i)?.let(::confirmed) ?: continue
             if (i - start > 4 || !interior(before, w, h) || !interior(after, w, h)) continue
             val shared = intersection(before, after)
             if (shared < .6f * maxOf(area(before), area(after))) continue
