@@ -198,6 +198,8 @@ jobs:
           set -euo pipefail
           # Keep the exact native input revision required by the signed engine.
           # Apply only the two reviewed framing source changes from the validated branch.
+          # Matching candidate geometry API is required by the new detector.
+          git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt > app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt
           git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3YuNet.kt > app/src/main/java/com/abrah/nightmare/npu/H3YuNet.kt
           mkdir -p app/src/main/assets/yunet
           git show "$GITHUB_SHA":app/src/main/assets/yunet/face_detection_yunet_2026may.onnx > app/src/main/assets/yunet/face_detection_yunet_2026may.onnx
