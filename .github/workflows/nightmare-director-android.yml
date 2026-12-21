@@ -64,6 +64,9 @@ jobs:
           unzip -Z -1 "$TEMPLATE" | head -30 || true
           mkdir -p android/build
           unzip -q -o "$TEMPLATE" -d android/build
+          printf "4.4.1.stable\n" > android/.build_version
+          touch android/build/.gdignore
+          chmod +x android/build/gradlew
           test -f android/build/build.gradle -o -f android/build/build.gradle.kts
       - name: Export Android debug APK
         working-directory: NightmareDirector
