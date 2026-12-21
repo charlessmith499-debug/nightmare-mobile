@@ -58,7 +58,7 @@ jobs:
       - name: Install Android Gradle template
         working-directory: NightmareDirector
         run: |
-          godot --headless --path . --install-android-build-template
+          timeout --signal=TERM --kill-after=15s 180s godot --headless --editor --path . --install-android-build-template --quit
           test -f android/build/build.gradle -o -f android/build/build.gradle.kts
       - name: Export Android debug APK
         working-directory: NightmareDirector
