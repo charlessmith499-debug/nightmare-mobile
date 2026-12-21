@@ -46,6 +46,12 @@ jobs:
           unzip -q /tmp/templates.tpz -d /tmp/godot-templates
           cp -a /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
           godot --headless --version
+      - name: Verify exact Revision 22 scripts
+        working-directory: NightmareDirector
+        run: |
+          set -euxo pipefail
+          echo 'e5d95de8d858fb22fd0c80a6771d5df1f278c6e0810b96f4c2a45e48351c4ec8  scene_editor.gd' | sha256sum --check
+          echo '95b8fef69a18762461ed22df28c27f27a700a5284027aa87abcf3946bf20ee7b  director_tcp_bridge.gd' | sha256sum --check
       - name: Build Wi-Fi Direct Android plugin
         working-directory: NightmareDirector/android_wifi_direct_plugin
         run: gradle --no-daemon assembleRelease -PGODOT_ANDROID_VERSION="$GODOT_ANDROID_VERSION" --stacktrace
