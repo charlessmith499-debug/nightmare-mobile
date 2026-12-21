@@ -229,7 +229,7 @@ jobs:
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
           p.write_text(s.replace('versionCode = 678', 'versionCode = 710').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.401-h3studioav.33"'), encoding='utf-8-sig')
           PY
-      - name: Assemble standalone test APK
+      - name: Assemble signed performance candidate APK
         run: bash gradlew :app:assembleDebug
       - name: Sign candidate using the persistent project key
         run: |
