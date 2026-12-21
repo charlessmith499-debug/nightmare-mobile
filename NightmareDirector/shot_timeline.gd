@@ -1,0 +1,116 @@
+extends RefCounted
+const PART_FRAMES=56
+const FPS=24
+var shots: Array[Dictionary]=[]
+var music=""
+var summary="One continuous sequence. Follow the numbered shots in order."
+var ambience="None unless specified in an individual shot."
+func append_shot(scene: Dictionary, new_scene=false) -> int:
+    if shots.size()>=1000:return -1
+    var start=scene.duplicate(true) if shots.is_empty() or new_scene else shots.back().end.duplicate(true)
+    var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
+    shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
+    return shots.size()-1
+func frame_count() -> int:
+    return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
+func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
+    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous"):return false
+    shots[i][side]=scene.duplicate(true)
+    shots[i][side+"_guide"]=guide
+    if side=="end" and i+1<shots.size() and shots[i+1].transition=="continuous":
+        shots[i+1].start=scene.duplicate(true)
+        shots[i+1].start_guide=guide
+    return true
+func set_keyframe(i: int,frame: int,scene: Dictionary,guide="",note="") -> bool:
+    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1:return false
+    var entry={"frame":frame,"scene":scene.duplicate(true),"guide":guide,"note":note}
+    var keys=shots[i].keyframes
+    for j in range(keys.size()):
+        if int(keys[j].frame)==frame:keys[j]=entry;return true
+    keys.append(entry)
+    keys.sort_custom(func(a,b):return a.frame<b.frame)
+    return true
+func get_keyframe(i: int,frame: int) -> Dictionary:
+    if i<0 or i>=shots.size():return {}
+    for k in shots[i].keyframes:
+        if int(k.frame)==frame:return k
+    return {}
+func to_dict() -> Dictionary:
+    return {"schema":1,"shots":shots.duplicate(true),"music":music,"summary":summary,"ambience":ambience}
+func from_dict(data: Dictionary) -> bool:
+    if data.get("schema")!=1 or not data.get("shots") is Array or data.shots.size()>1000:return false
+    var replacement: Array[Dictionary]=[]
+    for s in data.shots:
+        if not s is Dictionary:return false
+        for k in ["start","end"]:
+            if not s.get(k) is Dictionary or not s[k].get("items") is Array:return false
+        for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
+            if not s.get(k) is String:return false
+        var copy=s.duplicate(true)
+        copy["transition"]=copy.get("transition","continuous")
+        copy["keyframes"]=copy.get("keyframes",[])
+        if copy.transition not in ["continuous","cut"] or not copy.keyframes is Array:return false
+        if not replacement.is_empty() and copy.transition=="continuous" and replacement.back().end!=copy.start:return false
+        var last=0
+        for k in copy.keyframes:
+            if not k is Dictionary or not k.get("scene") is Dictionary or not k.scene.get("items") is Array or not k.get("guide") is String or not k.get("note") is String:return false
+            var frame=int(k.get("frame",-1))
+            if frame<=last or frame>=PART_FRAMES-1:return false
+            last=frame
+        replacement.append(copy)
+    shots=replacement
+    music=str(data.get("music",""));summary=str(data.get("summary",summary));ambience=str(data.get("ambience",ambience))
+    return true
+func clean(s: String) -> String:
+    return s.strip_edges().replace("[","(").replace("]",")")
+func characters() -> Array[Dictionary]:
+    var out: Array[Dictionary]=[]
+    var seen={}
+    for shot in shots:
+        var states=[shot.start,shot.end]
+        for k in shot.keyframes:states.append(k.scene)
+        for state in states:
+            for item in state.items:
+                if item.get("kind")!="actor":continue
+                if not seen.has(item.id):
+                    seen[item.id]=out.size();out.append(item.duplicate(true))
+                else:
+                    var previous=out[seen[item.id]]
+                    for field in ["subject","reference"]:
+                        if previous.get(field,"")=="" and item.get(field,"")!="":previous[field]=item[field]
+    return out
+func compile_prompt() -> String:
+    var out="subject_definitions:\n"
+    var chars=characters()
+    for i in range(chars.size()):
+        var actor=chars[i]
+        var name=clean(str(actor.get("subject","")))
+        if name.is_empty():name="Actor "+str(i+1)
+        out+="S%d is %s. Preserve identity, hair, proportions and clothing from the assigned character reference.\n" % [i+1,name]
+    out+="\nsummary:\n"+clean(summary)+"\n\nretention_analysis:\nCharacter references define identity and clothing. Pose guides define body position and object contact only, not appearance. Environment reference defines setting. Keep subjects distinct.\n\ndetailed_description:\nComplete each numbered shot before starting the next. In continuous shots preserve prior ending positions, physical contacts, camera orientation and movement direction. Only change scene at explicitly marked scene cuts. Do not repeat completed actions.\n"
+    for i in range(shots.size()):
+        var shot=shots[i]
+        out+="\n[Shot %d]\n%s\n" % [i+1,clean(shot.action)]
+        if shot.transition=="cut":out+="Begin the specified new scene with its own environment, object placement and camera.\n"
+        for k in shot.keyframes:
+            if not k.note.strip_edges().is_empty():out+="At local frame %d: %s\n" % [int(k.frame),clean(k.note)]
+        if not shot.camera.strip_edges().is_empty():out+="Camera: "+clean(shot.camera)+"\n"
+        if not shot.dialogue.strip_edges().is_empty():out+="Dialogue: "+clean(shot.dialogue)+"\n"
+        if not shot.sound.strip_edges().is_empty():out+="Sound: "+clean(shot.sound)+"\n"
+    out+="\noverall_soundscape:\n"+clean(ambience)+"\n\nnon_diegetic_music:\n"
+    out+="None." if music.strip_edges().is_empty() else clean(music)+" Keep one continuous soundtrack across all numbered shots; do not restart it."
+    return out
+
+## Rendering limit of ABI114, not an editing restriction. Continuous opening poses are inherited by H3.
+func abi114_report(motion_context=false) -> Dictionary:
+    var rows=[]
+    var overflow=[]
+    for i in range(shots.size()):
+        var shot=shots[i]
+        var continuation=i>0 and shot.transition=="continuous"
+        var timed=shot.keyframes.size()+2-(1 if continuation else 0)
+        var history=2 if motion_context and continuation else 0
+        var count=timed+history
+        rows.append({"shot":i+1,"timed_guides":timed,"motion_history":history,"total":count})
+        if count>4:overflow.append(i+1)
+    return {"max_guides":4,"motion_context":motion_context,"shots":rows,"overflow_shots":overflow}
