@@ -1,0 +1,21 @@
+config_version=5
+
+[application]
+config/name="Nightmare Director · 3D Scene"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=1100
+window/size/viewport_height=750
+window/stretch/mode="canvas_items"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+
+[input_devices]
+pointing/emulate_mouse_from_touch=true
+
+[editor_plugins]
+enabled=PackedStringArray("res://addons/nightmare_wifi_direct/plugin.cfg")
