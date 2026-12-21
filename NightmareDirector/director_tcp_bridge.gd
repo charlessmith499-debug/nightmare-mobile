@@ -1,0 +1,222 @@
+extends RefCounted
+## Transport over an Android Wi-Fi Direct group only. Pairing is managed by the native plugin.
+## Messages: {"token":"...","type":"PULL"} -> QUEUED or EMPTY
+## {"token":"...","type":"SHOT_COMPLETE","result":{...},"images":[{"name":"...png","base64":"..."}]} -> RECEIVED
+const PORT = 47651
+const MAX_MESSAGE = 64 * 1024 * 1024
+const MAX_IMAGE = 6 * 1024 * 1024
+var server: TCPServer = TCPServer.new()
+var peer: StreamPeerTCP
+var buffer: PackedByteArray = PackedByteArray()
+var secret = ""
+var incoming_dir = ""
+var outgoing_dir = ""
+const LEASE_SECONDS = 120
+const MAX_FRAMES = 8
+var leases: Dictionary = {}
+
+func start(token: String, incoming: String, outgoing: String, bind_address: String) -> int:
+    if token.length() < 16 or bind_address.is_empty():return ERR_INVALID_PARAMETER
+    secret=token
+    incoming_dir=incoming
+    outgoing_dir=outgoing
+    return server.listen(PORT, bind_address)
+
+func stop() -> void:
+    if peer != null:peer.disconnect_from_host()
+    peer=null
+    server.stop()
+    buffer.clear()
+
+func poll() -> void:
+    if not server.is_listening():return
+    if peer == null and server.is_connection_available():
+        peer=server.take_connection()
+        buffer.clear()
+    if peer == null:return
+    peer.poll()
+    if peer.get_status()!=StreamPeerTCP.STATUS_CONNECTED:
+        peer=null
+        buffer.clear()
+        return
+    var available=peer.get_available_bytes()
+    if available>0:
+        if available+buffer.size()>MAX_MESSAGE:
+            _reply({"type":"ERROR","reason":"message too large"})
+            peer.disconnect_from_host()
+            peer=null
+            buffer.clear()
+            return
+        var received=peer.get_data(available)
+        if received[0]!=OK:return
+        buffer.append_array(received[1])
+    var newline=buffer.find(10)
+    if newline<0:return
+    if newline>MAX_MESSAGE:
+        _reply({"type":"ERROR","reason":"message too large"})
+        peer.disconnect_from_host()
+        peer=null
+        buffer.clear()
+        return
+    var line=buffer.slice(0,newline).get_string_from_utf8()
+    buffer=buffer.slice(newline+1)
+    var message=JSON.parse_string(line)
+    if not message is Dictionary or message.get("token","")!=secret:
+        _reply({"type":"ERROR","reason":"unauthorized or malformed"})
+        return
+    if message.get("type")=="PULL":
+        _pull()
+    elif message.get("type")=="SHOT_COMPLETE":
+        _receive(message)
+    else:
+        _reply({"type":"ERROR","reason":"unsupported message"})
+
+func _reply(payload: Dictionary) -> void:
+    if peer!=null and peer.get_status()==StreamPeerTCP.STATUS_CONNECTED:
+        peer.put_data((JSON.stringify(payload)+"\n").to_utf8_buffer())
+
+func _pull() -> void:
+    var dir=DirAccess.open(outgoing_dir)
+    if dir==null:
+        _reply({"type":"EMPTY"})
+        return
+    var files=dir.get_files()
+    files.sort()
+    for name in files:
+        if not name.ends_with(".json"):continue
+        var now=Time.get_unix_time_from_system()
+        if leases.has(name) and now-float(leases[name])<LEASE_SECONDS:continue
+        var parsed=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(name)))
+        if not parsed is Dictionary:continue
+        leases[name]=now
+        _reply({"type":"QUEUED","filename":name,"payload":parsed})
+        return
+    _reply({"type":"EMPTY"})
+
+## A result is committed only after every frame is safely staged. Retries are
+## idempotent; a conflicting retry cannot replace a previous shot or frame.
+func _receive(message: Dictionary) -> void:
+    var result=message.get("result")
+    var images=message.get("images",[])
+    if not result is Dictionary or result.get("type")!="SHOT_COMPLETE" or not images is Array or images.is_empty() or images.size()>MAX_FRAMES:
+        _reply({"type":"ERROR","reason":"invalid result"})
+        return
+    var project=str(result.get("project_id",""))
+    var shot=str(result.get("shot_id",""))
+    var revision=result.get("revision",0)
+    if not _safe_id(project) or not _safe_id(shot) or not revision is int or revision<1:
+        _reply({"type":"ERROR","reason":"invalid shot identity"})
+        return
+    var destination=incoming_dir.path_join("bridge_%s_%s_r%d.json" % [project,shot,revision])
+    if not FileAccess.file_exists(destination) and not _result_matches_outgoing(project,shot,revision):
+        _reply({"type":"ERROR","reason":"shot not queued or revision is stale"})
+        return
+    var frames=result.get("ending_frames",[])
+    if not frames is Array or frames.size()!=images.size():
+        _reply({"type":"ERROR","reason":"frame count mismatch"})
+        return
+    var staged=[]
+    var unique_names={}
+    for i in range(images.size()):
+        var entry=images[i]
+        if not entry is Dictionary or not entry.get("name") is String or not entry.get("base64") is String:
+            _reply({"type":"ERROR","reason":"invalid image"})
+            return
+        var name: String=entry.name
+        if name!=frames[i] or not _safe_id(name) or unique_names.has(name) or name.get_extension().to_lower() not in ["png","jpg","jpeg","webp"]:
+            _reply({"type":"ERROR","reason":"invalid or duplicate frame filename"})
+            return
+        unique_names[name]=true
+        if entry.base64.length()>MAX_IMAGE*2:
+            _reply({"type":"ERROR","reason":"image too large"})
+            return
+        var bytes=Marshalls.base64_to_raw(entry.base64)
+        if bytes.is_empty() or bytes.size()>MAX_IMAGE:
+            _reply({"type":"ERROR","reason":"invalid image data"})
+            return
+        var img=Image.new()
+        var ext=name.get_extension().to_lower()
+        var err=img.load_png_from_buffer(bytes) if ext=="png" else img.load_jpg_from_buffer(bytes) if ext in ["jpg","jpeg"] else img.load_webp_from_buffer(bytes)
+        if err!=OK:
+            _reply({"type":"ERROR","reason":"image decode failed"})
+            return
+        var stored="%s_%s_r%d_%03d.%s" % [project,shot,revision,i,ext]
+        staged.append({"name":stored,"bytes":bytes})
+    var updated=result.duplicate(true)
+    var stored_names=[]
+    for entry in staged:stored_names.append(entry.name)
+    updated["ending_frames"]=stored_names
+    var asset_dir=incoming_dir.path_join("assets")
+    if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(asset_dir))!=OK:
+        _reply({"type":"ERROR","reason":"storage unavailable"})
+        return
+    if FileAccess.file_exists(destination):
+        var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
+        if not previous is Dictionary or previous!=updated:
+            _reply({"type":"ERROR","reason":"conflicting result already committed"})
+            return
+        for entry in staged:
+            var existing=asset_dir.path_join(entry.name)
+            if not FileAccess.file_exists(existing) or FileAccess.get_file_as_bytes(existing)!=entry.bytes:
+                _reply({"type":"ERROR","reason":"conflicting or missing stored frame"})
+                return
+        _remove_matching_outgoing(project,shot,revision)
+        _reply({"type":"RECEIVED","shot_id":shot,"revision":revision,"duplicate":true})
+        return
+    # Stage files under private names. A dropped connection leaves no accepted
+    # result; a retry can safely finish without touching another shot's frames.
+    for entry in staged:
+        var target=asset_dir.path_join(entry.name)
+        if FileAccess.file_exists(target):
+            if FileAccess.get_file_as_bytes(target)!=entry.bytes:
+                _reply({"type":"ERROR","reason":"conflicting staged frame"})
+                return
+            continue
+        var temp=target+".part"
+        if not _write_bytes(temp,entry.bytes):
+            _reply({"type":"ERROR","reason":"frame staging failed"})
+            return
+        if not _rename_file(temp,target):
+            _reply({"type":"ERROR","reason":"frame commit failed"})
+            return
+    var temp_result=destination+".part"
+    if not _write_bytes(temp_result,JSON.stringify(updated).to_utf8_buffer()) or not _rename_file(temp_result,destination):
+        _reply({"type":"ERROR","reason":"result commit failed"})
+        return
+    # The result and all images are durable before the outgoing instruction is removed.
+    _remove_matching_outgoing(project,shot,revision)
+    _reply({"type":"RECEIVED","shot_id":shot,"revision":revision})
+
+func _safe_id(value: String) -> bool:
+    return not value.is_empty() and value==value.get_file() and value.is_valid_filename() and not value.contains("..") and not value.contains("/") and not value.contains("\\")
+
+func _write_bytes(path: String, bytes: PackedByteArray) -> bool:
+    var f=FileAccess.open(path,FileAccess.WRITE)
+    if f==null:return false
+    f.store_buffer(bytes)
+    f.flush()
+    f.close()
+    return true
+
+func _rename_file(source: String, destination: String) -> bool:
+    var dir=DirAccess.open(source.get_base_dir())
+    return dir!=null and dir.rename(source.get_file(),destination.get_file())==OK
+
+func _result_matches_outgoing(project: String, shot: String, revision: int) -> bool:
+    var directory=DirAccess.open(outgoing_dir)
+    if directory==null:return false
+    for filename in directory.get_files():
+        if not filename.ends_with(".json"):continue
+        var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
+        if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and queued.get("revision",0)==revision:
+            return true
+    return false
+
+func _remove_matching_outgoing(project: String, shot: String, revision: int) -> void:
+    var directory=DirAccess.open(outgoing_dir)
+    if directory==null:return
+    for filename in directory.get_files():
+        if not filename.ends_with(".json"):continue
+        var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
+        if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and queued.get("revision",0)==revision:
+            if directory.remove(filename)==OK:leases.erase(filename)
