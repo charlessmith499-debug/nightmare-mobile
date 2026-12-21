@@ -86,12 +86,12 @@ jobs:
           mkdir -p build
           echo "Android SDK path: ${ANDROID_HOME}"
           echo "Java SDK path: ${JAVA_HOME}"
-          SETTINGS="$HOME/.config/godot/editor_settings-4.tres"
+          SETTINGS="$HOME/.config/godot/editor_settings-4.4.tres"
           mkdir -p "$(dirname "$SETTINGS")"
           python3 - <<'PY'
           from pathlib import Path
           import os
-          p=Path.home()/".config/godot/editor_settings-4.tres"
+          p=Path.home()/".config/godot/editor_settings-4.4.tres"
           content=p.read_text() if p.exists() else '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
           if '[resource]' not in content: content += '\n[resource]\n'
           for key,value in [('export/android/android_sdk_path',os.environ['ANDROID_HOME']),('export/android/java_sdk_path',os.environ['JAVA_HOME'])]:
