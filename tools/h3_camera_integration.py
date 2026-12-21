@@ -110,7 +110,15 @@ def integrate(text):
         ctx: NodeCtx, app: android.content.Context, partRaw: File, frameCount: Int,
         w: Int, h: Int, pi: Int, attempt: Int, framingEvidence: String,
         diagnosticEvidence: Map<Int,H3FramingCheck.Evidence>, cancelled: () -> Boolean,
-    ): String {""" + body
+    ): String {
+        try {
+            H3RejectedEnding.capture(app.noBackupFilesDir, partRaw, w, h, frameCount,
+                pi + 1, attempt, diagnosticEvidence, cancelled)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ctx.warn("Private ending capture unavailable (" + e.javaClass.simpleName + ")")
+        }""" + body
     wrapper = """                        fun saveEvidence(attempt: Int) = saveFramingEvidence(
                             ctx, app, partRaw, c.frames, w, h, pi, attempt, framingEvidence,
                             diagnosticEvidence, cancelled)

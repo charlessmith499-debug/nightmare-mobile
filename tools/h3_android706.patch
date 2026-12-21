@@ -495,22 +495,38 @@ index bc327e5..e988e95 100644
                  val recoveryMarker = H3FramingCheck.recoveryMarker(raw, pi)
                  // Only a resumed, already accepted part may retain its recovery marker.
 diff --git a/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt b/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
-index 9483100..48df4d9 100644
+index 9483100..9cd9769 100644
 --- a/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
 +++ b/app/src/main/java/com/abrah/nightmare/ui/H3Diagnostics.kt
-@@ -28,7 +28,7 @@ private fun previews(ctx:Context)=ctx.cacheDir.listFiles().orEmpty().filter {
+@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+ import com.abrah.nightmare.BuildConfig
+ import com.abrah.nightmare.PowerMonitor
++import com.abrah.nightmare.npu.H3RejectedEnding
+ import com.abrah.nightmare.npu.H3Review
+ import com.abrah.nightmare.npu.H3Sequence
+ import java.io.File
+@@ -28,14 +29,34 @@ private fun previews(ctx:Context)=ctx.cacheDir.listFiles().orEmpty().filter {
      it.isFile && it.name.matches(Regex("parts_[a-f0-9]{16}_[0-9]+[.]mp4"))
  }.sortedByDescending { it.lastModified() }
  
 -private fun export(ctx:Context,log:String,session:File?,preview:File?,privateData:Boolean,status:String):Pair<android.net.Uri,String>{
-+private fun export(ctx:Context,log:String,session:File?,preview:File?,privateData:Boolean,status:String,progress:(Int)->Unit):Pair<android.net.Uri,String>{
++private fun export(ctx:Context,log:String,session:File?,preview:File?,privateData:Boolean,status:String,ending:File?,progress:(Int)->Unit):Pair<android.net.Uri,String>{
      val now=System.currentTimeMillis()
-     val id=preview?.name?.split('_')?.get(1)?:session?.parentFile?.name?:"status"
+-    val id=preview?.name?.split('_')?.get(1)?:session?.parentFile?.name?:"status"
++    if(ending!=null){
++        check(!privateData && session==null && preview==null && ending in H3RejectedEnding.available(ctx.noBackupFilesDir)){
++            "Ending no longer available. Reopen Diagnostics."
++        }
++    }
++    val id=if(ending!=null)"Rejected" else preview?.name?.split('_')?.get(1)?:session?.parentFile?.name?:"status"
      val path="Download/Nightmare/Diagnostics/$id/"
-@@ -36,6 +36,21 @@ private fun export(ctx:Context,log:String,session:File?,preview:File?,privateDat
+-    val title="H3-${BuildConfig.VERSION_CODE}-$now."+(if(preview!=null)"mp4" else "zip")
++    val title=ending?.name ?: "H3-${BuildConfig.VERSION_CODE}-$now."+(if(preview!=null)"mp4" else "zip")
      val type=if(preview!=null)"video/mp4" else "application/zip"
      val files=if(privateData)session?.listFiles()?.filter { it.extension in setOf("txt","jpg") }.orEmpty() else emptyList()
-     val size=preview?.length()?:files.sumOf { it.length() }
+-    val size=preview?.length()?:files.sumOf { it.length() }
++    val size=ending?.length()?:preview?.length()?:files.sumOf { it.length() }
 +    var copied=0L
 +    var shown=-1
 +    val buffer=ByteArray(128*1024)
@@ -529,7 +545,17 @@ index 9483100..48df4d9 100644
      check(android.os.Environment.getExternalStorageDirectory().usableSpace>size+16777216){"Insufficient space"}
      val values=ContentValues().apply{
          put(MediaStore.MediaColumns.DISPLAY_NAME,title)
-@@ -53,14 +68,15 @@ private fun export(ctx:Context,log:String,session:File?,preview:File?,privateDat
+@@ -47,20 +68,24 @@ private fun export(ctx:Context,log:String,session:File?,preview:File?,privateDat
+     val uri=checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values))
+     try{
+         checkNotNull(resolver.openOutputStream(uri)).use { out ->
+-            if(preview!=null){
++            if(ending!=null){
++                stream(ending,out)
++                check(copied==size && size>0){"Ending changed. Reopen Diagnostics."}
++            }else if(preview!=null){
+                 val retriever=android.media.MediaMetadataRetriever()
+                 try{
                      retriever.setDataSource(preview.path)
                      check((retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)>0){"Preview still writing"}
                  }finally{retriever.release()}
@@ -547,12 +573,13 @@ index 9483100..48df4d9 100644
                  }
              }
          }
-@@ -79,15 +95,19 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+@@ -79,15 +104,19 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
      var note by remember { mutableStateOf("") }
      val q=H3Review.question.value
      val pending=H3Review.pendingImport.value
+-    fun save(session:File?=null,video:File?=null,privateData:Boolean=false){
 +    var saving by remember { mutableStateOf(false) }
-     fun save(session:File?=null,video:File?=null,privateData:Boolean=false){
++    fun save(session:File?=null,video:File?=null,privateData:Boolean=false,ending:File?=null){
 +        if(saving)return
          val snapshot=if(privateData)log() else ""
 +        saving=true
@@ -561,22 +588,34 @@ index 9483100..48df4d9 100644
          scope.launch {
              try {
 -                result=withContext(Dispatchers.IO){export(ctx,snapshot,session,video,privateData,status)}
-+                result=withContext(Dispatchers.IO){export(ctx,snapshot,session,video,privateData,status){ percent -> note="Saving $percent%" }}
++                result=withContext(Dispatchers.IO){export(ctx,snapshot,session,video,privateData,status,ending){ percent -> note="Saving $percent%" }}
                  note="Saved to "+result?.second.orEmpty()
              }catch(e:Exception){note="Export failed: "+e.message.orEmpty()}
 +            finally {saving=false}
          }
      }
      Row(Modifier.horizontalScroll(rememberScrollState())){
-@@ -98,15 +118,17 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+@@ -97,16 +126,29 @@ internal fun H3Diagnostics(status:String,copy:()->Unit,log:()->String){
+     if(pending!=null)key(pending){LegacyReview(pending){open=true}}
      if(open){
          val jobs=produceState<List<File>>(emptyList()){value=withContext(Dispatchers.IO){sessions(ctx)}}.value
++        val endings=produceState<List<File>>(emptyList()){
++            value=withContext(Dispatchers.IO){H3RejectedEnding.available(ctx.noBackupFilesDir)}
++        }.value
          val videos=produceState<List<File>>(emptyList()){value=withContext(Dispatchers.IO){previews(ctx)}}.value
 -        AlertDialog(onDismissRequest={open=false},title={Text("Diagnostics • $status")},text={
 +        AlertDialog(onDismissRequest={open=false},title={Column{Text("Diagnostics • $status");if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)}},text={
              Column(Modifier.verticalScroll(rememberScrollState())){
                  TextButton(onClick={save()}){Text("Save redacted status")}
 -                Text(note)
++                if(endings.isNotEmpty()){
++                    Text("Rejected endings contain full-resolution images. Saving copies the selected ZIP to Downloads.")
++                    endings.forEach { file ->
++                        TextButton(enabled=!saving,onClick={save(ending=file)}){
++                            Text("Save private rejected ending • Shot "+file.nameWithoutExtension.substringAfter("-shot").replace("-attempt",", attempt ")+" • "+java.util.Date(file.lastModified()))
++                        }
++                    }
++                }
                  var armed by remember { mutableStateOf(H3Review.nextRun.get()) }
 -                TextButton(onClick={
 -                    armed = !H3Review.nextRun.get()

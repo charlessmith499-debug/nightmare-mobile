@@ -1,4 +1,4 @@
-name: H3 Studio 708 performance candidate
+name: H3 Studio 709 private ending diagnostics
 on:
   push:
     branches: [feature/h3-guides-706]
@@ -14,7 +14,7 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-708]'))
+    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-709]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +80,10 @@ jobs:
               }
           }
           GRADLE
+      - name: Load approved diagnostic files before camera and UI integration
+        run: |
+          set -euo pipefail
+          git restore --source="$GITHUB_SHA" --worktree -- tools/h3_camera_integration.py tools/h3_android706.patch app/src/main/java/com/abrah/nightmare/npu/H3RejectedEnding.kt app/src/test/java/com/abrah/nightmare/npu/H3RejectedEndingTest.kt
       - name: Apply staged ABI 114 core and Android patches
         run: |
           set -euo pipefail
@@ -165,7 +169,7 @@ jobs:
           git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
           grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
       - name: Run focused H3 unit tests
-        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SequenceTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest' --tests 'com.abrah.nightmare.npu.H3GuidesTest'
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.Power700Test' --tests 'com.abrah.nightmare.BatteryHeatTest' --tests 'com.abrah.nightmare.npu.H3Ref2vTurboTest' --tests 'com.abrah.nightmare.npu.H3Ref2vScheduleTest' --tests 'com.abrah.nightmare.npu.H3FollowPersonTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3RejectedEndingTest' --tests 'com.abrah.nightmare.npu.H3NodeTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SequenceTest' --tests 'com.abrah.nightmare.npu.H3ShotSeedsTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.H3ReferenceBudgetTest' --tests 'com.abrah.nightmare.npu.H3RetentionTest' --tests 'com.abrah.nightmare.npu.H3AudioPromptTest' --tests 'com.abrah.nightmare.bridge.StudioBridgeTest' --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest' --tests 'com.abrah.nightmare.npu.H3GuidesTest'
       - uses: actions/download-artifact@v4
         with:
           name: h3-696-core
@@ -193,7 +197,7 @@ jobs:
           run-id: 50719343736
           github-token: ${{ github.token }}
           path: av-engine
-      - name: Overlay only validated 707 framing fixes onto native-matched 706 checkout
+      - name: Retain 708 detector and model on the native-matched checkout
         run: |
           set -euo pipefail
           # Keep the exact native input revision required by the signed engine.
@@ -209,7 +213,7 @@ jobs:
           git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt > app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
           git show "$GITHUB_SHA":app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt > app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
           git diff --check -- app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
-          bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3FramingCheckTest'
+          bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3RejectedEndingTest'
 
       - name: Embed the exact tested standalone engine bundle
         run: |
@@ -222,7 +226,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 708').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.399-h3studioav.31"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 709').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.400-h3studioav.32"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -242,7 +246,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='708' versionName='1.6.399-h3studioav.31'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='709' versionName='1.6.400-h3studioav.32'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -269,23 +273,23 @@ jobs:
               dex=b''.join(apk.read(f) for f in apk.namelist() if f.endswith('.dex'))
               for name in ('StudioBridge', 'StudioUsb', 'DirectConnections', 'Duplex'):
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
-              for name in ('H3Guides', 'RenderCheckpoint', 'H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson', 'H3Ref2vTurbo', 'H3Ref2vSchedule'):
+              for name in ('H3RejectedEnding', 'H3Guides', 'RenderCheckpoint', 'H3ShotSeeds', 'H3FramingCheck', 'H3FollowPerson', 'H3Ref2vTurbo', 'H3Ref2vSchedule'):
                   assert ('Lcom/abrah/nightmare/npu/'+name+';').encode() in dex, name+' missing'
-              for marker in (b'frame_index', b'motion_context', b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'corroboratedPair', b'corroboratedPairs', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_builtin_fusion=', b'H3 built-in Fusion Lite', b'H3 reference fidelity:', b'Independent reference mapping:', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
+              for marker in (b'Save private rejected ending', b'h3-rejected-endings', b'frame_index', b'motion_context', b'personCandidates', b'applyRecovery', b'Rejected framing diagnostic saved', b'h3_follow_policy=7', b'facesVisible', b'transitionSample', b'compositionReport', b'corroboratedPair', b'corroboratedPairs', b'ref2v_training_grid_v1=', b'H3 Ref2VA explicit training grid', b'ref2v_builtin_fusion=', b'H3 built-in Fusion Lite', b'H3 reference fidelity:', b'Independent reference mapping:', b'fc088567ba9452137a3d91007b92aa2e045bfe79325f881f8da50d74a620df81'):
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.399-h3studioav.31.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.400-h3studioav.32.apk
           (cd verified-package && sha256sum *.apk | tee SHA256SUMS.txt)
           echo "$GITHUB_SHA" > verified-package/package-source.txt
           cp av-engine/source.txt verified-package/native-source.txt
           cp av-engine/SHA256SUMS verified-package/native-checksums.txt
-          printf '%s\n' "Install over package 704 or 705 only after stopping generation. Do not clear cache or app data. Use the exact workflow, original seed and soundtrack. Set resume at or below the phone charging cap. Install on the phone first (tablet only when requested) with the same permanent signing certificate. Preserve projects, app data and downloaded weights; do not uninstall. No new model or LoRA required if package 696 model repair was completed. No store publication. Use guide_1 through guide_4 with shot:frame timings. Experimental motion context defaults off. Physical-device inference untested." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over 708 after stopping generation. Keep app data and downloaded weights. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.399-h3studioav.31
+          name: H3-Studio-AV-1.6.400-h3studioav.32
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
