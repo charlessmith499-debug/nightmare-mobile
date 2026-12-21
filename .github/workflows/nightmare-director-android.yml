@@ -62,8 +62,8 @@ jobs:
           TEMPLATE="$HOME/.local/share/godot/export_templates/4.4.1.stable/android_source.zip"
           test -s "$TEMPLATE"
           unzip -Z -1 "$TEMPLATE" | head -30 || true
-          mkdir -p android
-          unzip -q -o "$TEMPLATE" -d .
+          mkdir -p android/build
+          unzip -q -o "$TEMPLATE" -d android/build
           test -f android/build/build.gradle -o -f android/build/build.gradle.kts
       - name: Export Android debug APK
         working-directory: NightmareDirector
