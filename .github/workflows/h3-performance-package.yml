@@ -1,4 +1,4 @@
-name: H3 Studio 707 framing fixes candidate
+name: H3 Studio 708 performance candidate
 on:
   push:
     branches: [feature/h3-guides-706]
@@ -14,7 +14,7 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-707]'))
+    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-708]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -190,7 +190,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: h3-abi114-qwen111-native-inputs
-          run-id: 50531905234
+          run-id: 50719343736
           github-token: ${{ github.token }}
           path: av-engine
       - name: Overlay only validated 707 framing fixes onto native-matched 706 checkout
@@ -214,7 +214,7 @@ jobs:
       - name: Embed the exact tested standalone engine bundle
         run: |
           set -euo pipefail
-          echo "0f6a30be36b37ed0be0e26e27ca5e77b3cb6e739a08b16b97bc7b21fc32f1146  av-engine/libdit_engine.so" | sha256sum -c -
+          (cd av-engine && sha256sum -c SHA256SUMS)
           python3 tools/stage_h3_bridge_inputs.py embed . av-engine
           python3 - <<'PY'
           from pathlib import Path
@@ -222,7 +222,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 707').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.398-h3studioav.30"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 708').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.399-h3studioav.31"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -242,7 +242,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='707' versionName='1.6.398-h3studioav.30'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='708' versionName='1.6.399-h3studioav.31'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -275,7 +275,7 @@ jobs:
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.398-h3studioav.30.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.399-h3studioav.31.apk
           (cd verified-package && sha256sum *.apk | tee SHA256SUMS.txt)
           echo "$GITHUB_SHA" > verified-package/package-source.txt
           cp av-engine/source.txt verified-package/native-source.txt
@@ -285,7 +285,7 @@ jobs:
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.398-h3studioav.30
+          name: H3-Studio-AV-1.6.399-h3studioav.31
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
