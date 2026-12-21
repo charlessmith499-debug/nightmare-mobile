@@ -1,7 +1,7 @@
 name: H3 Studio standalone performance upstream Qwen native validation
 on:
   push:
-    branches: [feature/h3-guides-706]
+    branches: [feature/h3-710-native-performance]
     paths: ['.github/workflows/h3-performance-native.yml']
   workflow_dispatch:
 permissions:
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compile:
-    if: github.ref == 'refs/heads/feature/h3-guides-706'
+    if: github.ref == 'refs/heads/feature/h3-710-native-performance'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -132,7 +132,8 @@ jobs:
           done < tools/h3_v81.sha256
           python3 tools/h3_guides.py engine local-dream/app/src/main/cpp
           python3 tools/h3_encoder_cache.py "$sub" "$patches/119-te-cache.sdcpp.patch"
-          python3 tools/h3_trial.py "$sub" --apply
+          # Keep experimental identity and weight lookup rewrites out of the first optimized engine.
+          # Pinned upstream attention, repacking and eviction patches are applied above.
           python3 tools/test_h3_layout706.py "$sub"
           grep -F 'studio_h3_generate_with_handoff' "$sub/include/stable-diffusion.h"
           git -C "$sub" diff --check
