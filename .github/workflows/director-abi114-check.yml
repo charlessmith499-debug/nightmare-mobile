@@ -1,0 +1,206 @@
+name: Director ABI114 Android validation (no package)
+on:
+  push:
+    branches: [feature/director-shot-archive-abi114]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: director-abi114-validation
+  cancel-in-progress: false
+jobs:
+  android:
+    if: github.ref == 'refs/heads/feature/director-shot-archive-abi114'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require validated production source before assembly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "61ed272afbfc25e8e55ad8d0c1bded090a97a3d4"
+          git merge-base --is-ancestor 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4 "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50868384673" | jq -e '.head_sha == "61ed272afbfc25e8e55ad8d0c1bded090a97a3d4" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50671015247" |
+            jq -e '.conclusion == "success"'
+          test -s app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Use existing Google-hosted Maven Central mirror in CI
+        run: |
+          set -euo pipefail
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cat > "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/studio-central-mirror.gradle" <<'GRADLE'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorCentral = { repositories ->
+              repositories.withType(MavenArtifactRepository).all { repo ->
+                  def endpoint = repo.url?.toString()
+                  if (endpoint == 'https://repo.maven.apache.org/maven2' ||
+                      endpoint == 'https://repo.maven.apache.org/maven2/' ||
+                      endpoint == 'https://repo1.maven.org/maven2' ||
+                      endpoint == 'https://repo1.maven.org/maven2/') {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                      println("H3 CI: Maven Central mirror configured for " + repo.name)
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+              settings.pluginManagement.repositories {
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  google()
+                  gradlePluginPortal()
+              }
+          }
+          gradle.settingsEvaluated { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.beforeProject { project ->
+              mirrorCentral(project.buildscript.repositories)
+              mirrorCentral(project.repositories)
+          }
+          // Robolectric downloads Android SDK jars itself, outside Gradle repositories.
+          gradle.beforeProject { project ->
+              project.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/'
+              }
+          }
+          GRADLE
+      - name: Load approved diagnostic files before camera and UI integration
+        run: |
+          set -euo pipefail
+          git restore --source="$GITHUB_SHA" --worktree -- tools/h3_camera_integration.py tools/h3_android706.patch app/src/main/java/com/abrah/nightmare/npu/H3RejectedEnding.kt app/src/test/java/com/abrah/nightmare/npu/H3RejectedEndingTest.kt
+      - name: Apply staged ABI 114 core and Android patches
+        run: |
+          set -euo pipefail
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          python3 tools/h3_handoff_abi113.py app .
+          python3 tools/h3_camera_integration.py .
+          python3 tools/h3_ref2v_integration.py .
+          python3 tools/h3_ref2v_schedule_integration.py .
+          python3 tools/h3_ref2v_fusion_integration.py .
+          python3 tools/h3_reference_fidelity_integration.py .
+          python3 tools/package700.py
+          python3 tools/h3_guides.py core .
+          git apply tools/h3_android706.patch
+          mkdir -p "$RUNNER_TEMP/power-tests"
+          javac -d "$RUNNER_TEMP/power-tests" app/src/main/java/com/abrah/nightmare/Recharge.java tools/RechargeTest.java
+          java -cp "$RUNNER_TEMP/power-tests" RechargeTest
+          # The tracked core ABI header uses CRLF; accept that terminator, not other whitespace errors.
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check -- backend/src app/src
+      - name: Restore Director sources and stage optional scene integration
+        run: |
+          set -euo pipefail
+          git restore --source="$GITHUB_SHA" --worktree -- \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorBundleJson.java \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorPhaseBinding.java \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorProjectStore.kt \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorSceneGroups.java \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorSceneJoin.java \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorCutOverlay.java \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorShotBundle.java \
+            app/src/main/java/com/abrah/nightmare/npu/DirectorShotImport.kt \
+            app/src/test/java/com/abrah/nightmare/npu/DirectorAbi114CutTest.kt \
+            app/src/test/resources/director/director-cut-test.zip \
+            tools/director_stage/DirectorNativeGuides.kt \
+            tools/stage_director_abi114.py \
+            tools/director_bridge_tests/DirectorCutOverlayTest.java
+          python3 tools/stage_director_abi114.py .
+          mkdir -p "$RUNNER_TEMP/director-cpu-test"
+          NPU=app/src/main/java/com/abrah/nightmare/npu
+          javac -d "$RUNNER_TEMP/director-cpu-test" "$NPU"/Director*.java "$NPU"/RenderCheckpoint.java tools/director_bridge_tests/DirectorCutOverlayTest.java
+          java -cp "$RUNNER_TEMP/director-cpu-test" com.abrah.nightmare.npu.DirectorCutOverlayTest "$RUNNER_TEMP"
+          git diff --check -- app/src/main/java
+      - name: Install pinned Android build prerequisites
+        run: |
+          : "${ANDROID_HOME:?GitHub runner Android SDK missing}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" | sort -V | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --version
+          for attempt in 1 2 3; do
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.2.12479018" "ndk;27.0.12077973" "ndk;29.0.14206865" && break
+            test "$attempt" -lt 3 || exit 1
+            sleep 10
+          done
+          rustup target add aarch64-linux-android
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+      - name: Verify original Foxlet export
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49374875013" | jq -e '.head_sha == "8add7d56384f5e3a12b4b119923c497cef82f856" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: h3-verified-foxlet-aar
+          run-id: 49374875013
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-foxlet
+      - name: Reuse verified Foxlet AAR without rebuilding
+        env:
+          EXPECTED_CACHE_KEY: foxlet-3e6b7b0-${{ runner.os }}-${{ hashFiles('tools/build_foxlet.sh', 'tools/foxlet-overrides.patch') }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/retained-foxlet"
+          (cd "$src" && sha256sum -c SHA256SUMS)
+          test "$(cat "$src/cache-key.txt")" = "$EXPECTED_CACHE_KEY"
+          unzip -tq "$src/foxlet-release.aar"
+          mkdir -p app/libs
+          cp "$src/foxlet-release.aar" app/libs/
+      - name: Prepare native prerequisites
+        run: |
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          test -s app/libs/foxlet-release.aar
+          bash tools/fetch_prebuilt_assets.sh
+      - name: Restore previously validated Android 35 download test fixture
+        run: |
+          set -euo pipefail
+          # Build 688 used this exact fixture; only the Robolectric SDK configuration differs.
+          git show dba5e22bf994a4a006fc17688cfdb50cba095bf5:app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt > app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
+          grep -F '@Config(sdk=[35], application=android.app.Application::class)' app/src/test/java/com/abrah/nightmare/StudioDownloadRecoveryTest.kt
+      - name: Retain 708 detector and model on the native-matched checkout
+        run: |
+          set -euo pipefail
+          # Keep the exact native input revision required by the signed engine.
+          # Apply only the two reviewed framing source changes from the validated branch.
+          # Matching candidate geometry API is required by the new detector.
+          git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt > app/src/main/java/com/abrah/nightmare/pose/PoseModel.kt
+          git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3YuNet.kt > app/src/main/java/com/abrah/nightmare/npu/H3YuNet.kt
+          mkdir -p app/src/main/assets/yunet
+          git show "$GITHUB_SHA":app/src/main/assets/yunet/face_detection_yunet_2026may.onnx > app/src/main/assets/yunet/face_detection_yunet_2026may.onnx
+          git show "$GITHUB_SHA":app/src/main/assets/yunet/LICENSE > app/src/main/assets/yunet/LICENSE
+          test "$(stat -c %s app/src/main/assets/yunet/face_detection_yunet_2026may.onnx)" = 229738
+          echo "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0  app/src/main/assets/yunet/face_detection_yunet_2026may.onnx" | sha256sum -c -
+          git show "$GITHUB_SHA":app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt > app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
+          git show "$GITHUB_SHA":app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt > app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
+          git diff --check -- app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt app/src/test/java/com/abrah/nightmare/npu/H3FramingCheckTest.kt
+
+
+      - name: Compile staged Android source and test actual Director and legacy H3 contracts
+        run: bash gradlew :app:testDebugUnitTest --tests 'com.abrah.nightmare.npu.DirectorAbi114CutTest' --tests 'com.abrah.nightmare.npu.H3GuidesTest' --tests 'com.abrah.nightmare.npu.H3ShotPlanTest' --tests 'com.abrah.nightmare.npu.H3SoundtrackTest' --tests 'com.abrah.nightmare.npu.RunResumeTest' --tests 'com.abrah.nightmare.npu.H3FramingCheckTest' --tests 'com.abrah.nightmare.npu.H3RejectedEndingTest' --tests 'com.abrah.nightmare.npu.Power700Test'
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: h3-av-package-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
