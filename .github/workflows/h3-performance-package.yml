@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 06272924439ad04f517268fa6ec44822b5ec639f
+          ref: 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4
           fetch-depth: 0
           persist-credentials: false
       - name: Require validated production source before assembly
@@ -27,8 +27,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "06272924439ad04f517268fa6ec44822b5ec639f"
-          git merge-base --is-ancestor 06272924439ad04f517268fa6ec44822b5ec639f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "61ed272afbfc25e8e55ad8d0c1bded090a97a3d4"
+          git merge-base --is-ancestor 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4 "$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/50868384673" | jq -e '.head_sha == "61ed272afbfc25e8e55ad8d0c1bded090a97a3d4" and .conclusion == "success"'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/50671015247" |
             jq -e '.conclusion == "success"'
