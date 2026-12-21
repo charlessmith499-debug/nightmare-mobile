@@ -108,6 +108,19 @@ jobs:
           fi
           test -s "$KEYSTORE"
           echo "Keystore ready"
+          cat > /tmp/director_export_diagnostics.gd <<'GDSCRIPT'
+          extends SceneTree
+          func _initialize():
+              var presets = EditorExport.get_export_presets()
+              print("EXPORT_DIAG preset_count=", presets.size())
+              for preset in presets:
+                  var platform = preset.get_platform()
+                  var err = [""]
+                  var ok = platform.can_export(preset, err)
+                  print("EXPORT_DIAG preset=", preset.get_name(), " platform=", platform.get_name(), " can_export=", ok, " reason=", err)
+              quit()
+          GDSCRIPT
+          godot --headless --path . --editor --script /tmp/director_export_diagnostics.gd || true
           godot --headless --verbose --path . --export-debug Android build/NightmareDirector-debug.apk
           test -s build/NightmareDirector-debug.apk
       - uses: actions/upload-artifact@v4
