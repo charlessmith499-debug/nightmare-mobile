@@ -997,7 +997,8 @@ func _capture_boundary(side: String):
 
 func _capture_guide() -> String:
     var guide=""
-    capturing=true    if DisplayServer.get_name()!="headless":
+    capturing=true
+    if DisplayServer.get_name()!="headless":
         var marker_was_visible=selection_marker.visible
         ui_layer.hide();selection_marker.hide()
         await RenderingServer.frame_post_draw
