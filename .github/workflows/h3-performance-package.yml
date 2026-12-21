@@ -1,7 +1,7 @@
-name: H3 Studio 709 private ending diagnostics
+name: H3 Studio 710 native performance candidate
 on:
   push:
-    branches: [feature/h3-guides-706]
+    branches: [feature/h3-710-native-performance]
     paths: ['.github/workflows/h3-performance-package.yml']
   workflow_dispatch:
 permissions:
@@ -14,7 +14,7 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     # Only called after an explicit candidate request on the owned branch.
-    if: github.ref == 'refs/heads/feature/h3-guides-706' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-709]'))
+    if: github.ref == 'refs/heads/feature/h3-710-native-performance' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package-710]'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "06272924439ad04f517268fa6ec44822b5ec639f"
           git merge-base --is-ancestor 06272924439ad04f517268fa6ec44822b5ec639f "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50868384673" | jq -e '.head_sha == "61ed272afbfc25e8e55ad8d0c1bded090a97a3d4" and .conclusion == "success"'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/50671015247" |
             jq -e '.conclusion == "success"'
           test -s app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
@@ -194,7 +195,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: h3-abi114-qwen111-native-inputs
-          run-id: 50719343736
+          run-id: 50868384673
           github-token: ${{ github.token }}
           path: av-engine
       - name: Retain 708 detector and model on the native-matched checkout
@@ -226,7 +227,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678', 'versionCode = 709').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.400-h3studioav.32"'), encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678', 'versionCode = 710').replace('versionName = "1.6.370-h3studioav.1"', 'versionName = "1.6.401-h3studioav.33"'), encoding='utf-8-sig')
           PY
       - name: Assemble standalone test APK
         run: bash gradlew :app:assembleDebug
@@ -246,7 +247,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='709' versionName='1.6.400-h3studioav.32'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='710' versionName='1.6.401-h3studioav.33'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -279,17 +280,17 @@ jobs:
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.400-h3studioav.32.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.401-h3studioav.33.apk
           (cd verified-package && sha256sum *.apk | tee SHA256SUMS.txt)
           echo "$GITHUB_SHA" > verified-package/package-source.txt
           cp av-engine/source.txt verified-package/native-source.txt
           cp av-engine/SHA256SUMS verified-package/native-checksums.txt
-          printf '%s\n' "Install over 708 after stopping generation. Keep app data and downloaded weights. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over 709 after stopping generation. Keep app data and downloaded weights. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.400-h3studioav.32
+          name: H3-Studio-AV-1.6.401-h3studioav.33
           path: verified-package/
           retention-days: 30
           if-no-files-found: error
