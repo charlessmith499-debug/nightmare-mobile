@@ -1,0 +1,59 @@
+name: Nightmare Director Android Wi-Fi Direct build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'NightmareDirector/**'
+      - '.github/workflows/nightmare-director-android.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      GODOT_ANDROID_VERSION: 4.4.1.stable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require Director project before build
+        run: |
+          test -f NightmareDirector/project.godot
+          test -f NightmareDirector/android_wifi_direct_plugin/build.gradle.kts
+          test -f NightmareDirector/export_presets.cfg
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - uses: barichello/godot-ci@v2.1.0
+        with:
+          godot-version: '4.4.1'
+          export-templates: true
+      - name: Build Wi-Fi Direct Android plugin
+        working-directory: NightmareDirector/android_wifi_direct_plugin
+        run: gradle --no-daemon assembleRelease -PGODOT_ANDROID_VERSION="$GODOT_ANDROID_VERSION" --stacktrace
+      - name: Install compiled Wi-Fi Direct AAR
+        working-directory: NightmareDirector/android_wifi_direct_plugin
+        run: python3 package_plugin.py
+      - name: Validate Godot project
+        working-directory: NightmareDirector
+        run: godot --headless --path . --editor --quit
+      - name: Install Android Gradle template
+        working-directory: NightmareDirector
+        run: |
+          godot --headless --path . --install-android-build-template
+          test -f android/build/build.gradle -o -f android/build/build.gradle.kts
+      - name: Export Android debug APK
+        working-directory: NightmareDirector
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-debug Android build/NightmareDirector-debug.apk
+          test -s build/NightmareDirector-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: NightmareDirector-WiFiDirect-debug-apk
+          path: NightmareDirector/build/NightmareDirector-debug.apk
