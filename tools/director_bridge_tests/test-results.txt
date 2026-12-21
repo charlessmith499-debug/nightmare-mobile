@@ -1,0 +1,6 @@
+PASS 8 shots: 40 boundary/keyframe entries, 441 output frames, 0 cuts, fixed subject roles, continuous audio offsets, capability gates.
+PASS 85 shots: 425 boundary/keyframe entries, 4676 output frames, 2 cuts, fixed subject roles, continuous audio offsets, capability gates.
+PASS ABI114 8 shots: 32 actual timed guide requests; previous boundary kept as metadata, not duplicate frame zero. No overflow, motion history or pixel budget bypass.
+PASS ABI114 85 shots: 340 actual timed guide requests; previous boundary kept as metadata, not duplicate frame zero. No overflow, motion history or pixel budget bypass.
+PASS incomplete guide reporting, malformed/tampered archive rejection, no silent downshift to one pose.
+PASS 3 independent scene groups: exact 4676-frame NMV1 assembly, both new-scene frame-zero boundaries preserved, cancellation and truncated input rejected, existing output unchanged.
