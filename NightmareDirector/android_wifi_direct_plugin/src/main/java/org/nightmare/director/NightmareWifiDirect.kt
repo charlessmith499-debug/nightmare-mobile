@@ -21,7 +21,7 @@ import org.godotengine.godot.plugin.SignalInfo
  * Socket protocol remains in Godot, bound to the returned group-owner address.
  */
 class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
-    private val context: Context get() = activity ?: godot.getFragment().requireContext()
+    private val context: Context get() = activity ?: error("Godot Android activity unavailable")
     private val manager by lazy { context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager }
     private val channel by lazy { manager.initialize(context, context.mainLooper, null) }
     private var registered = false
