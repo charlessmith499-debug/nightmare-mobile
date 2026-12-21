@@ -1,0 +1,1345 @@
+extends Node3D
+## Isolated scene editor prototype. Keeps independent actors/props in an editable scene graph.
+const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
+const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Floor lamp","Bed","Couch"]
+const MAX_ITEMS = 32
+const SAVE_FILE = "user://director_project_v3.json"
+const ASSET_DIR = "user://director_assets_v3"
+const Timeline = preload("res://shot_timeline.gd")
+const ShotExchange = preload("res://shot_exchange.gd")
+const DirectorTCPBridge = preload("res://director_tcp_bridge.gd")
+const EXCHANGE_MANIFEST = "user://director_shot_manifest.json"
+const EXCHANGE_OUTBOX = "user://director_shot_outbox.json"
+const EXCHANGE_INBOX = "user://director_shot_inbox.json"
+const EXCHANGE_QUEUE = "user://shot_exchange_queue"
+const EXCHANGE_INCOMING = EXCHANGE_QUEUE + "/incoming"
+const EXCHANGE_OUTGOING = EXCHANGE_QUEUE + "/outgoing"
+const EXCHANGE_PROCESSED = EXCHANGE_QUEUE + "/processed"
+const EXCHANGE_ASSETS = EXCHANGE_QUEUE + "/assets"
+var exchange_poll: Timer
+var director_bridge = DirectorTCPBridge.new()
+var bridge_token = ""
+var wifi_direct: Object
+var wifi_direct_address = ""
+var wifi_direct_ready = false
+var wifi_direct_wanted = false
+var bridge_wanted = false
+var bridge_retry: Timer
+var exchange_manifest: Dictionary = {}
+var timeline=Timeline.new()
+var background_path=""
+var soundtrack_path=""
+var background_rect: TextureRect
+var stage_env: Environment
+var floor_parts: Array[Node3D]=[]
+var ui_layer: CanvasLayer
+var shot_menu: OptionButton
+var action_field: TextEdit
+var camera_field: LineEdit
+var dialogue_field: LineEdit
+var sound_field: LineEdit
+var music_field: LineEdit
+var name_field: LineEdit
+var support_menu: OptionButton
+var scene_controls: VBoxContainer
+var shot_controls: VBoxContainer
+var shot_index=-1
+var pose_frame: SpinBox
+var pose_note: LineEdit
+var key_menu: OptionButton
+var capturing=false
+
+var items: Array[Dictionary] = []
+var selected_id = ""
+var next_id = 1
+var camera: Camera3D
+var camera_yaw = 0.12
+var camera_pitch = 0.19
+var camera_distance = 6.0
+var camera_target = Vector3(0,0.85,0)
+var actor_menu: OptionButton
+var prop_menu: OptionButton
+var item_menu: OptionButton
+var status: Label
+var positions: Array[SpinBox] = []
+var rotation_boxes: Array[SpinBox] = []
+var scale_box: SpinBox
+var updating = false
+var moving = false
+var orbiting = false
+var drag_offset = Vector3.ZERO
+var top_panel: PanelContainer
+var bottom_panel: PanelContainer
+var selection_marker: MeshInstance3D
+var loaded_assets: Dictionary = {}
+var stage: Node3D
+var mat_cache: Dictionary = {}
+
+func _ready():
+    DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ASSET_DIR))
+    stage = Node3D.new()
+    stage.name = "EditableItems"
+    add_child(stage)
+    _create_stage()
+    _create_ui()
+    add_actor("slim_man",Vector3(-0.65,0,0))
+    add_actor("slim_woman",Vector3(0.65,0,0))
+    add_prop("Chair",Vector3(1.65,0,-0.4))
+    _select(items[0].id)
+    _update_camera()
+    _wifi_direct_initialize()
+    bridge_retry=Timer.new()
+    bridge_retry.wait_time=5.0
+    bridge_retry.autostart=true
+    add_child(bridge_retry)
+    bridge_retry.timeout.connect(_wifi_direct_retry_bridge)
+    _exchange_start_polling()
+    set_process(true)
+
+func _process(_delta):
+    director_bridge.poll()
+
+func _exit_tree():
+    director_bridge.stop()
+    if wifi_direct!=null: wifi_direct.stop_group_recovery()
+
+func _wifi_direct_initialize() -> void:
+    if not OS.has_feature("android"):
+        _message("Wi-Fi Direct requires an Android build with the native plugin")
+        return
+    if not Engine.has_singleton("NightmareWifiDirect"):
+        _message("Wi-Fi Direct plugin missing; bridge disabled")
+        return
+    wifi_direct=Engine.get_singleton("NightmareWifiDirect")
+    wifi_direct.group_ready.connect(_wifi_direct_group_ready)
+    wifi_direct.group_lost.connect(_wifi_direct_group_lost)
+    wifi_direct.operation_error.connect(_wifi_direct_error)
+    wifi_direct.permissions_ready.connect(_wifi_direct_permissions_ready)
+
+func _wifi_direct_permissions_ready() -> void:
+    _message("Wi-Fi Direct permission granted; create group to connect")
+    if wifi_direct_wanted: wifi_direct.create_group()
+
+func _wifi_direct_request_permissions() -> void:
+    if wifi_direct==null:
+        _message("Wi-Fi Direct native plugin unavailable")
+        return
+    wifi_direct.request_permissions()
+
+func _wifi_direct_error(message: String) -> void:
+    _message("Wi-Fi Direct: " + message)
+
+func _wifi_direct_group_ready(owner_address: String, is_owner: bool) -> void:
+    wifi_direct_ready=is_owner and not owner_address.is_empty()
+    wifi_direct_address=owner_address if wifi_direct_ready else ""
+    if not is_owner:
+        _message("Wi-Fi Direct connected, but Director must be group owner to receive shots")
+        return
+    _message("Wi-Fi Direct ready: " + owner_address)
+    if bridge_wanted: _wifi_direct_retry_bridge()
+
+func _wifi_direct_group_lost() -> void:
+    wifi_direct_ready=false
+    wifi_direct_address=""
+    director_bridge.stop()
+    _message("Wi-Fi Direct disconnected; saved shots are preserved. Waiting for recovery")
+
+func _wifi_direct_create_group() -> void:
+    if wifi_direct==null:
+        _message("Install Android build with NightmareWifiDirect plugin")
+        return
+    wifi_direct_wanted=true
+    wifi_direct.create_group()
+
+func _wifi_direct_retry_bridge() -> void:
+    if not bridge_wanted or not wifi_direct_ready or director_bridge.server.is_listening():return
+    if bridge_token.is_empty():bridge_token=Marshalls.raw_to_base64(Crypto.new().generate_random_bytes(24))
+    var error=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,wifi_direct_address)
+    if error!=OK:
+        _message("Wi-Fi Direct bridge retry failed: " + str(error))
+    else:
+        _message("Wi-Fi Direct shot bridge listening on " + wifi_direct_address + ":47651")
+
+func _wifi_direct_copy_pairing() -> void:
+    if not wifi_direct_ready or not director_bridge.server.is_listening():
+        _message("Start the Wi-Fi Direct group and shot bridge before copying pairing details")
+        return
+    var pairing=JSON.stringify({"host":wifi_direct_address,"port":47651,"token":bridge_token,"transport":"wifi_direct"})
+    DisplayServer.clipboard_set(pairing)
+    _message("Wi-Fi Direct pairing details copied. Share only with your trusted Nightmare Mobile device")
+
+func _exchange_toggle_bridge() -> void:
+    if bridge_wanted:
+        bridge_wanted=false
+        director_bridge.stop()
+        _message("Wi-Fi Direct shot bridge stopped")
+        return
+    bridge_wanted=true
+    if not wifi_direct_ready:
+        _message("Waiting for Wi-Fi Direct group. Grant permission and create group first")
+        return
+    _wifi_direct_retry_bridge()
+
+func material(color: Color, rough = 0.6) -> StandardMaterial3D:
+    var key = str(color) + str(rough)
+    if mat_cache.has(key): return mat_cache[key]
+    var m = StandardMaterial3D.new()
+    m.albedo_color = color
+    m.roughness = rough
+    mat_cache[key] = m
+    return m
+
+func box(parent: Node3D, size: Vector3, at: Vector3, color: Color) -> MeshInstance3D:
+    var inst = MeshInstance3D.new()
+    var m = BoxMesh.new()
+    m.size = size
+    inst.mesh = m
+    inst.material_override = material(color)
+    parent.add_child(inst)
+    inst.position = at
+    return inst
+
+func cylinder(parent: Node3D, height: float, radius_top: float, radius_bottom: float, at: Vector3, color: Color) -> MeshInstance3D:
+    var inst = MeshInstance3D.new()
+    var m = CylinderMesh.new()
+    m.height = height
+    m.top_radius = radius_top
+    m.bottom_radius = radius_bottom
+    m.radial_segments = 32
+    inst.mesh = m
+    inst.material_override = material(color,0.38)
+    parent.add_child(inst)
+    inst.position = at
+    return inst
+
+func _create_stage():
+    var env = WorldEnvironment.new()
+    var e = Environment.new()
+    e.background_mode = Environment.BG_COLOR
+    e.background_color = Color("#17212a")
+    e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+    e.ambient_light_color = Color("#dce9f2")
+    e.ambient_light_energy = 0.72
+    stage_env=e
+    var bg_layer=CanvasLayer.new()
+    bg_layer.layer=-1
+    add_child(bg_layer)
+    background_rect=TextureRect.new()
+    bg_layer.add_child(background_rect)
+    background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    background_rect.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+    background_rect.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    background_rect.mouse_filter=Control.MOUSE_FILTER_IGNORE
+    background_rect.hide()
+    env.environment = e
+    add_child(env)
+    var floor_mat = material(Color("#303d47"))
+    var floor_mesh = MeshInstance3D.new()
+    var plane = PlaneMesh.new()
+    plane.size = Vector2(30,30)
+    floor_mesh.mesh = plane
+    floor_mesh.material_override = floor_mat
+    add_child(floor_mesh)
+    floor_parts.append(floor_mesh)
+    # Muted meter grid helps spatial arrangement.
+    for i in range(-7,8):
+        floor_parts.append(box(self,Vector3(14,0.001,0.006),Vector3(0,0.003,i),Color("#485663")))
+        floor_parts.append(box(self,Vector3(0.006,0.001,14),Vector3(i,0.003,0),Color("#485663")))
+    for entry in [[Vector3(-3,6,5),1.4],[Vector3(3,4,-4),0.8]]:
+        var light = DirectionalLight3D.new()
+        light.light_energy = entry[1]
+        light.shadow_enabled = true
+        add_child(light)
+        light.position = entry[0]
+        light.look_at(Vector3.ZERO)
+    camera = Camera3D.new()
+    camera.fov = 39
+    camera.current = true
+    add_child(camera)
+    selection_marker = MeshInstance3D.new()
+    var tor = TorusMesh.new()
+    tor.inner_radius = 0.37
+    tor.outer_radius = 0.39
+    selection_marker.mesh = tor
+    var sm = material(Color("#52c6ae"))
+    sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    selection_marker.material_override = sm
+    add_child(selection_marker)
+
+func _create_ui():
+    var layer = CanvasLayer.new()
+    ui_layer=layer
+    add_child(layer)
+    var ui = Control.new()
+    layer.add_child(ui)
+    ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    top_panel = PanelContainer.new()
+    ui.add_child(top_panel)
+    top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+    top_panel.offset_left = 12; top_panel.offset_right = -12
+    top_panel.offset_top = 12
+    var top = VBoxContainer.new()
+    top_panel.add_child(top)
+    var title = Label.new()
+    title.text = "NIGHTMARE DIRECTOR"
+    title.add_theme_font_size_override("font_size",20)
+    top.add_child(title)
+    var addrow = HFlowContainer.new()
+    addrow.add_theme_constant_override("h_separation",8)
+    top.add_child(addrow)
+    actor_menu = OptionButton.new()
+    actor_menu.custom_minimum_size = Vector2(154,48)
+    for label in PRESETS: actor_menu.add_item(label)
+    addrow.add_child(actor_menu)
+    _button(addrow,"Add actor",func(): add_actor(PRESETS[actor_menu.get_item_text(actor_menu.selected)]))
+    prop_menu = OptionButton.new()
+    prop_menu.custom_minimum_size = Vector2(135,48)
+    for label in PROP_NAMES: prop_menu.add_item(label)
+    addrow.add_child(prop_menu)
+    _button(addrow,"Add object",func(): add_prop(prop_menu.get_item_text(prop_menu.selected)))
+    _button(addrow,"Background",func(): _pick_file("background"))
+    _button(addrow,"Clear background",func(): set_background(""))
+    _button(addrow,"Import GLB",func(): _pick_file("object"))
+    _button(addrow,"Save",save_scene)
+    _button(addrow,"Open",load_scene)
+    bottom_panel = PanelContainer.new()
+    ui.add_child(bottom_panel)
+    bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+    bottom_panel.offset_left = 12; bottom_panel.offset_right = -12
+    bottom_panel.offset_bottom = -12
+    var bottom = VBoxContainer.new()
+    bottom_panel.add_child(bottom)
+    var tabs=HFlowContainer.new()
+    bottom.add_child(tabs)
+    _button(tabs,"Scene / pose",func(): _show_panel(false))
+    _button(tabs,"Shots / audio",func(): _show_panel(true))
+    scene_controls=VBoxContainer.new()
+    bottom.add_child(scene_controls)
+    shot_controls=VBoxContainer.new()
+    bottom.add_child(shot_controls)
+    shot_controls.hide()
+    var itemrow = HFlowContainer.new()
+    scene_controls.add_child(itemrow)
+    item_menu = OptionButton.new()
+    item_menu.custom_minimum_size = Vector2(220,48)
+    itemrow.add_child(item_menu)
+    item_menu.item_selected.connect(func(i): if i>=0 and i<items.size(): _select(items[i].id))
+    _button(itemrow,"Duplicate",duplicate_selected)
+    _button(itemrow,"Remove",remove_selected)
+    _button(itemrow,"Frame all",frame_all)
+    _button(itemrow,"◀ View",func(): camera_yaw-=0.35; _update_camera())
+    _button(itemrow,"View ▶",func(): camera_yaw+=0.35; _update_camera())
+    var transform_row = HFlowContainer.new()
+    scene_controls.add_child(transform_row)
+    for labelled in ["X","Height","Depth"]:
+        var sp = _spin(transform_row,labelled,-12,12,0.05)
+        positions.append(sp)
+        sp.value_changed.connect(func(_v): _apply_fields())
+    for labelled in ["Pitch","Turn","Roll"]:
+        var rot = _spin(transform_row,labelled,-360,360,5)
+        rotation_boxes.append(rot)
+        rot.value_changed.connect(func(_v): _apply_fields())
+    scale_box = _spin(transform_row,"Scale",0.25,3.0,0.05)
+    scale_box.value_changed.connect(func(_v): _apply_fields())
+    var identity_row=HFlowContainer.new()
+    scene_controls.add_child(identity_row)
+    name_field=LineEdit.new()
+    name_field.placeholder_text="Character name"
+    name_field.custom_minimum_size=Vector2(150,44)
+    identity_row.add_child(name_field)
+    name_field.text_submitted.connect(func(_v): _set_name())
+    _button(identity_row,"Set name",_set_name)
+    _button(identity_row,"Character photo",func(): _pick_file("character"))
+    support_menu=OptionButton.new()
+    support_menu.custom_minimum_size=Vector2(140,44)
+    identity_row.add_child(support_menu)
+    _button(identity_row,"Pose on object",_pose_on_object)
+    _button(identity_row,"Reset pose",_reset_pose)
+    _build_shot_ui()
+    status = Label.new()
+    status.text = "Select an actor or object to edit its position."
+    status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    status.add_theme_font_size_override("font_size",15)
+    bottom.add_child(status)
+    get_viewport().size_changed.connect(_fit_ui)
+    call_deferred("_fit_ui")
+
+func _fit_ui():
+    # Containers get their minimum content size; fit within current viewport.
+    top_panel.reset_size()
+    bottom_panel.reset_size()
+    bottom_panel.offset_top = bottom_panel.offset_bottom - bottom_panel.size.y
+
+func _button(parent: Container, text: String, action: Callable):
+    var b = Button.new()
+    b.text = text
+    b.custom_minimum_size = Vector2(90,48)
+    b.pressed.connect(action)
+    parent.add_child(b)
+
+func _spin(parent: Container, title: String, mn: float, mx: float, inc: float) -> SpinBox:
+    var group = VBoxContainer.new()
+    var label = Label.new(); label.text = title
+    group.add_child(label)
+    var field = SpinBox.new()
+    field.min_value = mn; field.max_value = mx; field.step = inc
+    field.custom_minimum_size = Vector2(104,48)
+    group.add_child(field)
+    parent.add_child(group)
+    return field
+
+func _auto_position() -> Vector3:
+    var n = items.size()
+    return Vector3((n%4-1.5)*0.9,0,-floor(float(n)/4)*0.8)
+
+func add_actor(preset: String, pos = null, id = "", label = "") -> String:
+    if items.size()>=MAX_ITEMS or not PRESETS.values().has(preset): return ""
+    if not loaded_assets.has(preset):
+        var resource = load("res://assets/"+preset+".glb")
+        if not resource:
+            _message("Could not load actor "+preset); return ""
+        loaded_assets[preset] = resource
+    var root = Node3D.new()
+    stage.add_child(root)
+    var actor = loaded_assets[preset].instantiate()
+    root.add_child(actor)
+    var title = str(preset).replace("_"," ").capitalize()
+    return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
+
+func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "") -> String:
+    if items.size()>=MAX_ITEMS or (not PROP_NAMES.has(kind) and kind!="Custom"): return ""
+    var root = Node3D.new(); stage.add_child(root)
+    var wood = Color("#966649")
+    var metal = Color("#abb7bc")
+    var size = Vector3(.55,.55,.55)
+    var center = Vector3(0,.275,0)
+    match kind:
+        "Bed":
+            box(root,Vector3(1.55,.25,2.05),Vector3(0,.225,0),wood)
+            box(root,Vector3(1.49,.19,1.99),Vector3(0,.445,0),Color("#d5d4cd"))
+            box(root,Vector3(1.55,.82,.08),Vector3(0,.53,-1.02),wood)
+            for x in [-.39,.39]:box(root,Vector3(.56,.09,.39),Vector3(x,.585,-.75),Color("#e6e4de"))
+            size=Vector3(1.59,.95,2.13);center=Vector3(0,.475,0)
+        "Couch":
+            box(root,Vector3(1.91,.22,.78),Vector3(0,.21,0),Color("#566e78"))
+            box(root,Vector3(1.50,.16,.64),Vector3(0,.4,.04),Color("#82969a"))
+            box(root,Vector3(1.91,.55,.15),Vector3(0,.65,-.35),Color("#566e78"))
+            for x in [-.855,.855]:box(root,Vector3(.20,.46,.78),Vector3(x,.42,0),Color("#566e78"))
+            size=Vector3(1.96,.95,.84);center=Vector3(0,.475,0)
+        "Custom":
+            if not FileAccess.file_exists(custom_asset):root.free();return ""
+            var doc=GLTFDocument.new()
+            var state=GLTFState.new()
+            if doc.append_from_file(ProjectSettings.globalize_path(custom_asset),state)!=OK:root.free();return ""
+            var model=doc.generate_scene(state)
+            if not model:root.free();return ""
+            root.add_child(model)
+            var bounds=_mesh_bounds(root)
+            if bounds.size.length()<.001:root.free();return ""
+            size=bounds.size.max(Vector3.ONE*.02);center=bounds.get_center()
+        "Chair":
+            box(root,Vector3(.47,.07,.47),Vector3(0,.47,0),wood)
+            box(root,Vector3(.47,.43,.07),Vector3(0,.78,-.20),wood)
+            for x in [-.19,.19]:
+                for z in [-.19,.19]:
+                    box(root,Vector3(.055,.45,.055),Vector3(x,.225,z),wood)
+            size=Vector3(.50,1.0,.50);center=Vector3(0,.5,0)
+        "Table":
+            box(root,Vector3(1.0,.07,.65),Vector3(0,.76,0),wood)
+            for x in [-.43,.43]:
+                for z in [-.25,.25]:
+                    box(root,Vector3(.07,.72,.07),Vector3(x,.36,z),wood)
+            size=Vector3(1.04,.82,.7);center=Vector3(0,.41,0)
+        "Box":
+            box(root,Vector3(.42,.42,.42),Vector3(0,.21,0),Color("#a47b55"))
+            size=Vector3(.43,.43,.43);center=Vector3(0,.215,0)
+        "Ball":
+            var ball = MeshInstance3D.new(); var mesh = SphereMesh.new()
+            mesh.radius=.15; mesh.height=.30;mesh.radial_segments=32;mesh.rings=16
+            ball.mesh=mesh;ball.material_override=material(Color("#c99655"));root.add_child(ball);ball.position.y=.15
+            size=Vector3(.31,.31,.31);center=Vector3(0,.155,0)
+        "Baseball bat":
+            # Neutral rehearsal prop, seven tapered segments along height.
+            for i in range(7):
+                var low = [.023,.022,.024,.028,.035,.044,.057][i]
+                var high = [.022,.024,.028,.035,.044,.057,.056][i]
+                cylinder(root,.11,high,low,Vector3(0,.055+.11*i,0),wood)
+            cylinder(root,.025,.035,.035,Vector3(0,.013,0),metal)
+            size=Vector3(.15,.80,.15);center=Vector3(0,.4,0)
+        "Floor lamp":
+            cylinder(root,.04,.16,.18,Vector3(0,.02,0),metal)
+            cylinder(root,1.28,.027,.027,Vector3(0,.66,0),metal)
+            cylinder(root,.28,.12,.25,Vector3(0,1.41,0),Color("#d7c1a1"))
+            size=Vector3(.52,1.57,.52);center=Vector3(0,.785,0)
+    var result=_register_item(root,"prop",kind,kind,pos,id,label,size,center)
+    if not result.is_empty() and kind=="Custom":_find(result)["asset"]=custom_asset
+    return result
+
+func _register_item(root: Node3D, kind: String, preset: String, title: String, pos, id: String, label: String, size: Vector3, center: Vector3) -> String:
+    var item_id = id if not id.is_empty() else "item_%04d" % next_id
+    if id.is_empty():
+        while not _find(item_id).is_empty():
+            next_id+=1;item_id="item_%04d" % next_id
+        next_id+=1
+    if not _find(item_id).is_empty(): root.queue_free();return ""
+    root.name = item_id
+    root.position = _auto_position() if pos==null else pos
+    var collider = StaticBody3D.new()
+    collider.set_meta("director_id",item_id)
+    root.add_child(collider)
+    var shape_node = CollisionShape3D.new()
+    var shape = BoxShape3D.new();shape.size=size
+    shape_node.shape=shape; collider.add_child(shape_node); shape_node.position=center
+    var row={"id":item_id,"kind":kind,"preset":preset,"label":label if not label.is_empty() else title+" "+item_id.substr(5),"node":root}
+    items.append(row)
+    _refresh_items()
+    _select(item_id)
+    _message(str(items.size())+" scene items · drag an item to move it, drag empty space to orbit.")
+    return item_id
+
+func _find(id: String) -> Dictionary:
+    for e in items:
+        if e.id==id:return e
+    return {}
+
+func _refresh_items():
+    if not is_instance_valid(item_menu):return
+    item_menu.clear()
+    for e in items:item_menu.add_item(e.label)
+    if is_instance_valid(support_menu):
+        support_menu.clear()
+        for e in items:
+            if e.kind=="prop" and e.preset in ["Chair","Bed","Couch"]:
+                support_menu.add_item(e.label)
+                support_menu.set_item_metadata(support_menu.item_count-1,e.id)
+
+func _select(id: String):
+    var q=_find(id)
+    selected_id=id if not q.is_empty() else ""
+    updating=true
+    if not q.is_empty():
+        for i in range(items.size()):
+            if items[i].id==id:item_menu.select(i);break
+        if is_instance_valid(name_field):name_field.text=q.get("subject","") if q.kind=="actor" else ""
+        positions[0].value=q.node.position.x
+        positions[1].value=q.node.position.y
+        positions[2].value=q.node.position.z
+        rotation_boxes[0].value=q.node.rotation_degrees.x
+        rotation_boxes[1].value=q.node.rotation_degrees.y
+        rotation_boxes[2].value=q.node.rotation_degrees.z
+        scale_box.value=q.node.scale.x
+        selection_marker.visible=true
+        selection_marker.position=q.node.position+Vector3(0,.012,0)
+        _message("Selected: "+q.label)
+    else:selection_marker.visible=false
+    updating=false
+
+func _apply_fields():
+    if updating:return
+    var q=_find(selected_id)
+    if q.is_empty():return
+    q.node.position=Vector3(positions[0].value,positions[1].value,positions[2].value)
+    q.node.rotation_degrees=Vector3(rotation_boxes[0].value,rotation_boxes[1].value,rotation_boxes[2].value)
+    q.node.scale=Vector3.ONE*scale_box.value
+    selection_marker.position=q.node.position+Vector3(0,.012,0)
+
+func move_item(id: String,pos: Vector3):
+    var e=_find(id)
+    if e.is_empty():return
+    e.node.position=pos
+    if selected_id==id:_select(id)
+
+func remove_selected():
+    if selected_id.is_empty():return
+    for i in range(items.size()):
+        if items[i].id==selected_id:
+            items[i].node.queue_free();items.remove_at(i);break
+    _refresh_items()
+    _select(items[0].id if not items.is_empty() else "")
+
+func duplicate_selected():
+    var q=_find(selected_id)
+    if q.is_empty():return
+    var p=q.node.position+Vector3(.6,0,.35)
+    var id=add_actor(q.preset,p) if q.kind=="actor" else add_prop(q.preset,p,"","",q.get("asset",""))
+    if id.is_empty():return
+    var new_item=_find(id)
+    new_item.node.rotation=q.node.rotation
+    new_item.node.scale=q.node.scale
+    if q.kind=="actor":_apply_bones(new_item,_bone_snapshot(q))
+    _select(id)
+
+func _update_camera():
+    camera_pitch=clamp(camera_pitch,-.1,1.1)
+    camera_distance=clamp(camera_distance,2.0,18.0)
+    var offset=Vector3(sin(camera_yaw)*cos(camera_pitch),sin(camera_pitch),cos(camera_yaw)*cos(camera_pitch))*camera_distance
+    camera.position=camera_target+offset
+    camera.look_at(camera_target)
+
+func frame_all():
+    if items.is_empty():return
+    var mn=Vector3(INF,INF,INF); var mx=-mn
+    for i in items:
+        var p=i.node.position
+        mn=mn.min(p+Vector3(-.6,0,-.4));mx=mx.max(p+Vector3(.6,1.8, .4)*i.node.scale)
+    camera_target=(mn+mx)*.5
+    # Include viewport and room for controls, not only center points.
+    var span=mx-mn
+    camera_distance=max(4.5,max(span.x,span.y)*2.25+span.z*.5)
+    _update_camera()
+
+func _ground_at(screen: Vector2, height: float) -> Variant:
+    var start=camera.project_ray_origin(screen)
+    var ray=camera.project_ray_normal(screen)
+    if abs(ray.y)<.0001:return null
+    var t=(height-start.y)/ray.y
+    return start+ray*t if t>0 else null
+
+func _unhandled_input(event):
+    if event is InputEventMouseButton:
+        if event.button_index==MOUSE_BUTTON_WHEEL_UP and event.pressed:camera_distance-=.4;_update_camera()
+        elif event.button_index==MOUSE_BUTTON_WHEEL_DOWN and event.pressed:camera_distance+=.4;_update_camera()
+        elif event.button_index==MOUSE_BUTTON_LEFT:
+            if event.pressed:
+                var from=camera.project_ray_origin(event.position)
+                var to=from+camera.project_ray_normal(event.position)*100
+                var hit=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from,to))
+                if hit.has("collider") and hit.collider.has_meta("director_id"):
+                    _select(str(hit.collider.get_meta("director_id")))
+                    var q=_find(selected_id)
+                    var g=_ground_at(event.position,q.node.position.y)
+                    if g!=null:drag_offset=q.node.position-g;moving=true
+                else:orbiting=true
+            else:moving=false;orbiting=false
+    elif event is InputEventMouseMotion:
+        if moving:
+            var q=_find(selected_id)
+            if q.is_empty():return
+            var g=_ground_at(event.position,q.node.position.y)
+            if g!=null:move_item(selected_id,g+drag_offset)
+        elif orbiting:
+            camera_yaw-=event.relative.x*.008
+            camera_pitch+=event.relative.y*.008
+            _update_camera()
+
+func snapshot() -> Dictionary:
+    var rows=[]
+    for i in items:
+        var p=i.node.position
+        rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
+            "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"support":i.get("support",{})})
+    return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov}}
+
+
+func restore_snapshot(data: Dictionary) -> bool:
+    if data.get("schema",0)!=1 or not data.get("items") is Array or data.items.size()>MAX_ITEMS:return false
+    var ids={}
+    for row in data.items:
+        if not row is Dictionary:return false
+        var id=str(row.get("id",""));var kind=str(row.get("kind","")); var preset=str(row.get("preset",""))
+        if id.is_empty() or ids.has(id) or not row.get("label") is String or not row.get("position") is Array or row.position.size()!=3:return false
+        if (kind=="actor" and not PRESETS.values().has(preset)) or (kind=="prop" and not PROP_NAMES.has(preset) and preset!="Custom") or not ["actor","prop"].has(kind):return false
+        for v in row.position:
+            if not v is float and not v is int:return false
+            if not is_finite(float(v)) or abs(float(v))>100:return false
+        var scale=float(row.get("scale",1))
+        var angles=row.get("rotation",[0,row.get("rotation_y",0),0])
+        if not angles is Array or angles.size()!=3:return false
+        for a in angles:
+            if (not a is int and not a is float) or not is_finite(float(a)):return false
+        if not is_finite(scale) or scale<.25 or scale>3:return false
+        if preset=="Custom" and not FileAccess.file_exists(row.get("asset","")):return false
+        if row.get("reference","")!="" and not FileAccess.file_exists(row.reference):return false
+        if not row.get("bones",{}) is Dictionary:return false
+        ids[id]=true
+    if data.get("background","")!="" and not FileAccess.file_exists(data.background):return false
+    for i in items:i.node.queue_free()
+    items.clear()
+    for row in data.items:
+        var pos=Vector3(row.position[0],row.position[1],row.position[2])
+        var id=add_actor(row.preset,pos,row.id,row.label) if row.kind=="actor" else add_prop(row.preset,pos,row.id,row.label,row.get("asset",""))
+        if id.is_empty():return false
+        var q=_find(id)
+        var angles=row.get("rotation",[0,row.get("rotation_y",0),0])
+        q.node.rotation_degrees=Vector3(angles[0],angles[1],angles[2]);q.node.scale=Vector3.ONE*float(row.get("scale",1))
+        q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{})
+        _apply_bones(q,row.get("bones",{}))
+    next_id=max(next_id,int(data.get("next_id",next_id)))
+    for i in items:
+        if i.id.begins_with("item_") and i.id.substr(5).is_valid_int():
+            next_id=max(next_id,int(i.id.substr(5))+1)
+    set_background(str(data.get("background","")))
+    var cam=data.get("camera",{})
+    if cam.has("target"):
+        camera_yaw=float(cam.yaw);camera_pitch=float(cam.pitch);camera_distance=float(cam.distance)
+        camera_target=Vector3(cam.target[0],cam.target[1],cam.target[2]);camera.fov=float(cam.get("fov",39))
+        _update_camera()
+    _select(str(data.get("selected","")))
+    return true
+
+func save_scene():
+    var tmp=SAVE_FILE+".tmp"
+    var f=FileAccess.open(tmp,FileAccess.WRITE)
+    if f==null:_message("Unable to save scene");return
+    _commit_fields()
+    f.store_string(JSON.stringify({"schema":3,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  "));f.close()
+    var err=DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp),ProjectSettings.globalize_path(SAVE_FILE))
+    if err==OK:_message("Scene saved")
+    else:_message("Unable to commit scene save")
+func load_scene():
+    if not FileAccess.file_exists(SAVE_FILE):_message("No saved scene yet");return
+    var data=JSON.parse_string(FileAccess.get_file_as_string(SAVE_FILE))
+    if data is Dictionary and data.get("schema")==3 and restore_snapshot(data.scene) and timeline.from_dict(data.timeline):
+        soundtrack_path=data.get("soundtrack","")
+        shot_index=-1;_refresh_shots();_message("Project loaded")
+    else:_message("Invalid scene file; existing scene retained")
+func _message(s: String):
+    if is_instance_valid(status):status.text=s
+
+func _mesh_bounds(root: Node3D) -> AABB:
+    var bounds=AABB()
+    var first=true
+    for mesh in root.find_children("*","MeshInstance3D",true,false):
+        var b=(root.global_transform.affine_inverse()*mesh.global_transform)*mesh.get_aabb()
+        bounds=b if first else bounds.merge(b)
+        first=false
+    return bounds
+
+func _copy_asset(path: String, ext: String, limit=33554432) -> String:
+    var f=FileAccess.open(path,FileAccess.READ)
+    if f==null or f.get_length()>limit or f.get_length()==0:return ""
+    var bytes=f.get_buffer(f.get_length());f.close()
+    return _store_asset(bytes,ext)
+
+func _store_asset(bytes: PackedByteArray, ext: String) -> String:
+    var h=HashingContext.new()
+    h.start(HashingContext.HASH_SHA256);h.update(bytes)
+    var dest=ASSET_DIR+"/"+h.finish().hex_encode()+"."+ext
+    if not FileAccess.file_exists(dest):
+        var f=FileAccess.open(dest,FileAccess.WRITE)
+        if f==null:return ""
+        f.store_buffer(bytes);f.close()
+    return dest
+
+func import_photo(path: String) -> String:
+    var f=FileAccess.open(path,FileAccess.READ)
+    if f==null or f.get_length()>33554432:return ""
+    f.close()
+    var img=Image.load_from_file(path)
+    if img==null or img.is_empty():return ""
+    if max(img.get_width(),img.get_height())>2048:
+        var k=2048.0/max(img.get_width(),img.get_height())
+        img.resize(maxi(1,roundi(img.get_width()*k)),maxi(1,roundi(img.get_height()*k)),Image.INTERPOLATE_LANCZOS)
+    return _store_asset(img.save_png_to_buffer(),"png")
+
+func set_background(path: String) -> bool:
+    if path!="":
+        var img=Image.load_from_file(path)
+        if img==null or img.is_empty():return false
+        background_rect.texture=ImageTexture.create_from_image(img)
+    else:background_rect.texture=null
+    background_path=path
+    background_rect.visible=path!=""
+    stage_env.background_mode=Environment.BG_CANVAS if path!="" else Environment.BG_COLOR
+    stage_env.background_canvas_max_layer=-1
+    for part in floor_parts:part.visible=path==""
+    return true
+
+func _set_name():
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":return
+    item["subject"]=name_field.text.strip_edges()
+    if not item.subject.is_empty():item.label=item.subject
+    _refresh_items();_select(selected_id)
+
+func _pick_file(role: String):
+    var target=selected_id
+    if role=="character" and (_find(target).is_empty() or _find(target).kind!="actor"):
+        _message("Select an actor first.");return
+    var dialog=FileDialog.new()
+    dialog.access=FileDialog.ACCESS_FILESYSTEM
+    dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
+    dialog.title="Select "+role
+    if role=="object":dialog.filters=PackedStringArray(["*.glb ; Self-contained 3D object"])
+    elif role=="soundtrack":dialog.filters=PackedStringArray(["*.wav ; WAV audio","*.mp3 ; MP3 audio"])
+    else:dialog.filters=PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Images"])
+    add_child(dialog)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.file_selected.connect(func(path):
+        match role:
+            "background":
+                var p=import_photo(path)
+                if p!="" and set_background(p):_message("Background imported. Adjust camera and objects to match.")
+                else:_message("Invalid background image.")
+            "character":
+                var p=import_photo(path)
+                var item=_find(target)
+                if p!="" and not item.is_empty():item["reference"]=p;_message("Identity photo assigned to "+item.label)
+                else:_message("Character photo not imported.")
+            "object":
+                var p=_copy_asset(path,"glb")
+                if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":_message("Object imported.")
+                else:_message("Could not import GLB object.")
+            "soundtrack":
+                var ext=path.get_extension().to_lower()
+                var p=_copy_asset(path,ext,200000000)
+                if p!="":soundtrack_path=p;_message("One continuous soundtrack selected.")
+                else:_message("Soundtrack not imported.")
+        dialog.queue_free()
+    )
+    dialog.popup_centered_ratio(.9)
+
+func _rig(item: Dictionary) -> Skeleton3D:
+    if item.get("kind")!="actor":return null
+    var rigs=item.node.find_children("*","Skeleton3D",true,false)
+    return null if rigs.is_empty() else rigs[0]
+
+func _bone_snapshot(item: Dictionary) -> Dictionary:
+    var out={}
+    var rig=_rig(item)
+    if rig==null:return out
+    for i in range(rig.get_bone_count()):
+        var q=rig.get_bone_pose_rotation(i)
+        var p=rig.get_bone_pose_position(i)
+        out[rig.get_bone_name(i)]=[q.x,q.y,q.z,q.w,p.x,p.y,p.z]
+    return out
+
+func _apply_bones(item: Dictionary, data: Dictionary):
+    var rig=_rig(item)
+    if rig==null:return
+    for name in data:
+        var i=rig.find_bone(name)
+        var v=data[name]
+        if i>=0 and v is Array and v.size()==7:
+            rig.set_bone_pose_rotation(i,Quaternion(v[0],v[1],v[2],v[3]).normalized())
+            rig.set_bone_pose_position(i,Vector3(v[4],v[5],v[6]))
+    rig.force_update_all_bone_transforms()
+
+func _aim_segment(rig: Skeleton3D, a: String, b: String, direction: Vector3):
+    var i=rig.find_bone(a);var j=rig.find_bone(b)
+    if i<0 or j<0:return
+    rig.force_update_all_bone_transforms()
+    var old=rig.get_bone_global_pose(i)
+    var diff=rig.get_bone_global_pose(j).origin-old.origin
+    if diff.length()<.0001:return
+    var rotate=Quaternion(diff.normalized(),direction.normalized())
+    var wanted=Basis(rotate)*old.basis
+    var parent=rig.get_bone_parent(i)
+    var local=rig.get_bone_global_pose(parent).basis.inverse()*wanted if parent>=0 else wanted
+    rig.set_bone_pose_rotation(i,local.orthonormalized().get_rotation_quaternion())
+    rig.force_update_all_bone_transforms()
+
+func pose_on_support(actor_id: String, prop_id: String) -> bool:
+    var actor=_find(actor_id);var prop=_find(prop_id)
+    if actor.is_empty() or prop.is_empty() or prop.preset not in ["Chair","Bed","Couch"]:return false
+    var rig=_rig(actor)
+    if rig==null:return false
+    rig.reset_bone_poses()
+    rig.force_update_all_bone_transforms()
+    var lying=prop.preset=="Bed"
+    for side in ["L","R"]:
+        var suffix="."+side
+        _aim_segment(rig,"upperarm01"+suffix,"lowerarm01"+suffix,Vector3(0,-1,0))
+        _aim_segment(rig,"lowerarm01"+suffix,"wrist"+suffix,Vector3(0,-1,0) if lying else Vector3(0,-.25,1))
+        if not lying:
+            _aim_segment(rig,"upperleg01"+suffix,"lowerleg01"+suffix,Vector3(0,0,1))
+            _aim_segment(rig,"lowerleg01"+suffix,"foot"+suffix,Vector3(0,-1,0))
+            _aim_segment(rig,"foot"+suffix,"toe1-1"+suffix,Vector3(0,-.32,1))
+    actor.node.rotation=prop.node.rotation
+    if lying:actor.node.rotate_object_local(Vector3.RIGHT,-PI/2.0)
+    var height=.54 if lying else (.505 if prop.preset=="Chair" else .48)
+    var local_anchor=Vector3(0,height+.10,.12 if lying else -.07)
+    var anchor=prop.node.to_global(local_anchor)
+    rig.force_update_all_bone_transforms()
+    var pelvis=rig.to_global(rig.get_bone_global_pose(rig.find_bone("root")).origin)
+    actor.node.global_position+=anchor-pelvis
+    actor["support"]={"id":prop.id,"mode":"lying" if lying else "seated","anchor":[local_anchor.x,local_anchor.y,local_anchor.z]}
+    _select(actor_id)
+    return true
+
+func _pose_on_object():
+    if support_menu.selected<0:_message("Add a chair, bed, or couch first.");return
+    if pose_on_support(selected_id,str(support_menu.get_item_metadata(support_menu.selected))):_message("Support pose applied. Fine-tune placement as needed.")
+    else:_message("Select an actor, then choose its support object.")
+
+func _reset_pose():
+    var item=_find(selected_id)
+    if item.is_empty():return
+    var rig=_rig(item)
+    if rig==null:return
+    rig.reset_bone_poses();item.erase("support")
+    item.node.rotation=Vector3.ZERO;item.node.position.y=0
+    _select(selected_id)
+
+func _show_panel(shots: bool):
+    scene_controls.visible=not shots
+    shot_controls.visible=shots
+    if shots:_commit_fields();_refresh_shots()
+    call_deferred("_fit_ui")
+
+func _build_shot_ui():
+    var row=HFlowContainer.new()
+    shot_controls.add_child(row)
+    shot_menu=OptionButton.new()
+    shot_menu.custom_minimum_size=Vector2(150,44)
+    row.add_child(shot_menu)
+    shot_menu.item_selected.connect(_switch_shot)
+    _button(row,"New shot",func():_new_shot(false))
+    _button(row,"New scene shot",func():_new_shot(true))
+    _button(row,"Load start",func(): _load_boundary("start"))
+    _button(row,"Load end",func(): _load_boundary("end"))
+    _button(row,"Set start",func(): _capture_boundary("start"))
+    _button(row,"Set end",func(): _capture_boundary("end"))
+    var pose_row=HFlowContainer.new()
+    shot_controls.add_child(pose_row)
+    pose_frame=_spin(pose_row,"Pose frame",1,54,1)
+    pose_frame.value=27
+    pose_note=_line(pose_row,"Pose action / note")
+    key_menu=OptionButton.new()
+    key_menu.custom_minimum_size=Vector2(130,44)
+    pose_row.add_child(key_menu)
+    key_menu.item_selected.connect(func(i):
+        if i>0:pose_frame.value=int(key_menu.get_item_metadata(i));_load_keyframe()
+    )
+    _button(pose_row,"Save pose",_capture_keyframe)
+    _button(pose_row,"Load pose",_load_keyframe)
+    _button(pose_row,"Remove pose",_remove_keyframe)
+    action_field=TextEdit.new()
+    action_field.placeholder_text="Only this shot's action"
+    action_field.custom_minimum_size=Vector2(100,68)
+    shot_controls.add_child(action_field)
+    var details=HFlowContainer.new()
+    shot_controls.add_child(details)
+    camera_field=_line(details,"Camera movement")
+    dialogue_field=_line(details,"Dialogue (speaker and words)")
+    sound_field=_line(details,"Shot-specific sound")
+    music_field=_line(details,"Continuous music instructions")
+    _button(details,"Soundtrack file",func(): _pick_file("soundtrack"))
+    _button(details,"Export project ZIP",_export_project)
+    _button(details,"Preview prompt",_preview_prompt)
+    var exchange_row=HFlowContainer.new()
+    shot_controls.add_child(exchange_row)
+    _button(exchange_row,"Wi-Fi Direct permission",_wifi_direct_request_permissions)
+    _button(exchange_row,"Create Wi-Fi Direct group",_wifi_direct_create_group)
+    _button(exchange_row,"Start/stop shot bridge",_exchange_toggle_bridge)
+    _button(exchange_row,"Copy Wi-Fi Direct pairing details",_wifi_direct_copy_pairing)
+    _button(exchange_row,"Prepare exchange",_exchange_prepare)
+    _button(exchange_row,"Send shot file",_exchange_send_shot)
+    _button(exchange_row,"Read result file",_exchange_read_result)
+    _button(exchange_row,"Check incoming",_exchange_poll_incoming)
+    _button(exchange_row,"Preview ending",_exchange_preview_ending)
+    _button(exchange_row,"Import result JSON",_exchange_pick_result)
+    _button(exchange_row,"Approve clip",_exchange_approve)
+    _button(exchange_row,"Assembly file",_exchange_assemble)
+
+func _line(parent: Container,hint: String) -> LineEdit:
+    var f=LineEdit.new();f.placeholder_text=hint;f.custom_minimum_size=Vector2(190,44)
+    parent.add_child(f)
+    return f
+
+func _commit_fields():
+    if not is_instance_valid(music_field):return
+    timeline.music=music_field.text
+    if shot_index>=0 and shot_index<timeline.shots.size():
+        var shot=timeline.shots[shot_index]
+        shot.action=action_field.text
+        shot.camera=camera_field.text
+        shot.dialogue=dialogue_field.text
+        shot.sound=sound_field.text
+
+func _refresh_shots():
+    if not is_instance_valid(shot_menu):return
+    shot_menu.clear()
+    for i in range(timeline.shots.size()):
+        var sh=timeline.shots[i]
+        var timed=sh.keyframes.size()+2-(1 if i>0 and sh.transition=="continuous" else 0)
+        shot_menu.add_item("Shot "+str(i+1)+(" · new scene" if sh.transition=="cut" else "")+" · "+str(sh.keyframes.size()+2)+" poses"+(" · H3 limit exceeded" if timed>4 else ""))
+    if not timeline.shots.is_empty():
+        shot_index=clampi(shot_index,0,timeline.shots.size()-1)
+        shot_menu.select(shot_index)
+        var shot=timeline.shots[shot_index]
+        action_field.text=shot.action;camera_field.text=shot.camera;dialogue_field.text=shot.dialogue;sound_field.text=shot.sound
+    else:
+        shot_index=-1;action_field.text="";camera_field.text="";dialogue_field.text="";sound_field.text=""
+    music_field.text=timeline.music
+    _refresh_keys()
+
+func _switch_shot(index: int):
+    _commit_fields()
+    shot_index=index;_refresh_shots()
+    _load_boundary("start")
+
+func _new_shot(new_scene: bool):
+    if capturing:return
+    _commit_fields()
+    shot_index=timeline.append_shot(snapshot(),new_scene)
+    if shot_index<0:return
+    _refresh_shots()
+    _load_boundary("start")
+    if shot_index==0 or new_scene:await _capture_boundary("start")
+    _message("Shot "+str(shot_index+1)+" · "+("new scene start captured." if new_scene or shot_index==0 else "start inherits previous end.")+" Edit scene, then Set end.")
+
+func _load_boundary(side: String):
+    if shot_index<0:return
+    if restore_snapshot(timeline.shots[shot_index][side]):_message("Loaded shot "+str(shot_index+1)+" "+side)
+    else:_message("Could not restore shot boundary.")
+
+func _capture_boundary(side: String):
+    if capturing or shot_index<0:return
+    if side=="start" and shot_index>0 and timeline.shots[shot_index].transition=="continuous":_message("Start is locked to previous shot end. Change that end instead.");return
+    _commit_fields()
+    var state=snapshot()
+    var index=shot_index
+    var guide=await _capture_guide()
+    timeline.set_boundary(index,side,state,guide)
+    _message("Saved shot "+str(index+1)+" "+side+(" and guide image." if guide!="" else " state (no guide image)."))
+
+func _capture_guide() -> String:
+    var guide=""
+    capturing=true    if DisplayServer.get_name()!="headless":
+        var marker_was_visible=selection_marker.visible
+        ui_layer.hide();selection_marker.hide()
+        await RenderingServer.frame_post_draw
+        var img=get_viewport().get_texture().get_image()
+        ui_layer.show();selection_marker.visible=marker_was_visible
+        if img!=null and not img.is_empty():guide=_store_asset(img.save_png_to_buffer(),"png")
+    capturing=false
+    return guide
+
+func _preview_prompt():
+    _commit_fields()
+    var d=AcceptDialog.new()
+    d.title="H3 numbered prompt"
+    var t=TextEdit.new()
+    t.editable=false;t.text=timeline.compile_prompt();t.custom_minimum_size=Vector2(400,450)
+    d.add_child(t);add_child(d)
+    d.confirmed.connect(d.queue_free)
+    d.canceled.connect(d.queue_free)
+    d.popup_centered_ratio(.9)
+
+func _export_project():
+    _commit_fields()
+    if timeline.shots.is_empty():_message("Create at least one shot first.");return
+    for i in range(timeline.shots.size()):
+        if timeline.shots[i].action.strip_edges().is_empty():_message("Add an action for shot "+str(i+1)+".");return
+    var dialog=FileDialog.new()
+    dialog.title="Save Director project (requires new H3 importer for per-shot guides)"
+    dialog.access=FileDialog.ACCESS_FILESYSTEM
+    dialog.file_mode=FileDialog.FILE_MODE_SAVE_FILE
+    dialog.filters=PackedStringArray(["*.zip ; Director project"])
+    dialog.current_file="NightmareDirector-Shots.zip"
+    add_child(dialog)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.file_selected.connect(func(path):
+        var result=preload("res://project_bundle.gd").write(path,timeline,snapshot(),soundtrack_path)
+        _message(result)
+        dialog.queue_free()
+    )
+    dialog.popup_centered_ratio(.9)
+
+func _capture_keyframe():
+    if capturing or shot_index<0:return
+    _commit_fields()
+    var index=shot_index
+    var frame=int(pose_frame.value)
+    var note=pose_note.text
+    var state=snapshot()
+    var guide=await _capture_guide()
+    if timeline.set_keyframe(index,frame,state,guide,note):
+        _refresh_shots()
+        _message("Saved shot "+str(index+1)+", pose frame "+str(frame)+". "+str(timeline.shots[index].keyframes.size())+" intermediate poses.")
+func _load_keyframe():
+    var key=timeline.get_keyframe(shot_index,int(pose_frame.value))
+    if key.is_empty():_message("No pose at that frame.");return
+    if restore_snapshot(key.scene):
+        pose_note.text=key.note
+        _message("Loaded intermediate pose.")
+func _remove_keyframe():
+    if shot_index<0:return
+    _commit_fields()
+    var keys=timeline.shots[shot_index].keyframes
+    for i in range(keys.size()):
+        if int(keys[i].frame)==int(pose_frame.value):
+            keys.remove_at(i);_refresh_shots();_message("Removed intermediate pose.");return
+    _message("No pose at that frame.")
+
+func _refresh_keys():
+    if not is_instance_valid(key_menu):return
+    key_menu.clear()
+    key_menu.add_item("Saved poses")
+    if shot_index<0:return
+    for k in timeline.shots[shot_index].keyframes:
+        key_menu.add_item("Frame "+str(k.frame))
+        key_menu.set_item_metadata(key_menu.item_count-1,k.frame)
+
+
+## Durable file queue: compatible with an external transfer service that places
+## completed JSON and image files in user://shot_exchange_queue/incoming.
+## This is NOT a network connection to Nightmare Mobile.
+func _exchange_start_polling():
+    for folder in [EXCHANGE_INCOMING,EXCHANGE_OUTGOING,EXCHANGE_PROCESSED,EXCHANGE_ASSETS]:
+        DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))
+    exchange_poll=Timer.new()
+    exchange_poll.wait_time=2.0
+    exchange_poll.one_shot=false
+    add_child(exchange_poll)
+    exchange_poll.timeout.connect(_exchange_poll_incoming)
+    exchange_poll.start()
+
+func _exchange_queue_outgoing(payload: Dictionary) -> bool:
+    var shot_id=str(payload.get("shot_id","project"))
+    var revision=int(payload.get("revision",0))
+    var filename="%s_%s_r%d.json" % [str(payload.get("type","message")),shot_id,revision]
+    var destination=EXCHANGE_OUTGOING.path_join(filename)
+    if FileAccess.file_exists(destination):
+        var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
+        return previous is Dictionary and previous==payload
+    var tmp=destination+".tmp"
+    if not _exchange_write_json(tmp,payload):return false
+    var dir=DirAccess.open(EXCHANGE_OUTGOING)
+    if dir==null:return false
+    if dir.rename(tmp.get_file(),destination.get_file())!=OK:
+        dir.remove(tmp.get_file())
+        return false
+    return true
+
+## Ingest the returned frame bytes into Director-owned storage before committing
+## the result. Never accept remote URLs or paths outside the exchange inbox.
+## The external transport must deposit image files in incoming/assets first.
+func _exchange_ingest_frames(response: Dictionary) -> Dictionary:
+    var prepared=response.duplicate(true)
+    var frames=prepared.get("ending_frames",[])
+    if not frames is Array or frames.is_empty():return {}
+    var project_id=str(prepared.get("project_id",""))
+    var shot_id=str(prepared.get("shot_id",""))
+    var revision=prepared.get("revision",0)
+    if not revision is int or revision<1:return {}
+    for token in [project_id,shot_id]:
+        if token.is_empty() or not token.is_valid_filename() or token.contains(".."):return {}
+    var target=EXCHANGE_ASSETS.path_join(project_id).path_join(shot_id).path_join("r%d" % revision)
+    if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(target))!=OK:return {}
+    var copied=[]
+    for i in range(frames.size()):
+        if not frames[i] is String:return {}
+        var basename=frames[i]
+        if basename!=basename.get_file() or not basename.is_valid_filename() or basename.contains(".."):return {}
+        var extension=basename.get_extension().to_lower()
+        if extension not in ["png","jpg","jpeg","webp"]:return {}
+        var source=EXCHANGE_INCOMING.path_join("assets").path_join(basename)
+        var dest=target.path_join("frame_%03d.%s" % [i,extension])
+        if not FileAccess.file_exists(source):
+            # Duplicate result already ingested; verify the stored frame exists.
+            if not FileAccess.file_exists(dest):return {}
+        else:
+            var img=Image.new()
+            if img.load(source)!=OK:return {}
+            if FileAccess.file_exists(dest):
+                if FileAccess.get_file_as_bytes(source)!=FileAccess.get_file_as_bytes(dest):return {}
+            else:
+                var temp_dest=dest+".part"
+                if DirAccess.copy_absolute(ProjectSettings.globalize_path(source),ProjectSettings.globalize_path(temp_dest))!=OK:return {}
+                var dest_dir=DirAccess.open(target)
+                if dest_dir==null or dest_dir.rename(temp_dest.get_file(),dest.get_file())!=OK:return {}
+        copied.append(dest)
+    prepared["ending_frames"]=copied
+    return prepared
+
+func _exchange_poll_incoming():
+    var dir=DirAccess.open(EXCHANGE_INCOMING)
+    if dir==null:return
+    var files=dir.get_files()
+    files.sort()
+    for filename in files:
+        if not filename.ends_with(".json"):continue
+        var path=EXCHANGE_INCOMING.path_join(filename)
+        var response=JSON.parse_string(FileAccess.get_file_as_string(path))
+        if not response is Dictionary:continue
+        if response.get("type")!="SHOT_COMPLETE":continue
+        if exchange_manifest.is_empty():
+            exchange_manifest=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
+        if exchange_manifest.is_empty():return
+        var candidate=exchange_manifest.duplicate(true)
+        var prepared=_exchange_ingest_frames(response)
+        if prepared.is_empty():continue
+        if not ShotExchange.accept_complete(candidate,prepared):continue
+        if not ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):return
+        exchange_manifest=candidate
+        # Only archive after durable manifest write; a duplicate is harmless.
+        var archived=EXCHANGE_PROCESSED.path_join(filename)
+        if FileAccess.file_exists(archived):
+            dir.remove(filename)
+        else:
+            dir.rename(filename,archived.get_file())
+        _message("Shot result received and saved: "+str(response.get("shot_id","")))
+
+## Local-file shot exchange UI. Mobile transport is NOT connected in this checkpoint.
+func _exchange_prepare():
+    _commit_fields()
+    if timeline.shots.is_empty():
+        _message("Add a shot before preparing exchange")
+        return
+    var old=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
+    if not old.is_empty() and old.shots.size()==timeline.shots.size():
+        exchange_manifest=old
+        _message("Existing shot manifest loaded; saved clips preserved")
+        return
+    if not old.is_empty():
+        _message("Shot count changed. Existing manifest preserved; do not reset completed clips")
+        return
+    exchange_manifest=ShotExchange.new_manifest("director_local_project",timeline.to_dict())
+    if ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+        _message("Exchange manifest prepared")
+    else:
+        _message("Could not save exchange manifest")
+
+func _exchange_require_manifest() -> bool:
+    if exchange_manifest.is_empty():
+        exchange_manifest=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
+    if exchange_manifest.is_empty():
+        _message("Prepare exchange first")
+        return false
+    if exchange_manifest.shots.size()!=timeline.shots.size():
+        _message("Timeline/manifest mismatch; refusing unsafe transfer")
+        return false
+    return true
+
+func _exchange_write_json(path: String, data: Dictionary) -> bool:
+    var file=FileAccess.open(path,FileAccess.WRITE)
+    if file==null:return false
+    file.store_string(JSON.stringify(data,"  "))
+    file.flush()
+    file.close()
+    return true
+
+func _exchange_send_shot():
+    _commit_fields()
+    if not _exchange_require_manifest():return
+    if shot_index<0 or shot_index>=timeline.shots.size():
+        _message("Select a shot")
+        return
+    var record=exchange_manifest.shots[shot_index]
+    if record.status!="pending":
+        _message("Shot is not pending; revise or review it before resending")
+        return
+    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.to_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
+    if payload.is_empty():return
+    # Write before changing status so failed writes do not strand a shot.
+    if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
+        _message("Could not write outgoing shot")
+        return
+    if not ShotExchange.mark_generating(exchange_manifest,shot_index):
+        DirAccess.remove_absolute(ProjectSettings.globalize_path(EXCHANGE_OUTBOX))
+        _message("Previous continuous shot needs approval first")
+        return
+    if not ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+        exchange_manifest.shots[shot_index].status="pending"
+        DirAccess.remove_absolute(ProjectSettings.globalize_path(EXCHANGE_OUTBOX))
+        _message("Could not save shot state")
+        return
+    if not _exchange_queue_outgoing(payload):
+        _message("Shot state saved; queued transfer failed. Legacy outbox remains available")
+        return
+    _message("SHOT_READY queued; Wi-Fi Direct client can pull it" if director_bridge.server.is_listening() else "SHOT_READY saved; awaiting Wi-Fi Direct connection")
+
+func _exchange_pick_result():
+    var dialog=FileDialog.new()
+    dialog.title="Import SHOT_COMPLETE result JSON"
+    dialog.access=FileDialog.ACCESS_FILESYSTEM
+    dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
+    dialog.filters=PackedStringArray(["*.json ; Shot result"])
+    add_child(dialog)
+    dialog.file_selected.connect(func(path):
+        _exchange_read_result_path(path)
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(0.85)
+
+func _exchange_preview_ending():
+    if not _exchange_require_manifest():return
+    if shot_index<0 or shot_index>=exchange_manifest.shots.size():
+        _message("Select a completed shot")
+        return
+    var record=exchange_manifest.shots[shot_index]
+    if record.ending_frames.is_empty():
+        _message("No actual ending frames returned for this shot")
+        return
+    var dialog=AcceptDialog.new()
+    dialog.title="Shot %d — returned ending frames" % (shot_index+1)
+    var content=VBoxContainer.new()
+    dialog.add_child(content)
+    var scroll=ScrollContainer.new()
+    scroll.custom_minimum_size=Vector2(440,310)
+    content.add_child(scroll)
+    var images=VBoxContainer.new()
+    scroll.add_child(images)
+    var count=0
+    for frame in record.ending_frames:
+        if not frame is String:continue
+        var path=frame
+        if not FileAccess.file_exists(path):
+            var missing=Label.new()
+            missing.text="Frame unavailable on this device: "+path.get_file()
+            images.add_child(missing)
+            continue
+        var img=Image.new()
+        if img.load(path)!=OK:
+            var invalid=Label.new()
+            invalid.text="Could not decode image: "+path.get_file()
+            images.add_child(invalid)
+            continue
+        var preview=TextureRect.new()
+        preview.texture=ImageTexture.create_from_image(img)
+        preview.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+        preview.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+        preview.custom_minimum_size=Vector2(420,240)
+        images.add_child(preview)
+        count+=1
+    if count==0:
+        var note=Label.new()
+        note.text="Transfer the returned image files to this device, then preview again."
+        images.add_child(note)
+    add_child(dialog)
+    dialog.confirmed.connect(dialog.queue_free)
+    dialog.close_requested.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(0.85)
+
+func _exchange_read_result_path(path: String):
+    if not _exchange_require_manifest():return
+    if not FileAccess.file_exists(path):
+        _message("Result JSON file not found")
+        return
+    var response=JSON.parse_string(FileAccess.get_file_as_string(path))
+    if not response is Dictionary or not ShotExchange.accept_complete(exchange_manifest,response):
+        _message("Result rejected: wrong shot/revision or missing clip/frames")
+        return
+    if ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+        _message("Clip references recorded; use Preview ending to inspect actual images")
+    else:
+        _message("Result accepted in memory but manifest save failed")
+
+func _exchange_read_result():
+    if not FileAccess.file_exists(EXCHANGE_INBOX):
+        _message("No local SHOT_COMPLETE inbox file")
+        return
+    _exchange_read_result_path(EXCHANGE_INBOX)
+
+func _exchange_approve():
+    if not _exchange_require_manifest():return
+    if not ShotExchange.approve_shot(exchange_manifest,shot_index):
+        _message("Only a completed shot with ending frames can be approved")
+        return
+    if ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+        _message("Shot approved; next continuous shot can proceed")
+    else:_message("Could not save approval")
+
+func _exchange_assemble():
+    if not _exchange_require_manifest():return
+    var request=ShotExchange.assemble_request(exchange_manifest)
+    if request.is_empty():
+        _message("All shots must be approved before assembly")
+        return
+    if _exchange_write_json(EXCHANGE_OUTBOX,request) and _exchange_queue_outgoing(request):
+        _message("PROJECT_ASSEMBLE queued (Mobile stitching not yet connected)")
+    else:_message("Could not write assembly request")
