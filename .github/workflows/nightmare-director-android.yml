@@ -74,6 +74,12 @@ jobs:
           touch android/build/.gdignore
           chmod +x android/build/gradlew
           test -f android/build/build.gradle -o -f android/build/build.gradle.kts
+          echo "Android template layout:"
+          find android -maxdepth 2 -type f \( -name '.build_version' -o -name 'build.gradle' -o -name 'gradlew' -o -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print
+          echo "Template markers:"
+          find android -name '.build_version' -print -exec cat {} \;
+          echo "Godot project version:"
+          godot --headless --version
       - name: Export Android debug APK
         working-directory: NightmareDirector
         run: |
