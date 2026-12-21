@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e59e4b6a02526768f10ec36c9f45459d7d2d7310
+          ref: 06272924439ad04f517268fa6ec44822b5ec639f
           fetch-depth: 0
           persist-credentials: false
       - name: Require validated production source before assembly
@@ -27,8 +27,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "e59e4b6a02526768f10ec36c9f45459d7d2d7310"
-          git merge-base --is-ancestor e59e4b6a02526768f10ec36c9f45459d7d2d7310 "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "06272924439ad04f517268fa6ec44822b5ec639f"
+          git merge-base --is-ancestor 06272924439ad04f517268fa6ec44822b5ec639f "$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/50671015247" |
             jq -e '.conclusion == "success"'
           test -s app/src/main/java/com/abrah/nightmare/npu/H3FramingCheck.kt
