@@ -4,3 +4,5 @@ PASS ABI114 8 shots: 32 actual timed guide requests; previous boundary kept as m
 PASS ABI114 85 shots: 340 actual timed guide requests; previous boundary kept as metadata, not duplicate frame zero. No overflow, motion history or pixel budget bypass.
 PASS incomplete guide reporting, malformed/tampered archive rejection, no silent downshift to one pose.
 PASS 3 independent scene groups: exact 4676-frame NMV1 assembly, both new-scene frame-zero boundaries preserved, cancellation and truncated input rejected, existing output unchanged.
+PASS actual package-710 RenderCheckpoint: 85 commits, 2 scene cuts, crash-before-commit and partial-overlay recovery, final full frame count and original journal checksums intact, corrupt sidecar refused.
+PASS complete WanVideoNode-only reconstruction from the pinned 710 source, all official Wan-specific staging scripts, and the final ABI114 patch; full staged Director anchor application. Not an Android compile.

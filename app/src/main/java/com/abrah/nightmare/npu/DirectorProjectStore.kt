@@ -107,11 +107,7 @@ internal object DirectorProjectStore {
                 wires.put(port,"$port:image")
             }
         }
-        val environment = bundle.shots.first().poses.first().environment
-        if (environment.isNotEmpty()) {
-            node("reference_environment","core.image",0,600,JSONObject().put("uri",File(root,environment).absolutePath))
-            wires.put("reference_environment","reference_environment:image")
-        }
+        // Do NOT wire a static background: the Director guide provider supplies the current scene environment.
         // Do NOT wire Director pose image as a legacy visual identity/picture. Timed-guide provider owns it.
         node("description","core.prompt",0,900,JSONObject().put("prompt",bundle.masterPrompt).put("negative",""))
         wires.put("prompt","description:prompt")
@@ -124,7 +120,7 @@ internal object DirectorProjectStore {
             if (bundle.missingGuides.isNotEmpty()) notes += "Some pose guide renders are missing; export them from Director before full-pose render."
             if (identities.size > 2) notes += "H3 currently has two character reference ports; resolve additional identities before rendering."
             if (identities.values.any { it.isEmpty() }) notes += "Assign any missing character reference photos in the H3 graph."
-            if (bundle.shots.any { it.handoff == DirectorShotBundle.Handoff.NEW_SCENE }) notes += "Scene cuts are saved; automatic scene-group rendering requires further integration."
+            if (bundle.shots.any { it.handoff == DirectorShotBundle.Handoff.NEW_SCENE }) notes += "Scene cuts use independent openings and per-scene backgrounds; disable smooth interpolation across cuts."
             loaded.copy(notes = loaded.notes + notes)
         }
     }
