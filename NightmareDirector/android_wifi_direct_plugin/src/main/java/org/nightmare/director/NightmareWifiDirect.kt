@@ -83,7 +83,8 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
             }
             registered = true
         }
-        refreshGroup()
+        // Do not access Wi-Fi P2P or emit Godot signals while Android is creating the activity.
+        // The scene requests group operations explicitly after startup.
         return null
     }
     override fun onMainDestroy() {
@@ -120,8 +121,9 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     override fun onMainResume() {
         super.onMainResume()
         val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
-        if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) emitSignal("permissions_ready")
-        if (wantsGroup) refreshGroup()
+        // Resume may precede GDScript signal connection; defer all Wi-Fi work
+        // until the Director scene explicitly requests pairing or a group.
+        if (wantsGroup && context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) refreshGroup()
     }
     @UsedByGodot
     fun discover_peers() {
