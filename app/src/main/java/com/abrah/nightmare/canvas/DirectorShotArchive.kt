@@ -95,7 +95,20 @@ object DirectorShotArchive {
                 }
                 val entry = zip.getEntry(name) ?: error("Director archive missing $name")
                 require(!entry.isDirectory && entry.size in 0..16_000_000) { "Invalid $name" }
-                return zip.getInputStream(entry).use { it.readBytes() }
+                return zip.getInputStream(entry).use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(65536)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= 16_000_000L) { "Oversized Director metadata: $name" }
+                        output.write(buffer, 0, count)
+                    }
+                    require(total == entry.size) { "Truncated Director metadata: $name" }
+                    output.toByteArray()
+                }
             }
             val manifest = JSONObject(String(read("Metadata/manifest.json"), Charsets.UTF_8))
             require(manifest.optString("profile") == "Director.ShotGuides.1" && manifest.optInt("schema") == 1) {
