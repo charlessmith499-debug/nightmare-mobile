@@ -103,7 +103,18 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 val dest = File.createTempFile("selected_", ext, dir)
                 context.contentResolver.openInputStream(uri).use { input ->
                     requireNotNull(input) { "Cannot read selected file" }
-                    FileOutputStream(dest).use { output -> input.copyTo(output) }
+                    FileOutputStream(dest).use { output ->
+                        val buffer = ByteArray(65536)
+                        val maxBytes = if (role == "object") 33_554_432L else if (role == "soundtrack") 200_000_000L else 33_554_432L
+                        var total = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= maxBytes) { "Selected file is too large" }
+                            output.write(buffer, 0, count)
+                        }
+                    }
                 }
                 emitSignal("android_file_selected", dest.absolutePath)
             } else {
