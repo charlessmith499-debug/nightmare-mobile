@@ -40,6 +40,11 @@ static func _workflow(timeline, mapped: Dictionary, soundtrack: String, mapping:
     var paths={"reference":"","reference_character_2":"","reference_pose":first.start_guide,"reference_environment":first.start.get("background","")}
     if chars.size()>0:paths.reference=mapping.get(chars[0].get("reference",""),chars[0].get("reference",""))
     if chars.size()>1:paths.reference_character_2=mapping.get(chars[1].get("reference",""),chars[1].get("reference",""))
+    # Every referenced identity must resolve to a bundled asset; never leave
+    # an absolute Android source path in a portable H3 workflow.
+    for port in ["reference","reference_character_2"]:
+        if paths[port]!="" and not str(paths[port]).begins_with("Assets/"):
+            paths[port]=""
     var nodes=[]
     var bind={}
     var missing=[]
