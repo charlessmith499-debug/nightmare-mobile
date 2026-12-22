@@ -26,5 +26,9 @@ jobs:
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+      - name: Build required Foxlet Android library from pinned source
+        run: |
+          bash tools/build_foxlet.sh
+          test -s app/libs/foxlet-release.aar
       - name: Compile Nightmare Mobile Kotlin importer
         run: bash ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
