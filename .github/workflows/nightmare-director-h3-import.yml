@@ -31,4 +31,4 @@ jobs:
           bash tools/build_foxlet.sh
           test -s app/libs/foxlet-release.aar
       - name: Compile Nightmare Mobile Kotlin importer
-        run: bash ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
+        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --stacktrace
