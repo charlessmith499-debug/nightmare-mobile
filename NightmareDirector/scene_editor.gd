@@ -415,38 +415,70 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
         var actor = loaded_assets[preset].instantiate()
         root.add_child(actor)
     else:
-        var torso = MeshInstance3D.new()
-        var body = CapsuleMesh.new()
-        body.radius = 0.23
-        body.height = 1.0
-        torso.mesh = body
-        torso.position.y = 1.05
-        root.add_child(torso)
-        var head = MeshInstance3D.new()
-        var skull = SphereMesh.new()
-        skull.radius = 0.15
-        skull.height = 0.30
-        head.mesh = skull
-        head.position.y = 1.70
-        root.add_child(head)
-        for x in [-0.36, 0.36]:
-            var arm = MeshInstance3D.new()
-            var arm_mesh = CapsuleMesh.new()
-            arm_mesh.radius = 0.075
-            arm_mesh.height = 0.72
-            arm.mesh = arm_mesh
-            arm.position = Vector3(x, 1.13, 0)
-            root.add_child(arm)
-        for x in [-0.13, 0.13]:
-            var leg = MeshInstance3D.new()
-            var leg_mesh = CapsuleMesh.new()
-            leg_mesh.radius = 0.09
-            leg_mesh.height = 0.82
-            leg.mesh = leg_mesh
-            leg.position = Vector3(x, 0.42, 0)
-            root.add_child(leg)
+        _build_anatomical_mannequin(root, preset)
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
+
+func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
+    var pivot = Node3D.new()
+    pivot.name = part_name
+    pivot.position = center
+    parent.add_child(pivot)
+    var mesh_node = MeshInstance3D.new()
+    var mesh = CapsuleMesh.new()
+    mesh.radius = radius
+    mesh.height = maxf(height, radius * 2.05)
+    mesh_node.mesh = mesh
+    var mat = StandardMaterial3D.new()
+    mat.albedo_color = color
+    mat.roughness = 0.82
+    mesh_node.material_override = mat
+    pivot.add_child(mesh_node)
+    return pivot
+
+func _build_anatomical_mannequin(root: Node3D, preset: String) -> void:
+    var female = preset == "slim_woman"
+    var muscular = preset == "muscular_man"
+    var tone = Color("#b9b9b3") if female else Color("#a5b2bd")
+    var shoulder = 0.205 if female else (0.31 if muscular else 0.255)
+    var waist = 0.15 if female else (0.22 if muscular else 0.185)
+    var hip = 0.245 if female else 0.21
+    var pelvis = _mannequin_segment(root, "Pelvis", Vector3(0, 0.94, 0), hip, 0.34, tone)
+    var torso = _mannequin_segment(root, "Torso", Vector3(0, 1.27, 0), waist, 0.52, tone)
+    torso.scale.x = shoulder / waist
+    torso.scale.z = 0.82
+    var neck = _mannequin_segment(root, "Neck", Vector3(0, 1.59, 0), 0.062, 0.17, tone)
+    var head = _mannequin_segment(root, "Head", Vector3(0, 1.76, 0), 0.123, 0.265, tone)
+    head.scale.z = 0.86
+    for side in [-1.0, 1.0]:
+        var arm_x = side * (shoulder + 0.025)
+        var shoulder_joint = Node3D.new()
+        shoulder_joint.name = "Shoulder_L" if side < 0 else "Shoulder_R"
+        shoulder_joint.position = Vector3(arm_x, 1.49, 0)
+        root.add_child(shoulder_joint)
+        _mannequin_segment(shoulder_joint, "UpperArm", Vector3(side * 0.035, -0.165, 0), 0.077 if female else 0.088, 0.36, tone)
+        var elbow = Node3D.new()
+        elbow.name = "Elbow"
+        elbow.position = Vector3(side * 0.055, -0.34, 0)
+        shoulder_joint.add_child(elbow)
+        _mannequin_segment(elbow, "Forearm", Vector3(0, -0.145, 0), 0.063, 0.30, tone)
+        _mannequin_segment(elbow, "Hand", Vector3(0, -0.315, 0.01), 0.048, 0.135, tone)
+        var hip_joint = Node3D.new()
+        hip_joint.name = "Hip_L" if side < 0 else "Hip_R"
+        hip_joint.position = Vector3(side * 0.135, 0.84, 0)
+        root.add_child(hip_joint)
+        _mannequin_segment(hip_joint, "Thigh", Vector3(0, -0.205, 0), 0.103 if female else 0.11, 0.44, tone)
+        var knee = Node3D.new()
+        knee.name = "Knee"
+        knee.position = Vector3(0, -0.425, 0)
+        hip_joint.add_child(knee)
+        _mannequin_segment(knee, "Shin", Vector3(0, -0.175, 0), 0.073, 0.37, tone)
+        var ankle = Node3D.new()
+        ankle.name = "Ankle"
+        ankle.position = Vector3(0, -0.36, 0)
+        knee.add_child(ankle)
+        var foot = _mannequin_segment(ankle, "Foot", Vector3(0, -0.045, -0.09), 0.075, 0.20, tone)
+        foot.rotation.x = PI / 2.0
 
 func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "") -> String:
     if items.size()>=MAX_ITEMS or (not PROP_NAMES.has(kind) and kind!="Custom"): return ""
