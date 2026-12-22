@@ -36,6 +36,51 @@ object DirectorShotArchive {
         val sound: String,
     )
 
+    /**
+     * An ordered, frame-addressable H3 shot plan. A guide is never silently
+     * discarded: the current h3.sample exposes only one reference input,
+     * so callers must use a renderer with timed guide support before running.
+     */
+    data class TimedGuide(val frame: Int, val image: File)
+    data class RenderShot(
+        val index: Int,
+        val prompt: String,
+        val transition: String,
+        val guides: List<TimedGuide>,
+        val firstGlobalFrame: Int,
+        val lastGlobalFrame: Int,
+    )
+
+    fun renderPlan(shots: List<MaterializedShot>): List<RenderShot> {
+        require(shots.isNotEmpty()) { "Director render plan has no shots" }
+        return shots.mapIndexed { i, shot ->
+            require(shot.index == i + 1) { "Director shots must be in order" }
+            require(shot.transition == "cut" || shot.transition == "continuous") {
+                "Unsupported Director transition"
+            }
+            if (i > 0 && shot.transition == "continuous") {
+                require(shot.startGuide.canonicalFile == shots[i - 1].endGuide.canonicalFile) {
+                    "Director continuation boundary differs from previous shot"
+                }
+            }
+            val guides = listOf(TimedGuide(0, shot.startGuide)) +
+                shot.keyframes.map { (frame, image) -> TimedGuide(frame, image) } +
+                TimedGuide(55, shot.endGuide)
+            require(guides.map { it.frame } == guides.map { it.frame }.sorted().distinct()) {
+                "Director timed guides must be strictly ordered"
+            }
+            require(guides.all { it.image.isFile }) { "Director guide missing on disk" }
+            val prompt = buildString {
+                append("[Shot ").append(shot.index).append("]\\n")
+                append(shot.action.trim())
+                if (shot.camera.isNotBlank()) append("\\nCamera: ").append(shot.camera.trim())
+                if (shot.dialogue.isNotBlank()) append("\\nDialogue: ").append(shot.dialogue.trim())
+                if (shot.sound.isNotBlank()) append("\\nSound: ").append(shot.sound.trim())
+            }
+            RenderShot(shot.index, prompt, shot.transition, guides, i * 55, i * 55 + 55)
+        }
+    }
+
     fun materializeGuides(zipFile: File, destination: File): List<MaterializedShot> {
         val inspection = inspect(zipFile)
         require(destination.isDirectory || destination.mkdirs()) {
