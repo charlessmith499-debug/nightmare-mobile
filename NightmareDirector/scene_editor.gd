@@ -405,19 +405,48 @@ func _auto_position() -> Vector3:
 func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     if items.size()>=MAX_ITEMS or not PRESETS.values().has(preset): return ""
     if not loaded_assets.has(preset):
-        var resource = load("res://assets/"+preset+".glb")
-        if not resource:
-            _message("Using built-in mannequin for "+preset)
+        var asset_path = "res://assets/" + preset + ".glb"
+        var resource = load(asset_path)
+        if not (resource is PackedScene):
+            _message("Missing rigged anatomical model: " + asset_path + ". Actor not added.")
+            push_error("Nightmare Director requires a rigged GLB: " + asset_path)
+            return ""
         loaded_assets[preset] = resource
     var root = Node3D.new()
     stage.add_child(root)
-    if loaded_assets[preset] != null:
-        var actor = loaded_assets[preset].instantiate()
-        root.add_child(actor)
-    else:
-        _build_anatomical_mannequin(root, preset)
+    var actor = loaded_assets[preset].instantiate()
+    root.add_child(actor)
+    var rigs = actor.find_children("*", "Skeleton3D", true, false)
+    if rigs.is_empty():
+        _message("Model lacks Skeleton3D: " + preset + ". Actor not added.")
+        push_error("Nightmare Director model must have Skeleton3D: " + preset)
+        root.queue_free()
+        return ""
+    _apply_actor_wireframe(actor)
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
+
+func _apply_actor_wireframe(actor: Node3D) -> void:
+    # Wireframe overlay uses the actual imported anatomical triangle mesh,
+    # not capsule or skeleton-line substitutes. Keep the solid mesh visible.
+    for mesh_node in actor.find_children("*", "MeshInstance3D", true, false):
+        var source_mesh: Mesh = mesh_node.mesh
+        if source_mesh == null:
+            continue
+        var overlay = MeshInstance3D.new()
+        overlay.name = "AnatomicalWireframe"
+        overlay.mesh = source_mesh
+        overlay.skin = mesh_node.skin
+        overlay.skeleton = mesh_node.skeleton
+        var wire = StandardMaterial3D.new()
+        wire.albedo_color = Color(0.07, 0.18, 0.22, 0.95)
+        wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+        wire.wireframe = true
+        wire.no_depth_test = false
+        wire.cull_mode = BaseMaterial3D.CULL_DISABLED
+        overlay.material_override = wire
+        mesh_node.add_child(overlay)
+        overlay.transform = Transform3D.IDENTITY
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()
