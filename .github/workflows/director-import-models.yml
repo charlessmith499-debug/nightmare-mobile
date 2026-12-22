@@ -73,4 +73,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add NightmareDirector/assets/
-          git diff --cached --quiet || (git commit -m "Director: add real rigged human GLB assets with licences" && git push origin HEAD:nightmare-director-wifidirect-build)
+          git diff --cached --quiet || (git commit -m "Director: bake light gray into rigged GLB models" && git fetch origin nightmare-director-wifidirect-build && git rebase origin/nightmare-director-wifidirect-build && git push origin HEAD:nightmare-director-wifidirect-build)
