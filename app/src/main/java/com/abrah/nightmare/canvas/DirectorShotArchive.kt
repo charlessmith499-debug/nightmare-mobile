@@ -38,16 +38,31 @@ object DirectorShotArchive {
                 "Director shot count mismatch"
             }
             val assets = manifest.getJSONObject("assets")
+            require(assets.length() <= 4000) { "Too many Director assets" }
             val validAssets = mutableSetOf<String>()
             for (name in assets.keys()) {
                 require(name.startsWith("Assets/") && !name.contains("..") && !name.contains('\\')) {
                     "Invalid asset name"
                 }
-                val bytes = read(name)
                 val info = assets.getJSONObject(name)
-                require(bytes.size.toLong() == info.getLong("bytes")) { "Asset size mismatch: $name" }
-                val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                val expectedSize = info.getLong("bytes")
+                require(expectedSize in 1..200_000_000) { "Invalid asset size: $name" }
+                val entry = zip.getEntry(name) ?: error("Missing asset: $name")
+                require(!entry.isDirectory && entry.size == expectedSize) { "Asset size mismatch: $name" }
+                val hash = MessageDigest.getInstance("SHA-256")
+                var actualSize = 0L
+                zip.getInputStream(entry).use { stream ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        actualSize += count
+                        require(actualSize <= expectedSize) { "Asset exceeds declared size: $name" }
+                        hash.update(buffer, 0, count)
+                    }
+                }
+                require(actualSize == expectedSize) { "Asset size mismatch: $name" }
+                val digest = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
                 require(digest.equals(info.getString("sha256"), ignoreCase = true)) {
                     "Asset checksum mismatch: $name"
                 }
