@@ -1261,12 +1261,25 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                         && signature[1] == 0x4b.toByte()
                         && signature[2] == 0x03.toByte()
                         && signature[3] == 0x04.toByte()) {
-                        val inspection = com.abrah.nightmare.canvas.DirectorShotArchive.inspect(temp)
-                        throw java.io.IOException(
-                            "Director archive validated (${inspection.shotCount} shots). " +
-                            "This Nightmare build does not yet support per-shot guide binding; " +
-                            "import was stopped to prevent an incorrect render."
-                        )
+                        // Validate the complete ordered shot plan, including materialized
+                        // timed guides and continuity, before considering execution.
+                        // Do not silently fall back to a single-frame reference render.
+                        val director = com.abrah.nightmare.canvas.DirectorShotArchive
+                        val guideDir = java.nio.file.Files.createTempDirectory(
+                            ctx.cacheDir.toPath(), "director-guides-"
+                        ).toFile()
+                        try {
+                            val shots = director.materializeGuides(temp, guideDir)
+                            val plan = director.renderPlan(shots)
+                            throw java.io.IOException(
+                                "Director plan validated (${plan.size} shots, " +
+                                "${plan.sumOf { it.guides.size }} timed guides). " +
+                                "H3 backend timed-guide conditioning is not implemented. " +
+                                "No incomplete render was started."
+                            )
+                        } finally {
+                            guideDir.deleteRecursively()
+                        }
                     }
                     if (temp.length() > 16_000_000L) {
                         throw java.io.IOException("Workflow JSON or PNG exceeds 16 MB")
