@@ -85,7 +85,8 @@ func _ready():
     add_actor("slim_man",Vector3(-0.65,0,0))
     add_actor("slim_woman",Vector3(0.65,0,0))
     add_prop("Chair",Vector3(1.65,0,-0.4))
-    _select(items[0].id)
+    if not items.is_empty():
+        _select(items[0].id)
     _update_camera()
     _wifi_direct_initialize()
     bridge_retry=Timer.new()
@@ -427,26 +428,26 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
 func _apply_actor_wireframe(actor: Node3D) -> void:
-    # Wireframe overlay uses the actual imported anatomical triangle mesh,
-    # not capsule or skeleton-line substitutes. Keep the solid mesh visible.
-    for mesh_node in actor.find_children("*", "MeshInstance3D", true, false):
-        var source_mesh: Mesh = mesh_node.mesh
-        if source_mesh == null:
+    # Overlay the imported skinned anatomical geometry, not a capsule fallback.
+    # Duplicate the MeshInstance3D under its original parent so that its
+    # skeleton NodePath continues to resolve from the same hierarchy level.
+    var meshes = actor.find_children("*", "MeshInstance3D", true, false)
+    for mesh_node in meshes:
+        if mesh_node.mesh == null:
             continue
         var overlay = MeshInstance3D.new()
         overlay.name = "AnatomicalWireframe"
-        overlay.mesh = source_mesh
+        overlay.mesh = mesh_node.mesh
         overlay.skin = mesh_node.skin
         overlay.skeleton = mesh_node.skeleton
+        overlay.transform = mesh_node.transform
         var wire = StandardMaterial3D.new()
-        wire.albedo_color = Color(0.07, 0.18, 0.22, 0.95)
+        wire.albedo_color = Color(0.08, 0.22, 0.27, 1.0)
         wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
         wire.wireframe = true
-        wire.no_depth_test = false
         wire.cull_mode = BaseMaterial3D.CULL_DISABLED
         overlay.material_override = wire
-        mesh_node.add_child(overlay)
-        overlay.transform = Transform3D.IDENTITY
+        mesh_node.get_parent().add_child(overlay)
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()
