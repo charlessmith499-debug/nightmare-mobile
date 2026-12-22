@@ -315,7 +315,7 @@ func _create_ui():
     actor_menu.custom_minimum_size = Vector2(154,48)
     for label in PRESETS: actor_menu.add_item(label)
     addrow.add_child(actor_menu)
-    _button(addrow,"Add actor",func(): add_actor(PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")))
+    _button(addrow,"Add actor",_add_actor_from_toolbar)
     prop_menu = OptionButton.new()
     prop_menu.custom_minimum_size = Vector2(135,48)
     for label in PROP_NAMES: prop_menu.add_item(label)
@@ -341,9 +341,12 @@ func _create_ui():
     controls_scroll.custom_minimum_size = Vector2(0, 150)
     controls_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
     bottom.add_child(controls_scroll)
-    controls_scroll.add_child(scene_controls)
+    var panel_stack = VBoxContainer.new()
+    panel_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    controls_scroll.add_child(panel_stack)
+    panel_stack.add_child(scene_controls)
     shot_controls=VBoxContainer.new()
-    controls_scroll.add_child(shot_controls)
+    panel_stack.add_child(shot_controls)
     shot_controls.hide()
     var itemrow = HFlowContainer.new()
     scene_controls.add_child(itemrow)
