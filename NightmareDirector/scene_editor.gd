@@ -429,35 +429,20 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 
 # Gray rigged GLB assets baked at RGB(200,200,200); keep the runtime material matching.
 func _apply_actor_wireframe(actor: Node3D) -> void:
-    # Keep the mannequin wireframe overlay. Use a high-visibility light color
-    # so it cannot darken the imported actor into a charcoal silhouette.
+    # Solid, light-reactive gray surfaces preserve the rigged human geometry.
+    # Do not duplicate meshes as a wireframe: mobile renderers can fill those
+    # polygons and flatten or obscure the underlying 3D character.
     var meshes = actor.find_children("*", "MeshInstance3D", true, false)
     for mesh_node in meshes:
         if mesh_node.mesh == null:
             continue
         var body = StandardMaterial3D.new()
         body.albedo_color = Color(200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 1.0)
-        body.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-        body.roughness = 1.0
+        body.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+        body.roughness = 0.85
         body.metallic = 0.0
-        body.cull_mode = BaseMaterial3D.CULL_DISABLED
+        body.cull_mode = BaseMaterial3D.CULL_BACK
         mesh_node.material_override = body
-        var overlay = MeshInstance3D.new()
-        overlay.name = "AnatomicalWireframe"
-        overlay.mesh = mesh_node.mesh
-        overlay.skin = mesh_node.skin
-        overlay.skeleton = mesh_node.skeleton
-        overlay.transform = mesh_node.transform
-        var wire = StandardMaterial3D.new()
-        # Mobile may ignore wireframe mode and fill every polygon.
-        # Alpha blending ensures the overlay cannot hide the body as a solid shell.
-        wire.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-        wire.albedo_color = Color(0.10, 0.22, 0.28, 0.10)
-        wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-        wire.wireframe = true
-        wire.cull_mode = BaseMaterial3D.CULL_DISABLED
-        overlay.material_override = wire
-        mesh_node.get_parent().add_child(overlay)
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()
