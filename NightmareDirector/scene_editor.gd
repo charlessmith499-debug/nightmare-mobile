@@ -19,6 +19,8 @@ const EXCHANGE_ASSETS = EXCHANGE_QUEUE + "/assets"
 var exchange_poll: Timer
 var director_bridge = DirectorTCPBridge.new()
 var bridge_token = ""
+var android_pick_role = ""
+var android_pick_target = ""
 var wifi_direct: Object
 var wifi_direct_address = ""
 var wifi_direct_ready = false
@@ -75,6 +77,9 @@ var selection_marker: MeshInstance3D
 var loaded_assets: Dictionary = {}
 var stage: Node3D
 var mat_cache: Dictionary = {}
+
+func _android_file_saved():
+    _message("Project ZIP saved using Android Files.")
 
 func _ready():
     DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ASSET_DIR))
@@ -899,6 +904,11 @@ func _pick_file(role: String):
     var target=selected_id
     if role=="character" and (_find(target).is_empty() or _find(target).kind!="actor"):
         _message("Select an actor first.");return
+    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("pick_android_file"):
+        android_pick_role=role
+        android_pick_target=target
+        wifi_direct.pick_android_file(role)
+        return
     var dialog=FileDialog.new()
     dialog.access=FileDialog.ACCESS_FILESYSTEM
     dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
@@ -909,28 +919,39 @@ func _pick_file(role: String):
     add_child(dialog)
     dialog.canceled.connect(dialog.queue_free)
     dialog.file_selected.connect(func(path):
-        match role:
-            "background":
-                var p=import_photo(path)
-                if p!="" and set_background(p):_message("Background imported. Adjust camera and objects to match.")
-                else:_message("Invalid background image.")
-            "character":
-                var p=import_photo(path)
-                var item=_find(target)
-                if p!="" and not item.is_empty():item["reference"]=p;_message("Identity photo assigned to "+item.label)
-                else:_message("Character photo not imported.")
-            "object":
-                var p=_copy_asset(path,"glb")
-                if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":_message("Object imported.")
-                else:_message("Could not import GLB object.")
-            "soundtrack":
-                var ext=path.get_extension().to_lower()
-                var p=_copy_asset(path,ext,200000000)
-                if p!="":soundtrack_path=p;_message("One continuous soundtrack selected.")
-                else:_message("Soundtrack not imported.")
+        _accept_picked_file(role,target,path)
         dialog.queue_free()
     )
     dialog.popup_centered_ratio(.9)
+
+func _android_file_selected(path: String):
+    var role=android_pick_role
+    var target=android_pick_target
+    android_pick_role=""
+    android_pick_target=""
+    if role!="":_accept_picked_file(role,target,path)
+
+func _accept_picked_file(role: String,target: String,path: String):
+    match role:
+        "background":
+            var p=import_photo(path)
+            if p!="" and set_background(p):_message("Background imported. Adjust camera and objects to match.")
+            else:_message("Invalid background image.")
+        "character":
+            var p=import_photo(path)
+            var item=_find(target)
+            if p!="" and not item.is_empty():item["reference"]=p;_message("Identity photo assigned to "+item.label)
+            else:_message("Character photo not imported.")
+        "object":
+            var p=_copy_asset(path,"glb")
+            if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":_message("Object imported.")
+            else:_message("Could not import GLB object.")
+        "soundtrack":
+            var ext=path.get_extension().to_lower()
+            var p=_copy_asset(path,ext,200000000)
+            if p!="":soundtrack_path=p;_message("One continuous soundtrack selected.")
+            else:_message("Soundtrack not imported.")
+
 
 func _rig(item: Dictionary) -> Skeleton3D:
     if item.get("kind")!="actor":return null
@@ -1166,6 +1187,15 @@ func _export_project():
     if timeline.shots.is_empty():_message("Create at least one shot first.");return
     for i in range(timeline.shots.size()):
         if timeline.shots[i].action.strip_edges().is_empty():_message("Add an action for shot "+str(i+1)+".");return
+    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
+        var path="user://NightmareDirector-Shots.zip"
+        var result=preload("res://project_bundle.gd").write(path,timeline,snapshot(),soundtrack_path)
+        if not result.begins_with("Director project exported"):
+            _message(result)
+            return
+        wifi_direct.save_android_file(ProjectSettings.globalize_path(path),"NightmareDirector-Shots.zip")
+        _message("Choose where to save the project ZIP in Android Files.")
+        return
     var dialog=FileDialog.new()
     dialog.title="Save Director project (requires new H3 importer for per-shot guides)"
     dialog.access=FileDialog.ACCESS_FILESYSTEM
