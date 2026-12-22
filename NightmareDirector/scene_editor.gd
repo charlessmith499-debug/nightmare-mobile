@@ -428,34 +428,20 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
 func _apply_actor_wireframe(actor: Node3D) -> void:
-    # Overlay the imported skinned anatomical geometry, not a capsule fallback.
-    # Duplicate the MeshInstance3D under its original parent so that its
-    # skeleton NodePath continues to resolve from the same hierarchy level.
+    # Mobile renderers may display StandardMaterial3D.wireframe as a solid
+    # opaque surface. Never put a dark duplicate mesh over the actual actor.
+    # Force a bright, unshaded mannequin finish on the imported skinned mesh.
     var meshes = actor.find_children("*", "MeshInstance3D", true, false)
     for mesh_node in meshes:
         if mesh_node.mesh == null:
             continue
-        # Use a predictable, well-lit neutral mannequin finish rather than
-        # unknown dark textures embedded in third-party character GLBs.
         var body = StandardMaterial3D.new()
-        body.albedo_color = Color(0.79, 0.76, 0.72, 1.0)
-        body.roughness = 0.9
+        body.albedo_color = Color(0.85, 0.82, 0.77, 1.0)
+        body.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+        body.roughness = 1.0
         body.metallic = 0.0
         body.cull_mode = BaseMaterial3D.CULL_DISABLED
         mesh_node.material_override = body
-        var overlay = MeshInstance3D.new()
-        overlay.name = "AnatomicalWireframe"
-        overlay.mesh = mesh_node.mesh
-        overlay.skin = mesh_node.skin
-        overlay.skeleton = mesh_node.skeleton
-        overlay.transform = mesh_node.transform
-        var wire = StandardMaterial3D.new()
-        wire.albedo_color = Color(0.12, 0.18, 0.21, 1.0)
-        wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-        wire.wireframe = true
-        wire.cull_mode = BaseMaterial3D.CULL_DISABLED
-        overlay.material_override = wire
-        mesh_node.get_parent().add_child(overlay)
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()
