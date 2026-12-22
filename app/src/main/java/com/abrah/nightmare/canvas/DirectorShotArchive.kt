@@ -66,6 +66,9 @@ object DirectorShotArchive {
             val guides = listOf(TimedGuide(0, shot.startGuide)) +
                 shot.keyframes.map { (frame, image) -> TimedGuide(frame, image) } +
                 TimedGuide(55, shot.endGuide)
+            require(guides.all { it.frame in 0..55 }) {
+                "Director timed guide frame must be within the 56-frame shot"
+            }
             require(guides.map { it.frame } == guides.map { it.frame }.sorted().distinct()) {
                 "Director timed guides must be strictly ordered"
             }
