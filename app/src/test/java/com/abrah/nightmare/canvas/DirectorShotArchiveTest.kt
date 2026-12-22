@@ -58,4 +58,25 @@ class DirectorShotArchiveTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun rejectsMoreThanFourConditionedGuides() {
+        val dir = createTempDir(prefix = "director-budget-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val start = image("start.png")
+            val end = image("end.png")
+            val mids = (1..3).map { it * 12 to image("key$it.png") }
+            val shot = DirectorShotArchive.MaterializedShot(
+                1, "Motion", start, end, mids, "cut", "", "", ""
+            )
+            try {
+                DirectorShotArchive.renderPlan(listOf(shot))
+                fail("Five conditioned guides must fail")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("four-guide"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
