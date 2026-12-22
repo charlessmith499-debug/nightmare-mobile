@@ -70,6 +70,7 @@ var orbiting = false
 var drag_offset = Vector3.ZERO
 var top_panel: PanelContainer
 var bottom_panel: PanelContainer
+var controls_expanded = false
 var selection_marker: MeshInstance3D
 var loaded_assets: Dictionary = {}
 var stage: Node3D
@@ -286,6 +287,14 @@ func _create_ui():
     title.text = "NIGHTMARE DIRECTOR"
     title.add_theme_font_size_override("font_size",20)
     top.add_child(title)
+    var project_row = HFlowContainer.new()
+    top.add_child(project_row)
+    _button(project_row,"New",_new_project)
+    _button(project_row,"Open",load_scene)
+    _button(project_row,"Save",save_scene)
+    _button(project_row,"Connect",_connect_bridge)
+    _button(project_row,"Disconnect",_disconnect_bridge)
+    _button(project_row,"Pairing",_wifi_direct_copy_pairing)
     var addrow = HFlowContainer.new()
     addrow.add_theme_constant_override("h_separation",8)
     var top_scroll = ScrollContainer.new()
@@ -306,8 +315,6 @@ func _create_ui():
     _button(addrow,"Background",func(): _pick_file("background"))
     _button(addrow,"Clear background",func(): set_background(""))
     _button(addrow,"Import GLB",func(): _pick_file("object"))
-    _button(addrow,"Save",save_scene)
-    _button(addrow,"Open",load_scene)
     bottom_panel = PanelContainer.new()
     ui.add_child(bottom_panel)
     bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
@@ -317,11 +324,12 @@ func _create_ui():
     bottom_panel.add_child(bottom)
     var tabs=HFlowContainer.new()
     bottom.add_child(tabs)
+    _button(tabs,"Controls",_toggle_controls)
     _button(tabs,"Scene / pose",func(): _show_panel(false))
     _button(tabs,"Shots / audio",func(): _show_panel(true))
     scene_controls=VBoxContainer.new()
     var controls_scroll = ScrollContainer.new()
-    controls_scroll.custom_minimum_size = Vector2(0, 210)
+    controls_scroll.custom_minimum_size = Vector2(0, 150)
     controls_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
     bottom.add_child(controls_scroll)
     controls_scroll.add_child(scene_controls)
@@ -371,15 +379,51 @@ func _create_ui():
     status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     status.add_theme_font_size_override("font_size",15)
     bottom.add_child(status)
+    controls_scroll.visible = false
     get_viewport().size_changed.connect(_fit_ui)
     call_deferred("_fit_ui")
 
 func _fit_ui():
     # Containers get their minimum content size; fit within current viewport.
     var viewport_size = get_viewport().get_visible_rect().size
-    top_panel.custom_minimum_size.y = 110
-    bottom_panel.custom_minimum_size.y = minf(340.0, viewport_size.y * 0.48)
+    top_panel.custom_minimum_size.y = 105
+    bottom_panel.custom_minimum_size.y = minf(245.0, viewport_size.y * 0.32) if controls_expanded else 92.0
     bottom_panel.offset_top = -bottom_panel.custom_minimum_size.y - 12
+
+func _new_project() -> void:
+    for entry in items.duplicate():
+        if is_instance_valid(entry.node): entry.node.queue_free()
+    items.clear()
+    selected_id = ""
+    next_id = 1
+    timeline = Timeline.new()
+    shot_index = -1
+    soundtrack_path = ""
+    set_background("")
+    _refresh_items()
+    _refresh_shots()
+    _message("New project created. Save to keep it.")
+
+func _connect_bridge() -> void:
+    bridge_wanted = true
+    if not wifi_direct_ready:
+        wifi_direct_wanted = true
+        _wifi_direct_request_permissions()
+        _wifi_direct_create_group()
+        _message("Connecting Wi-Fi Direct; approve Android permission prompts.")
+    else:
+        _wifi_direct_retry_bridge()
+
+func _disconnect_bridge() -> void:
+    bridge_wanted = false
+    director_bridge.stop()
+    _message("Bridge disconnected.")
+
+func _toggle_controls() -> void:
+    controls_expanded = not controls_expanded
+    for child in bottom_panel.get_child(0).get_children():
+        if child is ScrollContainer: child.visible = controls_expanded
+    call_deferred("_fit_ui")
 
 func _button(parent: Container, text: String, action: Callable):
     var b = Button.new()
