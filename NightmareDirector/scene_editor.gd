@@ -1084,6 +1084,8 @@ func _reset_pose():
     _select(selected_id)
 
 func _show_panel(shots: bool):
+    if not controls_expanded:
+        _toggle_controls()
     scene_controls.visible=not shots
     shot_controls.visible=shots
     if shots:_commit_fields();_refresh_shots()
