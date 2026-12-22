@@ -118,6 +118,8 @@ func _wifi_direct_initialize() -> void:
         _message("Wi-Fi Direct plugin missing; bridge disabled")
         return
     wifi_direct=Engine.get_singleton("NightmareWifiDirect")
+    wifi_direct.android_file_selected.connect(_android_file_selected)
+    wifi_direct.android_file_saved.connect(_android_file_saved)
     wifi_direct.group_ready.connect(_wifi_direct_group_ready)
     wifi_direct.group_lost.connect(_wifi_direct_group_lost)
     wifi_direct.operation_error.connect(_wifi_direct_error)
