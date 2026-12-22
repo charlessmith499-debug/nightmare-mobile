@@ -1236,37 +1236,43 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val result = runCatching {
-                val bytes = ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                    val output = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(65536)
-                    var total = 0L
-                    while (true) {
-                        val count = stream.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        if (total > 250_000_000L) {
-                            throw java.io.IOException("Import exceeds 250 MB safety limit")
+                // Stream the document once. ZIPs can be much larger than a JSON workflow;
+                // do not hold an entire soundtrack and all guide images in the Java heap.
+                val temp = java.io.File.createTempFile("nightmare-import-", ".bin", ctx.cacheDir)
+                val bytes = try {
+                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        temp.outputStream().buffered().use { output ->
+                            val buffer = ByteArray(65536)
+                            var total = 0L
+                            while (true) {
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                if (total > 250_000_000L) {
+                                    throw java.io.IOException("Import exceeds 250 MB safety limit")
+                                }
+                                output.write(buffer, 0, count)
+                            }
                         }
-                        output.write(buffer, 0, count)
-                    }
-                    output.toByteArray()
-                } ?: throw java.io.IOException("could not read that file")
-                // Director archives carry multiple shot-specific guides, not a single reusable pose.
-                // Never import their first-shot graph as if it represented the entire timeline.
-                if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()
-                    && bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) {
-                    val temp = java.io.File.createTempFile("director-import-", ".zip", ctx.cacheDir)
-                    try {
-                        temp.writeBytes(bytes)
+                    } ?: throw java.io.IOException("could not read that file")
+                    val signature = temp.inputStream().use { it.readNBytes(4) }
+                    if (signature.size == 4 && signature[0] == 0x50.toByte()
+                        && signature[1] == 0x4b.toByte()
+                        && signature[2] == 0x03.toByte()
+                        && signature[3] == 0x04.toByte()) {
                         val inspection = com.abrah.nightmare.canvas.DirectorShotArchive.inspect(temp)
                         throw java.io.IOException(
                             "Director archive validated (${inspection.shotCount} shots). " +
                             "This Nightmare build does not yet support per-shot guide binding; " +
                             "import was stopped to prevent an incorrect render."
                         )
-                    } finally {
-                        temp.delete()
                     }
+                    if (temp.length() > 16_000_000L) {
+                        throw java.io.IOException("Workflow JSON or PNG exceeds 16 MB")
+                    }
+                    temp.readBytes()
+                } finally {
+                    temp.delete()
                 }
                 // ⭐ GitHub #106: a picture Nightmare saved carries its flow ([PngInfo]); its flow is what is imported.
                 var foreign: com.abrah.nightmare.canvas.PictureParams.Read? = null
