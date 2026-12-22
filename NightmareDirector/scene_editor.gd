@@ -1046,6 +1046,10 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     if actor.is_empty() or prop.is_empty() or prop.preset not in ["Chair","Bed","Couch"]:return false
     var rig=_rig(actor)
     if rig==null:return false
+    var root_bone=rig.find_bone("root")
+    if root_bone<0:
+        _message("Cannot pose actor: skeleton has no root bone.")
+        return false
     rig.reset_bone_poses()
     rig.force_update_all_bone_transforms()
     var lying=prop.preset=="Bed"
@@ -1063,10 +1067,6 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     var local_anchor=Vector3(0,height+.10,.12 if lying else -.07)
     var anchor=prop.node.to_global(local_anchor)
     rig.force_update_all_bone_transforms()
-    var root_bone=rig.find_bone("root")
-    if root_bone<0:
-        _message("Cannot pose actor: skeleton has no root bone.")
-        return false
     var pelvis=rig.to_global(rig.get_bone_global_pose(root_bone).origin)
     actor.node.global_position+=anchor-pelvis
     actor["support"]={"id":prop.id,"mode":"lying" if lying else "seated","anchor":[local_anchor.x,local_anchor.y,local_anchor.z]}
