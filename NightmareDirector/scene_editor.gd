@@ -287,12 +287,16 @@ func _create_ui():
     top.add_child(title)
     var addrow = HFlowContainer.new()
     addrow.add_theme_constant_override("h_separation",8)
-    top.add_child(addrow)
+    var top_scroll = ScrollContainer.new()
+    top_scroll.custom_minimum_size = Vector2(0, 70)
+    top_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+    top.add_child(top_scroll)
+    top_scroll.add_child(addrow)
     actor_menu = OptionButton.new()
     actor_menu.custom_minimum_size = Vector2(154,48)
     for label in PRESETS: actor_menu.add_item(label)
     addrow.add_child(actor_menu)
-    _button(addrow,"Add actor",func(): add_actor(PRESETS[actor_menu.get_item_text(actor_menu.selected)]))
+    _button(addrow,"Add actor",func(): add_actor(PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")))
     prop_menu = OptionButton.new()
     prop_menu.custom_minimum_size = Vector2(135,48)
     for label in PROP_NAMES: prop_menu.add_item(label)
@@ -315,9 +319,13 @@ func _create_ui():
     _button(tabs,"Scene / pose",func(): _show_panel(false))
     _button(tabs,"Shots / audio",func(): _show_panel(true))
     scene_controls=VBoxContainer.new()
-    bottom.add_child(scene_controls)
+    var controls_scroll = ScrollContainer.new()
+    controls_scroll.custom_minimum_size = Vector2(0, 210)
+    controls_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    bottom.add_child(controls_scroll)
+    controls_scroll.add_child(scene_controls)
     shot_controls=VBoxContainer.new()
-    bottom.add_child(shot_controls)
+    controls_scroll.add_child(shot_controls)
     shot_controls.hide()
     var itemrow = HFlowContainer.new()
     scene_controls.add_child(itemrow)
@@ -367,9 +375,10 @@ func _create_ui():
 
 func _fit_ui():
     # Containers get their minimum content size; fit within current viewport.
-    top_panel.reset_size()
-    bottom_panel.reset_size()
-    bottom_panel.offset_top = bottom_panel.offset_bottom - bottom_panel.size.y
+    var viewport_size = get_viewport().get_visible_rect().size
+    top_panel.custom_minimum_size.y = 110
+    bottom_panel.custom_minimum_size.y = minf(340.0, viewport_size.y * 0.48)
+    bottom_panel.offset_top = -bottom_panel.custom_minimum_size.y - 12
 
 func _button(parent: Container, text: String, action: Callable):
     var b = Button.new()
@@ -398,12 +407,44 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     if not loaded_assets.has(preset):
         var resource = load("res://assets/"+preset+".glb")
         if not resource:
-            _message("Could not load actor "+preset); return ""
+            _message("Using built-in mannequin for "+preset)
         loaded_assets[preset] = resource
     var root = Node3D.new()
     stage.add_child(root)
-    var actor = loaded_assets[preset].instantiate()
-    root.add_child(actor)
+    if loaded_assets[preset] != null:
+        var actor = loaded_assets[preset].instantiate()
+        root.add_child(actor)
+    else:
+        var torso = MeshInstance3D.new()
+        var body = CapsuleMesh.new()
+        body.radius = 0.23
+        body.height = 1.0
+        torso.mesh = body
+        torso.position.y = 1.05
+        root.add_child(torso)
+        var head = MeshInstance3D.new()
+        var skull = SphereMesh.new()
+        skull.radius = 0.15
+        skull.height = 0.30
+        head.mesh = skull
+        head.position.y = 1.70
+        root.add_child(head)
+        for x in [-0.36, 0.36]:
+            var arm = MeshInstance3D.new()
+            var arm_mesh = CapsuleMesh.new()
+            arm_mesh.radius = 0.075
+            arm_mesh.height = 0.72
+            arm.mesh = arm_mesh
+            arm.position = Vector3(x, 1.13, 0)
+            root.add_child(arm)
+        for x in [-0.13, 0.13]:
+            var leg = MeshInstance3D.new()
+            var leg_mesh = CapsuleMesh.new()
+            leg_mesh.radius = 0.09
+            leg_mesh.height = 0.82
+            leg.mesh = leg_mesh
+            leg.position = Vector3(x, 0.42, 0)
+            root.add_child(leg)
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
