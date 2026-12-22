@@ -71,11 +71,11 @@ object DirectorShotArchive {
             }
             require(guides.all { it.image.isFile }) { "Director guide missing on disk" }
             val prompt = buildString {
-                append("[Shot ").append(shot.index).append("]\\n")
+                append("[Shot ").append(shot.index).append("]\n")
                 append(shot.action.trim())
-                if (shot.camera.isNotBlank()) append("\\nCamera: ").append(shot.camera.trim())
-                if (shot.dialogue.isNotBlank()) append("\\nDialogue: ").append(shot.dialogue.trim())
-                if (shot.sound.isNotBlank()) append("\\nSound: ").append(shot.sound.trim())
+                if (shot.camera.isNotBlank()) append("\nCamera: ").append(shot.camera.trim())
+                if (shot.dialogue.isNotBlank()) append("\nDialogue: ").append(shot.dialogue.trim())
+                if (shot.sound.isNotBlank()) append("\nSound: ").append(shot.sound.trim())
             }
             RenderShot(shot.index, prompt, shot.transition, guides, i * 55, i * 55 + 55)
         }
