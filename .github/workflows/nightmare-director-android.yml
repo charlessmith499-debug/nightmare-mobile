@@ -82,6 +82,11 @@ jobs:
           find android -name '.build_version' -print -exec cat {} \;
           echo "Godot project version:"
           godot --headless --version
+      - name: Reuse stable Director debug signing key across builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/keystores/debug.keystore
+          key: nightmare-director-signing-rev23-v1
       - name: Export Android debug APK
         working-directory: NightmareDirector
         run: |
