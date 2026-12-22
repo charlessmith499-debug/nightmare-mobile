@@ -100,6 +100,15 @@ object DirectorShotArchive {
                     guide(shot.optString("start_guide"), "shot ${i + 1} start"),
                     guide(shot.optString("end_guide"), "shot ${i + 1} end"), keyframes)
             }
+            require(missing.isEmpty()) {
+                "Director archive is missing rendered guides: " + missing.take(8).joinToString() +
+                    if (missing.size > 8) " (and ${missing.size - 8} more)" else ""
+            }
+            val guideReport = manifest.optJSONObject("abi114_guide_report")
+            val overflow = guideReport?.optJSONArray("overflow_shots")
+            require(overflow == null || overflow.length() == 0) {
+                "Director archive exceeds H3 four-guide limit"
+            }
             val workflowJson = String(read("Workflow/shot.json"), Charsets.UTF_8)
             require(JSONObject(workflowJson).optInt("format") == 2) { "Unsupported workflow graph" }
             return Inspection(shots.size, shots, workflowJson, missing)
