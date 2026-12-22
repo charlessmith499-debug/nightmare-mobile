@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.app.Activity
 import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
 import android.content.pm.PackageManager
@@ -32,8 +33,10 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     private val pickRequest = 47921
     private val saveRequest = 47922
     private var pendingExport: String? = null
+    private var pendingRole: String? = null
     @UsedByGodot
     fun pick_android_file(role: String) {
+        pendingRole = role
         val mime = when (role) {
             "soundtrack" -> "audio/*"
             "object" -> "*/*"
@@ -67,13 +70,21 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         if (requestCode != pickRequest && requestCode != saveRequest) return
         if (resultCode != Activity.RESULT_OK || data?.data == null) {
             if (requestCode == saveRequest) pendingExport = null
+            if (requestCode == pickRequest) pendingRole = null
             return
         }
         val uri: Uri = data.data ?: return
         try {
             if (requestCode == pickRequest) {
                 val name = context.contentResolver.getType(uri) ?: ""
+                var displayName = ""
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) displayName = cursor.getString(0) ?: ""
+                }
+                val originalExt = displayName.substringAfterLast('.', "").lowercase()
                 val ext = when {
+                    originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav") -> ".$originalExt"
+                    pendingRole == "object" -> ".glb"
                     name.contains("png") -> ".png"
                     name.contains("webp") -> ".webp"
                     name.contains("jpeg") -> ".jpg"
@@ -101,6 +112,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
             emitSignal("operation_error", "Android file operation failed: ${e.message}")
         } finally {
             if (requestCode == saveRequest) pendingExport = null
+            if (requestCode == pickRequest) pendingRole = null
         }
     }
     private var discoveryActive = false
