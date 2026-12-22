@@ -220,7 +220,7 @@ func _create_stage():
     e.background_color = Color("#17212a")
     e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
     e.ambient_light_color = Color("#dce9f2")
-    e.ambient_light_energy = 0.72
+    e.ambient_light_energy = 1.35
     stage_env=e
     var bg_layer=CanvasLayer.new()
     bg_layer.layer=-1
@@ -246,7 +246,7 @@ func _create_stage():
     for i in range(-7,8):
         floor_parts.append(box(self,Vector3(14,0.001,0.006),Vector3(0,0.003,i),Color("#485663")))
         floor_parts.append(box(self,Vector3(0.006,0.001,14),Vector3(i,0.003,0),Color("#485663")))
-    for entry in [[Vector3(-3,6,5),1.4],[Vector3(3,4,-4),0.8]]:
+    for entry in [[Vector3(-3,6,5),2.0],[Vector3(3,4,-4),1.35]]:
         var light = DirectionalLight3D.new()
         light.light_energy = entry[1]
         light.shadow_enabled = true
@@ -442,7 +442,7 @@ func _apply_actor_wireframe(actor: Node3D) -> void:
         overlay.skeleton = mesh_node.skeleton
         overlay.transform = mesh_node.transform
         var wire = StandardMaterial3D.new()
-        wire.albedo_color = Color(0.08, 0.22, 0.27, 1.0)
+        wire.albedo_color = Color(0.82, 0.96, 1.0, 1.0)
         wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
         wire.wireframe = true
         wire.cull_mode = BaseMaterial3D.CULL_DISABLED
