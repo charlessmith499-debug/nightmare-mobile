@@ -45,7 +45,7 @@ object DirectorShotArchive {
                 for (name in guideNames) {
                     require(name.startsWith("Assets/") && !name.contains("..") &&
                         !name.contains('\\') && name.substringAfter("Assets/").matches(
-                            Regex("[a-fA-F0-9]{64}\\\\.(png|jpg|jpeg|webp)")
+                            Regex("""[a-fA-F0-9]{64}\.(png|jpg|jpeg|webp)""")
                         )) { "Invalid Director guide filename" }
                     val entry = zip.getEntry(name) ?: error("Missing guide: $name")
                     require(!entry.isDirectory && entry.size in 1..16_000_000) {
