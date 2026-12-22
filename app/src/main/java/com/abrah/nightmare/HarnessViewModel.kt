@@ -1255,8 +1255,9 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     } ?: throw java.io.IOException("could not read that file")
-                    val signature = temp.inputStream().use { it.readNBytes(4) }
-                    if (signature.size == 4 && signature[0] == 0x50.toByte()
+                    val signature = ByteArray(4)
+                    val signatureLength = temp.inputStream().use { it.read(signature) }
+                    if (signatureLength == 4 && signature[0] == 0x50.toByte()
                         && signature[1] == 0x4b.toByte()
                         && signature[2] == 0x03.toByte()
                         && signature[3] == 0x04.toByte()) {
