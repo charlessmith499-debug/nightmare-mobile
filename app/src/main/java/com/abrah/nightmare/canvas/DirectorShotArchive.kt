@@ -17,6 +17,75 @@ object DirectorShotArchive {
     data class Inspection(val shotCount: Int, val shots: List<Shot>, val workflowJson: String,
                           val missingGuides: List<String>)
 
+    /**
+     * Materialize verified shot guides for the H3 binding layer. Each guide is
+     * extracted once, and repeated continuous boundaries reuse the same file.
+     * Callers must not treat this as a completed video import: the renderer still
+     * needs to bind the returned paths per shot.
+     */
+    data class MaterializedShot(
+        val index: Int,
+        val action: String,
+        val startGuide: File,
+        val endGuide: File,
+        val keyframes: List<Pair<Int, File>>,
+    )
+
+    fun materializeGuides(zipFile: File, destination: File): List<MaterializedShot> {
+        val inspection = inspect(zipFile)
+        require(destination.isDirectory || destination.mkdirs()) {
+            "Cannot create Director guide directory"
+        }
+        val guideNames = inspection.shots.flatMap { shot ->
+            listOfNotNull(shot.startGuide, shot.endGuide) + shot.keyframes.map { it.second }
+        }.toSet()
+        val extracted = mutableMapOf<String, File>()
+        try {
+            ZipFile(zipFile).use { zip ->
+                for (name in guideNames) {
+                    require(name.startsWith("Assets/") && !name.contains("..") &&
+                        !name.contains('\\') && name.substringAfter("Assets/").matches(
+                            Regex("[a-fA-F0-9]{64}\\\\.(png|jpg|jpeg|webp)")
+                        )) { "Invalid Director guide filename" }
+                    val entry = zip.getEntry(name) ?: error("Missing guide: $name")
+                    require(!entry.isDirectory && entry.size in 1..16_000_000) {
+                        "Invalid guide image size: $name"
+                    }
+                    val target = File(destination, name.substringAfter("Assets/"))
+                    val staging = File(destination, target.name + ".part")
+                    zip.getInputStream(entry).use { input ->
+                        staging.outputStream().use { output ->
+                            val buffer = ByteArray(65536)
+                            var total = 0L
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                require(total <= 16_000_000L) { "Guide image too large: $name" }
+                                output.write(buffer, 0, count)
+                            }
+                            require(total == entry.size) { "Truncated guide: $name" }
+                        }
+                    }
+                    require(staging.renameTo(target)) { "Cannot save Director guide: $name" }
+                    extracted[name] = target
+                }
+            }
+            return inspection.shots.map { shot ->
+                MaterializedShot(
+                    shot.index, shot.action,
+                    extracted.getValue(shot.startGuide!!),
+                    extracted.getValue(shot.endGuide!!),
+                    shot.keyframes.map { (frame, name) -> frame to extracted.getValue(name) },
+                )
+            }
+        } catch (failure: Exception) {
+            extracted.values.forEach { it.delete() }
+            destination.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+            throw failure
+        }
+    }
+
     fun inspect(zipFile: File): Inspection {
         require(zipFile.isFile) { "Director archive not found" }
         ZipFile(zipFile).use { zip ->
