@@ -69,6 +69,14 @@ object DirectorShotArchive {
             require(guides.map { it.frame } == guides.map { it.frame }.sorted().distinct()) {
                 "Director timed guides must be strictly ordered"
             }
+            // ABI114 counts a continuous opening boundary as inherited,
+            // not as a newly conditioned image. Preserve its frame in the
+            // timeline while enforcing the actual per-shot conditioning budget.
+            val inherited = i > 0 && shot.transition == "continuous"
+            val conditionedGuides = guides.size - if (inherited) 1 else 0
+            require(conditionedGuides <= 4) {
+                "Director shot ${shot.index} exceeds H3 four-guide conditioning budget"
+            }
             require(guides.all { it.image.isFile }) { "Director guide missing on disk" }
             val prompt = buildString {
                 append("[Shot ").append(shot.index).append("]\n")
