@@ -1238,6 +1238,23 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             val result = runCatching {
                 val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw java.io.IOException("could not read that file")
+                // Director archives carry multiple shot-specific guides, not a single reusable pose.
+                // Never import their first-shot graph as if it represented the entire timeline.
+                if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()
+                    && bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) {
+                    val temp = java.io.File.createTempFile("director-import-", ".zip", ctx.cacheDir)
+                    try {
+                        temp.writeBytes(bytes)
+                        val inspection = com.abrah.nightmare.canvas.DirectorShotArchive.inspect(temp)
+                        throw java.io.IOException(
+                            "Director archive validated (${inspection.shotCount} shots). " +
+                            "This Nightmare build does not yet support per-shot guide binding; " +
+                            "import was stopped to prevent an incorrect render."
+                        )
+                    } finally {
+                        temp.delete()
+                    }
+                }
                 // ⭐ GitHub #106: a picture Nightmare saved carries its flow ([PngInfo]); its flow is what is imported.
                 var foreign: com.abrah.nightmare.canvas.PictureParams.Read? = null
                 val text = if (bytes.size > 8 && bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte()) {
