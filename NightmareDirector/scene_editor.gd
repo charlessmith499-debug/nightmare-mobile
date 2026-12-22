@@ -448,7 +448,10 @@ func _apply_actor_wireframe(actor: Node3D) -> void:
         overlay.skeleton = mesh_node.skeleton
         overlay.transform = mesh_node.transform
         var wire = StandardMaterial3D.new()
-        wire.albedo_color = Color(0.95, 0.98, 1.0, 1.0)
+        # Mobile may ignore wireframe mode and fill every polygon.
+        # Alpha blending ensures the overlay cannot hide the body as a solid shell.
+        wire.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+        wire.albedo_color = Color(0.10, 0.22, 0.28, 0.18)
         wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
         wire.wireframe = true
         wire.cull_mode = BaseMaterial3D.CULL_DISABLED
