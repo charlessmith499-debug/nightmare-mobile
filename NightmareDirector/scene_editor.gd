@@ -480,22 +480,16 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
-# Gray rigged GLB assets baked at RGB(200,200,200); keep the runtime material matching.
+# Draw the imported human meshes as actual topology wireframes, not solid gray capsules.
+# Keep the GLB Skeleton3D and mesh skinning intact for pose editing.
 func _apply_actor_wireframe(actor: Node3D) -> void:
-    # Solid, light-reactive gray surfaces preserve the rigged human geometry.
-    # Do not duplicate meshes as a wireframe: mobile renderers can fill those
-    # polygons and flatten or obscure the underlying 3D character.
-    var meshes = actor.find_children("*", "MeshInstance3D", true, false)
-    for mesh_node in meshes:
-        if mesh_node.mesh == null:
-            continue
-        var body = StandardMaterial3D.new()
-        body.albedo_color = Color(200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 1.0)
-        body.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
-        body.roughness = 0.85
-        body.metallic = 0.0
-        body.cull_mode = BaseMaterial3D.CULL_BACK
-        mesh_node.material_override = body
+    var shader=Shader.new()
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled; void fragment() { ALBEDO = vec3(0.76, 0.82, 0.87); ALPHA = 1.0; }"
+    var material=ShaderMaterial.new()
+    material.shader=shader
+    for mesh_node in actor.find_children("*","MeshInstance3D",true,false):
+        if mesh_node.mesh!=null:
+            mesh_node.material_override=material
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()
