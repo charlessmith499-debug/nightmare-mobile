@@ -300,7 +300,7 @@ func _create_ui():
     _button(project_row,"Open",load_scene)
     _button(project_row,"Save",save_scene)
     _button(project_row,"Add actor",func(): add_actor(PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")))
-    _button(project_row,"Add scene",func(): _new_shot(true))
+    _button(project_row,"Add scene",_add_scene_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Pairing",_wifi_direct_copy_pairing)
@@ -1166,6 +1166,12 @@ func _switch_shot(index: int):
     _commit_fields()
     shot_index=index;_refresh_shots()
     _load_boundary("start")
+
+func _add_scene_from_toolbar() -> void:
+    if not controls_expanded:
+        _toggle_controls()
+    _show_panel(true)
+    _new_shot(true)
 
 func _new_shot(new_scene: bool):
     if capturing:return
