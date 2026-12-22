@@ -169,6 +169,16 @@ object DirectorShotArchive {
                     guide(shot.optString("start_guide"), "shot ${i + 1} start"),
                     guide(shot.optString("end_guide"), "shot ${i + 1} end"), keyframes)
             }
+            // Recompute the actual ABI114 limit rather than trusting the exporter's report.
+            // A continuous shot inherits its opening boundary from the prior shot.
+            shots.forEachIndexed { i, shot ->
+                val transition = shotArray.getJSONObject(i).optString("transition", "continuous")
+                val inherited = i > 0 && transition == "continuous"
+                val guideCount = shot.keyframes.size + if (inherited) 1 else 2
+                require(guideCount <= 4) {
+                    "Director shot ${i + 1} uses $guideCount guides; H3 supports at most 4"
+                }
+            }
             require(missing.isEmpty()) {
                 "Director archive is missing rendered guides: " + missing.take(8).joinToString() +
                     if (missing.size > 8) " (and ${missing.size - 8} more)" else ""
