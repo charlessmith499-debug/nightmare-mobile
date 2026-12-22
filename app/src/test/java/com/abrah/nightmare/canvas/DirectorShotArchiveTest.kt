@@ -1,0 +1,61 @@
+package com.abrah.nightmare.canvas
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+class DirectorShotArchiveTest {
+    @Test fun orderedTimedGuidesAndContinuity() {
+        val dir = createTempDir(prefix = "director-plan-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val start = image("start.png")
+            val middle = image("middle.png")
+            val boundary = image("boundary.png")
+            val end = image("end.png")
+            val shots = listOf(
+                DirectorShotArchive.MaterializedShot(
+                    1, "Spin out", start, boundary, listOf(27 to middle),
+                    "cut", "Follow both dancers", "", "Footsteps"
+                ),
+                DirectorShotArchive.MaterializedShot(
+                    2, "Spin back", boundary, end, emptyList(),
+                    "continuous", "Hold distance", "", ""
+                )
+            )
+            val plan = DirectorShotArchive.renderPlan(shots)
+            assertEquals(listOf(0, 27, 55), plan[0].guides.map { it.frame })
+            assertEquals(listOf(0, 55), plan[1].guides.map { it.frame })
+            assertEquals(0, plan[0].firstGlobalFrame)
+            assertEquals(55, plan[0].lastGlobalFrame)
+            assertEquals(55, plan[1].firstGlobalFrame)
+            assertEquals(110, plan[1].lastGlobalFrame)
+            assertTrue(plan[0].prompt.contains("\nCamera: Follow both dancers"))
+            assertTrue(plan[0].prompt.contains("\nSound: Footsteps"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun rejectsBrokenContinuousBoundary() {
+        val dir = createTempDir(prefix = "director-boundary-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val a = image("a.png")
+            val b = image("b.png")
+            val c = image("c.png")
+            val shots = listOf(
+                DirectorShotArchive.MaterializedShot(1, "One", a, b, emptyList(), "cut", "", "", ""),
+                DirectorShotArchive.MaterializedShot(2, "Two", c, a, emptyList(), "continuous", "", "", "")
+            )
+            try {
+                DirectorShotArchive.renderPlan(shots)
+                fail("Mismatched continuous boundary must fail")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("boundary"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}
