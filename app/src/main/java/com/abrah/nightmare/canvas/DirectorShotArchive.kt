@@ -13,7 +13,8 @@ import java.util.zip.ZipFile
  */
 object DirectorShotArchive {
     data class Shot(val index: Int, val action: String, val startGuide: String?, val endGuide: String?,
-                    val keyframes: List<Pair<Int, String>>)
+                    val keyframes: List<Pair<Int, String>>, val transition: String = "continuous",
+                    val camera: String = "", val dialogue: String = "", val sound: String = "")
     data class Inspection(val shotCount: Int, val shots: List<Shot>, val workflowJson: String,
                           val missingGuides: List<String>)
 
@@ -29,6 +30,10 @@ object DirectorShotArchive {
         val startGuide: File,
         val endGuide: File,
         val keyframes: List<Pair<Int, File>>,
+        val transition: String,
+        val camera: String,
+        val dialogue: String,
+        val sound: String,
     )
 
     fun materializeGuides(zipFile: File, destination: File): List<MaterializedShot> {
@@ -77,6 +82,7 @@ object DirectorShotArchive {
                     extracted.getValue(shot.startGuide!!),
                     extracted.getValue(shot.endGuide!!),
                     shot.keyframes.map { (frame, name) -> frame to extracted.getValue(name) },
+                    shot.transition, shot.camera, shot.dialogue, shot.sound,
                 )
             }
         } catch (failure: Exception) {
@@ -180,7 +186,8 @@ object DirectorShotArchive {
                 }
                 Shot(i + 1, shot.getString("action"),
                     guide(shot.optString("start_guide"), "shot ${i + 1} start"),
-                    guide(shot.optString("end_guide"), "shot ${i + 1} end"), keyframes)
+                    guide(shot.optString("end_guide"), "shot ${i + 1} end"), keyframes,
+                    transition, shot.optString("camera"), shot.optString("dialogue"), shot.optString("sound"))
             }
             // Recompute the actual ABI114 limit rather than trusting the exporter's report.
             // A continuous shot inherits its opening boundary from the prior shot.
