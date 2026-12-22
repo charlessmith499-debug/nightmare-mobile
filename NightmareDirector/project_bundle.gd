@@ -38,8 +38,8 @@ static func _workflow(timeline, mapped: Dictionary, soundtrack: String, mapping:
     var chars=timeline.characters()
     var first=mapped.shots[0]
     var paths={"reference":"","reference_character_2":"","reference_pose":first.start_guide,"reference_environment":first.start.get("background","")}
-    if chars.size()>0:paths.reference=mapping.get(chars[0].get("reference",""),"")
-    if chars.size()>1:paths.reference_character_2=mapping.get(chars[1].get("reference",""),"")
+    if chars.size()>0:paths.reference=mapping.get(chars[0].get("reference",""),chars[0].get("reference",""))
+    if chars.size()>1:paths.reference_character_2=mapping.get(chars[1].get("reference",""),chars[1].get("reference",""))
     var nodes=[]
     var bind={}
     var missing=[]
@@ -55,6 +55,7 @@ static func _workflow(timeline, mapped: Dictionary, soundtrack: String, mapping:
     nodes.append(_node("output","core.output",1100,160,{},{"media":"render:video"}))
     return {"format":2,"nodes":nodes,"requires":[],"director_binding":{"timeline":"Workflow/timeline.json","resolve_archive_paths":true,"use_current_h3_render_settings":true,"missing_reference_ports":missing,"actor_count":chars.size(),"requires_more_than_two_identity_ports":chars.size()>2,"soundtrack":soundtrack}}
 static func write(path: String, timeline, scene: Dictionary, soundtrack: String) -> String:
+    if timeline.shots.is_empty():return "Export failed: add at least one shot first."
     var data=timeline.to_dict()
     var mapping={};var assets={}
     var current=scene.duplicate(true)
