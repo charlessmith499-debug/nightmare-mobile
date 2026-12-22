@@ -299,7 +299,7 @@ func _create_ui():
     _button(project_row,"New",_new_project)
     _button(project_row,"Open",load_scene)
     _button(project_row,"Save",save_scene)
-    _button(project_row,"Add actor",func(): add_actor(PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")))
+    _button(project_row,"Add actor",_add_actor_from_toolbar)
     _button(project_row,"Add scene",_add_scene_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
@@ -398,6 +398,17 @@ func _fit_ui():
     top_panel.custom_minimum_size.y = minf(170.0, viewport_size.y * 0.40)
     bottom_panel.custom_minimum_size.y = minf(300.0, viewport_size.y * 0.43) if controls_expanded else 92.0
     bottom_panel.offset_top = -bottom_panel.custom_minimum_size.y - 12
+
+func _add_actor_from_toolbar() -> void:
+    var preset=PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")
+    var actor_id=add_actor(preset)
+    if actor_id.is_empty():
+        return
+    _select(actor_id)
+    if not controls_expanded:
+        _toggle_controls()
+    _show_panel(false)
+    _message("Actor added. Select and pose the new model.")
 
 func _new_project() -> void:
     for entry in items.duplicate():
