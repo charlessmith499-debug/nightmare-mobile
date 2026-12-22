@@ -427,6 +427,7 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
+# Gray rigged GLB assets baked at RGB(200,200,200); keep the runtime material matching.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     # Keep the mannequin wireframe overlay. Use a high-visibility light color
     # so it cannot darken the imported actor into a charcoal silhouette.
