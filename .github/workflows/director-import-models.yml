@@ -38,6 +38,29 @@ jobs:
               doc=json.loads(data[20:20+chunklen])
               assert doc.get("skins") and doc.get("meshes"),f"Unrigged model {source}"
               assert any("JOINTS_0" in p.get("attributes",{}) for m in doc["meshes"] for p in m["primitives"]),f"No skin weights {source}"
+              # Replace imported GLB material colors, not merely the Godot overlay.
+              # Strip texture and vertex-color references so the neutral gray is visible.
+              for mat in doc.get("materials",[]):
+                  pbr=mat.setdefault("pbrMetallicRoughness",{})
+                  pbr["baseColorFactor"]=[200/255,200/255,200/255,1.0]
+                  pbr.pop("baseColorTexture",None)
+                  pbr["metallicFactor"]=0.0
+                  pbr["roughnessFactor"]=1.0
+                  mat.pop("extensions",None)
+                  mat.pop("normalTexture",None)
+                  mat.pop("occlusionTexture",None)
+                  mat.pop("emissiveTexture",None)
+                  mat["emissiveFactor"]=[0,0,0]
+                  mat["doubleSided"]=True
+              for mesh in doc["meshes"]:
+                  for prim in mesh["primitives"]:
+                      prim.get("attributes",{}).pop("COLOR_0",None)
+              encoded=json.dumps(doc,separators=(",",":")).encode()
+              encoded+=b" " * ((4-len(encoded)%4)%4)
+              binary_offset=20+chunklen
+              remaining=data[binary_offset:]
+              data=struct.pack("<4sII",b"glTF",2,12+8+len(encoded)+len(remaining))+struct.pack("<II",len(encoded),0x4e4f534a)+encoded+remaining
+              assert len(data)==struct.unpack_from("<I",data,8)[0]
               (root/dest).write_bytes(data)
               print(f"Imported {dest} ({len(data)} bytes, {len(doc['skins'])} skins)")
           PY
