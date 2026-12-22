@@ -65,6 +65,12 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
     var mapping={};var assets={}
     var current=scene.duplicate(true)
     if not _map_scene(current,mapping,assets):return "Export failed: missing scene asset."
+    # Character identity references are stored on the timeline, not necessarily
+    # among the scene items. Bundle them explicitly before writing the H3 graph.
+    for character in timeline.characters():
+        var identity=str(character.get("reference",""))
+        if identity!="" and not _add_asset(identity,mapping,assets):
+            return "Export failed: character reference image missing."
     for shot in data.shots:
         for side in ["start","end"]:
             if not _map_scene(shot[side],mapping,assets):return "Export failed: shot asset missing."
