@@ -828,21 +828,57 @@ func restore_snapshot(data: Dictionary) -> bool:
     return true
 
 func save_scene():
+    _commit_fields()
+    var payload=JSON.stringify({"schema":3,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  ")
     var tmp=SAVE_FILE+".tmp"
     var f=FileAccess.open(tmp,FileAccess.WRITE)
-    if f==null:_message("Unable to save scene");return
-    _commit_fields()
-    f.store_string(JSON.stringify({"schema":3,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  "));f.close()
-    var err=DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp),ProjectSettings.globalize_path(SAVE_FILE))
-    if err==OK:_message("Scene saved")
-    else:_message("Unable to commit scene save")
+    if f==null:_message("Unable to save project");return
+    f.store_string(payload)
+    f.flush()
+    f.close()
+    if FileAccess.get_file_as_string(tmp)!=payload:
+        _message("Project save verification failed")
+        return
+    var destination=ProjectSettings.globalize_path(SAVE_FILE)
+    var temp_path=ProjectSettings.globalize_path(tmp)
+    var backup=destination+".bak"
+    if FileAccess.file_exists(SAVE_FILE):
+        DirAccess.copy_absolute(destination,backup)
+    var err=DirAccess.rename_absolute(temp_path,destination)
+    if err!=OK:
+        _message("Unable to commit project save; backup retained")
+        return
+    _message("Project saved")
+
+func _read_saved_project(path: String) -> Dictionary:
+    if not FileAccess.file_exists(path):return {}
+    var data=JSON.parse_string(FileAccess.get_file_as_string(path))
+    if not data is Dictionary or data.get("schema")!=3:return {}
+    if not data.get("scene") is Dictionary or not data.get("timeline") is Dictionary:return {}
+    var candidate=Timeline.new()
+    if not candidate.from_dict(data.timeline):return {}
+    return data
+
 func load_scene():
-    if not FileAccess.file_exists(SAVE_FILE):_message("No saved scene yet");return
-    var data=JSON.parse_string(FileAccess.get_file_as_string(SAVE_FILE))
-    if data is Dictionary and data.get("schema")==3 and restore_snapshot(data.scene) and timeline.from_dict(data.timeline):
-        soundtrack_path=data.get("soundtrack","")
-        shot_index=-1;_refresh_shots();_message("Project loaded")
-    else:_message("Invalid scene file; existing scene retained")
+    var data=_read_saved_project(SAVE_FILE)
+    var recovered=false
+    if data.is_empty():
+        data=_read_saved_project(SAVE_FILE+".bak")
+        recovered=true
+    if data.is_empty():
+        _message("No valid saved project or backup")
+        return
+    if not restore_snapshot(data.scene):
+        _message("Saved project scene invalid")
+        return
+    if not timeline.from_dict(data.timeline):
+        _message("Saved project timeline invalid")
+        return
+    soundtrack_path=str(data.get("soundtrack",""))
+    shot_index=-1
+    _refresh_shots()
+    _message("Project recovered from backup" if recovered else "Project loaded")
+
 func _message(s: String):
     if is_instance_valid(status):status.text=s
 
