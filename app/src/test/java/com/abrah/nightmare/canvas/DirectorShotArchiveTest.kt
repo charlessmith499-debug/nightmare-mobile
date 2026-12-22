@@ -79,4 +79,26 @@ class DirectorShotArchiveTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun rejectsGuideOutsideShotFrameRange() {
+        val dir = createTempDir(prefix = "director-frame-")
+        try {
+            val start = File(dir, "start.png").apply { writeBytes(byteArrayOf(1)) }
+            val end = File(dir, "end.png").apply { writeBytes(byteArrayOf(2)) }
+            for (invalidFrame in listOf(-1, 56)) {
+                val shot = DirectorShotArchive.MaterializedShot(
+                    1, "Motion", start, end, listOf(invalidFrame to start),
+                    "cut", "", "", ""
+                )
+                try {
+                    DirectorShotArchive.renderPlan(listOf(shot))
+                    fail("Out-of-range guide frame $invalidFrame must fail")
+                } catch (expected: IllegalArgumentException) {
+                    assertTrue(expected.message!!.contains("56-frame"))
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
