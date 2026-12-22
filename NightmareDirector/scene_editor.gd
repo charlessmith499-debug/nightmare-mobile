@@ -435,6 +435,14 @@ func _apply_actor_wireframe(actor: Node3D) -> void:
     for mesh_node in meshes:
         if mesh_node.mesh == null:
             continue
+        # Use a predictable, well-lit neutral mannequin finish rather than
+        # unknown dark textures embedded in third-party character GLBs.
+        var body = StandardMaterial3D.new()
+        body.albedo_color = Color(0.79, 0.76, 0.72, 1.0)
+        body.roughness = 0.9
+        body.metallic = 0.0
+        body.cull_mode = BaseMaterial3D.CULL_DISABLED
+        mesh_node.material_override = body
         var overlay = MeshInstance3D.new()
         overlay.name = "AnatomicalWireframe"
         overlay.mesh = mesh_node.mesh
@@ -442,7 +450,7 @@ func _apply_actor_wireframe(actor: Node3D) -> void:
         overlay.skeleton = mesh_node.skeleton
         overlay.transform = mesh_node.transform
         var wire = StandardMaterial3D.new()
-        wire.albedo_color = Color(0.82, 0.96, 1.0, 1.0)
+        wire.albedo_color = Color(0.12, 0.18, 0.21, 1.0)
         wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
         wire.wireframe = true
         wire.cull_mode = BaseMaterial3D.CULL_DISABLED
