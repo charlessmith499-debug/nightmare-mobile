@@ -83,6 +83,12 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
         for keyframe in shot.keyframes:
             if keyframe.guide=="":missing_guides.append({"shot":i+1,"frame":int(keyframe.frame)})
     var abi=timeline.abi114_report()
+    # An exported render package must be consumable, not merely a valid ZIP.
+    # Keep incomplete work in the editable project save; refuse unusable H3 exports.
+    if not missing_guides.is_empty():
+        return "Export failed: %d missing shot guide images. Capture every start, end and keyframe guide first." % missing_guides.size()
+    if not abi.overflow_shots.is_empty():
+        return "Export failed: H3 supports at most 4 guides per shot. Reduce guides in shots %s." % str(abi.overflow_shots)
     var manifest={"abi114_guide_report":abi,"missing_guide_images":missing_guides,"workflow":"Workflow/shot.json","schema":1,"profile":"Director.ShotGuides.1","model":"MiniMax H3 Reference","fps":24,"frames_per_part":56,"shared_boundary_frames":1,"frames":timeline.frame_count(),"shots":data.shots.size(),"prompt":"Workflow/prompt.txt","timeline":"Workflow/timeline.json","scene":"Metadata/scene.json","soundtrack":mapping.get(soundtrack,""),"assets":public_assets}
     var destination=ProjectSettings.globalize_path(path)
     var tmp=destination+".tmp"
