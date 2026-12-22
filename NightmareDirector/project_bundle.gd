@@ -83,7 +83,8 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
             if keyframe.guide=="":missing_guides.append({"shot":i+1,"frame":int(keyframe.frame)})
     var abi=timeline.abi114_report()
     var manifest={"abi114_guide_report":abi,"missing_guide_images":missing_guides,"workflow":"Workflow/shot.json","schema":1,"profile":"Director.ShotGuides.1","model":"MiniMax H3 Reference","fps":24,"frames_per_part":56,"shared_boundary_frames":1,"frames":timeline.frame_count(),"shots":data.shots.size(),"prompt":"Workflow/prompt.txt","timeline":"Workflow/timeline.json","scene":"Metadata/scene.json","soundtrack":mapping.get(soundtrack,""),"assets":public_assets}
-    var tmp=path+".tmp"
+    var destination=ProjectSettings.globalize_path(path)
+    var tmp=destination+".tmp"
     var zip=ZIPPacker.new()
     if zip.open(tmp)!=OK:return "Export failed: cannot open destination."
     var ok=true
@@ -97,6 +98,6 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
     var end=zip.close()
     if not ok or end!=OK:
         DirAccess.remove_absolute(tmp);return "Export failed: ZIP incomplete."
-    if DirAccess.rename_absolute(tmp,path)!=OK:
+    if DirAccess.rename_absolute(tmp,destination)!=OK:
         DirAccess.remove_absolute(tmp);return "Export failed: cannot commit destination."
     return "Director project exported. Per-shot H3 importer required."+(" Missing rendered guides: "+str(missing_guides.size())+"." if not missing_guides.is_empty() else "")+(" ABI114 guide limit exceeded in shots "+str(abi.overflow_shots)+"; split or edit explicitly before H3 render." if not abi.overflow_shots.is_empty() else "")
