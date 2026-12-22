@@ -84,15 +84,21 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 val originalExt = displayName.substringAfterLast('.', "").lowercase()
                 val ext = when {
                     originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav") -> ".$originalExt"
-                    pendingRole == "object" -> ".glb"
                     name.contains("png") -> ".png"
                     name.contains("webp") -> ".webp"
                     name.contains("jpeg") -> ".jpg"
                     name.contains("mpeg") -> ".mp3"
                     name.contains("wav") -> ".wav"
-                    name.contains("gltf") || name.contains("octet-stream") -> ".glb"
+                    name.contains("gltf-binary") -> ".glb"
                     else -> ".bin"
                 }
+                val role = pendingRole ?: error("File picker request expired")
+                val allowed = when (role) {
+                    "object" -> setOf(".glb")
+                    "soundtrack" -> setOf(".mp3", ".wav")
+                    else -> setOf(".png", ".jpg", ".jpeg", ".webp")
+                }
+                require(ext in allowed) { "Unsupported $role file type: $ext" }
                 val dir = File(context.cacheDir, "director_imports").apply { mkdirs() }
                 val dest = File.createTempFile("selected_", ext, dir)
                 context.contentResolver.openInputStream(uri).use { input ->
