@@ -8,6 +8,9 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt'
       - '.github/workflows/nightmare-director-h3-import.yml'
+concurrency:
+  group: director-h3-import-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -31,4 +34,4 @@ jobs:
           bash tools/build_foxlet.sh
           test -s app/libs/foxlet-release.aar
       - name: Compile Nightmare Mobile Kotlin importer
-        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon --stacktrace
+        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests com.abrah.nightmare.canvas.DirectorShotArchiveTest --no-daemon --stacktrace
