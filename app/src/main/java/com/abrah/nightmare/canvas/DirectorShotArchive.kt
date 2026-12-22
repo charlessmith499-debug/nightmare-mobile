@@ -83,8 +83,18 @@ object DirectorShotArchive {
                     require(frame in 1..54) { "Invalid keyframe position" }
                     frame to (guide(key.optString("guide"), "shot ${i + 1} frame $frame") ?: "")
                 }
-                require(keyframes.map { it.first }.distinct().size == keyframes.size) {
-                    "Duplicate shot keyframe"
+                require(keyframes.map { it.first } == keyframes.map { it.first }.sorted().distinct()) {
+                    "Director keyframes must be strictly increasing without duplicates"
+                }
+                val transition = shot.optString("transition", "continuous")
+                require(transition == "continuous" || transition == "cut") {
+                    "Invalid shot transition"
+                }
+                if (i > 0 && transition == "continuous") {
+                    val previous = shotArray.getJSONObject(i - 1)
+                    require(shot.optString("start_guide") == previous.optString("end_guide")) {
+                        "Continuous shot must inherit the previous end guide"
+                    }
                 }
                 Shot(i + 1, shot.getString("action"),
                     guide(shot.optString("start_guide"), "shot ${i + 1} start"),
