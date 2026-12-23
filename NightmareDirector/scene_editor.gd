@@ -1704,6 +1704,7 @@ func _build_shot_ui():
     spin_return_count=_spin(pose_row,"Spin back",1,8,1)
     spin_return_count.value=4
     _button(pose_row,"Preview spin phase",_preview_spin_phase)
+    _button(pose_row,"Cancel spin preview",_cancel_spin_preview)
     _button(pose_row,"Save pose",_capture_keyframe)
     _button(pose_row,"Load pose",_load_keyframe)
     _button(pose_row,"Remove pose",_remove_keyframe)
@@ -1771,8 +1772,14 @@ func _refresh_shots():
     _refresh_keys()
 
 func _switch_shot(index: int):
-    spin_preview_base={}
-    spin_preview_context=""
+    # An unsaved preview must not silently become the next shot's scene.
+    if not spin_preview_base.is_empty():
+        var original=spin_preview_base.duplicate(true)
+        spin_preview_base={}
+        spin_preview_context=""
+        if not restore_snapshot(original):
+            _message("Could not restore spin preview before switching shots.")
+            return
     _commit_fields()
     shot_index=index;_refresh_shots()
     _load_boundary("start")
@@ -1980,6 +1987,19 @@ func _export_project():
         dialog.queue_free()
     )
     dialog.popup_centered_ratio(.9)
+
+## Discard an unsaved spin preview and restore its original editable scene.
+func _cancel_spin_preview() -> void:
+    if spin_preview_base.is_empty():
+        _message("No active spin preview to cancel.")
+        return
+    var original=spin_preview_base.duplicate(true)
+    spin_preview_base={}
+    spin_preview_context=""
+    if restore_snapshot(original):
+        _message("Spin preview cancelled. Original scene restored.")
+    else:
+        _message("Could not restore the original spin preview scene.")
 
 ## Preview the closest planned phase at the currently selected frame.
 ## This is deliberately opt-in: never overwrite existing timeline keyframes.
