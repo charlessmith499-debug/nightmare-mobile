@@ -365,8 +365,10 @@ func _create_ui():
     var project_row = HFlowContainer.new()
     top.add_child(project_row)
     _button(project_row,"New",_new_project)
-    _button(project_row,"Open",load_scene)
+    _button(project_row,"Open",func(): _pick_file("project"))
+    _button(project_row,"Recover",load_scene)
     _button(project_row,"Save",save_scene)
+    _button(project_row,"Save as",_save_project_as)
     _button(project_row,"Add actor",_add_actor_from_toolbar)
     _button(project_row,"Add scene",_add_scene_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
@@ -1143,6 +1145,24 @@ func _read_saved_project(path: String) -> Dictionary:
     if not candidate.from_dict(data.timeline):return {}
     return data
 
+func _save_project_as():
+    save_scene()
+    var path=_project_save_path()
+    if not FileAccess.file_exists(path):
+        _message("Save project locally before exporting")
+        return
+    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
+        wifi_direct.save_android_file(ProjectSettings.globalize_path(path),"NightmareDirector-%s.json" % project_id)
+    else:
+        _message("Project saved locally; native Save as requires Android")
+
+func _load_project_path(path: String):
+    var data=_read_saved_project(path)
+    if data.is_empty():
+        _message("Selected file is not a valid Director project")
+        return
+    _apply_loaded_project(data,false)
+
 func load_scene():
     var data=_read_saved_project(SAVE_FILE)
     var recovered=false
@@ -1152,6 +1172,9 @@ func load_scene():
     if data.is_empty():
         _message("No valid saved project or backup")
         return
+    _apply_loaded_project(data,recovered)
+
+func _apply_loaded_project(data: Dictionary,recovered: bool):
     if not restore_snapshot(data.scene):
         _message("Saved project scene invalid")
         return
@@ -1262,6 +1285,8 @@ func _android_file_selected(path: String):
 
 func _accept_picked_file(role: String,target: String,path: String):
     match role:
+        "project":
+            _load_project_path(path)
         "result":
             _exchange_read_result_path(path)
         "background":
