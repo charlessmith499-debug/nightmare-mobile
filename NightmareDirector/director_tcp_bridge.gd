@@ -28,7 +28,11 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
     if FileAccess.file_exists(saved_path):
         var saved=JSON.parse_string(FileAccess.get_file_as_string(saved_path))
         if saved is Dictionary:control_state=saved
-    return server.listen(PORT, bind_address)
+    var listen_error=server.listen(PORT, bind_address)
+    if listen_error!=OK:
+        secret=""
+        control_state={}
+    return listen_error
 
 func stop() -> void:
     if peer != null:peer.disconnect_from_host()
@@ -137,6 +141,10 @@ func _pull() -> void:
         if leases.has(name) and now-float(leases[name])<LEASE_SECONDS:continue
         var parsed=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(name)))
         if not parsed is Dictionary:continue
+        # Never send unrelated JSON or malformed shot instructions to the phone.
+        if parsed.get("type")!="SHOT_READY":continue
+        if not _safe_id(str(parsed.get("project_id",""))) or not _safe_id(str(parsed.get("shot_id",""))):continue
+        if not parsed.get("revision") is int or int(parsed.revision)<1:continue
         leases[name]=now
         _reply({"type":"QUEUED","filename":name,"payload":parsed})
         return
