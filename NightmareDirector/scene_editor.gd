@@ -1402,6 +1402,15 @@ func _pose_from_shot_text() -> void:
     var instruction=action_field.text.to_lower() if action_field!=null else str(timeline.shots[shot_index].action).to_lower()
     var rig=_rig(item)
     if rig==null:return
+    # Accept natural phrasing such as "she raises her left arm" rather than
+    # requiring the exact imperative "raise left arm". Normalize only the
+    # verb/possessive grammar; the selected actor still controls pose target.
+    var normalized=instruction
+    for verb in ["raises","lifts","extends","stretches","straightens","bends","flexes"]:
+        normalized=normalized.replace(verb+" ",verb.trim_suffix("s")+" ")
+    for possessive in ["her ","his ","their ","the ","my "]:
+        normalized=normalized.replace(possessive,"")
+    instruction=normalized
     var applied=0
     var limbs=[
         {"name":"left arm","upper":"upperarm01.L","lower":"lowerarm01.L","out":Vector3(-1,0,0),"up":Vector3(0,1,0)},
