@@ -1121,10 +1121,18 @@ func save_scene():
     project_file.store_string(payload)
     project_file.flush()
     project_file.close()
-    if FileAccess.get_file_as_string(project_tmp)!=payload or DirAccess.rename_absolute(ProjectSettings.globalize_path(project_tmp),ProjectSettings.globalize_path(project_path))!=OK:
+    if FileAccess.get_file_as_string(project_tmp)!=payload:
         _message("Latest project saved, but per-project recovery copy failed")
         return
-    _message("Project saved with independent recovery copy")
+    var project_destination=ProjectSettings.globalize_path(project_path)
+    if FileAccess.file_exists(project_path):
+        if DirAccess.copy_absolute(project_destination,project_destination+".bak")!=OK:
+            _message("Latest project saved, but per-project backup failed")
+            return
+    if DirAccess.rename_absolute(ProjectSettings.globalize_path(project_tmp),project_destination)!=OK:
+        _message("Latest project saved, but per-project recovery copy failed")
+        return
+    _message("Project saved with independent recovery copy and backup")
 
 func _read_saved_project(path: String) -> Dictionary:
     if not FileAccess.file_exists(path):return {}
