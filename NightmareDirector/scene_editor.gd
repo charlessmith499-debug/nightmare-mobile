@@ -1417,6 +1417,26 @@ func _pose_from_shot_text() -> void:
         if direction==Vector3.ZERO:continue
         _aim_segment(rig,bone_name,child_name,direction)
         applied+=1
+    # Bend an elbow or knee by rotating the corresponding lower limb.
+    # Respect locks and retain the remaining bones exactly as positioned.
+    var bends=[
+        {"label":"left elbow","bone":"lowerarm01.L","axis":Vector3(1,0,0)},
+        {"label":"right elbow","bone":"lowerarm01.R","axis":Vector3(1,0,0)},
+        {"label":"left knee","bone":"lowerleg01.L","axis":Vector3(1,0,0)},
+        {"label":"right knee","bone":"lowerleg01.R","axis":Vector3(1,0,0)}
+    ]
+    for bend in bends:
+        var label=str(bend.label)
+        var bone_name=str(bend.bone)
+        if item.get("locked_joints",{}).has(bone_name):continue
+        var bend_requested=false
+        for phrase in ["bend "+label,"flex "+label]:
+            if instruction.contains(phrase):bend_requested=true
+        if not bend_requested:continue
+        var index=rig.find_bone(bone_name)
+        if index<0:continue
+        rig.set_bone_pose_rotation(index,Quaternion(bend.axis,deg_to_rad(60.0)))
+        applied+=1
     if applied>0:
         rig.force_update_all_bone_transforms()
         _refresh_joint_controls()
