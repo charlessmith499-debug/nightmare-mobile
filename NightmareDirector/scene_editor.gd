@@ -1948,6 +1948,11 @@ func _exchange_write_json(path: String, data: Dictionary) -> bool:
     file.close()
     return true
 
+func _exchange_original_request_path(record: Dictionary) -> String:
+    # Durable, per-shot request; unlike the legacy outbox this is never
+    # overwritten by a later shot or assembly request.
+    return EXCHANGE_OUTGOING.path_join("original_%s_r%d.source" % [str(record.shot_id),int(record.revision)])
+
 func _exchange_send_shot():
     _commit_fields()
     if not _exchange_require_manifest():return
@@ -1960,7 +1965,8 @@ func _exchange_send_shot():
         # Reuse the exact same revision; never change a completed result.
         # Requeue only the durable original request. Rebuilding from a
         # newly edited timeline could silently change a running revision.
-        var retry_payload=JSON.parse_string(FileAccess.get_file_as_string(EXCHANGE_OUTBOX)) if FileAccess.file_exists(EXCHANGE_OUTBOX) else null
+        var original_path=_exchange_original_request_path(record)
+        var retry_payload=JSON.parse_string(FileAccess.get_file_as_string(original_path)) if FileAccess.file_exists(original_path) else null
         if not retry_payload is Dictionary or retry_payload.get("type")!="SHOT_READY" or retry_payload.get("project_id")!=exchange_manifest.project_id or retry_payload.get("shot_id")!=record.shot_id or retry_payload.get("revision")!=record.revision:
             _message("Original shot request unavailable; refusing to alter the active revision")
             return
@@ -1974,6 +1980,17 @@ func _exchange_send_shot():
         return
     var payload=ShotExchange.shot_ready(exchange_manifest,timeline.to_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
     if payload.is_empty():return
+    # Save the immutable request by shot and revision before any state change.
+    # Do not overwrite an existing revision with different instructions.
+    var original_path=_exchange_original_request_path(record)
+    if FileAccess.file_exists(original_path):
+        var previous_request=JSON.parse_string(FileAccess.get_file_as_string(original_path))
+        if not previous_request is Dictionary or previous_request!=payload:
+            _message("Shot revision already has different instructions; revise the shot first")
+            return
+    elif not _exchange_write_json(original_path,payload):
+        _message("Could not preserve original shot request")
+        return
     # Write before changing status so failed writes do not strand a shot.
     if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
         _message("Could not write outgoing shot")
