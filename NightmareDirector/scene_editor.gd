@@ -1623,7 +1623,11 @@ func _pose_from_shot_text() -> void:
             angle_pattern.compile("(?:bend|flex)\\s+"+escaped_label+angle_suffix)
             angle_match=angle_pattern.search(instruction)
         if angle_match==null and instruction.contains("both "+plural):
-            angle_pattern.compile("both\\s+"+plural+angle_suffix)
+            angle_pattern.compile("(?:bend|flex)?\\s*both\\s+"+plural+angle_suffix)
+            angle_match=angle_pattern.search(instruction)
+        if angle_match==null:
+            # A bilateral command can also omit "both": "bend knees to 90 degrees".
+            angle_pattern.compile("(?:bend|flex)\\s+"+plural+angle_suffix)
             angle_match=angle_pattern.search(instruction)
         if angle_match!=null:
             bend_degrees=clampf(float(angle_match.get_string(1)),0.0,150.0)
