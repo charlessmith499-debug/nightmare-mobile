@@ -1586,8 +1586,16 @@ func _pose_from_shot_text() -> void:
         if not bend_requested:continue
         var index=rig.find_bone(bone_name)
         if index<0:continue
-        # Apply a deterministic bend relative to the rig rest pose.
-        rig.set_bone_pose_rotation(index,rig.get_bone_rest(index).basis.get_rotation_quaternion().inverse()*Quaternion(bend.axis,deg_to_rad(60.0))*rig.get_bone_rest(index).basis.get_rotation_quaternion())
+        # Use an explicitly requested bend angle when present, rather than
+        # always imposing a fixed 60-degree bend. Limit to anatomical range.
+        var bend_degrees=60.0
+        var angle_pattern=RegEx.new()
+        angle_pattern.compile("(\\\\d{1,3})\\\\s*(?:degrees|degree|°)")
+        var angle_match=angle_pattern.search(instruction)
+        if angle_match!=null:
+            bend_degrees=clampf(float(angle_match.get_string(1)),0.0,150.0)
+        var rest_rotation=rig.get_bone_rest(index).basis.get_rotation_quaternion()
+        rig.set_bone_pose_rotation(index,rest_rotation.inverse()*Quaternion(bend.axis,deg_to_rad(bend_degrees))*rest_rotation)
         applied+=1
     if applied>0 or not support_type.is_empty():
         rig.force_update_all_bone_transforms()
