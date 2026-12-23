@@ -2,6 +2,7 @@ extends RefCounted
 const PART_FRAMES=56
 const FPS=24
 var shots: Array[Dictionary]=[]
+var original_pasted_text=""
 var music=""
 var summary="One continuous sequence. Follow the numbered shots in order."
 var ambience="None unless specified in an individual shot."
@@ -36,7 +37,7 @@ func get_keyframe(i: int,frame: int) -> Dictionary:
         if int(k.frame)==frame:return k
     return {}
 func to_dict() -> Dictionary:
-    return {"schema":1,"shots":shots.duplicate(true),"music":music,"summary":summary,"ambience":ambience}
+    return {"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"summary":summary,"ambience":ambience}
 func from_dict(data: Dictionary) -> bool:
     if data.get("schema")!=1 or not data.get("shots") is Array or data.shots.size()>1000:return false
     var replacement: Array[Dictionary]=[]
@@ -59,7 +60,7 @@ func from_dict(data: Dictionary) -> bool:
             last=frame
         replacement.append(copy)
     shots=replacement
-    music=str(data.get("music",""));summary=str(data.get("summary",summary));ambience=str(data.get("ambience",ambience))
+    original_pasted_text=str(data.get("original_pasted_text",""));music=str(data.get("music",""));summary=str(data.get("summary",summary));ambience=str(data.get("ambience",ambience))
     return true
 func clean(s: String) -> String:
     return s.strip_edges().replace("[","(").replace("]",")")
