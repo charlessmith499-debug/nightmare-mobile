@@ -1406,8 +1406,13 @@ func _pose_from_shot_text() -> void:
     # requiring the exact imperative "raise left arm". Normalize only the
     # verb/possessive grammar; the selected actor still controls pose target.
     var normalized=instruction
-    for verb in ["raises","lifts","extends","stretches","straightens","bends","flexes"]:
-        normalized=normalized.replace(verb+" ",verb.trim_suffix("s")+" ")
+    var verb_forms={
+        "raises":"raise", "lifts":"lift", "extends":"extend",
+        "stretches":"stretch", "straightens":"straighten",
+        "bends":"bend", "flexes":"flex"
+    }
+    for conjugated in verb_forms:
+        normalized=normalized.replace(conjugated+" ",verb_forms[conjugated]+" ")
     for possessive in ["her ","his ","their ","the ","my "]:
         normalized=normalized.replace(possessive,"")
     instruction=normalized
