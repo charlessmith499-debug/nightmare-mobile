@@ -7,6 +7,7 @@ const SAVE_FILE = "user://director_project_v3.json"
 const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
+const ChoreographyPlan = preload("res://choreography_plan.gd")
 const H3PromptImport = preload("res://h3_prompt_import.gd")
 const ShotExchange = preload("res://shot_exchange.gd")
 const DirectorTCPBridge = preload("res://director_tcp_bridge.gd")
@@ -63,6 +64,8 @@ var scene_controls: VBoxContainer
 var shot_controls: VBoxContainer
 var shot_index=-1
 var pose_frame: SpinBox
+var spin_out_count: SpinBox
+var spin_return_count: SpinBox
 var pose_note: LineEdit
 var key_menu: OptionButton
 var capturing=false
@@ -1694,6 +1697,11 @@ func _build_shot_ui():
         if i>0:pose_frame.value=int(key_menu.get_item_metadata(i));_load_keyframe()
     )
     _button(pose_row,"Apply text pose",_pose_from_shot_text)
+    spin_out_count=_spin(pose_row,"Spin out",1,8,1)
+    spin_out_count.value=4
+    spin_return_count=_spin(pose_row,"Spin back",1,8,1)
+    spin_return_count.value=4
+    _button(pose_row,"Preview spin phase",_preview_spin_phase)
     _button(pose_row,"Save pose",_capture_keyframe)
     _button(pose_row,"Load pose",_load_keyframe)
     _button(pose_row,"Remove pose",_remove_keyframe)
@@ -1968,6 +1976,54 @@ func _export_project():
         dialog.queue_free()
     )
     dialog.popup_centered_ratio(.9)
+
+## Preview the closest planned phase at the currently selected frame.
+## This is deliberately opt-in: never overwrite existing timeline keyframes.
+## Lead = selected actor; follower = the other actor in the current scene.
+func _preview_spin_phase() -> void:
+    if shot_index<0 or shot_index>=timeline.shots.size():
+        _message("Select a shot before previewing choreography.")
+        return
+    var lead=_find(selected_id)
+    if lead.is_empty() or lead.kind!="actor":
+        _message("Select the leading actor first.")
+        return
+    var followers=[]
+    for candidate in items:
+        if candidate.kind=="actor" and str(candidate.id)!=selected_id:
+            followers.append(str(candidate.id))
+    if followers.size()!=1:
+        _message("Spin preview requires exactly two actors. Select the leader.")
+        return
+    var plan=ChoreographyPlan.plan_spin_pair(selected_id,followers[0],int(spin_out_count.value),int(spin_return_count.value))
+    if plan.has("error"):
+        _message(str(plan.error))
+        return
+    var assigned=ChoreographyPlan.assign_frames(plan,1,54)
+    if assigned.has("error"):
+        _message(str(assigned.error))
+        return
+    var preview=ChoreographyPlan.preview_root_keyframes(snapshot(),assigned)
+    if preview.has("error"):
+        _message(str(preview.error))
+        return
+    var target=int(pose_frame.value)
+    var chosen={}
+    var nearest=1000
+    for phase in preview.keyframes:
+        var difference=abs(int(phase.frame)-target)
+        if difference<nearest:
+            nearest=difference
+            chosen=phase
+    if chosen.is_empty():
+        _message("No spin phase could be previewed.")
+        return
+    if not restore_snapshot(chosen.scene):
+        _message("Could not restore choreography preview.")
+        return
+    pose_frame.value=int(chosen.frame)
+    pose_note.text=str(chosen.note)
+    _message("Spin phase preview only. Check hand contact and footwork, then Save pose to keep it.")
 
 func _capture_keyframe():
     if capturing or shot_index<0:return
