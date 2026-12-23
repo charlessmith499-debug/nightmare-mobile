@@ -50,5 +50,22 @@ func _initialize() -> void:
     overlapping.items[1].position=[0.0,0.0,0.0]
     assert(Planner.preview_root_keyframes(overlapping,quarter).has("error"))
     assert(original==untouched)
+    var groups=Planner.partition_for_guide_budget(quarter,4,false)
+    assert(not groups.has("error"))
+    var phases_seen=0
+    for group in groups.groups:
+        assert(group.total_guides<=4)
+        assert(group.continuous==(phases_seen>0))
+        assert(group.start_phase_index==phases_seen)
+        phases_seen+=group.phases.size()
+    assert(phases_seen==32)
+    var with_history=Planner.partition_for_guide_budget(quarter,4,true)
+    assert(not with_history.has("error"))
+    phases_seen=0
+    for group in with_history.groups:
+        assert(group.total_guides<=4)
+        phases_seen+=group.phases.size()
+    assert(phases_seen==32)
+    assert(Planner.partition_for_guide_budget(quarter,2,true).has("error"))
     print("CHOREOGRAPHY_PLAN_TESTS_PASSED")
     quit(0)
