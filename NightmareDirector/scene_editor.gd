@@ -57,6 +57,9 @@ var items: Array[Dictionary] = []
 var selected_id = ""
 var next_id = 1
 var camera: Camera3D
+var render_camera: Camera3D
+var render_camera_marker: MeshInstance3D
+var render_preview = false
 var camera_yaw = 0.12
 var camera_pitch = 0.19
 var camera_distance = 6.0
@@ -286,6 +289,20 @@ func _create_stage():
     camera.fov = 39
     camera.current = true
     add_child(camera)
+    render_camera = Camera3D.new()
+    render_camera.name = "ShotRenderCamera"
+    render_camera.fov = 39
+    add_child(render_camera)
+    render_camera.position = Vector3(0, 2.0, 5.0)
+    render_camera.look_at(Vector3(0, 1.0, 0))
+    render_camera_marker = MeshInstance3D.new()
+    render_camera_marker.name = "RenderCameraMarker"
+    var marker_mesh = BoxMesh.new()
+    marker_mesh.size = Vector3(0.25, 0.18, 0.35)
+    render_camera_marker.mesh = marker_mesh
+    render_camera_marker.material_override = material(Color("#86c5ed"))
+    add_child(render_camera_marker)
+    render_camera_marker.global_transform = render_camera.global_transform
     selection_marker = MeshInstance3D.new()
     var tor = TorusMesh.new()
     tor.inner_radius = 0.37
@@ -377,6 +394,8 @@ func _create_ui():
     _button(itemrow,"Duplicate",duplicate_selected)
     _button(itemrow,"Remove",remove_selected)
     _button(itemrow,"Frame all",frame_all)
+    _button(itemrow,"Move shot camera",_place_render_camera_at_editor)
+    _button(itemrow,"Preview shot camera",_toggle_render_camera_preview)
     _button(itemrow,"◀ View",func(): camera_yaw-=0.35; _update_camera())
     _button(itemrow,"View ▶",func(): camera_yaw+=0.35; _update_camera())
     var transform_row = HFlowContainer.new()
@@ -791,12 +810,26 @@ func duplicate_selected():
     if q.kind=="actor":_apply_bones(new_item,_bone_snapshot(q))
     _select(id)
 
+func _place_render_camera_at_editor() -> void:
+    render_camera.global_transform = camera.global_transform
+    render_camera_marker.global_transform = render_camera.global_transform
+    _message("Shot camera placed at the editor viewpoint.")
+
+func _toggle_render_camera_preview() -> void:
+    render_preview = not render_preview
+    render_camera.current = render_preview
+    camera.current = not render_preview
+    render_camera_marker.visible = not render_preview
+    _message("Shot camera preview" if render_preview else "Editor camera restored")
+
 func _update_camera():
     camera_pitch=clamp(camera_pitch,-.1,1.1)
     camera_distance=clamp(camera_distance,2.0,18.0)
     var offset=Vector3(sin(camera_yaw)*cos(camera_pitch),sin(camera_pitch),cos(camera_yaw)*cos(camera_pitch))*camera_distance
     camera.position=camera_target+offset
     camera.look_at(camera_target)
+    if render_camera_marker!=null:
+        render_camera_marker.visible = not render_preview
 
 func frame_all():
     if items.is_empty():return
