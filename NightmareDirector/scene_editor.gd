@@ -560,12 +560,12 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 # Keep the GLB Skeleton3D and mesh skinning intact for pose editing.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled; void fragment() { ALBEDO = vec3(0.045, 0.065, 0.09); ALPHA = 1.0; }"
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled, depth_draw_never; void fragment() { ALBEDO = vec3(0.84, 0.91, 0.96); ALPHA = 0.85; }"
     var material=ShaderMaterial.new()
     material.shader=shader
     for mesh_node in actor.find_children("*","MeshInstance3D",true,false):
         if mesh_node.mesh!=null:
-            mesh_node.material_override=material
+            mesh_node.material_overlay=material
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()
