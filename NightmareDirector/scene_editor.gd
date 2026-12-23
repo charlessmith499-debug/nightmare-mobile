@@ -1832,6 +1832,10 @@ func _exchange_queue_outgoing(payload: Dictionary) -> bool:
     var shot_id=str(payload.get("shot_id","project"))
     var revision=int(payload.get("revision",0))
     var filename="%s_%s_r%d.json" % [str(payload.get("type","message")),shot_id,revision]
+    if payload.get("type")=="PROJECT_ASSEMBLE":
+        # Assembly has no shot revision. Key its immutable queue entry by the
+        # approved clip list, so a later corrected assembly cannot collide.
+        filename="PROJECT_ASSEMBLE_%s.json" % JSON.stringify(payload).sha256_text()
     var destination=EXCHANGE_OUTGOING.path_join(filename)
     if FileAccess.file_exists(destination):
         var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
@@ -2167,6 +2171,11 @@ func _exchange_assemble():
     if request.is_empty():
         _message("All shots must be approved before assembly")
         return
-    if _exchange_write_json(EXCHANGE_OUTBOX,request) and _exchange_queue_outgoing(request):
-        _message("PROJECT_ASSEMBLE queued (Mobile stitching not yet connected)")
-    else:_message("Could not write assembly request")
+    if not _exchange_queue_outgoing(request):
+        _message("Could not queue assembly request")
+        return
+    # This legacy copy is optional; the durable transfer queue is authoritative.
+    if not _exchange_write_json(EXCHANGE_OUTBOX,request):
+        _message("PROJECT_ASSEMBLE queued; legacy outbox copy unavailable")
+        return
+    _message("PROJECT_ASSEMBLE queued (Mobile stitching not yet connected)")
