@@ -45,6 +45,10 @@ var sound_field: LineEdit
 var music_field: LineEdit
 var name_field: LineEdit
 var support_menu: OptionButton
+var joint_menu: OptionButton
+var joint_rotation: Array[SpinBox] = []
+var joint_lock_button: Button
+var joint_controls_updating = false
 var scene_controls: VBoxContainer
 var shot_controls: VBoxContainer
 var shot_index=-1
@@ -437,6 +441,17 @@ func _create_ui():
     identity_row.add_child(support_menu)
     _button(identity_row,"Pose on object",_pose_on_object)
     _button(identity_row,"Reset pose",_reset_pose)
+    var joint_row=HFlowContainer.new()
+    scene_controls.add_child(joint_row)
+    joint_menu=OptionButton.new()
+    joint_menu.custom_minimum_size=Vector2(150,44)
+    joint_row.add_child(joint_menu)
+    joint_menu.item_selected.connect(func(_index): _refresh_joint_controls())
+    for axis in ["Joint X","Joint Y","Joint Z"]:
+        var joint_spin=_spin(joint_row,axis,-180,180,1)
+        joint_rotation.append(joint_spin)
+        joint_spin.value_changed.connect(func(_value): _apply_joint_rotation())
+    joint_lock_button=_button(joint_row,"Lock joint",_toggle_joint_lock)
     _build_shot_ui()
     status = Label.new()
     status.text = "Select an actor or object to edit its position."
@@ -787,6 +802,7 @@ func _select(id: String):
         _message("Selected: "+q.label)
     else:selection_marker.visible=false
     updating=false
+    _refresh_joint_menu()
 
 func _apply_fields():
     if updating:return
@@ -910,7 +926,7 @@ func snapshot() -> Dictionary:
     for i in items:
         var p=i.node.position
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
-            "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"support":i.get("support",{})})
+            "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{})})
     return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
 
 
@@ -934,6 +950,7 @@ func restore_snapshot(data: Dictionary) -> bool:
         if preset=="Custom" and not FileAccess.file_exists(row.get("asset","")):return false
         if row.get("reference","")!="" and not FileAccess.file_exists(row.reference):return false
         if not row.get("bones",{}) is Dictionary:return false
+        if not row.get("locked_joints",{}) is Dictionary:return false
         ids[id]=true
     if data.get("background","")!="" and not FileAccess.file_exists(data.background):return false
     for i in items:i.node.queue_free()
@@ -945,7 +962,7 @@ func restore_snapshot(data: Dictionary) -> bool:
         var q=_find(id)
         var angles=row.get("rotation",[0,row.get("rotation_y",0),0])
         q.node.rotation_degrees=Vector3(angles[0],angles[1],angles[2]);q.node.scale=Vector3.ONE*float(row.get("scale",1))
-        q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{})
+        q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{});q["locked_joints"]=row.get("locked_joints",{})
         _apply_bones(q,row.get("bones",{}))
     next_id=max(next_id,int(data.get("next_id",next_id)))
     for i in items:
@@ -1139,6 +1156,62 @@ func _accept_picked_file(role: String,target: String,path: String):
             else:_message("Soundtrack not imported.")
 
 
+func _refresh_joint_menu() -> void:
+    if joint_menu==null:return
+    joint_controls_updating=true
+    joint_menu.clear()
+    var item=_find(selected_id)
+    var rig=_rig(item) if not item.is_empty() else null
+    if rig!=null:
+        for bone_index in range(rig.get_bone_count()):
+            joint_menu.add_item(rig.get_bone_name(bone_index))
+            joint_menu.set_item_metadata(joint_menu.item_count-1,bone_index)
+    joint_controls_updating=false
+    _refresh_joint_controls()
+
+func _selected_joint() -> Dictionary:
+    var item=_find(selected_id)
+    if item.is_empty() or joint_menu==null or joint_menu.selected<0:return {}
+    var rig=_rig(item)
+    if rig==null:return {}
+    var bone_index=int(joint_menu.get_item_metadata(joint_menu.selected))
+    if bone_index<0 or bone_index>=rig.get_bone_count():return {}
+    return {"item":item,"rig":rig,"index":bone_index,"name":rig.get_bone_name(bone_index)}
+
+func _refresh_joint_controls() -> void:
+    if joint_rotation.is_empty():return
+    joint_controls_updating=true
+    var joint=_selected_joint()
+    var angles=Vector3.ZERO
+    var locked=false
+    if not joint.is_empty():
+        angles=joint.rig.get_bone_pose_rotation(joint.index).get_euler()*180.0/PI
+        locked=joint.item.get("locked_joints",{}).has(joint.name)
+    for i in range(joint_rotation.size()):
+        joint_rotation[i].editable=not joint.is_empty() and not locked
+        joint_rotation[i].value=[angles.x,angles.y,angles.z][i]
+    if joint_lock_button!=null:
+        joint_lock_button.disabled=joint.is_empty()
+        joint_lock_button.text="Unlock joint" if locked else "Lock joint"
+    joint_controls_updating=false
+
+func _apply_joint_rotation() -> void:
+    if joint_controls_updating:return
+    var joint=_selected_joint()
+    if joint.is_empty() or joint.item.get("locked_joints",{}).has(joint.name):return
+    var angles=Vector3(deg_to_rad(joint_rotation[0].value),deg_to_rad(joint_rotation[1].value),deg_to_rad(joint_rotation[2].value))
+    joint.rig.set_bone_pose_rotation(joint.index,Basis.from_euler(angles).get_rotation_quaternion())
+    joint.rig.force_update_all_bone_transforms()
+
+func _toggle_joint_lock() -> void:
+    var joint=_selected_joint()
+    if joint.is_empty():return
+    var locks=joint.item.get("locked_joints",{}).duplicate()
+    if locks.has(joint.name):locks.erase(joint.name)
+    else:locks[joint.name]=true
+    joint.item["locked_joints"]=locks
+    _refresh_joint_controls()
+
 func _rig(item: Dictionary) -> Skeleton3D:
     if item.get("kind")!="actor":return null
     var rigs=item.node.find_children("*","Skeleton3D",true,false)
@@ -1222,6 +1295,7 @@ func _reset_pose():
     var rig=_rig(item)
     if rig==null:return
     rig.reset_bone_poses();item.erase("support")
+    _refresh_joint_controls()
     item.node.rotation=Vector3.ZERO;item.node.position.y=0
     _select(selected_id)
 
