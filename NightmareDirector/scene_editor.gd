@@ -1845,7 +1845,12 @@ func _exchange_start_polling():
 func _exchange_queue_outgoing(payload: Dictionary) -> bool:
     var shot_id=str(payload.get("shot_id","project"))
     var revision=int(payload.get("revision",0))
-    var filename="%s_%s_r%d.json" % [str(payload.get("type","message")),shot_id,revision]
+    # Include the project identity so separate projects cannot overwrite or
+    # block one another when shot IDs and revision numbers happen to match.
+    var project_id=str(payload.get("project_id",""))
+    if project_id.is_empty() or not project_id.is_valid_filename() or project_id.contains("/") or project_id.contains("\\"):
+        return false
+    var filename="%s_%s_%s_r%d.json" % [str(payload.get("type","message")),project_id,shot_id,revision]
     if payload.get("type")=="PROJECT_ASSEMBLE":
         # Assembly has no shot revision. Key its immutable queue entry by the
         # approved clip list, so a later corrected assembly cannot collide.
