@@ -1107,7 +1107,11 @@ func save_scene() -> bool:
     var temp_path=ProjectSettings.globalize_path(tmp)
     var backup=destination+".bak"
     if FileAccess.file_exists(SAVE_FILE):
-        DirAccess.copy_absolute(destination,backup)
+        # A damaged latest-save file must not overwrite a usable backup.
+        if not _read_saved_project(SAVE_FILE).is_empty():
+            if DirAccess.copy_absolute(destination,backup)!=OK:
+                _message("Could not preserve latest-project backup; save aborted")
+                return false
     var err=DirAccess.rename_absolute(temp_path,destination)
     if err!=OK:
         _message("Unable to commit project save; backup retained")
@@ -1128,9 +1132,11 @@ func save_scene() -> bool:
         return false
     var project_destination=ProjectSettings.globalize_path(project_path)
     if FileAccess.file_exists(project_path):
-        if DirAccess.copy_absolute(project_destination,project_destination+".bak")!=OK:
-            _message("Latest project saved, but per-project backup failed")
-            return false
+        # Retain the last known-good recovery file if the current copy is corrupt.
+        if not _read_saved_project(project_path).is_empty():
+            if DirAccess.copy_absolute(project_destination,project_destination+".bak")!=OK:
+                _message("Latest project saved, but per-project backup failed")
+                return false
     if DirAccess.rename_absolute(ProjectSettings.globalize_path(project_tmp),project_destination)!=OK:
         _message("Latest project saved, but per-project recovery copy failed")
         return false
