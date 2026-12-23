@@ -37,6 +37,48 @@ class DirectorShotArchiveTest {
         }
     }
 
+    @Test fun selectedH3FrameCountControlsGuidesAndBoundaries() {
+        val dir = createTempDir(prefix = "director-h3-duration-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val start = image("start.png")
+            val middle = image("middle.png")
+            val boundary = image("boundary.png")
+            val end = image("end.png")
+            val shots = listOf(
+                DirectorShotArchive.MaterializedShot(1, "Spin out", start, boundary,
+                    listOf(72 to middle), "cut", "", "", ""),
+                DirectorShotArchive.MaterializedShot(2, "Spin back", boundary, end,
+                    emptyList(), "continuous", "", "", "")
+            )
+            val plan = DirectorShotArchive.renderPlan(shots, framesPerShot = 124)
+            assertEquals(listOf(0, 72, 123), plan[0].guides.map { it.frame })
+            assertEquals(listOf(0, 123), plan[1].guides.map { it.frame })
+            assertEquals(123, plan[0].lastGlobalFrame)
+            assertEquals(123, plan[1].firstGlobalFrame)
+            assertEquals(246, plan[1].lastGlobalFrame)
+            try {
+                DirectorShotArchive.renderPlan(shots, framesPerShot = 56)
+                fail("Guide beyond selected H3 duration must fail")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("selected shot duration"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun rejectsInvalidH3FrameCounts() {
+        for (frames in listOf(0, 1, 10001)) {
+            try {
+                DirectorShotArchive.renderPlan(emptyList(), framesPerShot = frames)
+                fail("Invalid H3 frame count $frames must fail")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("frames per shot"))
+            }
+        }
+    }
+
     @Test fun rejectsBrokenContinuousBoundary() {
         val dir = createTempDir(prefix = "director-boundary-")
         try {
@@ -94,7 +136,7 @@ class DirectorShotArchiveTest {
                     DirectorShotArchive.renderPlan(listOf(shot))
                     fail("Out-of-range guide frame $invalidFrame must fail")
                 } catch (expected: IllegalArgumentException) {
-                    assertTrue(expected.message!!.contains("56-frame"))
+                    assertTrue(expected.message!!.contains("selected shot duration"))
                 }
             }
         } finally {
