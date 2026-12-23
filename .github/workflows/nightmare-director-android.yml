@@ -52,7 +52,7 @@ jobs:
           set -euxo pipefail
           test -s scene_editor.gd
           echo 'Revision 22 editor updated for missing-asset fallback and responsive UI'
-          echo '95b8fef69a18762461ed22df28c27f27a700a5284027aa87abcf3946bf20ee7b  director_tcp_bridge.gd' | sha256sum --check
+          test "$(git hash-object director_tcp_bridge.gd)" = '6c579758029f0592cf6c17c821b207c6a1199516'
       - name: Build Wi-Fi Direct Android plugin
         working-directory: NightmareDirector/android_wifi_direct_plugin
         run: |
