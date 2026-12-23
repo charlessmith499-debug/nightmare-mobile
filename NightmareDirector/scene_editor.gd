@@ -2036,13 +2036,14 @@ func _exchange_send_shot():
     # Save the immutable request by shot and revision before any state change.
     # Do not overwrite an existing revision with different instructions.
     var original_path=_exchange_original_request_path(record)
-    if not _exchange_save_original(original_path,payload):
-        _message("Could not preserve original shot request, or revision conflicts with saved instructions")
-        return
-    # Validate dependencies without mutating the live manifest.
+    # Check dependencies before creating an immutable request. Otherwise a
+    # rejected shot could leave an orphan source file that blocks later edits.
     var candidate=exchange_manifest.duplicate(true)
     if not ShotExchange.mark_generating(candidate,shot_index):
         _message("Previous continuous shot needs approval first")
+        return
+    if not _exchange_save_original(original_path,payload):
+        _message("Could not preserve original shot request, or revision conflicts with saved instructions")
         return
     # The original request is durable, so commit generating state before
     # exposing the request to the phone. A failed queue can be retried safely.
