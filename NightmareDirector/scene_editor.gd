@@ -1944,11 +1944,12 @@ func _exchange_prepare():
     if not old.is_empty():
         _message("Shot count changed. Existing manifest preserved; do not reset completed clips")
         return
-    exchange_manifest=ShotExchange.new_manifest("director_local_project",timeline.to_dict())
-    if ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+    var candidate=ShotExchange.new_manifest("director_local_project",timeline.to_dict())
+    if ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):
+        exchange_manifest=candidate
         _message("Exchange manifest prepared")
     else:
-        _message("Could not save exchange manifest")
+        _message("Could not save exchange manifest; existing state retained")
 
 func _exchange_require_manifest() -> bool:
     if exchange_manifest.is_empty():
@@ -1959,6 +1960,19 @@ func _exchange_require_manifest() -> bool:
     if exchange_manifest.shots.size()!=timeline.shots.size():
         _message("Timeline/manifest mismatch; refusing unsafe transfer")
         return false
+    # A manifest loaded directly from disk must pass the same original-request
+    # identity check as one loaded through Prepare exchange.
+    for i in range(exchange_manifest.shots.size()):
+        var record=exchange_manifest.shots[i]
+        var original_path=_exchange_original_request_path(record)
+        if FileAccess.file_exists(original_path):
+            var saved_request=JSON.parse_string(FileAccess.get_file_as_string(original_path))
+            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision:
+                _message("Saved render request identity mismatch; refusing transfer")
+                return false
+        elif record.status!="pending":
+            _message("Active shot has no preserved request; refusing unsafe transfer")
+            return false
     return true
 
 func _exchange_write_json(path: String, data: Dictionary) -> bool:
