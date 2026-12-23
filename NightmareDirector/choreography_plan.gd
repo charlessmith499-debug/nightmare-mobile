@@ -66,6 +66,8 @@ static func preview_root_keyframes(scene: Dictionary, assigned: Dictionary) -> D
     var lead_origin=Vector3(float(lead.position[0]),float(lead.position[1]),float(lead.position[2]))
     var follow_origin=Vector3(float(follow.position[0]),float(follow.position[1]),float(follow.position[2]))
     var separation=follow_origin-lead_origin
+    if separation.length_squared()<0.01:
+        return {"error":"Actors are too close together for a visible spin orbit. Separate them before previewing."}
     var phase_count=assigned.phases.size()
     if phase_count==0:return {"error":"No choreography phases."}
     var results=[]
