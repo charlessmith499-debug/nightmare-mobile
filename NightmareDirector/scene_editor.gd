@@ -1950,6 +1950,24 @@ func _exchange_write_json(path: String, data: Dictionary) -> bool:
     file.close()
     return true
 
+func _exchange_save_original(path: String, payload: Dictionary) -> bool:
+    # Never expose a partially written source file as a recoverable request.
+    if FileAccess.file_exists(path):
+        var saved=JSON.parse_string(FileAccess.get_file_as_string(path))
+        return saved is Dictionary and saved==payload
+    var temporary=path+".tmp"
+    if not _exchange_write_json(temporary,payload):return false
+    var dir=DirAccess.open(path.get_base_dir())
+    if dir==null:return false
+    if FileAccess.file_exists(path):
+        dir.remove(temporary.get_file())
+        var saved=JSON.parse_string(FileAccess.get_file_as_string(path))
+        return saved is Dictionary and saved==payload
+    if dir.rename(temporary.get_file(),path.get_file())!=OK:
+        dir.remove(temporary.get_file())
+        return false
+    return true
+
 func _exchange_original_request_path(record: Dictionary) -> String:
     # Durable, per-shot request; unlike the legacy outbox this is never
     # overwritten by a later shot or assembly request.
@@ -1985,13 +2003,8 @@ func _exchange_send_shot():
     # Save the immutable request by shot and revision before any state change.
     # Do not overwrite an existing revision with different instructions.
     var original_path=_exchange_original_request_path(record)
-    if FileAccess.file_exists(original_path):
-        var previous_request=JSON.parse_string(FileAccess.get_file_as_string(original_path))
-        if not previous_request is Dictionary or previous_request!=payload:
-            _message("Shot revision already has different instructions; revise the shot first")
-            return
-    elif not _exchange_write_json(original_path,payload):
-        _message("Could not preserve original shot request")
+    if not _exchange_save_original(original_path,payload):
+        _message("Could not preserve original shot request, or revision conflicts with saved instructions")
         return
     # Validate dependencies without mutating the live manifest.
     var candidate=exchange_manifest.duplicate(true)
