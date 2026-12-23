@@ -1,0 +1,30 @@
+extends SceneTree
+const Import=preload("res://h3_prompt_import.gd")
+const Timeline=preload("res://shot_timeline.gd")
+func _initialize():
+    var raw="subject_definitions:\nS1 is Alice.\n\nsummary:\nA dance.\n\nretention_analysis:\nReference 1 controls Alice.\n\ndetailed_description:\n[Shot 1]\nAlice steps left.\nCamera: Wide.\n[Shot 2]\nAlice spins.\nSound: Footsteps.\n\noverall_soundscape:\nWind.\n\nnon_diegetic_music:\nOne tango track."
+    var scene={"items":[]}
+    var timeline=Timeline.new()
+    var result=Import.apply(timeline,raw,scene)
+    assert(result.ok)
+    assert(result.sections.size()==6)
+    assert(timeline.shots.size()==2)
+    assert(timeline.shots[0].camera=="Wide.")
+    assert(timeline.shots[1].sound=="Footsteps.")
+    assert(timeline.prompt_sections.retention_analysis=="Reference 1 controls Alice.")
+    assert(timeline.compile_prompt().contains("S1 is Alice."))
+    var key={"frame":27,"scene":scene,"guide":"guide.png","note":"Hold"}
+    timeline.shots[0].keyframes.append(key)
+    var partial=Import.apply(timeline,"summary:\nA new dance.",scene)
+    assert(partial.ok)
+    assert(timeline.summary=="A new dance.")
+    assert(timeline.shots.size()==2)
+    assert(timeline.shots[0].keyframes.size()==1)
+    assert(timeline.original_pasted_text==raw)
+    var loaded=Timeline.new()
+    assert(loaded.from_dict(timeline.to_dict()))
+    assert(loaded.prompt_sections.subject_definitions=="S1 is Alice.")
+    assert(loaded.original_pasted_text==raw)
+    assert(loaded.compile_prompt().contains("A new dance."))
+    print("H3_MASTER_IMPORT_TESTS_PASSED")
+    quit(0)
