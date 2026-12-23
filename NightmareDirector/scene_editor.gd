@@ -1216,7 +1216,8 @@ func _pick_file(role: String):
     dialog.access=FileDialog.ACCESS_FILESYSTEM
     dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
     dialog.title="Select "+role
-    if role=="object":dialog.filters=PackedStringArray(["*.glb ; Self-contained 3D object"])
+    if role=="result":dialog.filters=PackedStringArray(["*.json ; Shot result"])
+    elif role=="object":dialog.filters=PackedStringArray(["*.glb ; Self-contained 3D object"])
     elif role=="soundtrack":dialog.filters=PackedStringArray(["*.wav ; WAV audio","*.mp3 ; MP3 audio"])
     else:dialog.filters=PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Images"])
     add_child(dialog)
@@ -1236,6 +1237,8 @@ func _android_file_selected(path: String):
 
 func _accept_picked_file(role: String,target: String,path: String):
     match role:
+        "result":
+            _exchange_read_result_path(path)
         "background":
             var p=import_photo(path)
             if p!="" and set_background(p):_message("Background imported. Adjust camera and objects to match.")
@@ -2118,6 +2121,9 @@ func _exchange_send_shot():
     _message("SHOT_READY queued; Wi-Fi Direct client can pull it" if director_bridge.server.is_listening() else "SHOT_READY saved; awaiting Wi-Fi Direct connection")
 
 func _exchange_pick_result():
+    _pick_file("result")
+
+func _exchange_pick_result_legacy():
     var dialog=FileDialog.new()
     dialog.title="Import SHOT_COMPLETE result JSON"
     dialog.access=FileDialog.ACCESS_FILESYSTEM
