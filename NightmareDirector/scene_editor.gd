@@ -1508,6 +1508,17 @@ func _pose_from_shot_text() -> void:
     for possessive in ["her ","his ","their ","the ","my "]:
         normalized=normalized.replace(possessive,"")
     instruction=normalized
+    # Do not silently claim a successful pose when the imported GLB uses
+    # an incompatible bone naming scheme. Report it so rig mapping can be
+    # corrected before anyone relies on generated pose guides.
+    var required_bones=["upperarm01.L","lowerarm01.L","upperarm01.R","lowerarm01.R","upperleg01.L","lowerleg01.L","upperleg01.R","lowerleg01.R"]
+    var missing_bones=[]
+    for required_name in required_bones:
+        if rig.find_bone(required_name)<0:
+            missing_bones.append(required_name)
+    if not missing_bones.is_empty():
+        _message("Cannot apply text pose: mannequin rig is missing "+", ".join(missing_bones)+".")
+        return
     # Support-aware posing: place the selected actor onto the nearest matching
     # furniture rather than leaving a seated or lying pose floating in space.
     var support_type=""
@@ -1537,17 +1548,6 @@ func _pose_from_shot_text() -> void:
         item=_find(selected_id)
         rig=_rig(item)
         if rig==null:return
-    # Do not silently claim a successful pose when the imported GLB uses
-    # an incompatible bone naming scheme. Report it so rig mapping can be
-    # corrected before anyone relies on generated pose guides.
-    var required_bones=["upperarm01.L","lowerarm01.L","upperarm01.R","lowerarm01.R","upperleg01.L","lowerleg01.L","upperleg01.R","lowerleg01.R"]
-    var missing_bones=[]
-    for required_name in required_bones:
-        if rig.find_bone(required_name)<0:
-            missing_bones.append(required_name)
-    if not missing_bones.is_empty():
-        _message("Cannot apply text pose: mannequin rig is missing "+", ".join(missing_bones)+".")
-        return
     var applied=0
     var limbs=[
         {"name":"left arm","upper":"upperarm01.L","lower":"lowerarm01.L","out":Vector3(-1,0,0),"up":Vector3(0,1,0)},
