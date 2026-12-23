@@ -1644,6 +1644,7 @@ func _build_shot_ui():
     key_menu.item_selected.connect(func(i):
         if i>0:pose_frame.value=int(key_menu.get_item_metadata(i));_load_keyframe()
     )
+    _button(pose_row,"Apply text pose",_pose_from_shot_text)
     _button(pose_row,"Save pose",_capture_keyframe)
     _button(pose_row,"Load pose",_load_keyframe)
     _button(pose_row,"Remove pose",_remove_keyframe)
