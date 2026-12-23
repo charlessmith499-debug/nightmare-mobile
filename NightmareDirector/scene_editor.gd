@@ -76,6 +76,7 @@ var scale_box: SpinBox
 var updating = false
 var moving = false
 var orbiting = false
+var dragging_render_camera = false
 var drag_offset = Vector3.ZERO
 var top_panel: PanelContainer
 var bottom_panel: PanelContainer
@@ -303,6 +304,14 @@ func _create_stage():
     render_camera_marker.material_override = material(Color("#86c5ed"))
     add_child(render_camera_marker)
     render_camera_marker.global_transform = render_camera.global_transform
+    var camera_pick_body = StaticBody3D.new()
+    camera_pick_body.set_meta("director_camera_marker",true)
+    render_camera_marker.add_child(camera_pick_body)
+    var camera_pick_shape = CollisionShape3D.new()
+    var camera_pick_box = BoxShape3D.new()
+    camera_pick_box.size = Vector3(0.55,0.55,0.55)
+    camera_pick_shape.shape = camera_pick_box
+    camera_pick_body.add_child(camera_pick_shape)
     selection_marker = MeshInstance3D.new()
     var tor = TorusMesh.new()
     tor.inner_radius = 0.37
@@ -396,6 +405,10 @@ func _create_ui():
     _button(itemrow,"Frame all",frame_all)
     _button(itemrow,"Move shot camera",_place_render_camera_at_editor)
     _button(itemrow,"Preview shot camera",_toggle_render_camera_preview)
+    _button(itemrow,"Camera up",func(): _nudge_render_camera(Vector3(0,0.1,0)))
+    _button(itemrow,"Camera down",func(): _nudge_render_camera(Vector3(0,-0.1,0)))
+    _button(itemrow,"Camera left",func(): _nudge_render_camera(Vector3(-0.1,0,0)))
+    _button(itemrow,"Camera right",func(): _nudge_render_camera(Vector3(0.1,0,0)))
     _button(itemrow,"◀ View",func(): camera_yaw-=0.35; _update_camera())
     _button(itemrow,"View ▶",func(): camera_yaw+=0.35; _update_camera())
     var transform_row = HFlowContainer.new()
@@ -815,6 +828,11 @@ func _place_render_camera_at_editor() -> void:
     render_camera_marker.global_transform = render_camera.global_transform
     _message("Shot camera placed at the editor viewpoint.")
 
+func _nudge_render_camera(offset: Vector3) -> void:
+    render_camera.position += offset
+    render_camera_marker.global_transform = render_camera.global_transform
+    _message("Shot camera position updated.")
+
 func _toggle_render_camera_preview() -> void:
     render_preview = not render_preview
     render_camera.current = render_preview
@@ -859,15 +877,25 @@ func _unhandled_input(event):
                 var from=camera.project_ray_origin(event.position)
                 var to=from+camera.project_ray_normal(event.position)*100
                 var hit=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from,to))
-                if hit.has("collider") and hit.collider.has_meta("director_id"):
+                if not render_preview and hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
+                    var camera_ground=_ground_at(event.position,render_camera.position.y)
+                    if camera_ground!=null:
+                        drag_offset=render_camera.position-camera_ground
+                        dragging_render_camera=true
+                elif hit.has("collider") and hit.collider.has_meta("director_id"):
                     _select(str(hit.collider.get_meta("director_id")))
                     var q=_find(selected_id)
                     var g=_ground_at(event.position,q.node.position.y)
                     if g!=null:drag_offset=q.node.position-g;moving=true
                 else:orbiting=true
-            else:moving=false;orbiting=false
+            else:moving=false;orbiting=false;dragging_render_camera=false
     elif event is InputEventMouseMotion:
-        if moving:
+        if dragging_render_camera:
+            var camera_ground=_ground_at(event.position,render_camera.position.y)
+            if camera_ground!=null:
+                render_camera.position=camera_ground+drag_offset
+                render_camera_marker.global_transform=render_camera.global_transform
+        elif moving:
             var q=_find(selected_id)
             if q.is_empty():return
             var g=_ground_at(event.position,q.node.position.y)
