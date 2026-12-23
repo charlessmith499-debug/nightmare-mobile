@@ -3,6 +3,7 @@ const PART_FRAMES=56
 const FPS=24
 var shots: Array[Dictionary]=[]
 var original_pasted_text=""
+var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":"","detailed_description":"","overall_soundscape":"","non_diegetic_music":""}
 var music=""
 var summary="One continuous sequence. Follow the numbered shots in order."
 var ambience="None unless specified in an individual shot."
@@ -37,7 +38,7 @@ func get_keyframe(i: int,frame: int) -> Dictionary:
         if int(k.frame)==frame:return k
     return {}
 func to_dict() -> Dictionary:
-    return {"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"summary":summary,"ambience":ambience}
+    return {"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"prompt_sections":prompt_sections.duplicate(true),"summary":summary,"ambience":ambience}
 func from_dict(data: Dictionary) -> bool:
     if data.get("schema")!=1 or not data.get("shots") is Array or data.shots.size()>1000:return false
     var replacement: Array[Dictionary]=[]
@@ -60,7 +61,12 @@ func from_dict(data: Dictionary) -> bool:
             last=frame
         replacement.append(copy)
     shots=replacement
-    original_pasted_text=str(data.get("original_pasted_text",""));music=str(data.get("music",""));summary=str(data.get("summary",summary));ambience=str(data.get("ambience",ambience))
+    original_pasted_text=str(data.get("original_pasted_text",""));
+    var saved_sections=data.get("prompt_sections",{})
+    if saved_sections is Dictionary:
+        for key in prompt_sections:
+            if saved_sections.get(key) is String:prompt_sections[key]=saved_sections[key]
+    music=str(data.get("music",""));summary=str(data.get("summary",summary));ambience=str(data.get("ambience",ambience))
     return true
 func clean(s: String) -> String:
     return s.strip_edges().replace("[","(").replace("]",")")
@@ -88,7 +94,7 @@ func compile_prompt() -> String:
         var name=clean(str(actor.get("subject","")))
         if name.is_empty():name="Actor "+str(i+1)
         out+="S%d is %s. Preserve identity, hair, proportions and clothing from the assigned character reference.\n" % [i+1,name]
-    out+="\nsummary:\n"+clean(summary)+"\n\nretention_analysis:\nCharacter references define identity and clothing. Pose guides define body position and object contact only, not appearance. Environment reference defines setting. Keep subjects distinct.\n\ndetailed_description:\nComplete each numbered shot before starting the next. In continuous shots preserve prior ending positions, physical contacts, camera orientation and movement direction. Only change scene at explicitly marked scene cuts. Do not repeat completed actions.\n"
+    if not str(prompt_sections.subject_definitions).strip_edges().is_empty():out="subject_definitions:\n"+str(prompt_sections.subject_definitions).strip_edges()+"\n"\n    out+="\nsummary:\n"+clean(summary)+"\n\nretention_analysis:\n"+(clean(str(prompt_sections.retention_analysis)) if not str(prompt_sections.retention_analysis).strip_edges().is_empty() else "Character references define identity and clothing. Pose guides define body position and object contact only, not appearance. Environment reference defines setting. Keep subjects distinct.")+"\n\ndetailed_description:\nComplete each numbered shot before starting the next. In continuous shots preserve prior ending positions, physical contacts, camera orientation and movement direction. Only change scene at explicitly marked scene cuts. Do not repeat completed actions.\n"
     for i in range(shots.size()):
         var shot=shots[i]
         out+="\n[Shot %d]\n%s\n" % [i+1,clean(shot.action)]
