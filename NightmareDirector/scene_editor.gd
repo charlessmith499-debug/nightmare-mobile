@@ -66,6 +66,8 @@ var shot_index=-1
 var pose_frame: SpinBox
 var spin_out_count: SpinBox
 var spin_return_count: SpinBox
+var spin_preview_base: Dictionary = {}
+var spin_preview_context = ""
 var pose_note: LineEdit
 var key_menu: OptionButton
 var capturing=false
@@ -1769,6 +1771,8 @@ func _refresh_shots():
     _refresh_keys()
 
 func _switch_shot(index: int):
+    spin_preview_base={}
+    spin_preview_context=""
     _commit_fields()
     shot_index=index;_refresh_shots()
     _load_boundary("start")
@@ -2003,7 +2007,13 @@ func _preview_spin_phase() -> void:
     if assigned.has("error"):
         _message(str(assigned.error))
         return
-    var preview=ChoreographyPlan.preview_root_keyframes(snapshot(),assigned)
+    # Use a stable baseline for all phases. Otherwise repeated previews rotate
+    # an already-rotated follower and accumulate position/rotation drift.
+    var context=str(shot_index)+"|"+selected_id+"|"+followers[0]+"|"+str(int(spin_out_count.value))+"|"+str(int(spin_return_count.value))
+    if spin_preview_context!=context or spin_preview_base.is_empty():
+        spin_preview_base=snapshot()
+        spin_preview_context=context
+    var preview=ChoreographyPlan.preview_root_keyframes(spin_preview_base,assigned)
     if preview.has("error"):
         _message(str(preview.error))
         return
@@ -2027,6 +2037,8 @@ func _preview_spin_phase() -> void:
 
 func _capture_keyframe():
     if capturing or shot_index<0:return
+    spin_preview_base={}
+    spin_preview_context=""
     _commit_fields()
     var index=shot_index
     var frame=int(pose_frame.value)
