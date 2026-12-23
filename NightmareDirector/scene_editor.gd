@@ -7,6 +7,7 @@ const SAVE_FILE = "user://director_project_v3.json"
 const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
+const H3PromptImport = preload("res://h3_prompt_import.gd")
 const ShotExchange = preload("res://shot_exchange.gd")
 const DirectorTCPBridge = preload("res://director_tcp_bridge.gd")
 const EXCHANGE_MANIFEST = "user://director_shot_manifest.json"
@@ -1135,6 +1136,8 @@ func _build_shot_ui():
     music_field=_line(details,"Continuous music instructions")
     _button(details,"Soundtrack file",func(): _pick_file("soundtrack"))
     _button(details,"Export project ZIP",_export_project)
+    _button(details,"Paste complete H3 prompt",_master_h3_prompt)
+    _button(details,"H3 sections",_h3_sections)
     _button(details,"Paste shot text",_paste_shot_text)
     _button(details,"Preview prompt",_preview_prompt)
     var exchange_row=HFlowContainer.new()
@@ -1232,6 +1235,70 @@ func _capture_guide() -> String:
         if img!=null and not img.is_empty():guide=_store_asset(img.save_png_to_buffer(),"png")
     capturing=false
     return guide
+
+func _master_h3_prompt():
+    _commit_fields()
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Paste complete MiniMax H3 prompt"
+    dialog.ok_button_text="Populate sections"
+    var editor=TextEdit.new()
+    editor.custom_minimum_size=Vector2(440,380)
+    editor.placeholder_text="subject_definitions:\n...\nsummary:\n...\ndetailed_description:\n[Shot 1]\n..."
+    editor.text=timeline.original_pasted_text
+    dialog.add_child(editor);add_child(dialog)
+    dialog.confirmed.connect(func():
+        var result=H3PromptImport.apply(timeline,editor.text,snapshot())
+        if not result.ok:
+            _message(result.error)
+        else:
+            _refresh_shots()
+            _message("Updated "+str(result.sections.size())+" H3 sections and "+str(result.shots)+" numbered shots. Existing pose guides retained.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.9)
+
+func _h3_sections():
+    _commit_fields()
+    var dialog=AcceptDialog.new()
+    dialog.title="Edit H3 prompt sections"
+    var layout=VBoxContainer.new()
+    var tabs=TabContainer.new()
+    tabs.custom_minimum_size=Vector2(460,350)
+    var editors={}
+    for key in H3PromptImport.HEADERS:
+        var editor=TextEdit.new()
+        editor.name=key
+        editor.text=str(timeline.prompt_sections.get(key,""))
+        editor.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+        tabs.add_child(editor)
+        editors[key]=editor
+    layout.add_child(tabs)
+    var save_button=Button.new()
+    save_button.text="Save section changes"
+    layout.add_child(save_button)
+    save_button.pressed.connect(func():
+        var changed={}
+        for key in H3PromptImport.HEADERS:
+            var value=editors[key].text
+            if value!=str(timeline.prompt_sections.get(key,"")):
+                changed[key]=value
+        if changed.is_empty():
+            _message("No section changes.")
+            return
+        var source=""
+        for key in H3PromptImport.HEADERS:
+            if changed.has(key):source+=key+":\n"+changed[key]+"\n\n"
+        var result=H3PromptImport.apply(timeline,source,snapshot())
+        if result.ok:
+            _refresh_shots()
+            _message("Saved "+str(changed.size())+" H3 sections.")
+        else:_message(result.error)
+    )
+    dialog.add_child(layout);add_child(dialog)
+    dialog.confirmed.connect(dialog.queue_free)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.9)
 
 func _paste_shot_text():
     _commit_fields()
