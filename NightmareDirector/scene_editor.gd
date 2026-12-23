@@ -81,6 +81,9 @@ var updating = false
 var moving = false
 var orbiting = false
 var dragging_render_camera = false
+var dragging_joint = false
+var joint_drag_start = Vector2.ZERO
+var joint_drag_original = Quaternion.IDENTITY
 var drag_offset = Vector3.ZERO
 var top_panel: PanelContainer
 var bottom_panel: PanelContainer
@@ -563,6 +566,7 @@ func _button(parent: Container, text: String, action: Callable):
     b.custom_minimum_size = Vector2(90,48)
     b.pressed.connect(action)
     parent.add_child(b)
+    return b
 
 func _spin(parent: Container, title: String, mn: float, mx: float, inc: float) -> SpinBox:
     var group = VBoxContainer.new()
@@ -884,6 +888,20 @@ func _ground_at(screen: Vector2, height: float) -> Variant:
     var t=(height-start.y)/ray.y
     return start+ray*t if t>0 else null
 
+func _try_begin_joint_drag(screen_position: Vector2) -> bool:
+    var joint=_selected_joint()
+    if joint.is_empty() or joint.item.get("locked_joints",{}).has(joint.name):return false
+    var rig: Skeleton3D=joint.rig
+    var bone_transform=rig.global_transform*rig.get_bone_global_pose(joint.index)
+    var joint_world=bone_transform.origin
+    if camera.is_position_behind(joint_world):return false
+    if camera.unproject_position(joint_world).distance_to(screen_position)>32.0:return false
+    joint_drag_start=screen_position
+    joint_drag_original=rig.get_bone_pose_rotation(joint.index)
+    dragging_joint=true
+    _message("Dragging joint: "+joint.name)
+    return true
+
 func _unhandled_input(event):
     if event is InputEventMouseButton:
         if event.button_index==MOUSE_BUTTON_WHEEL_UP and event.pressed:camera_distance-=.4;_update_camera()
@@ -893,7 +911,9 @@ func _unhandled_input(event):
                 var from=camera.project_ray_origin(event.position)
                 var to=from+camera.project_ray_normal(event.position)*100
                 var hit=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from,to))
-                if not render_preview and hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
+                if not render_preview and _try_begin_joint_drag(event.position):
+                    pass
+                elif not render_preview and hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
                     var camera_ground=_ground_at(event.position,render_camera.position.y)
                     if camera_ground!=null:
                         drag_offset=render_camera.position-camera_ground
@@ -904,9 +924,23 @@ func _unhandled_input(event):
                     var g=_ground_at(event.position,q.node.position.y)
                     if g!=null:drag_offset=q.node.position-g;moving=true
                 else:orbiting=true
-            else:moving=false;orbiting=false;dragging_render_camera=false
+            else:
+                moving=false
+                orbiting=false
+                dragging_render_camera=false
+                dragging_joint=false
     elif event is InputEventMouseMotion:
-        if dragging_render_camera:
+        if dragging_joint:
+            var joint=_selected_joint()
+            if joint.is_empty() or joint.item.get("locked_joints",{}).has(joint.name):
+                dragging_joint=false
+                return
+            var delta=event.position-joint_drag_start
+            var change=Quaternion(Vector3.UP,-delta.x*0.008)*Quaternion(Vector3.RIGHT,-delta.y*0.008)
+            joint.rig.set_bone_pose_rotation(joint.index,(joint_drag_original*change).normalized())
+            joint.rig.force_update_all_bone_transforms()
+            _refresh_joint_controls()
+        elif dragging_render_camera:
             var camera_ground=_ground_at(event.position,render_camera.position.y)
             if camera_ground!=null:
                 render_camera.position=camera_ground+drag_offset
