@@ -1,0 +1,41 @@
+name: H3 timed-guide native patch verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'backend-patches/dit/105-h3-intermediate-timed-guides.sdcpp.patch'
+      - '.github/workflows/h3-timed-guides.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact H3 diffusion revision
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/happyyzy/stable-diffusion.cpp.git upstream
+          git -C upstream fetch --depth=1 origin 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+      - name: Apply native H3 timed-guide patch without fuzz
+        run: |
+          cd upstream
+          git apply --check ../backend-patches/dit/105-h3-intermediate-timed-guides.sdcpp.patch
+          git apply ../backend-patches/dit/105-h3-intermediate-timed-guides.sdcpp.patch
+          git diff --check
+      - name: Verify real VAE encode and diffusion reference wiring
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          video=Path('upstream/src/pipeline/video.cpp').read_text()
+          header=Path('upstream/include/stable-diffusion.h').read_text()
+          assert 'const int32_t* h3_timed_guide_frames;' in header
+          assert 'sd->encode_first_stage(video_image)' in video
+          assert 'latents.keyframe_indices.push_back(frame_index)' in video
+          assert 'sd_vid_gen_params->h3_timed_guide_frames[i]' in video
+          assert 'add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i]' in video
+          assert 'keyframes and Ref2VA references cannot be used together' not in video
+          print('Native guide wiring static checks passed; model inference NOT tested')
+          PY
