@@ -1958,9 +1958,11 @@ func _exchange_send_shot():
     if record.status=="generating":
         # Recover a lost queue file after a crash or interrupted transfer.
         # Reuse the exact same revision; never change a completed result.
-        var retry_payload=ShotExchange.shot_ready(exchange_manifest,timeline.to_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
-        if retry_payload.is_empty():
-            _message("Cannot recover shot payload")
+        # Requeue only the durable original request. Rebuilding from a
+        # newly edited timeline could silently change a running revision.
+        var retry_payload=JSON.parse_string(FileAccess.get_file_as_string(EXCHANGE_OUTBOX)) if FileAccess.file_exists(EXCHANGE_OUTBOX) else null
+        if not retry_payload is Dictionary or retry_payload.get("type")!="SHOT_READY" or retry_payload.get("project_id")!=exchange_manifest.project_id or retry_payload.get("shot_id")!=record.shot_id or retry_payload.get("revision")!=record.revision:
+            _message("Original shot request unavailable; refusing to alter the active revision")
             return
         if _exchange_queue_outgoing(retry_payload):
             _message("Pending shot transfer restored; existing revision preserved")
@@ -2075,12 +2077,15 @@ func _exchange_read_result():
 
 func _exchange_approve():
     if not _exchange_require_manifest():return
-    if not ShotExchange.approve_shot(exchange_manifest,shot_index):
+    var candidate=exchange_manifest.duplicate(true)
+    if not ShotExchange.approve_shot(candidate,shot_index):
         _message("Only a completed shot with ending frames can be approved")
         return
-    if ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+    if ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):
+        exchange_manifest=candidate
         _message("Shot approved; next continuous shot can proceed")
-    else:_message("Could not save approval")
+    else:
+        _message("Could not save approval; previous state retained")
 
 func _exchange_assemble():
     if not _exchange_require_manifest():return
