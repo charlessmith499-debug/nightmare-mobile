@@ -64,6 +64,8 @@ var camera: Camera3D
 var render_camera: Camera3D
 var render_camera_marker: MeshInstance3D
 var render_preview = false
+var shot_camera_fields: Array[SpinBox] = []
+var shot_camera_fields_updating = false
 var camera_yaw = 0.12
 var camera_pitch = 0.19
 var camera_distance = 6.0
@@ -416,6 +418,13 @@ func _create_ui():
     _button(itemrow,"Camera down",func(): _nudge_render_camera(Vector3(0,-0.1,0)))
     _button(itemrow,"Camera left",func(): _nudge_render_camera(Vector3(-0.1,0,0)))
     _button(itemrow,"Camera right",func(): _nudge_render_camera(Vector3(0.1,0,0)))
+    var camera_row=HFlowContainer.new()
+    scene_controls.add_child(camera_row)
+    for camera_field in ["Shot pitch","Shot yaw","Shot roll","Shot FOV"]:
+        var field=_spin(camera_row,camera_field,10.0 if camera_field=="Shot FOV" else -180.0,120.0 if camera_field=="Shot FOV" else 180.0,1.0)
+        shot_camera_fields.append(field)
+        field.value_changed.connect(func(_v): _apply_shot_camera_fields())
+    _refresh_shot_camera_fields()
     _button(itemrow,"◀ View",func(): camera_yaw-=0.35; _update_camera())
     _button(itemrow,"View ▶",func(): camera_yaw+=0.35; _update_camera())
     var transform_row = HFlowContainer.new()
@@ -846,7 +855,22 @@ func duplicate_selected():
 func _place_render_camera_at_editor() -> void:
     render_camera.global_transform = camera.global_transform
     render_camera_marker.global_transform = render_camera.global_transform
+    _refresh_shot_camera_fields()
     _message("Shot camera placed at the editor viewpoint.")
+
+func _refresh_shot_camera_fields() -> void:
+    if shot_camera_fields.size()!=4 or render_camera==null:return
+    shot_camera_fields_updating=true
+    var angles=render_camera.rotation_degrees
+    var values=[angles.x,angles.y,angles.z,render_camera.fov]
+    for i in range(4):shot_camera_fields[i].value=values[i]
+    shot_camera_fields_updating=false
+
+func _apply_shot_camera_fields() -> void:
+    if shot_camera_fields_updating or render_camera==null or shot_camera_fields.size()!=4:return
+    render_camera.rotation_degrees=Vector3(shot_camera_fields[0].value,shot_camera_fields[1].value,shot_camera_fields[2].value)
+    render_camera.fov=shot_camera_fields[3].value
+    render_camera_marker.global_transform=render_camera.global_transform
 
 func _nudge_render_camera(offset: Vector3) -> void:
     render_camera.position += offset
@@ -1041,6 +1065,7 @@ func restore_snapshot(data: Dictionary) -> bool:
                 render_camera.rotation_degrees=Vector3(float(shot_rot[0]),float(shot_rot[1]),float(shot_rot[2]))
                 render_camera.fov=clampf(float(shot_cam.get("fov",39.0)),10.0,120.0)
                 render_camera_marker.global_transform=render_camera.global_transform
+                _refresh_shot_camera_fields()
     _select(str(data.get("selected","")))
     return true
 
