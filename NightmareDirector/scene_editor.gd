@@ -1935,9 +1935,13 @@ func _exchange_poll_incoming():
         var response=JSON.parse_string(FileAccess.get_file_as_string(path))
         if not response is Dictionary:continue
         if response.get("type")!="SHOT_COMPLETE":continue
+        # The incoming folder is shared by all projects. Never stage images
+        # from another project or associate them with the active manifest.
+        if str(response.get("project_id",""))!=project_id:continue
         if exchange_manifest.is_empty():
             exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
         if exchange_manifest.is_empty():return
+        if exchange_manifest.get("project_id","")!=project_id:continue
         var candidate=exchange_manifest.duplicate(true)
         var prepared=_exchange_ingest_frames(response)
         if prepared.is_empty():continue
