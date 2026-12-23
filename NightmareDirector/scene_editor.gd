@@ -889,17 +889,35 @@ func _ground_at(screen: Vector2, height: float) -> Variant:
     return start+ray*t if t>0 else null
 
 func _try_begin_joint_drag(screen_position: Vector2) -> bool:
-    var joint=_selected_joint()
-    if joint.is_empty() or joint.item.get("locked_joints",{}).has(joint.name):return false
-    var rig: Skeleton3D=joint.rig
-    var bone_transform=rig.global_transform*rig.get_bone_global_pose(joint.index)
-    var joint_world=bone_transform.origin
-    if camera.is_position_behind(joint_world):return false
-    if camera.unproject_position(joint_world).distance_to(screen_position)>32.0:return false
+    # Pick the nearest visible joint of the selected actor, not merely the
+    # currently selected entry in the joint menu.
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":return false
+    var rig=_rig(item)
+    if rig==null or joint_menu==null:return false
+    var closest_index=-1
+    var closest_distance=32.0
+    for bone_index in range(rig.get_bone_count()):
+        var world_position=(rig.global_transform*rig.get_bone_global_pose(bone_index)).origin
+        if camera.is_position_behind(world_position):continue
+        var distance=camera.unproject_position(world_position).distance_to(screen_position)
+        if distance<closest_distance:
+            closest_distance=distance
+            closest_index=bone_index
+    if closest_index<0:return false
+    var bone_name=rig.get_bone_name(closest_index)
+    if item.get("locked_joints",{}).has(bone_name):
+        _message("Joint locked: "+bone_name)
+        return true
+    for menu_index in range(joint_menu.item_count):
+        if int(joint_menu.get_item_metadata(menu_index))==closest_index:
+            joint_menu.select(menu_index)
+            break
+    _refresh_joint_controls()
     joint_drag_start=screen_position
-    joint_drag_original=rig.get_bone_pose_rotation(joint.index)
+    joint_drag_original=rig.get_bone_pose_rotation(closest_index)
     dragging_joint=true
-    _message("Dragging joint: "+joint.name)
+    _message("Dragging joint: "+bone_name)
     return true
 
 func _unhandled_input(event):
