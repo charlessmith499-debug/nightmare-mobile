@@ -17,6 +17,7 @@ var leases: Dictionary = {}
 
 func start(token: String, incoming: String, outgoing: String, bind_address: String) -> int:
     if token.length() < 16 or bind_address.is_empty():return ERR_INVALID_PARAMETER
+    if server.is_listening():stop()
     # A new connection session must not inherit outstanding shot leases.
     leases.clear()
     secret=token
@@ -39,6 +40,8 @@ func stop() -> void:
     peer=null
     server.stop()
     buffer.clear()
+    leases.clear()
+    secret=""
 
 func poll() -> void:
     if not server.is_listening():return
@@ -75,6 +78,11 @@ func poll() -> void:
         var message=JSON.parse_string(line)
         if not message is Dictionary or message.get("token","")!=secret:
             _reply({"type":"ERROR","reason":"unauthorized or malformed"})
+            # Do not allow an unauthenticated peer to monopolize the bridge.
+            peer.disconnect_from_host()
+            peer=null
+            buffer.clear()
+            return
         elif message.get("type")=="PULL":
             _pull()
         elif message.get("type")=="SHOT_COMPLETE":
