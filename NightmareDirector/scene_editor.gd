@@ -287,11 +287,12 @@ func _create_ui():
     ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
     top_panel = PanelContainer.new()
     ui.add_child(top_panel)
-    top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-    top_panel.offset_left = 12; top_panel.offset_right = -12
-    top_panel.offset_top = 12
+    top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+    var top_outer=ScrollContainer.new()
+    top_outer.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+    top_panel.add_child(top_outer)
     var top = VBoxContainer.new()
-    top_panel.add_child(top)
+    top_outer.add_child(top)
     var title = Label.new()
     title.text = "NIGHTMARE DIRECTOR"
     title.add_theme_font_size_override("font_size",20)
@@ -328,9 +329,7 @@ func _create_ui():
     _button(addrow,"Import GLB",func(): _pick_file("object"))
     bottom_panel = PanelContainer.new()
     ui.add_child(bottom_panel)
-    bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-    bottom_panel.offset_left = 12; bottom_panel.offset_right = -12
-    bottom_panel.offset_bottom = -12
+    bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
     var bottom = VBoxContainer.new()
     bottom_panel.add_child(bottom)
     var tabs=HFlowContainer.new()
@@ -393,16 +392,40 @@ func _create_ui():
     status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     status.add_theme_font_size_override("font_size",15)
     bottom.add_child(status)
-    controls_scroll.visible = false
+    controls_expanded=true
+    controls_scroll.visible = true
     get_viewport().size_changed.connect(_fit_ui)
     call_deferred("_fit_ui")
 
 func _fit_ui():
-    # Containers get their minimum content size; fit within current viewport.
-    var viewport_size = get_viewport().get_visible_rect().size
-    top_panel.custom_minimum_size.y = minf(170.0, viewport_size.y * 0.40)
-    bottom_panel.custom_minimum_size.y = minf(300.0, viewport_size.y * 0.43) if controls_expanded else 92.0
-    bottom_panel.offset_top = -bottom_panel.custom_minimum_size.y - 12
+    # Two independently scrolling edge rails; the 3D stage remains visible
+    # between them. Avoid status/navigation system bars on Android.
+    var size=get_viewport().get_visible_rect().size
+    var safe=Rect2(Vector2.ZERO,size)
+    if OS.has_feature("android"):
+        var pixel_safe=DisplayServer.get_display_safe_area()
+        var screen=DisplayServer.screen_get_size()
+        if screen.x>0 and screen.y>0:
+            safe=Rect2(Vector2(pixel_safe.position.x*size.x/screen.x,pixel_safe.position.y*size.y/screen.y),Vector2(pixel_safe.size.x*size.x/screen.x,pixel_safe.size.y*size.y/screen.y))
+    var margin=8.0
+    var rail_width=minf(230.0,maxf(150.0,(safe.size.x-200.0)*0.5))
+    var rail_height=maxf(120.0,safe.size.y-2.0*margin)
+    top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+    top_panel.position=safe.position+Vector2(margin,margin)
+    top_panel.size=Vector2(rail_width,rail_height)
+    bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+    bottom_panel.position=safe.position+Vector2(safe.size.x-rail_width-margin,margin)
+    bottom_panel.size=Vector2(rail_width,rail_height)
+    top_panel.custom_minimum_size=Vector2.ZERO
+    bottom_panel.custom_minimum_size=Vector2.ZERO
+    var top_scroll=top_panel.get_child(0) as ScrollContainer
+    if top_scroll!=null:
+        top_scroll.custom_minimum_size=Vector2.ZERO
+        top_scroll.size=Vector2(rail_width,rail_height)
+    for child in bottom_panel.get_child(0).get_children():
+        if child is ScrollContainer:
+            child.custom_minimum_size=Vector2.ZERO
+            child.visible=controls_expanded
 
 func _add_actor_from_toolbar() -> void:
     var preset=PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")
