@@ -542,6 +542,9 @@ func _new_project() -> void:
     selected_id = ""
     next_id = 1
     timeline = Timeline.new()
+    # Never keep a prior project's active exchange manifest in memory.
+    # Durable render records remain on disk for explicit recovery.
+    exchange_manifest = {}
     shot_index = -1
     soundtrack_path = ""
     set_background("")
@@ -1122,6 +1125,8 @@ func load_scene():
         _message("Saved project timeline invalid")
         return
     soundtrack_path=str(data.get("soundtrack",""))
+    # A loaded project must not inherit another project's active manifest.
+    exchange_manifest={}
     shot_index=-1
     _refresh_shots()
     _message("Project recovered from backup" if recovered else "Project loaded")
