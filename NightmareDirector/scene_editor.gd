@@ -1407,11 +1407,17 @@ func _aim_segment(rig: Skeleton3D, a: String, b: String, direction: Vector3):
     var old=rig.get_bone_global_pose(i)
     var diff=rig.get_bone_global_pose(j).origin-old.origin
     if diff.length()<.0001:return
+    # The target direction is in skeleton coordinates. Godot bone pose
+    # rotations are relative to the bone REST transform, not its parent
+    # directly. Convert the desired global orientation back through both.
     var rotate=Quaternion(diff.normalized(),direction.normalized())
     var wanted=Basis(rotate)*old.basis
     var parent=rig.get_bone_parent(i)
-    var local=rig.get_bone_global_pose(parent).basis.inverse()*wanted if parent>=0 else wanted
-    rig.set_bone_pose_rotation(i,local.orthonormalized().get_rotation_quaternion())
+    var parent_basis=rig.get_bone_global_pose(parent).basis if parent>=0 else Basis.IDENTITY
+    var local_basis=parent_basis.inverse()*wanted
+    var rest_basis=rig.get_bone_rest(i).basis
+    var pose_basis=rest_basis.inverse()*local_basis
+    rig.set_bone_pose_rotation(i,pose_basis.orthonormalized().get_rotation_quaternion())
     rig.force_update_all_bone_transforms()
 
 func pose_on_support(actor_id: String, prop_id: String) -> bool:
