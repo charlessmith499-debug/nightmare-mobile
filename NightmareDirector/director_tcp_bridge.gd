@@ -166,15 +166,19 @@ func _pull() -> void:
             if not parsed.get("references") is Dictionary:continue
         elif message_type=="PROJECT_ASSEMBLE":
             var clips=parsed.get("clips")
-            if not clips is Array or clips.is_empty():continue
+            if not clips is Array or clips.is_empty() or clips.size()>256:continue
+            if not parsed.get("soundtrack_uri","") is String:continue
             var valid_clips=true
+            var seen_shots={}
             for clip in clips:
                 if not clip is Dictionary:
                     valid_clips=false
                     break
-                if not _safe_id(str(clip.get("shot_id",""))) or not clip.get("revision") is int or int(clip.revision)<1 or not clip.get("clip_uri") is String or str(clip.clip_uri).is_empty():
+                var clip_id=str(clip.get("shot_id",""))
+                if not _safe_id(clip_id) or seen_shots.has(clip_id) or not clip.get("revision") is int or int(clip.revision)<1 or not clip.get("clip_uri") is String or str(clip.clip_uri).is_empty():
                     valid_clips=false
                     break
+                seen_shots[clip_id]=true
             if not valid_clips:continue
         else:
             continue
