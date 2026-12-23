@@ -30,6 +30,13 @@ var wifi_direct_wanted = false
 var bridge_wanted = false
 var bridge_retry: Timer
 var exchange_manifest: Dictionary = {}
+var project_id: String = ""
+
+func _new_project_id() -> String:
+    return "director_" + Crypto.new().generate_random_bytes(16).hex_encode()
+
+func _project_manifest_path() -> String:
+    return "user://director_manifest_%s.json" % project_id
 var timeline=Timeline.new()
 var background_path=""
 var soundtrack_path=""
@@ -103,6 +110,7 @@ func _ready():
     stage = Node3D.new()
     stage.name = "EditableItems"
     add_child(stage)
+    project_id=_new_project_id()
     _create_stage()
     _create_ui()
     add_actor("slim_man",Vector3(-0.65,0,0))
@@ -542,6 +550,7 @@ func _new_project() -> void:
     selected_id = ""
     next_id = 1
     timeline = Timeline.new()
+    project_id=_new_project_id()
     # Never keep a prior project's active exchange manifest in memory.
     # Durable render records remain on disk for explicit recovery.
     exchange_manifest = {}
@@ -1079,7 +1088,7 @@ func restore_snapshot(data: Dictionary) -> bool:
 
 func save_scene():
     _commit_fields()
-    var payload=JSON.stringify({"schema":3,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  ")
+    var payload=JSON.stringify({"schema":3,"project_id":project_id,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  ")
     var tmp=SAVE_FILE+".tmp"
     var f=FileAccess.open(tmp,FileAccess.WRITE)
     if f==null:_message("Unable to save project");return
@@ -1125,6 +1134,10 @@ func load_scene():
         _message("Saved project timeline invalid")
         return
     soundtrack_path=str(data.get("soundtrack",""))
+    # Legacy saves did not have a project identity; allocate a fresh one rather
+    # than associating them with another project's render manifest.
+    var saved_id=str(data.get("project_id",""))
+    project_id=saved_id if saved_id.begins_with("director_") and saved_id.is_valid_filename() else _new_project_id()
     # A loaded project must not inherit another project's active manifest.
     exchange_manifest={}
     shot_index=-1
@@ -1923,13 +1936,13 @@ func _exchange_poll_incoming():
         if not response is Dictionary:continue
         if response.get("type")!="SHOT_COMPLETE":continue
         if exchange_manifest.is_empty():
-            exchange_manifest=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
+            exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
         if exchange_manifest.is_empty():return
         var candidate=exchange_manifest.duplicate(true)
         var prepared=_exchange_ingest_frames(response)
         if prepared.is_empty():continue
         if not ShotExchange.accept_complete(candidate,prepared):continue
-        if not ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):return
+        if not ShotExchange.save_manifest(candidate,_project_manifest_path()):return
         exchange_manifest=candidate
         # Only archive after durable manifest write; a duplicate is harmless.
         var archived=EXCHANGE_PROCESSED.path_join(filename)
@@ -1945,8 +1958,8 @@ func _exchange_prepare():
     if timeline.shots.is_empty():
         _message("Add a shot before preparing exchange")
         return
-    var old=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
-    if not old.is_empty() and old.shots.size()==timeline.shots.size():
+    var old=ShotExchange.load_manifest(_project_manifest_path())
+    if not old.is_empty() and old.get("project_id","")==project_id and old.shots.size()==timeline.shots.size():
         # Shot count alone is insufficient: a newly opened project could have
         # the same number of shots but entirely different contents.
         # Preserve existing clips, but never silently associate them with
@@ -1972,8 +1985,8 @@ func _exchange_prepare():
     if not old.is_empty():
         _message("Shot count changed. Existing manifest preserved; do not reset completed clips")
         return
-    var candidate=ShotExchange.new_manifest("director_local_project",timeline.to_dict())
-    if ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):
+    var candidate=ShotExchange.new_manifest(project_id,timeline.to_dict())
+    if ShotExchange.save_manifest(candidate,_project_manifest_path()):
         exchange_manifest=candidate
         _message("Exchange manifest prepared")
     else:
@@ -1981,9 +1994,12 @@ func _exchange_prepare():
 
 func _exchange_require_manifest() -> bool:
     if exchange_manifest.is_empty():
-        exchange_manifest=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
+        exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
     if exchange_manifest.is_empty():
         _message("Prepare exchange first")
+        return false
+    if exchange_manifest.get("project_id","")!=project_id:
+        _message("Project identity differs from render manifest; refusing transfer")
         return false
     if exchange_manifest.shots.size()!=timeline.shots.size():
         _message("Timeline/manifest mismatch; refusing unsafe transfer")
@@ -2032,7 +2048,7 @@ func _exchange_save_original(path: String, payload: Dictionary) -> bool:
 func _exchange_original_request_path(record: Dictionary) -> String:
     # Durable, per-shot request; unlike the legacy outbox this is never
     # overwritten by a later shot or assembly request.
-    return EXCHANGE_OUTGOING.path_join("original_%s_r%d.source" % [str(record.shot_id),int(record.revision)])
+    return EXCHANGE_OUTGOING.path_join("original_%s_%s_r%d.source" % [project_id,str(record.shot_id),int(record.revision)])
 
 func _exchange_send_shot():
     _commit_fields()
@@ -2075,7 +2091,7 @@ func _exchange_send_shot():
         return
     # The original request is durable, so commit generating state before
     # exposing the request to the phone. A failed queue can be retried safely.
-    if not ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):
+    if not ShotExchange.save_manifest(candidate,_project_manifest_path()):
         _message("Could not save shot state; request not dispatched")
         return
     exchange_manifest=candidate
@@ -2161,7 +2177,7 @@ func _exchange_read_result_path(path: String):
     if not response is Dictionary or not ShotExchange.accept_complete(exchange_manifest,response):
         _message("Result rejected: wrong shot/revision or missing clip/frames")
         return
-    if ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
+    if ShotExchange.save_manifest(exchange_manifest,_project_manifest_path()):
         _message("Clip references recorded; use Preview ending to inspect actual images")
     else:
         _message("Result accepted in memory but manifest save failed")
@@ -2178,7 +2194,7 @@ func _exchange_approve():
     if not ShotExchange.approve_shot(candidate,shot_index):
         _message("Only a completed shot with ending frames can be approved")
         return
-    if ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):
+    if ShotExchange.save_manifest(candidate,_project_manifest_path()):
         exchange_manifest=candidate
         _message("Shot approved; next continuous shot can proceed")
     else:
