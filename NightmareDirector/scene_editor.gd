@@ -1429,7 +1429,7 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     # bone "root". Prefer a pelvis/hips landmark for furniture contact,
     # then fall back to the first top-level skeleton bone.
     var root_bone=-1
-    for candidate_name in ["pelvis","Pelvis","hips","Hips","root","Root"]:
+    for candidate_name in ["mixamorig:Hips","pelvis","Pelvis","hips","Hips","root","Root"]:
         root_bone=rig.find_bone(candidate_name)
         if root_bone>=0:break
     if root_bone<0:
@@ -1449,14 +1449,13 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     rig.reset_bone_poses()
     rig.force_update_all_bone_transforms()
     var lying=prop.preset=="Bed"
-    for side in ["L","R"]:
-        var suffix="."+side
-        _aim_segment(rig,"upperarm01"+suffix,"lowerarm01"+suffix,Vector3(0,-1,0))
-        _aim_segment(rig,"lowerarm01"+suffix,"wrist"+suffix,Vector3(0,-1,0) if lying else Vector3(0,-.25,1))
+    for side in ["Left","Right"]:
+        _aim_segment(rig,"mixamorig:"+side+"Arm","mixamorig:"+side+"ForeArm",Vector3(0,-1,0))
+        _aim_segment(rig,"mixamorig:"+side+"ForeArm","mixamorig:"+side+"Hand",Vector3(0,-1,0) if lying else Vector3(0,-.25,1))
         if not lying:
-            _aim_segment(rig,"upperleg01"+suffix,"lowerleg01"+suffix,Vector3(0,0,1))
-            _aim_segment(rig,"lowerleg01"+suffix,"foot"+suffix,Vector3(0,-1,0))
-            _aim_segment(rig,"foot"+suffix,"toe1-1"+suffix,Vector3(0,-.32,1))
+            _aim_segment(rig,"mixamorig:"+side+"UpLeg","mixamorig:"+side+"Leg",Vector3(0,0,1))
+            _aim_segment(rig,"mixamorig:"+side+"Leg","mixamorig:"+side+"Foot",Vector3(0,-1,0))
+            _aim_segment(rig,"mixamorig:"+side+"Foot","mixamorig:"+side+"ToeBase",Vector3(0,-.32,1))
     for bone_name in locked_poses:
         var locked_index=rig.find_bone(str(bone_name))
         if locked_index>=0:
@@ -1511,7 +1510,7 @@ func _pose_from_shot_text() -> void:
     # Do not silently claim a successful pose when the imported GLB uses
     # an incompatible bone naming scheme. Report it so rig mapping can be
     # corrected before anyone relies on generated pose guides.
-    var required_bones=["upperarm01.L","lowerarm01.L","upperarm01.R","lowerarm01.R","upperleg01.L","lowerleg01.L","upperleg01.R","lowerleg01.R"]
+    var required_bones=["mixamorig:LeftArm","mixamorig:LeftForeArm","mixamorig:RightArm","mixamorig:RightForeArm","mixamorig:LeftUpLeg","mixamorig:LeftLeg","mixamorig:RightUpLeg","mixamorig:RightLeg"]
     var missing_bones=[]
     for required_name in required_bones:
         if rig.find_bone(required_name)<0:
@@ -1550,10 +1549,10 @@ func _pose_from_shot_text() -> void:
         if rig==null:return
     var applied=0
     var limbs=[
-        {"name":"left arm","upper":"upperarm01.L","lower":"lowerarm01.L","out":Vector3(-1,0,0),"up":Vector3(0,1,0)},
-        {"name":"right arm","upper":"upperarm01.R","lower":"lowerarm01.R","out":Vector3(1,0,0),"up":Vector3(0,1,0)},
-        {"name":"left leg","upper":"upperleg01.L","lower":"lowerleg01.L","out":Vector3(-1,-0.25,0),"up":Vector3(0,0,1)},
-        {"name":"right leg","upper":"upperleg01.R","lower":"lowerleg01.R","out":Vector3(1,-0.25,0),"up":Vector3(0,0,1)}
+        {"name":"left arm","upper":"mixamorig:LeftArm","lower":"mixamorig:LeftForeArm","out":Vector3(-1,0,0),"up":Vector3(0,1,0)},
+        {"name":"right arm","upper":"mixamorig:RightArm","lower":"mixamorig:RightForeArm","out":Vector3(1,0,0),"up":Vector3(0,1,0)},
+        {"name":"left leg","upper":"mixamorig:LeftUpLeg","lower":"mixamorig:LeftLeg","out":Vector3(-1,-0.25,0),"up":Vector3(0,0,1)},
+        {"name":"right leg","upper":"mixamorig:RightUpLeg","lower":"mixamorig:RightLeg","out":Vector3(1,-0.25,0),"up":Vector3(0,0,1)}
     ]
     for limb in limbs:
         var label=str(limb.name)
@@ -1587,10 +1586,10 @@ func _pose_from_shot_text() -> void:
     # Bend an elbow or knee by rotating the corresponding lower limb.
     # Respect locks and retain the remaining bones exactly as positioned.
     var bends=[
-        {"label":"left elbow","bone":"lowerarm01.L","axis":Vector3(1,0,0)},
-        {"label":"right elbow","bone":"lowerarm01.R","axis":Vector3(1,0,0)},
-        {"label":"left knee","bone":"lowerleg01.L","axis":Vector3(1,0,0)},
-        {"label":"right knee","bone":"lowerleg01.R","axis":Vector3(1,0,0)}
+        {"label":"left elbow","bone":"mixamorig:LeftForeArm","axis":Vector3(1,0,0)},
+        {"label":"right elbow","bone":"mixamorig:RightForeArm","axis":Vector3(1,0,0)},
+        {"label":"left knee","bone":"mixamorig:LeftLeg","axis":Vector3(1,0,0)},
+        {"label":"right knee","bone":"mixamorig:RightLeg","axis":Vector3(1,0,0)}
     ]
     for bend in bends:
         var label=str(bend.label)
