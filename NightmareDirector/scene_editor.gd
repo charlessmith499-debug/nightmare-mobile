@@ -1486,15 +1486,27 @@ func _capture_boundary(side: String):
     _message("Saved shot "+str(index+1)+" "+side+(" and guide image." if guide!="" else " state (no guide image)."))
 
 func _capture_guide() -> String:
+    # Pose guides must match the movable shot camera, never the editor orbit.
     var guide=""
     capturing=true
     if DisplayServer.get_name()!="headless":
-        var marker_was_visible=selection_marker.visible
-        ui_layer.hide();selection_marker.hide()
+        var selection_was_visible=selection_marker.visible
+        var camera_marker_was_visible=render_camera_marker.visible
+        var editor_was_current=camera.current
+        ui_layer.hide()
+        selection_marker.hide()
+        render_camera_marker.hide()
+        render_camera.current=true
+        camera.current=false
         await RenderingServer.frame_post_draw
         var img=get_viewport().get_texture().get_image()
-        ui_layer.show();selection_marker.visible=marker_was_visible
-        if img!=null and not img.is_empty():guide=_store_asset(img.save_png_to_buffer(),"png")
+        camera.current=editor_was_current
+        render_camera.current=not editor_was_current
+        ui_layer.show()
+        selection_marker.visible=selection_was_visible
+        render_camera_marker.visible=camera_marker_was_visible
+        if img!=null and not img.is_empty():
+            guide=_store_asset(img.save_png_to_buffer(),"png")
     capturing=false
     return guide
 
