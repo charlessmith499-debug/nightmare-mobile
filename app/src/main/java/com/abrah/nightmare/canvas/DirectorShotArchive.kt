@@ -51,7 +51,9 @@ object DirectorShotArchive {
         val lastGlobalFrame: Int,
     )
 
-    fun renderPlan(shots: List<MaterializedShot>): List<RenderShot> {
+    fun renderPlan(shots: List<MaterializedShot>, framesPerShot: Int = 56): List<RenderShot> {
+        require(framesPerShot in 2..10000) { "Invalid H3 frames per shot" }
+        val lastFrame = framesPerShot - 1
         require(shots.isNotEmpty()) { "Director render plan has no shots" }
         return shots.mapIndexed { i, shot ->
             require(shot.index == i + 1) { "Director shots must be in order" }
@@ -65,9 +67,9 @@ object DirectorShotArchive {
             }
             val guides = listOf(TimedGuide(0, shot.startGuide)) +
                 shot.keyframes.map { (frame, image) -> TimedGuide(frame, image) } +
-                TimedGuide(55, shot.endGuide)
-            require(guides.all { it.frame in 0..55 }) {
-                "Director timed guide frame must be within the 56-frame shot"
+                TimedGuide(lastFrame, shot.endGuide)
+            require(guides.all { it.frame in 0..lastFrame }) {
+                "Director timed guide frame must be within the selected shot duration"
             }
             require(guides.map { it.frame } == guides.map { it.frame }.sorted().distinct()) {
                 "Director timed guides must be strictly ordered"
@@ -88,7 +90,7 @@ object DirectorShotArchive {
                 if (shot.dialogue.isNotBlank()) append("\nDialogue: ").append(shot.dialogue.trim())
                 if (shot.sound.isNotBlank()) append("\nSound: ").append(shot.sound.trim())
             }
-            RenderShot(shot.index, prompt, shot.transition, guides, i * 55, i * 55 + 55)
+            RenderShot(shot.index, prompt, shot.transition, guides, i * lastFrame, (i + 1) * lastFrame)
         }
     }
 
