@@ -65,6 +65,8 @@ var actor_menu: OptionButton
 var prop_menu: OptionButton
 var item_menu: OptionButton
 var status: Label
+var bridge_status_label: Label
+var bridge_status_snapshot = ""
 var positions: Array[SpinBox] = []
 var rotation_boxes: Array[SpinBox] = []
 var scale_box: SpinBox
@@ -107,6 +109,23 @@ func _ready():
 
 func _process(_delta):
     director_bridge.poll()
+    _refresh_bridge_status()
+
+func _refresh_bridge_status() -> void:
+    if bridge_status_label==null:return
+    var state=director_bridge.control_state
+    var lines=[]
+    var h3=state.get("H3_SETTINGS",{})
+    if h3 is Dictionary and not h3.is_empty():
+        lines.append("Phone H3: %sx%s, %s frames @ %s fps" % [str(h3.get("width","?")),str(h3.get("height","?")),str(h3.get("frames","?")),str(h3.get("fps","?"))])
+    var render=state.get("RENDER_STATUS",{})
+    if render is Dictionary and not render.is_empty():
+        lines.append("Phone: %s | Shot %s | %s%%" % [str(render.get("status","unknown")),str(render.get("shot_id","—")),str(render.get("progress_percent","?"))])
+    if lines.is_empty():lines.append("Phone status: awaiting Wi-Fi Direct updates")
+    var snapshot="\n".join(lines)
+    if snapshot!=bridge_status_snapshot:
+        bridge_status_snapshot=snapshot
+        bridge_status_label.text=snapshot
 
 func _exit_tree():
     director_bridge.stop()
@@ -392,6 +411,10 @@ func _create_ui():
     status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
     status.add_theme_font_size_override("font_size",15)
     bottom.add_child(status)
+    bridge_status_label=Label.new()
+    bridge_status_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    bridge_status_label.add_theme_font_size_override("font_size",13)
+    bottom.add_child(bridge_status_label)
     controls_expanded=true
     controls_scroll.visible = true
     get_viewport().size_changed.connect(_fit_ui)
