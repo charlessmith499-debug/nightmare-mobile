@@ -155,12 +155,29 @@ func _pull() -> void:
         if leases.has(name) and now-float(leases[name])<LEASE_SECONDS:continue
         var parsed=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(name)))
         if not parsed is Dictionary:continue
-        # Never send unrelated JSON or malformed shot instructions to the phone.
-        if parsed.get("type")!="SHOT_READY":continue
-        if not _safe_id(str(parsed.get("project_id",""))) or not _safe_id(str(parsed.get("shot_id",""))):continue
-        if not parsed.get("revision") is int or int(parsed.revision)<1:continue
-        if not parsed.get("shot") is Dictionary:continue
-        if not parsed.get("references") is Dictionary:continue
+        # Only deliver validated render and final-assembly requests.
+        # Assembly is a distinct protocol message, not a SHOT_READY payload.
+        if not _safe_id(str(parsed.get("project_id",""))):continue
+        var message_type=str(parsed.get("type",""))
+        if message_type=="SHOT_READY":
+            if not _safe_id(str(parsed.get("shot_id",""))):continue
+            if not parsed.get("revision") is int or int(parsed.revision)<1:continue
+            if not parsed.get("shot") is Dictionary:continue
+            if not parsed.get("references") is Dictionary:continue
+        elif message_type=="PROJECT_ASSEMBLE":
+            var clips=parsed.get("clips")
+            if not clips is Array or clips.is_empty():continue
+            var valid_clips=true
+            for clip in clips:
+                if not clip is Dictionary:
+                    valid_clips=false
+                    break
+                if not _safe_id(str(clip.get("shot_id",""))) or not clip.get("revision") is int or int(clip.revision)<1 or not clip.get("clip_uri") is String or str(clip.clip_uri).is_empty():
+                    valid_clips=false
+                    break
+            if not valid_clips:continue
+        else:
+            continue
         leases[name]=now
         _reply({"type":"QUEUED","filename":name,"payload":parsed})
         return
