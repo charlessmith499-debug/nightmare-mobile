@@ -1955,6 +1955,18 @@ func _exchange_send_shot():
         _message("Select a shot")
         return
     var record=exchange_manifest.shots[shot_index]
+    if record.status=="generating":
+        # Recover a lost queue file after a crash or interrupted transfer.
+        # Reuse the exact same revision; never change a completed result.
+        var retry_payload=ShotExchange.shot_ready(exchange_manifest,timeline.to_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
+        if retry_payload.is_empty():
+            _message("Cannot recover shot payload")
+            return
+        if _exchange_queue_outgoing(retry_payload):
+            _message("Pending shot transfer restored; existing revision preserved")
+        else:
+            _message("Could not restore transfer; inspect queued payload for conflict")
+        return
     if record.status!="pending":
         _message("Shot is not pending; revise or review it before resending")
         return
