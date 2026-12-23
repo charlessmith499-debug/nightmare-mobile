@@ -1919,6 +1919,25 @@ func _exchange_prepare():
         return
     var old=ShotExchange.load_manifest(EXCHANGE_MANIFEST)
     if not old.is_empty() and old.shots.size()==timeline.shots.size():
+        # Shot count alone is insufficient: a newly opened project could have
+        # the same number of shots but entirely different contents.
+        # Preserve existing clips, but never silently associate them with
+        # the current timeline unless every recorded original request matches.
+        var compatible=true
+        for i in range(old.shots.size()):
+            var record=old.shots[i]
+            var source_path=_exchange_original_request_path(record)
+            if FileAccess.file_exists(source_path):
+                var saved_request=JSON.parse_string(FileAccess.get_file_as_string(source_path))
+                if not saved_request is Dictionary or saved_request.get("project_id")!=old.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or saved_request.get("shot")!=timeline.shots[i]:
+                    compatible=false
+                    break
+            elif record.status!="pending":
+                compatible=false
+                break
+        if not compatible:
+            _message("Existing render manifest belongs to different shot content; preserved without reassignment")
+            return
         exchange_manifest=old
         _message("Existing shot manifest loaded; saved clips preserved")
         return
