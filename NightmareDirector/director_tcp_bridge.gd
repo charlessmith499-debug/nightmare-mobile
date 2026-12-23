@@ -29,6 +29,12 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
     if FileAccess.file_exists(saved_path):
         var saved=JSON.parse_string(FileAccess.get_file_as_string(saved_path))
         if saved is Dictionary:control_state=saved
+    # The Wi-Fi Direct listener must never silently bind to every interface.
+    # Bind address comes from the native Android group-owner address.
+    if not IP.is_valid_ip_address(bind_address):
+        secret=""
+        control_state={}
+        return ERR_INVALID_PARAMETER
     var listen_error=server.listen(PORT, bind_address)
     if listen_error!=OK:
         secret=""
@@ -153,6 +159,8 @@ func _pull() -> void:
         if parsed.get("type")!="SHOT_READY":continue
         if not _safe_id(str(parsed.get("project_id",""))) or not _safe_id(str(parsed.get("shot_id",""))):continue
         if not parsed.get("revision") is int or int(parsed.revision)<1:continue
+        if not parsed.get("shot") is Dictionary:continue
+        if not parsed.get("references") is Dictionary:continue
         leases[name]=now
         _reply({"type":"QUEUED","filename":name,"payload":parsed})
         return
