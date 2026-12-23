@@ -1425,9 +1425,20 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     if actor.is_empty() or prop.is_empty() or prop.preset not in ["Chair","Bed","Couch"]:return false
     var rig=_rig(actor)
     if rig==null:return false
-    var root_bone=rig.find_bone("root")
+    # Imported GLB skeletons do not necessarily name their pelvis/root
+    # bone "root". Prefer a pelvis/hips landmark for furniture contact,
+    # then fall back to the first top-level skeleton bone.
+    var root_bone=-1
+    for candidate_name in ["pelvis","Pelvis","hips","Hips","root","Root"]:
+        root_bone=rig.find_bone(candidate_name)
+        if root_bone>=0:break
     if root_bone<0:
-        _message("Cannot pose actor: skeleton has no root bone.")
+        for bone_index in range(rig.get_bone_count()):
+            if rig.get_bone_parent(bone_index)<0:
+                root_bone=bone_index
+                break
+    if root_bone<0:
+        _message("Cannot pose actor: skeleton has no usable bones.")
         return false
     var locked_poses={}
     var locked=actor.get("locked_joints",{})
