@@ -43,3 +43,47 @@ static func assign_frames(plan: Dictionary, first_frame: int, last_frame: int) -
         phase["frame"]=first_frame+int(floor(float(i)*(last_frame-first_frame+1)/phases.size()))
         assigned.append(phase)
     return {"phases":assigned,"lead_actor":plan.lead_actor,"follow_actor":plan.follow_actor,"handhold":plan.handhold}
+
+## Preview root trajectories in independent snapshot copies. Never changes bone poses,
+## joint locks, actor identities, references, furniture or the input scene.
+## A guide still needs manual review for hand contact and realistic weight transfer.
+static func preview_root_keyframes(scene: Dictionary, assigned: Dictionary) -> Dictionary:
+    if assigned.has("error"):return assigned
+    if not scene.get("items") is Array or not assigned.get("phases") is Array:
+        return {"error":"Missing scene items or choreography phases."}
+    var lead_id=str(assigned.get("lead_actor",""))
+    var follow_id=str(assigned.get("follow_actor",""))
+    var lead={}
+    var follow={}
+    for item in scene.items:
+        if not item is Dictionary:continue
+        if str(item.get("id",""))==lead_id:lead=item
+        if str(item.get("id",""))==follow_id:follow=item
+    if lead.is_empty() or follow.is_empty() or lead.get("kind")!="actor" or follow.get("kind")!="actor":
+        return {"error":"Both choreography participants must be actors in the scene."}
+    if not lead.get("position") is Array or not follow.get("position") is Array or lead.position.size()!=3 or follow.position.size()!=3:
+        return {"error":"Both actors need 3D root positions."}
+    var lead_origin=Vector3(float(lead.position[0]),float(lead.position[1]),float(lead.position[2]))
+    var follow_origin=Vector3(float(follow.position[0]),float(follow.position[1]),float(follow.position[2]))
+    var separation=follow_origin-lead_origin
+    var phase_count=assigned.phases.size()
+    if phase_count==0:return {"error":"No choreography phases."}
+    var results=[]
+    for i in range(phase_count):
+        var phase=assigned.phases[i]
+        if not phase is Dictionary or not phase.has("frame") or not phase.has("cumulative_rotation_degrees"):
+            return {"error":"Invalid phase record."}
+        var frame=int(phase.frame)
+        if frame<1 or frame>54:return {"error":"Phase frame outside shot."}
+        var angle=deg_to_rad(float(phase.cumulative_rotation_degrees))
+        var orbit=separation.rotated(Vector3.UP,angle)
+        var snapshot=scene.duplicate(true)
+        for item in snapshot.items:
+            if str(item.get("id",""))!=follow_id:continue
+            var destination=lead_origin+orbit
+            item["position"]=[destination.x,destination.y,destination.z]
+            var rotations=item.get("rotation",[0.0,0.0,0.0])
+            if rotations is Array and rotations.size()==3:
+                item["rotation"]=[rotations[0],float(rotations[1])+float(phase.cumulative_rotation_degrees),rotations[2]]
+        results.append({"frame":frame,"scene":snapshot,"note":str(phase.get("note","")),"guide":"","requires_contact_review":true})
+    return {"keyframes":results,"warning":"Root-motion previews only. Verify hand contact, footwork and joint poses before export."}
