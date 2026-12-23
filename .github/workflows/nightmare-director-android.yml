@@ -1,10 +1,7 @@
 name: Nightmare Director Android Wi-Fi Direct build
+# Full-feature approval gate: APK builds require an explicit manual dispatch.
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'NightmareDirector/**'
-      - '.github/workflows/nightmare-director-android.yml'
 permissions:
   contents: read
 jobs:
