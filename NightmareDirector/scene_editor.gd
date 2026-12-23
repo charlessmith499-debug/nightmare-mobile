@@ -1554,6 +1554,11 @@ func _pose_from_shot_text() -> void:
             if instruction.contains(phrase):direction=limb.out
         for phrase in raise_phrases:
             if instruction.contains(phrase):direction=limb.up
+        # Interpret "legs spread apart" as outward hip abduction, not as
+        # straightening the knees. Existing knee bends are left untouched.
+        if limb_type=="leg":
+            for phrase in ["spread "+label,"move "+label+" outward",label+" spread",label+" outward","spread both legs","both legs spread","legs spread apart","legs apart","spread legs"]:
+                if instruction.contains(phrase):direction=Vector3(-1,0,0) if label.begins_with("left") else Vector3(1,0,0)
         if direction==Vector3.ZERO:continue
         _aim_segment(rig,bone_name,child_name,direction)
         applied+=1
