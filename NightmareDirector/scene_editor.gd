@@ -1556,6 +1556,12 @@ func _pose_from_shot_text() -> void:
         var bend_requested=false
         for phrase in ["bend "+label,"flex "+label]:
             if instruction.contains(phrase):bend_requested=true
+        # Natural multi-joint instructions apply symmetrically while still
+        # checking each individual joint lock above.
+        var joint_type="knee" if label.ends_with("knee") else "elbow"
+        var plural=joint_type+"s"
+        for phrase in ["bend both "+plural,"flex both "+plural,"both "+plural+" bent","both "+plural+" flexed","bend "+plural,"flex "+plural,plural+" bent",plural+" flexed"]:
+            if instruction.contains(phrase):bend_requested=true
         if not bend_requested:continue
         var index=rig.find_bone(bone_name)
         if index<0:continue
