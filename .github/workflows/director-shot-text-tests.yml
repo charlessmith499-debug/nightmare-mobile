@@ -5,6 +5,7 @@ on:
     branches: [nightmare-director-wifidirect-build]
     paths:
       - 'NightmareDirector/shot_text_parser.gd'
+      - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/scene_editor.gd'
       - 'NightmareDirector/tests/**'
@@ -23,5 +24,7 @@ jobs:
           chmod +x Godot_v4.4.1-stable_linux.x86_64
       - name: Import scripts and resources
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --editor --import
+      - name: Run H3 master prompt tests
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/h3_master_import_test.gd
       - name: Run parser and persistence tests
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_text_test.gd
