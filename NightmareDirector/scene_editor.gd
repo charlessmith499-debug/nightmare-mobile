@@ -1967,8 +1967,8 @@ func _exchange_require_manifest() -> bool:
         var original_path=_exchange_original_request_path(record)
         if FileAccess.file_exists(original_path):
             var saved_request=JSON.parse_string(FileAccess.get_file_as_string(original_path))
-            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision:
-                _message("Saved render request identity mismatch; refusing transfer")
+            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or saved_request.get("shot")!=timeline.shots[i]:
+                _message("Saved render request differs from current shot; restore the original or create a new revision")
                 return false
         elif record.status!="pending":
             _message("Active shot has no preserved request; refusing unsafe transfer")
