@@ -87,3 +87,34 @@ static func preview_root_keyframes(scene: Dictionary, assigned: Dictionary) -> D
                 item["rotation"]=[rotations[0],float(rotations[1])+float(phase.cumulative_rotation_degrees),rotations[2]]
         results.append({"frame":frame,"scene":snapshot,"note":str(phase.get("note","")),"guide":"","requires_contact_review":true})
     return {"keyframes":results,"warning":"Root-motion previews only. Verify hand contact, footwork and joint poses before export."}
+
+## Four distinct root positions per revolution prevent a 360-degree alias:
+## one snapshot per complete revolution would otherwise look motionless.
+static func expand_rotation_samples(plan: Dictionary, first_frame: int=1, last_frame: int=54) -> Dictionary:
+    if plan.has("error"):return plan
+    var phases: Array=plan.get("phases",[])
+    if phases.is_empty() or first_frame<1 or last_frame>54 or last_frame<first_frame:
+        return {"error":"Invalid rotation sampling range."}
+    var sample_count=phases.size()*4
+    if last_frame-first_frame+1<sample_count:
+        return {"error":"Insufficient frames for quarter-turn samples. Split the choreography across shots."}
+    var expanded=[]
+    var cumulative=0.0
+    for phase in phases:
+        var step=float(phase.get("rotation_degrees",0))/4.0
+        for quarter in range(4):
+            cumulative+=step
+            expanded.append({
+                "phase":phase.get("phase",""),
+                "ordinal":phase.get("ordinal",0),
+                "lead_actor":plan.lead_actor,
+                "follow_actor":plan.follow_actor,
+                "handhold":plan.handhold,
+                "cumulative_rotation_degrees":cumulative,
+                "contact_required":true,
+                "weight_transfer_required":true,
+                "note":str(phase.get("note",""))+" Quarter "+str(quarter+1)+"/4."
+            })
+    for i in range(expanded.size()):
+        expanded[i]["frame"]=first_frame+int(floor(float(i)*(last_frame-first_frame+1)/expanded.size()))
+    return {"phases":expanded,"lead_actor":plan.lead_actor,"follow_actor":plan.follow_actor,"handhold":plan.handhold}
