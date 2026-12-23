@@ -18,5 +18,20 @@ func _initialize() -> void:
         seen[phase.frame]=true
     assert(Planner.plan_spin_pair("S1","S1",4,4).has("error"))
     assert(Planner.assign_frames(plan,1,4).has("error"))
+    var original={"items":[
+        {"id":"S1","kind":"actor","position":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0],"locked_joints":{"LeftHand":true},"bones":{"LeftHand":[0,0,0]}},
+        {"id":"S2","kind":"actor","position":[2.0,0.0,0.0],"rotation":[0.0,0.0,0.0],"locked_joints":{"RightHand":true},"bones":{"RightHand":[0,0,0]}}
+    ]}
+    var untouched=original.duplicate(true)
+    var preview=Planner.preview_root_keyframes(original,assigned)
+    assert(not preview.has("error"))
+    assert(preview.keyframes.size()==8)
+    assert(original==untouched)
+    for key in preview.keyframes:
+        assert(key.scene.items[0]==untouched.items[0])
+        assert(key.scene.items[1].locked_joints==untouched.items[1].locked_joints)
+        assert(key.scene.items[1].bones==untouched.items[1].bones)
+        assert(key.requires_contact_review)
+    assert(Planner.preview_root_keyframes({"items":[]},assigned).has("error"))
     print("CHOREOGRAPHY_PLAN_TESTS_PASSED")
     quit(0)
