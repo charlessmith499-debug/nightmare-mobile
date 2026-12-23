@@ -17,6 +17,8 @@ var leases: Dictionary = {}
 
 func start(token: String, incoming: String, outgoing: String, bind_address: String) -> int:
     if token.length() < 16 or bind_address.is_empty():return ERR_INVALID_PARAMETER
+    # A new connection session must not inherit outstanding shot leases.
+    leases.clear()
     secret=token
     incoming_dir=incoming
     outgoing_dir=outgoing
@@ -108,7 +110,8 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
         var height=payload.get("height",0)
         var frames=payload.get("frames",0)
         var fps=payload.get("fps",0)
-        if not width is int or not height is int or not frames is int or not fps is int or width<1 or height<1 or frames<1 or fps<1:
+        # Phone frame rates can be fractional (e.g. 29.97 fps).
+        if not width is int or not height is int or not frames is int or (not fps is int and not fps is float) or width<1 or height<1 or frames<1 or not is_finite(float(fps)) or float(fps)<=0.0:
             _reply({"type":"ERROR","reason":"invalid H3 settings"})
             return
     var state=control_state.duplicate(true)
