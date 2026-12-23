@@ -1999,7 +1999,7 @@ func _preview_spin_phase() -> void:
     if plan.has("error"):
         _message(str(plan.error))
         return
-    var assigned=ChoreographyPlan.assign_frames(plan,1,54)
+    var assigned=ChoreographyPlan.expand_rotation_samples(plan,1,54)
     if assigned.has("error"):
         _message(str(assigned.error))
         return
