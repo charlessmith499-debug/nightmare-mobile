@@ -1570,7 +1570,7 @@ func _pose_from_shot_text() -> void:
         var bone_name=str(bend.bone)
         if item.get("locked_joints",{}).has(bone_name):continue
         var bend_requested=false
-        for phrase in ["bend "+label,"flex "+label]:
+        for phrase in ["bend "+label,"flex "+label,label+" bent",label+" flexed",label+" is bent",label+" is flexed"]:
             if instruction.contains(phrase):bend_requested=true
         # Natural multi-joint instructions apply symmetrically while still
         # checking each individual joint lock above.
