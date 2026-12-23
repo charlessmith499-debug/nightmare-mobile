@@ -2123,20 +2123,6 @@ func _exchange_send_shot():
 func _exchange_pick_result():
     _pick_file("result")
 
-func _exchange_pick_result_legacy():
-    var dialog=FileDialog.new()
-    dialog.title="Import SHOT_COMPLETE result JSON"
-    dialog.access=FileDialog.ACCESS_FILESYSTEM
-    dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
-    dialog.filters=PackedStringArray(["*.json ; Shot result"])
-    add_child(dialog)
-    dialog.file_selected.connect(func(path):
-        _exchange_read_result_path(path)
-        dialog.queue_free()
-    )
-    dialog.canceled.connect(dialog.queue_free)
-    dialog.popup_centered_ratio(0.85)
-
 func _exchange_preview_ending():
     if not _exchange_require_manifest():return
     if shot_index<0 or shot_index>=exchange_manifest.shots.size():
@@ -2195,6 +2181,24 @@ func _exchange_read_result_path(path: String):
     if not response is Dictionary:
         _message("Result rejected: invalid JSON")
         return
+    # A manually imported JSON file must include locally available, decodable
+    # ending frames. Recording missing phone-only paths would make approval
+    # appear possible even though the tablet cannot inspect the result.
+    var frames=response.get("ending_frames",[])
+    if not frames is Array or frames.is_empty() or frames.size()>8:
+        _message("Result rejected: no valid ending frames")
+        return
+    for frame in frames:
+        if not frame is String or not FileAccess.file_exists(frame):
+            _message("Result rejected: ending frame image is missing on this device")
+            return
+        if frame.get_extension().to_lower() not in ["png","jpg","jpeg","webp"]:
+            _message("Result rejected: unsupported frame image format")
+            return
+        var image=Image.new()
+        if image.load(frame)!=OK:
+            _message("Result rejected: ending frame image could not be decoded")
+            return
     # Never mutate the live manifest before its updated state is durable.
     var candidate=exchange_manifest.duplicate(true)
     if not ShotExchange.accept_complete(candidate,response):
