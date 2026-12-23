@@ -1589,9 +1589,20 @@ func _pose_from_shot_text() -> void:
         # Use an explicitly requested bend angle when present, rather than
         # always imposing a fixed 60-degree bend. Limit to anatomical range.
         var bend_degrees=60.0
+        # Scope a numeric angle to this joint, rather than borrowing an
+        # angle intended for a different elbow or knee in the same shot.
         var angle_pattern=RegEx.new()
-        angle_pattern.compile("(\\\\d{1,3})\\\\s*(?:degrees|degree|°)")
+        var escaped_label=label.replace(" ","\\s+")
+        var angle_suffix="\\s*(?:is\\s+)?(?:bent|flexed)?\\s*(?:at|to|by)?\\s*(\\d{1,3})\\s*(?:degrees|degree|°)"
+        angle_pattern.compile(escaped_label+angle_suffix)
         var angle_match=angle_pattern.search(instruction)
+        if angle_match==null:
+            # Also accept "bend left knee to 90 degrees".
+            angle_pattern.compile("(?:bend|flex)\\s+"+escaped_label+angle_suffix)
+            angle_match=angle_pattern.search(instruction)
+        if angle_match==null and instruction.contains("both "+plural):
+            angle_pattern.compile("both\\s+"+plural+angle_suffix)
+            angle_match=angle_pattern.search(instruction)
         if angle_match!=null:
             bend_degrees=clampf(float(angle_match.get_string(1)),0.0,150.0)
         var rest_rotation=rig.get_bone_rest(index).basis.get_rotation_quaternion()
