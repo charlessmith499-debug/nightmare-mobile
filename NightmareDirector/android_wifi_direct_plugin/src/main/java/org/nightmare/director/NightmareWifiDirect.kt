@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.app.Activity
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
 import android.content.pm.PackageManager
@@ -42,9 +43,22 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
             "object" -> "*/*"
             else -> "image/*"
         }
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = mime
+        // Android system Photo Picker for character and background images.
+        // Keep the document picker for GLB objects and audio files.
+        val intent = if (role == "character" || role == "background") {
+            if (Build.VERSION.SDK_INT >= 33) {
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
+            } else {
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }
+            }
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mime
+            }
         }
         activity?.startActivityForResult(intent, pickRequest)
             ?: emitSignal("operation_error", "Android file picker unavailable")
