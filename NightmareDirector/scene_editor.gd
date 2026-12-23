@@ -37,6 +37,9 @@ func _new_project_id() -> String:
 
 func _project_manifest_path() -> String:
     return "user://director_manifest_%s.json" % project_id
+
+func _project_save_path() -> String:
+    return "user://director_project_%s.json" % project_id
 var timeline=Timeline.new()
 var background_path=""
 var soundtrack_path=""
@@ -1107,7 +1110,21 @@ func save_scene():
     if err!=OK:
         _message("Unable to commit project save; backup retained")
         return
-    _message("Project saved")
+    # Keep an independent recovery copy for each project, rather than relying
+    # solely on the most-recent-project slot shared by all projects.
+    var project_path=_project_save_path()
+    var project_tmp=project_path+".tmp"
+    var project_file=FileAccess.open(project_tmp,FileAccess.WRITE)
+    if project_file==null:
+        _message("Latest project saved, but per-project recovery copy failed")
+        return
+    project_file.store_string(payload)
+    project_file.flush()
+    project_file.close()
+    if FileAccess.get_file_as_string(project_tmp)!=payload or DirAccess.rename_absolute(ProjectSettings.globalize_path(project_tmp),ProjectSettings.globalize_path(project_path))!=OK:
+        _message("Latest project saved, but per-project recovery copy failed")
+        return
+    _message("Project saved with independent recovery copy")
 
 func _read_saved_project(path: String) -> Dictionary:
     if not FileAccess.file_exists(path):return {}
