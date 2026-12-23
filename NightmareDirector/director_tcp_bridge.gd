@@ -68,12 +68,52 @@ func poll() -> void:
         _pull()
     elif message.get("type")=="SHOT_COMPLETE":
         _receive(message)
+    elif message.get("type")=="RENDER_STATUS":
+        _receive_control_state(message, "RENDER_STATUS")
+    elif message.get("type")=="H3_SETTINGS":
+        _receive_control_state(message, "H3_SETTINGS")
     else:
         _reply({"type":"ERROR","reason":"unsupported message"})
 
 func _reply(payload: Dictionary) -> void:
     if peer!=null and peer.get_status()==StreamPeerTCP.STATUS_CONNECTED:
         peer.put_data((JSON.stringify(payload)+"\n").to_utf8_buffer())
+
+## Persist small, authenticated phone-originated state messages for the Director UI.
+## This is additive to the legacy shot protocol; no phone command is assumed.
+const MAX_CONTROL_BYTES = 32 * 1024
+var control_state: Dictionary = {}
+
+func _receive_control_state(message: Dictionary, kind: String) -> void:
+    var payload=message.get("payload")
+    if not payload is Dictionary:
+        _reply({"type":"ERROR","reason":"invalid control payload"})
+        return
+    var raw=JSON.stringify(payload).to_utf8_buffer()
+    if raw.size()>MAX_CONTROL_BYTES:
+        _reply({"type":"ERROR","reason":"control payload too large"})
+        return
+    var project=str(payload.get("project_id",""))
+    if kind=="RENDER_STATUS" and not _safe_id(project):
+        _reply({"type":"ERROR","reason":"invalid project identity"})
+        return
+    if kind=="H3_SETTINGS":
+        var width=payload.get("width",0)
+        var height=payload.get("height",0)
+        var frames=payload.get("frames",0)
+        var fps=payload.get("fps",0)
+        if not width is int or not height is int or not frames is int or not fps is int or width<1 or height<1 or frames<1 or fps<1:
+            _reply({"type":"ERROR","reason":"invalid H3 settings"})
+            return
+    var state=control_state.duplicate(true)
+    state[kind]=payload.duplicate(true)
+    var destination=incoming_dir.path_join("bridge_control_state.json")
+    var temp=destination+".part"
+    if not _write_bytes(temp,JSON.stringify(state).to_utf8_buffer()) or not _rename_file(temp,destination):
+        _reply({"type":"ERROR","reason":"control state persistence failed"})
+        return
+    control_state=state
+    _reply({"type":"ACK","for":kind})
 
 func _pull() -> void:
     var dir=DirAccess.open(outgoing_dir)
