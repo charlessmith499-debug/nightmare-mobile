@@ -20,6 +20,12 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
     secret=token
     incoming_dir=incoming
     outgoing_dir=outgoing
+    DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(incoming_dir))
+    var saved_path=incoming_dir.path_join("bridge_control_state.json")
+    control_state={}
+    if FileAccess.file_exists(saved_path):
+        var saved=JSON.parse_string(FileAccess.get_file_as_string(saved_path))
+        if saved is Dictionary:control_state=saved
     return server.listen(PORT, bind_address)
 
 func stop() -> void:
@@ -51,29 +57,29 @@ func poll() -> void:
         if received[0]!=OK:return
         buffer.append_array(received[1])
     var newline=buffer.find(10)
-    if newline<0:return
-    if newline>MAX_MESSAGE:
-        _reply({"type":"ERROR","reason":"message too large"})
-        peer.disconnect_from_host()
-        peer=null
-        buffer.clear()
-        return
-    var line=buffer.slice(0,newline).get_string_from_utf8()
-    buffer=buffer.slice(newline+1)
-    var message=JSON.parse_string(line)
-    if not message is Dictionary or message.get("token","")!=secret:
-        _reply({"type":"ERROR","reason":"unauthorized or malformed"})
-        return
-    if message.get("type")=="PULL":
-        _pull()
-    elif message.get("type")=="SHOT_COMPLETE":
-        _receive(message)
-    elif message.get("type")=="RENDER_STATUS":
-        _receive_control_state(message, "RENDER_STATUS")
-    elif message.get("type")=="H3_SETTINGS":
-        _receive_control_state(message, "H3_SETTINGS")
-    else:
-        _reply({"type":"ERROR","reason":"unsupported message"})
+    while newline>=0:
+        if newline>MAX_MESSAGE:
+            _reply({"type":"ERROR","reason":"message too large"})
+            peer.disconnect_from_host()
+            peer=null
+            buffer.clear()
+            return
+        var line=buffer.slice(0,newline).get_string_from_utf8()
+        buffer=buffer.slice(newline+1)
+        var message=JSON.parse_string(line)
+        if not message is Dictionary or message.get("token","")!=secret:
+            _reply({"type":"ERROR","reason":"unauthorized or malformed"})
+        elif message.get("type")=="PULL":
+            _pull()
+        elif message.get("type")=="SHOT_COMPLETE":
+            _receive(message)
+        elif message.get("type")=="RENDER_STATUS":
+            _receive_control_state(message, "RENDER_STATUS")
+        elif message.get("type")=="H3_SETTINGS":
+            _receive_control_state(message, "H3_SETTINGS")
+        else:
+            _reply({"type":"ERROR","reason":"unsupported message"})
+        newline=buffer.find(10)
 
 func _reply(payload: Dictionary) -> void:
     if peer!=null and peer.get_status()==StreamPeerTCP.STATUS_CONNECTED:
