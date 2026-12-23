@@ -6,6 +6,7 @@ const MAX_ITEMS = 32
 const SAVE_FILE = "user://director_project_v3.json"
 const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
+const ShotTextParser = preload("res://shot_text_parser.gd")
 const ShotExchange = preload("res://shot_exchange.gd")
 const DirectorTCPBridge = preload("res://director_tcp_bridge.gd")
 const EXCHANGE_MANIFEST = "user://director_shot_manifest.json"
@@ -1134,6 +1135,7 @@ func _build_shot_ui():
     music_field=_line(details,"Continuous music instructions")
     _button(details,"Soundtrack file",func(): _pick_file("soundtrack"))
     _button(details,"Export project ZIP",_export_project)
+    _button(details,"Paste shot text",_paste_shot_text)
     _button(details,"Preview prompt",_preview_prompt)
     var exchange_row=HFlowContainer.new()
     shot_controls.add_child(exchange_row)
@@ -1230,6 +1232,50 @@ func _capture_guide() -> String:
         if img!=null and not img.is_empty():guide=_store_asset(img.save_png_to_buffer(),"png")
     capturing=false
     return guide
+
+func _paste_shot_text():
+    _commit_fields()
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Paste and edit numbered shots"
+    dialog.ok_button_text="Import shots"
+    var editor=TextEdit.new()
+    editor.placeholder_text="[Shot 1]\\nAction...\\nCamera: ...\\n\\n[Shot 2]\\nAction..."
+    editor.custom_minimum_size=Vector2(440,360)
+    editor.text=timeline.original_pasted_text
+    dialog.add_child(editor)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var source=editor.text
+        var parsed=ShotTextParser.parse(source)
+        var entries: Array=parsed.shots
+        if entries.is_empty():
+            _message("No shot text to import.")
+            dialog.queue_free()
+            return
+        if timeline.shots.size()+entries.size()>1000:
+            _message("Too many shots; import cancelled.")
+            dialog.queue_free()
+            return
+        # Keep existing edited poses and shots. Append imported instructions.
+        # Capture the current scene as a starting point; fine-tune each pose afterward.
+        var state=snapshot()
+        for entry in entries:
+            var new_scene=entry.transition=="cut"
+            var index=timeline.append_shot(state,new_scene)
+            if index<0:break
+            timeline.shots[index].action=entry.action
+            timeline.shots[index].camera=entry.camera
+            timeline.shots[index].dialogue=entry.dialogue
+            timeline.shots[index].sound=entry.sound
+            state=timeline.shots[index].end.duplicate(true)
+        timeline.original_pasted_text=source
+        shot_index=timeline.shots.size()-entries.size()
+        _refresh_shots()
+        _message("Imported "+str(entries.size())+" shots. Select a shot to edit text, camera and poses. Save start/end and intermediate guides before export.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.9)
 
 func _preview_prompt():
     _commit_fields()
