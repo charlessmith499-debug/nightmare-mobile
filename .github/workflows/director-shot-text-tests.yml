@@ -1,0 +1,27 @@
+name: Nightmare Director pasted shot text tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'NightmareDirector/shot_text_parser.gd'
+      - 'NightmareDirector/shot_timeline.gd'
+      - 'NightmareDirector/scene_editor.gd'
+      - 'NightmareDirector/tests/**'
+      - '.github/workflows/director-shot-text-tests.yml'
+permissions:
+  contents: read
+jobs:
+  godot-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot 4.4.1
+        run: |
+          curl -fsSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          chmod +x Godot_v4.4.1-stable_linux.x86_64
+      - name: Import scripts and resources
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --editor --import
+      - name: Run parser and persistence tests
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_text_test.gd
