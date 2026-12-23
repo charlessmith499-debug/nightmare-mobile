@@ -453,6 +453,7 @@ func _create_ui():
     identity_row.add_child(support_menu)
     _button(identity_row,"Pose on object",_pose_on_object)
     _button(identity_row,"Reset pose",_reset_pose)
+    _button(identity_row,"Pose from shot text",_pose_from_shot_text)
     var joint_row=HFlowContainer.new()
     scene_controls.add_child(joint_row)
     joint_menu=OptionButton.new()
@@ -1381,6 +1382,44 @@ func _pose_on_object():
     if support_menu.selected<0:_message("Add a chair, bed, or couch first.");return
     if pose_on_support(selected_id,str(support_menu.get_item_metadata(support_menu.selected))):_message("Support pose applied. Fine-tune placement as needed.")
     else:_message("Select an actor, then choose its support object.")
+
+func _pose_from_shot_text() -> void:
+    # Small, explicit instruction vocabulary; unsupported choreography must
+    # remain manual rather than silently inventing a pose.
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":
+        _message("Select an actor to pose.")
+        return
+    if shot_index<0 or shot_index>=timeline.shots.size():
+        _message("Select a shot containing pose instructions.")
+        return
+    var instruction=str(timeline.shots[shot_index].action).to_lower()
+    var rig=_rig(item)
+    if rig==null:return
+    var applied=0
+    var directions=[
+        ["left arm","upperarm01.L",Vector3(-1,0,0)],
+        ["right arm","upperarm01.R",Vector3(1,0,0)],
+        ["left leg","upperleg01.L",Vector3(-1,-0.25,0)],
+        ["right leg","upperleg01.R",Vector3(1,-0.25,0)]
+    ]
+    for entry in directions:
+        var limb=str(entry[0])
+        if not instruction.contains(limb):continue
+        var bone_name=str(entry[1])
+        if item.get("locked_joints",{}).has(bone_name):continue
+        var index=rig.find_bone(bone_name)
+        if index<0:continue
+        if instruction.contains("raise "+limb) or instruction.contains("extend "+limb):
+            var child_name=bone_name.replace("upperarm01","lowerarm01").replace("upperleg01","lowerleg01")
+            _aim_segment(rig,bone_name,child_name,entry[2])
+            applied+=1
+    if applied>0:
+        rig.force_update_all_bone_transforms()
+        _refresh_joint_controls()
+        _message("Applied "+str(applied)+" supported limb directions; refine joints manually.")
+    else:
+        _message("No supported raise/extend limb instruction found; pose manually.")
 
 func _reset_pose():
     var item=_find(selected_id)
