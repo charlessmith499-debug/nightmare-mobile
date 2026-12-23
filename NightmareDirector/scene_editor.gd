@@ -1832,6 +1832,8 @@ func _exchange_queue_outgoing(payload: Dictionary) -> bool:
         var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
         return previous is Dictionary and previous==payload
     var tmp=destination+".tmp"
+    # A previous interrupted write must not leave a partial request behind.
+    # Replacing the temporary file is safe; the final queued file is immutable.
     if not _exchange_write_json(tmp,payload):return false
     var dir=DirAccess.open(EXCHANGE_OUTGOING)
     if dir==null:return false
@@ -2002,11 +2004,13 @@ func _exchange_send_shot():
         _message("Could not save shot state; request not dispatched")
         return
     exchange_manifest=candidate
-    if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
-        _message("Shot state saved; original request preserved for recovery")
-        return
     if not _exchange_queue_outgoing(payload):
         _message("Shot state saved; queued transfer failed. Original request preserved")
+        return
+    # Legacy outbox is a convenience copy, not the authoritative queue.
+    # Never let a failed legacy write block a successfully queued shot.
+    if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
+        _message("SHOT_READY queued; legacy outbox copy unavailable")
         return
     _message("SHOT_READY queued; Wi-Fi Direct client can pull it" if director_bridge.server.is_listening() else "SHOT_READY saved; awaiting Wi-Fi Direct connection")
 
