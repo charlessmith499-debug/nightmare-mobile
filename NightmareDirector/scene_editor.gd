@@ -1534,10 +1534,20 @@ func _pose_from_shot_text() -> void:
         if rig.find_bone(bone_name)<0 or rig.find_bone(child_name)<0:continue
         if item.get("locked_joints",{}).has(bone_name):continue
         var direction=Vector3.ZERO
-        for verb in ["extend ","stretch ","straighten "]:
-            if instruction.contains(verb+label):direction=limb.out
-        for verb in ["raise ","lift "]:
-            if instruction.contains(verb+label):direction=limb.up
+        var limb_type="arm" if label.ends_with("arm") else "leg"
+        var plural=limb_type+"s"
+        var extend_phrases=["extend "+label,"stretch "+label,"straighten "+label,label+" extended",label+" stretched",label+" straight"]
+        var raise_phrases=["raise "+label,"lift "+label,label+" raised",label+" lifted"]
+        # Phrases such as "both arms raised" and "extend both legs"
+        # apply to both sides; individual joint locks still take precedence.
+        for phrase in ["extend both "+plural,"stretch both "+plural,"straighten both "+plural,"both "+plural+" extended","both "+plural+" stretched","both "+plural+" straight"]:
+            extend_phrases.append(phrase)
+        for phrase in ["raise both "+plural,"lift both "+plural,"both "+plural+" raised","both "+plural+" lifted"]:
+            raise_phrases.append(phrase)
+        for phrase in extend_phrases:
+            if instruction.contains(phrase):direction=limb.out
+        for phrase in raise_phrases:
+            if instruction.contains(phrase):direction=limb.up
         if direction==Vector3.ZERO:continue
         _aim_segment(rig,bone_name,child_name,direction)
         applied+=1
