@@ -41,6 +41,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         val mime = when (role) {
             "soundtrack" -> "audio/*"
             "object" -> "*/*"
+            "result" -> "application/json"
             else -> "image/*"
         }
         // Android system Photo Picker for character and background images.
@@ -97,7 +98,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 }
                 val originalExt = displayName.substringAfterLast('.', "").lowercase()
                 val ext = when {
-                    originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav") -> ".$originalExt"
+                    originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav", "json") -> ".$originalExt"
                     name.contains("png") -> ".png"
                     name.contains("webp") -> ".webp"
                     name.contains("jpeg") -> ".jpg"
@@ -109,6 +110,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 val role = pendingRole ?: error("File picker request expired")
                 val allowed = when (role) {
                     "object" -> setOf(".glb")
+                    "result" -> setOf(".json")
                     "soundtrack" -> setOf(".mp3", ".wav")
                     else -> setOf(".png", ".jpg", ".jpeg", ".webp")
                 }
