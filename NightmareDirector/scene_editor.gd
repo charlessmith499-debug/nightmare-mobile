@@ -849,7 +849,11 @@ func duplicate_selected():
     var new_item=_find(id)
     new_item.node.rotation=q.node.rotation
     new_item.node.scale=q.node.scale
-    if q.kind=="actor":_apply_bones(new_item,_bone_snapshot(q))
+    if q.kind=="actor":
+        _apply_bones(new_item,_bone_snapshot(q))
+        new_item["locked_joints"]=q.get("locked_joints",{}).duplicate(true)
+        new_item["subject"]=q.get("subject","")
+        new_item["reference"]=q.get("reference","")
     _select(id)
 
 func _place_render_camera_at_editor() -> void:
@@ -1338,6 +1342,12 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     if root_bone<0:
         _message("Cannot pose actor: skeleton has no root bone.")
         return false
+    var locked_poses={}
+    var locked=actor.get("locked_joints",{})
+    for bone_name in locked:
+        var locked_index=rig.find_bone(str(bone_name))
+        if locked_index>=0:
+            locked_poses[bone_name]=[rig.get_bone_pose_rotation(locked_index),rig.get_bone_pose_position(locked_index)]
     rig.reset_bone_poses()
     rig.force_update_all_bone_transforms()
     var lying=prop.preset=="Bed"
@@ -1349,6 +1359,12 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
             _aim_segment(rig,"upperleg01"+suffix,"lowerleg01"+suffix,Vector3(0,0,1))
             _aim_segment(rig,"lowerleg01"+suffix,"foot"+suffix,Vector3(0,-1,0))
             _aim_segment(rig,"foot"+suffix,"toe1-1"+suffix,Vector3(0,-.32,1))
+    for bone_name in locked_poses:
+        var locked_index=rig.find_bone(str(bone_name))
+        if locked_index>=0:
+            rig.set_bone_pose_rotation(locked_index,locked_poses[bone_name][0])
+            rig.set_bone_pose_position(locked_index,locked_poses[bone_name][1])
+    rig.force_update_all_bone_transforms()
     actor.node.rotation=prop.node.rotation
     if lying:actor.node.rotate_object_local(Vector3.RIGHT,-PI/2.0)
     var height=.54 if lying else (.505 if prop.preset=="Chair" else .48)
@@ -1371,7 +1387,18 @@ func _reset_pose():
     if item.is_empty():return
     var rig=_rig(item)
     if rig==null:return
+    var preserved={}
+    for bone_name in item.get("locked_joints",{}):
+        var locked_index=rig.find_bone(str(bone_name))
+        if locked_index>=0:
+            preserved[bone_name]=[rig.get_bone_pose_rotation(locked_index),rig.get_bone_pose_position(locked_index)]
     rig.reset_bone_poses();item.erase("support")
+    for bone_name in preserved:
+        var locked_index=rig.find_bone(str(bone_name))
+        if locked_index>=0:
+            rig.set_bone_pose_rotation(locked_index,preserved[bone_name][0])
+            rig.set_bone_pose_position(locked_index,preserved[bone_name][1])
+    rig.force_update_all_bone_transforms()
     _refresh_joint_controls()
     item.node.rotation=Vector3.ZERO;item.node.position.y=0
     _select(selected_id)
