@@ -1,0 +1,77 @@
+extends RefCounted
+const HEADERS=["subject_definitions","summary","retention_analysis","detailed_description","overall_soundscape","non_diegetic_music"]
+static func split_sections(source: String) -> Dictionary:
+    var found={}
+    var current=""
+    for line in source.replace("\r\n","\n").replace("\r","\n").split("\n"):
+        var trimmed=line.strip_edges()
+        var lower=trimmed.to_lower()
+        var key=lower.trim_suffix(":")
+        if lower.ends_with(":") and key in HEADERS:
+            current=key
+            if not found.has(key):found[key]=""
+            continue
+        if current!="":
+            found[current]+=line+"\n"
+    for key in found:found[key]=str(found[key]).strip_edges()
+    return found
+static func numbered_shots(description: String) -> Array[Dictionary]:
+    var output: Array[Dictionary]=[]
+    var current: Dictionary={}
+    var section="action"
+    for line in description.replace("\r\n","\n").replace("\r","\n").split("\n"):
+        var stripped=line.strip_edges()
+        var lower=stripped.to_lower()
+        var marker=false
+        if lower.begins_with("[shot ") and stripped.ends_with("]"):
+            var n=stripped.substr(6,stripped.length()-7)
+            marker=n.is_valid_int() and int(n)>0
+        elif lower.begins_with("shot ") and stripped.ends_with(":"):
+            var n=stripped.substr(5,stripped.length()-6)
+            marker=n.is_valid_int() and int(n)>0
+        if marker:
+            if not current.is_empty():output.append(current)
+            current={"action":"","camera":"","dialogue":"","sound":"","transition":"continuous"}
+            section="action"
+            continue
+        if current.is_empty():continue
+        if lower.begins_with("camera:"):
+            section="camera";stripped=stripped.substr(7).strip_edges()
+        elif lower.begins_with("dialogue:"):
+            section="dialogue";stripped=stripped.substr(9).strip_edges()
+        elif lower.begins_with("sound:"):
+            section="sound";stripped=stripped.substr(6).strip_edges()
+        elif lower.begins_with("transition:"):
+            if "cut" in lower:current.transition="cut"
+            continue
+        if not stripped.is_empty():
+            if current[section]!="":current[section]+="\n"
+            current[section]+=stripped
+    if not current.is_empty():output.append(current)
+    return output
+static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
+    var sections=split_sections(source)
+    if sections.is_empty():return {"ok":false,"error":"No recognized H3 section headers."}
+    var new_shots: Array[Dictionary]=[]
+    if sections.has("detailed_description"):
+        new_shots=numbered_shots(sections.detailed_description)
+        if new_shots.size()>1000:return {"ok":false,"error":"Too many numbered shots."}
+        if new_shots.is_empty():return {"ok":false,"error":"Detailed description needs [Shot 1] markers."}
+    # Apply only explicitly supplied sections. Never wipe unrelated sections.
+    for key in sections:timeline.prompt_sections[key]=sections[key]
+    if sections.has("summary"):timeline.summary=sections.summary
+    if sections.has("overall_soundscape"):timeline.ambience=sections.overall_soundscape
+    if sections.has("non_diegetic_music"):timeline.music=sections.non_diegetic_music
+    if not new_shots.is_empty():
+        # Update text in matching existing shots, preserving their captured pose
+        # guides, scene snapshots and keyframes. Append only additional shots.
+        for i in range(new_shots.size()):
+            var entry=new_shots[i]
+            if i>=timeline.shots.size():
+                timeline.append_shot(scene,entry.transition=="cut")
+            var shot=timeline.shots[i]
+            for field in ["action","camera","dialogue","sound"]:
+                shot[field]=entry[field]
+        # Existing later shots are deliberately retained.
+    timeline.original_pasted_text=source
+    return {"ok":true,"sections":sections.keys(),"shots":new_shots.size()}
