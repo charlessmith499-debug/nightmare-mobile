@@ -2186,13 +2186,19 @@ func _exchange_read_result_path(path: String):
         _message("Result JSON file not found")
         return
     var response=JSON.parse_string(FileAccess.get_file_as_string(path))
-    if not response is Dictionary or not ShotExchange.accept_complete(exchange_manifest,response):
+    if not response is Dictionary:
+        _message("Result rejected: invalid JSON")
+        return
+    # Never mutate the live manifest before its updated state is durable.
+    var candidate=exchange_manifest.duplicate(true)
+    if not ShotExchange.accept_complete(candidate,response):
         _message("Result rejected: wrong shot/revision or missing clip/frames")
         return
-    if ShotExchange.save_manifest(exchange_manifest,_project_manifest_path()):
-        _message("Clip references recorded; use Preview ending to inspect actual images")
-    else:
-        _message("Result accepted in memory but manifest save failed")
+    if not ShotExchange.save_manifest(candidate,_project_manifest_path()):
+        _message("Could not save result; previous shot state preserved")
+        return
+    exchange_manifest=candidate
+    _message("Clip references recorded; use Preview ending to inspect actual images")
 
 func _exchange_read_result():
     if not FileAccess.file_exists(EXCHANGE_INBOX):
