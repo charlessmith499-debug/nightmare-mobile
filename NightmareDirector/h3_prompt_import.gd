@@ -56,7 +56,7 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
     if sections.has("detailed_description"):
         new_shots=numbered_shots(sections.detailed_description)
         if new_shots.size()>1000:return {"ok":false,"error":"Too many numbered shots."}
-        if new_shots.is_empty():return {"ok":false,"error":"Detailed description needs [Shot 1] markers."}
+        if new_shots.is_empty() and not sections.detailed_description.strip_edges().is_empty():return {"ok":false,"error":"Detailed description needs [Shot 1] markers."}
     # Apply only explicitly supplied sections. Never wipe unrelated sections.
     for key in sections:timeline.prompt_sections[key]=sections[key]
     if sections.has("summary"):timeline.summary=sections.summary
@@ -73,5 +73,5 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
             for field in ["action","camera","dialogue","sound"]:
                 shot[field]=entry[field]
         # Existing later shots are deliberately retained.
-    timeline.original_pasted_text=source
+    if sections.size()==HEADERS.size():timeline.original_pasted_text=source
     return {"ok":true,"sections":sections.keys(),"shots":new_shots.size()}
