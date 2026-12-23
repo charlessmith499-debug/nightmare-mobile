@@ -1942,6 +1942,14 @@ func _exchange_poll_incoming():
             exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
         if exchange_manifest.is_empty():return
         if exchange_manifest.get("project_id","")!=project_id:continue
+        # Validate shot identity, revision and active state before copying any
+        # incoming frames into the project's durable asset directory.
+        var eligible=false
+        for record in exchange_manifest.get("shots",[]):
+            if record.get("shot_id","")==response.get("shot_id") and record.get("revision",0)==response.get("revision") and record.get("status","")=="generating":
+                eligible=true
+                break
+        if not eligible:continue
         var candidate=exchange_manifest.duplicate(true)
         var prepared=_exchange_ingest_frames(response)
         if prepared.is_empty():continue
