@@ -227,7 +227,7 @@ func _create_stage():
     var env = WorldEnvironment.new()
     var e = Environment.new()
     e.background_mode = Environment.BG_COLOR
-    e.background_color = Color("#17212a")
+    e.background_color = Color("#111821")
     e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
     e.ambient_light_color = Color("#dce9f2")
     e.ambient_light_energy = 1.35
@@ -244,7 +244,7 @@ func _create_stage():
     background_rect.hide()
     env.environment = e
     add_child(env)
-    var floor_mat = material(Color("#303d47"))
+    var floor_mat = material(Color("#66717a"))
     var floor_mesh = MeshInstance3D.new()
     var plane = PlaneMesh.new()
     plane.size = Vector2(30,30)
@@ -254,7 +254,7 @@ func _create_stage():
     floor_parts.append(floor_mesh)
     # Muted meter grid helps spatial arrangement.
     for i in range(-7,8):
-        floor_parts.append(box(self,Vector3(14,0.001,0.006),Vector3(0,0.003,i),Color("#485663")))
+        floor_parts.append(box(self,Vector3(14,0.001,0.006),Vector3(0,0.003,i),Color("#87929a")))
         floor_parts.append(box(self,Vector3(0.006,0.001,14),Vector3(i,0.003,0),Color("#485663")))
     for entry in [[Vector3(-3,6,5),2.0],[Vector3(3,4,-4),1.35]]:
         var light = DirectionalLight3D.new()
@@ -323,7 +323,7 @@ func _create_ui():
     prop_menu.custom_minimum_size = Vector2(135,48)
     for label in PROP_NAMES: prop_menu.add_item(label)
     addrow.add_child(prop_menu)
-    _button(addrow,"Add object",func(): add_prop(prop_menu.get_item_text(prop_menu.selected)))
+    _button(addrow,"Add object",_add_selected_object)
     _button(addrow,"Background",func(): _pick_file("background"))
     _button(addrow,"Clear background",func(): set_background(""))
     _button(addrow,"Import GLB",func(): _pick_file("object"))
@@ -427,6 +427,20 @@ func _fit_ui():
             child.custom_minimum_size=Vector2.ZERO
             child.visible=controls_expanded
 
+func _add_selected_object() -> void:
+    if prop_menu.selected<0:
+        _message("Select an object type first.")
+        return
+    var kind=prop_menu.get_item_text(prop_menu.selected)
+    var object_id=add_prop(kind)
+    if object_id.is_empty():
+        _message("Unable to add "+kind+". Check the scene item limit.")
+        return
+    _select(object_id)
+    if not controls_expanded:_toggle_controls()
+    _show_panel(false)
+    _message(kind+" added and selected. Drag to move or use position controls.")
+
 func _add_actor_from_toolbar() -> void:
     var preset=PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")
     var actor_id=add_actor(preset)
@@ -523,7 +537,7 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 # Keep the GLB Skeleton3D and mesh skinning intact for pose editing.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled; void fragment() { ALBEDO = vec3(0.76, 0.82, 0.87); ALPHA = 1.0; }"
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled; void fragment() { ALBEDO = vec3(0.045, 0.065, 0.09); ALPHA = 1.0; }"
     var material=ShaderMaterial.new()
     material.shader=shader
     for mesh_node in actor.find_children("*","MeshInstance3D",true,false):
