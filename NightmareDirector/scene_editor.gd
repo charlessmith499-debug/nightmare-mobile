@@ -1384,8 +1384,8 @@ func _pose_on_object():
     else:_message("Select an actor, then choose its support object.")
 
 func _pose_from_shot_text() -> void:
-    # Small, explicit instruction vocabulary; unsupported choreography must
-    # remain manual rather than silently inventing a pose.
+    # Match whole phrases, not isolated words, to avoid accidental limb poses.
+    # Only the explicitly selected actor is changed.
     var item=_find(selected_id)
     if item.is_empty() or item.kind!="actor":
         _message("Select an actor to pose.")
@@ -1397,29 +1397,32 @@ func _pose_from_shot_text() -> void:
     var rig=_rig(item)
     if rig==null:return
     var applied=0
-    var directions=[
-        ["left arm","upperarm01.L",Vector3(-1,0,0)],
-        ["right arm","upperarm01.R",Vector3(1,0,0)],
-        ["left leg","upperleg01.L",Vector3(-1,-0.25,0)],
-        ["right leg","upperleg01.R",Vector3(1,-0.25,0)]
+    var limbs=[
+        {"name":"left arm","upper":"upperarm01.L","lower":"lowerarm01.L","out":Vector3(-1,0,0),"up":Vector3(0,1,0)},
+        {"name":"right arm","upper":"upperarm01.R","lower":"lowerarm01.R","out":Vector3(1,0,0),"up":Vector3(0,1,0)},
+        {"name":"left leg","upper":"upperleg01.L","lower":"lowerleg01.L","out":Vector3(-1,-0.25,0),"up":Vector3(0,0,1)},
+        {"name":"right leg","upper":"upperleg01.R","lower":"lowerleg01.R","out":Vector3(1,-0.25,0),"up":Vector3(0,0,1)}
     ]
-    for entry in directions:
-        var limb=str(entry[0])
-        if not instruction.contains(limb):continue
-        var bone_name=str(entry[1])
+    for limb in limbs:
+        var label=str(limb.name)
+        var bone_name=str(limb.upper)
+        var child_name=str(limb.lower)
+        if rig.find_bone(bone_name)<0 or rig.find_bone(child_name)<0:continue
         if item.get("locked_joints",{}).has(bone_name):continue
-        var index=rig.find_bone(bone_name)
-        if index<0:continue
-        if instruction.contains("raise "+limb) or instruction.contains("extend "+limb):
-            var child_name=bone_name.replace("upperarm01","lowerarm01").replace("upperleg01","lowerleg01")
-            _aim_segment(rig,bone_name,child_name,entry[2])
-            applied+=1
+        var direction=Vector3.ZERO
+        for verb in ["extend ","stretch ","straighten "]:
+            if instruction.contains(verb+label):direction=limb.out
+        for verb in ["raise ","lift "]:
+            if instruction.contains(verb+label):direction=limb.up
+        if direction==Vector3.ZERO:continue
+        _aim_segment(rig,bone_name,child_name,direction)
+        applied+=1
     if applied>0:
         rig.force_update_all_bone_transforms()
         _refresh_joint_controls()
-        _message("Applied "+str(applied)+" supported limb directions; refine joints manually.")
+        _message("Applied "+str(applied)+" limb directions. Refine and save the pose.")
     else:
-        _message("No supported raise/extend limb instruction found; pose manually.")
+        _message("No supported limb instruction found; pose manually.")
 
 func _reset_pose():
     var item=_find(selected_id)
