@@ -46,5 +46,9 @@ func _initialize() -> void:
     assert(quarter_preview.keyframes.size()==32)
     assert(quarter_preview.keyframes[0].scene.items[1].position!=original.items[1].position)
     assert(original==untouched)
+    var overlapping=original.duplicate(true)
+    overlapping.items[1].position=[0.0,0.0,0.0]
+    assert(Planner.preview_root_keyframes(overlapping,quarter).has("error"))
+    assert(original==untouched)
     print("CHOREOGRAPHY_PLAN_TESTS_PASSED")
     quit(0)
