@@ -1991,21 +1991,22 @@ func _exchange_send_shot():
     elif not _exchange_write_json(original_path,payload):
         _message("Could not preserve original shot request")
         return
-    # Write before changing status so failed writes do not strand a shot.
-    if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
-        _message("Could not write outgoing shot")
-        return
-    if not ShotExchange.mark_generating(exchange_manifest,shot_index):
-        DirAccess.remove_absolute(ProjectSettings.globalize_path(EXCHANGE_OUTBOX))
+    # Validate dependencies without mutating the live manifest.
+    var candidate=exchange_manifest.duplicate(true)
+    if not ShotExchange.mark_generating(candidate,shot_index):
         _message("Previous continuous shot needs approval first")
         return
-    if not ShotExchange.save_manifest(exchange_manifest,EXCHANGE_MANIFEST):
-        exchange_manifest.shots[shot_index].status="pending"
-        DirAccess.remove_absolute(ProjectSettings.globalize_path(EXCHANGE_OUTBOX))
-        _message("Could not save shot state")
+    # The original request is durable, so commit generating state before
+    # exposing the request to the phone. A failed queue can be retried safely.
+    if not ShotExchange.save_manifest(candidate,EXCHANGE_MANIFEST):
+        _message("Could not save shot state; request not dispatched")
+        return
+    exchange_manifest=candidate
+    if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
+        _message("Shot state saved; original request preserved for recovery")
         return
     if not _exchange_queue_outgoing(payload):
-        _message("Shot state saved; queued transfer failed. Legacy outbox remains available")
+        _message("Shot state saved; queued transfer failed. Original request preserved")
         return
     _message("SHOT_READY queued; Wi-Fi Direct client can pull it" if director_bridge.server.is_listening() else "SHOT_READY saved; awaiting Wi-Fi Direct connection")
 
