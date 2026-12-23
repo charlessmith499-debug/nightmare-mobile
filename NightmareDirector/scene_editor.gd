@@ -106,7 +106,7 @@ var stage: Node3D
 var mat_cache: Dictionary = {}
 
 func _android_file_saved():
-    _message("Project ZIP saved using Android Files.")
+    _message("File saved using Android Files.")
 
 func _ready():
     DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ASSET_DIR))
@@ -1091,18 +1091,18 @@ func restore_snapshot(data: Dictionary) -> bool:
     _select(str(data.get("selected","")))
     return true
 
-func save_scene():
+func save_scene() -> bool:
     _commit_fields()
     var payload=JSON.stringify({"schema":3,"project_id":project_id,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  ")
     var tmp=SAVE_FILE+".tmp"
     var f=FileAccess.open(tmp,FileAccess.WRITE)
-    if f==null:_message("Unable to save project");return
+    if f==null:_message("Unable to save project");return false
     f.store_string(payload)
     f.flush()
     f.close()
     if FileAccess.get_file_as_string(tmp)!=payload:
         _message("Project save verification failed")
-        return
+        return false
     var destination=ProjectSettings.globalize_path(SAVE_FILE)
     var temp_path=ProjectSettings.globalize_path(tmp)
     var backup=destination+".bak"
@@ -1111,7 +1111,7 @@ func save_scene():
     var err=DirAccess.rename_absolute(temp_path,destination)
     if err!=OK:
         _message("Unable to commit project save; backup retained")
-        return
+        return false
     # Keep an independent recovery copy for each project, rather than relying
     # solely on the most-recent-project slot shared by all projects.
     var project_path=_project_save_path()
@@ -1119,22 +1119,23 @@ func save_scene():
     var project_file=FileAccess.open(project_tmp,FileAccess.WRITE)
     if project_file==null:
         _message("Latest project saved, but per-project recovery copy failed")
-        return
+        return false
     project_file.store_string(payload)
     project_file.flush()
     project_file.close()
     if FileAccess.get_file_as_string(project_tmp)!=payload:
         _message("Latest project saved, but per-project recovery copy failed")
-        return
+        return false
     var project_destination=ProjectSettings.globalize_path(project_path)
     if FileAccess.file_exists(project_path):
         if DirAccess.copy_absolute(project_destination,project_destination+".bak")!=OK:
             _message("Latest project saved, but per-project backup failed")
-            return
+            return false
     if DirAccess.rename_absolute(ProjectSettings.globalize_path(project_tmp),project_destination)!=OK:
         _message("Latest project saved, but per-project recovery copy failed")
-        return
+        return false
     _message("Project saved with independent recovery copy and backup")
+    return true
 
 func _read_saved_project(path: String) -> Dictionary:
     if not FileAccess.file_exists(path):return {}
@@ -1146,7 +1147,9 @@ func _read_saved_project(path: String) -> Dictionary:
     return data
 
 func _save_project_as():
-    save_scene()
+    if not save_scene():
+        _message("Save as cancelled because local project save failed")
+        return
     var path=_project_save_path()
     if not FileAccess.file_exists(path):
         _message("Save project locally before exporting")
@@ -1264,7 +1267,7 @@ func _pick_file(role: String):
     dialog.access=FileDialog.ACCESS_FILESYSTEM
     dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
     dialog.title="Select "+role
-    if role=="result":dialog.filters=PackedStringArray(["*.json ; Shot result"])
+    if role=="result" or role=="project":dialog.filters=PackedStringArray(["*.json ; Director JSON"])
     elif role=="object":dialog.filters=PackedStringArray(["*.glb ; Self-contained 3D object"])
     elif role=="soundtrack":dialog.filters=PackedStringArray(["*.wav ; WAV audio","*.mp3 ; MP3 audio"])
     else:dialog.filters=PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Images"])
