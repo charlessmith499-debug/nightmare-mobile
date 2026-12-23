@@ -883,7 +883,7 @@ func snapshot() -> Dictionary:
         var p=i.node.position
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
             "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"support":i.get("support",{})})
-    return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov}}
+    return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
 
 
 func restore_snapshot(data: Dictionary) -> bool:
@@ -929,6 +929,21 @@ func restore_snapshot(data: Dictionary) -> bool:
         camera_yaw=float(cam.yaw);camera_pitch=float(cam.pitch);camera_distance=float(cam.distance)
         camera_target=Vector3(cam.target[0],cam.target[1],cam.target[2]);camera.fov=float(cam.get("fov",39))
         _update_camera()
+    var shot_cam=data.get("shot_camera",{})
+    if shot_cam is Dictionary:
+        var shot_pos=shot_cam.get("position",[])
+        var shot_rot=shot_cam.get("rotation",[])
+        if shot_pos is Array and shot_pos.size()==3 and shot_rot is Array and shot_rot.size()==3:
+            var valid_camera=true
+            for value in shot_pos+shot_rot:
+                if (not value is float and not value is int) or not is_finite(float(value)) or abs(float(value))>360.0:
+                    valid_camera=false
+                    break
+            if valid_camera:
+                render_camera.position=Vector3(float(shot_pos[0]),float(shot_pos[1]),float(shot_pos[2]))
+                render_camera.rotation_degrees=Vector3(float(shot_rot[0]),float(shot_rot[1]),float(shot_rot[2]))
+                render_camera.fov=clampf(float(shot_cam.get("fov",39.0)),10.0,120.0)
+                render_camera_marker.global_transform=render_camera.global_transform
     _select(str(data.get("selected","")))
     return true
 
