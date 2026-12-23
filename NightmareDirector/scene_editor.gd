@@ -1393,7 +1393,8 @@ func _pose_from_shot_text() -> void:
     if shot_index<0 or shot_index>=timeline.shots.size():
         _message("Select a shot containing pose instructions.")
         return
-    var instruction=str(timeline.shots[shot_index].action).to_lower()
+    # Read the current editor text, including edits not yet saved to the timeline.
+    var instruction=action_field.text.to_lower() if action_field!=null else str(timeline.shots[shot_index].action).to_lower()
     var rig=_rig(item)
     if rig==null:return
     var applied=0
@@ -1435,7 +1436,8 @@ func _pose_from_shot_text() -> void:
         if not bend_requested:continue
         var index=rig.find_bone(bone_name)
         if index<0:continue
-        rig.set_bone_pose_rotation(index,Quaternion(bend.axis,deg_to_rad(60.0)))
+        # Apply a deterministic bend relative to the rig rest pose.
+        rig.set_bone_pose_rotation(index,rig.get_bone_rest(index).basis.get_rotation_quaternion().inverse()*Quaternion(bend.axis,deg_to_rad(60.0))*rig.get_bone_rest(index).basis.get_rotation_quaternion())
         applied+=1
     if applied>0:
         rig.force_update_all_bone_transforms()
