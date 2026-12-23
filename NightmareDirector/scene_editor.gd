@@ -1491,6 +1491,35 @@ func _pose_from_shot_text() -> void:
     for possessive in ["her ","his ","their ","the ","my "]:
         normalized=normalized.replace(possessive,"")
     instruction=normalized
+    # Support-aware posing: place the selected actor onto the nearest matching
+    # furniture rather than leaving a seated or lying pose floating in space.
+    var support_type=""
+    for phrase in ["lie on bed","lies on bed","lying on bed","lay on bed","lays on bed","recline on bed"]:
+        if instruction.contains(phrase):support_type="Bed"
+    if support_type.is_empty():
+        for phrase in ["sit on chair","sits on chair","sitting on chair","sit in chair","sits in chair","sitting in chair"]:
+            if instruction.contains(phrase):support_type="Chair"
+    if support_type.is_empty():
+        for phrase in ["sit on couch","sits on couch","sitting on couch","sit on sofa","sits on sofa"]:
+            if instruction.contains(phrase):support_type="Couch"
+    if not support_type.is_empty():
+        var closest_id=""
+        var closest_distance=INF
+        for candidate in items:
+            if candidate.kind!="prop" or candidate.preset!=support_type:continue
+            var distance=item.node.global_position.distance_squared_to(candidate.node.global_position)
+            if distance<closest_distance:
+                closest_distance=distance
+                closest_id=str(candidate.id)
+        if closest_id.is_empty():
+            _message("Add a "+support_type.to_lower()+" to the scene before applying this pose.")
+            return
+        if not pose_on_support(selected_id,closest_id):
+            _message("Could not apply the requested furniture pose.")
+            return
+        item=_find(selected_id)
+        rig=_rig(item)
+        if rig==null:return
     var applied=0
     var limbs=[
         {"name":"left arm","upper":"upperarm01.L","lower":"lowerarm01.L","out":Vector3(-1,0,0),"up":Vector3(0,1,0)},
@@ -1533,10 +1562,10 @@ func _pose_from_shot_text() -> void:
         # Apply a deterministic bend relative to the rig rest pose.
         rig.set_bone_pose_rotation(index,rig.get_bone_rest(index).basis.get_rotation_quaternion().inverse()*Quaternion(bend.axis,deg_to_rad(60.0))*rig.get_bone_rest(index).basis.get_rotation_quaternion())
         applied+=1
-    if applied>0:
+    if applied>0 or not support_type.is_empty():
         rig.force_update_all_bone_transforms()
         _refresh_joint_controls()
-        _message("Applied "+str(applied)+" limb directions. Refine and save the pose.")
+        _message("Applied furniture pose and "+str(applied)+" limb directions. Refine and save the pose." if not support_type.is_empty() else "Applied "+str(applied)+" limb directions. Refine and save the pose.")
     else:
         _message("No supported limb instruction found; pose manually.")
 
