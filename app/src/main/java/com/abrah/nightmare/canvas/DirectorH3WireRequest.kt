@@ -55,7 +55,7 @@ object DirectorH3WireRequest {
         outputPath: String
     ): JSONObject {
         require(outputPath.isNotBlank() && outputPath.startsWith("/") &&
-            !outputPath.contains('\\u0000')) { "H3 output path must be an absolute local path" }
+            !outputPath.any { it.code == 0 }) { "H3 output path must be an absolute local path" }
         require(request.frames == settings.frames) {
             "Director guide positions do not match selected H3 duration"
         }
