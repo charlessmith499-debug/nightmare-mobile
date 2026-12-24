@@ -2088,7 +2088,7 @@ func _plan_spin_shots() -> void:
         _message(str(partition.error))
         return
     _commit_fields()
-    var result=timeline.append_choreography(preview,partition)
+    var result=timeline.append_choreography(preview,partition,"Coordinated spin",base)
     if result.has("error"):
         _message(str(result.error))
         return
