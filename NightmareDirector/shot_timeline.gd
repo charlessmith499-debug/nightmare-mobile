@@ -197,13 +197,18 @@ func guide_readiness_report(motion_context: bool=false) -> Dictionary:
         var shot=shots[i]
         var continuation=i>0 and shot.transition=="continuous"
         var absent=[]
-        if not continuation and str(shot.start_guide).strip_edges().is_empty():
+        if not continuation and not _guide_exists(str(shot.start_guide)):
             absent.append("start")
-        if str(shot.end_guide).strip_edges().is_empty():
+        if not _guide_exists(str(shot.end_guide)):
             absent.append("end")
         for key in shot.keyframes:
-            if str(key.get("guide","")).strip_edges().is_empty():
+            if not _guide_exists(str(key.get("guide",""))):
                 absent.append("frame "+str(key.frame))
         if not absent.is_empty():
             missing.append({"shot":i+1,"missing":absent})
     return {"ready":missing.is_empty() and budget.overflow_shots.is_empty(),"missing_guides":missing,"overflow_shots":budget.overflow_shots}
+
+## An assigned guide is only usable when its image file still exists.
+## Local asset paths must never be mistaken for successfully rendered images.
+func _guide_exists(path: String) -> bool:
+    return not path.strip_edges().is_empty() and FileAccess.file_exists(path)
