@@ -1270,14 +1270,10 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                         ).toFile()
                         try {
                             val shots = director.materializeGuides(temp, guideDir)
-                            // The editor's 56-frame guide grid is not the phone's
-                            // selected clip duration. Preserve the authored plan,
-                            // then validate an explicit native handoff contract.
-                            val plan = director.renderPlanForH3(
-                                shots, com.abrah.nightmare.npu.H3Node.framesFor(
-                                    com.abrah.nightmare.npu.H3Node.DEFAULT_SECONDS
-                                )
-                            )
+                            // Import does not yet have access to the selected
+                            // H3 node duration. Validate the authored guide grid;
+                            // rendering must wait for settings and native ABI wiring.
+                            val plan = director.renderPlan(shots)
                             val requests = director.nativeGuideRequests(plan)
                             throw java.io.IOException(
                                 "Director native handoff validated (${requests.size} shots, " +
