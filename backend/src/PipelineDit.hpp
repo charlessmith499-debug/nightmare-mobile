@@ -32,6 +32,11 @@ struct VideoRequest {
   std::vector<float> sigmas;
   // Image to video: the start frame, already width x height RGB8.
   std::vector<uint8_t> start_rgb;
+  // Staged Director ABI 112 payload. Not sent to the engine until ABI 112
+  // is deployed and the conditioning path is verified.
+  std::vector<uint8_t> end_rgb;
+  std::vector<std::vector<uint8_t>> timed_guide_rgb;
+  std::vector<int32_t> timed_guide_frames;
   bool temporal_tiling = true;
   std::string tiling_args;
   // nightmare (031): > 0 also tiles the decode spatially (latent px a side),
