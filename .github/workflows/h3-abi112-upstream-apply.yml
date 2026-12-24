@@ -1,0 +1,34 @@
+name: H3 ABI 112 upstream patch application (no build)
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
+      - '.github/workflows/h3-abi112-upstream-apply.yml'
+jobs:
+  apply-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nightmare
+      - name: Clone exact engine release source
+        run: |
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          git -C local-dream rev-parse HEAD
+      - name: Apply engine ABI lineage in order and verify ABI 112
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/nightmare/backend-patches/dit"
+          engine="$GITHUB_WORKSPACE/local-dream"
+          for p in 003-lora-on-alpha3-abi105.patch 006-max-vram-env.patch 017-video-abi106.patch 020-video-abi107-fun-control.patch 021-ref-max-pixels-env.patch 032-dit-scheduler-abi108.patch 068-wan-lora-expert-prefix.patch 078-h3-audio-abi110.patch 086-esrgan-upscale-abi111.patch 104-h3-spectral-request.patch 107-h3-timed-guides-abi112.patch; do
+            echo "::group::Applying $p"
+            git -C "$engine" apply --check --directory=app/src/main/cpp "$root/$p"
+            git -C "$engine" apply --directory=app/src/main/cpp "$root/$p"
+            echo "::endgroup::"
+          done
+          grep -q '^#define DIT_ENGINE_ABI_VERSION 112$' "$engine/app/src/main/cpp/include/DitEngine.h"
+          grep -q 'gen.h3_timed_guide_images = timed_images.data()' "$engine/app/src/main/cpp/dit/DitEngine.cpp"
+          echo "ABI 112 engine patch application passed; no build or APK was started"
