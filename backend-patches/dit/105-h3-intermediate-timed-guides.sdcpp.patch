@@ -20,7 +20,7 @@ diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -451,14 +451,26 @@
+@@ -451,14 +451,31 @@
                                                                      request->fps);
              latents.audio_latent = make_minimax_h3_empty_audio_latent(latents.audio_length);
  
