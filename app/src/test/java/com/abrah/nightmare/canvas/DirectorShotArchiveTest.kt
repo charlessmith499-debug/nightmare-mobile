@@ -5,6 +5,36 @@ import org.junit.Test
 import java.io.File
 
 class DirectorShotArchiveTest {
+    @Test fun mapsDirectorGuidesToSelectedH3Duration() {
+        val dir = createTempDir(prefix = "director-h3-mapped-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val start = image("start.png")
+            val middle = image("middle.png")
+            val boundary = image("boundary.png")
+            val end = image("end.png")
+            val shots = listOf(
+                DirectorShotArchive.MaterializedShot(1, "Out", start, boundary,
+                    listOf(27 to middle), "cut", "", "", ""),
+                DirectorShotArchive.MaterializedShot(2, "Back", boundary, end,
+                    emptyList(), "continuous", "", "", "")
+            )
+            val plan = DirectorShotArchive.renderPlanForH3(shots, 124)
+            assertEquals(listOf(0, 60, 123), plan[0].guides.map { it.frame })
+            assertEquals(listOf(0, 123), plan[1].guides.map { it.frame })
+            assertEquals(123, plan[1].firstGlobalFrame)
+            assertEquals(246, plan[1].lastGlobalFrame)
+            try {
+                DirectorShotArchive.renderPlanForH3(shots, 57)
+                fail("Unsupported H3 duration must fail")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("Unsupported selected H3"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun orderedTimedGuidesAndContinuity() {
         val dir = createTempDir(prefix = "director-plan-")
         try {
