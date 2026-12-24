@@ -20,7 +20,7 @@ diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -451,14 +451,31 @@
+@@ -451,13 +456,31 @@
                                                                      request->fps);
              latents.audio_latent = make_minimax_h3_empty_audio_latent(latents.audio_length);
  
@@ -57,7 +57,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
              if (sd_vid_gen_params->control_frames_size > 0) {
                  LOG_ERROR("MiniMax-H3 control_frames are not implemented");
                  return std::nullopt;
-@@ -668,15 +680,20 @@
+@@ -668,15 +691,20 @@
                  }
              }
  
