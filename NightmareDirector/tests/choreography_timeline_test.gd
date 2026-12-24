@@ -11,9 +11,10 @@ func _initialize() -> void:
     var sampled=Planner.expand_rotation_samples(plan,1,54)
     var preview=Planner.preview_root_keyframes(scene,sampled)
     var partition=Planner.partition_for_guide_budget(sampled,4,false)
-    var result=timeline.append_choreography(preview,partition)
+    var result=timeline.append_choreography(preview,partition,"Coordinated spin",scene)
     assert(not result.has("error"))
     assert(result.total_phases==32)
+    assert(timeline.shots[0].start==scene)
     assert(timeline.shots.size()==partition.groups.size())
     assert(timeline.abi114_report(false).overflow_shots.is_empty())
     for i in range(1,timeline.shots.size()):
@@ -23,6 +24,10 @@ func _initialize() -> void:
     var invalid=partition.duplicate(true)
     invalid.groups[0].total_guides=5
     assert(timeline.append_choreography(preview,invalid).has("error"))
+    assert(timeline.to_dict()==before)
+    var mismatched=scene.duplicate(true)
+    mismatched.items[1].position=[9.0,0.0,0.0]
+    assert(timeline.append_choreography(preview,partition,"Coordinated spin",mismatched).has("error"))
     assert(timeline.to_dict()==before)
     var saved=timeline.to_dict()
     var restored=Timeline.new()
