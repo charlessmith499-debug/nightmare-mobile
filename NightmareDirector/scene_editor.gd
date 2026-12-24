@@ -2148,16 +2148,16 @@ func _render_missing_pose_guides() -> void:
     var tasks=[]
     for i in range(timeline.shots.size()):
         var shot=timeline.shots[i]
-        if (i==0 or shot.transition=="cut") and shot.start_guide.is_empty():
+        if (i==0 or shot.transition=="cut") and not FileAccess.file_exists(str(shot.start_guide)):
             tasks.append({"shot":i,"side":"start","scene":shot.start.duplicate(true)})
         for j in range(shot.keyframes.size()):
             var key=shot.keyframes[j]
-            if str(key.get("guide","")).is_empty():
+            if not FileAccess.file_exists(str(key.get("guide",""))):
                 tasks.append({"shot":i,"side":"key","key_index":j,"scene":key.scene.duplicate(true)})
-        if shot.end_guide.is_empty():
+        if not FileAccess.file_exists(str(shot.end_guide)):
             tasks.append({"shot":i,"side":"end","scene":shot.end.duplicate(true)})
     if tasks.is_empty():
-        _message("All required pose-guide images are already assigned.")
+        _message("All required pose-guide image files are present.")
         return
     guide_batch_active=true
     var staged=[]
