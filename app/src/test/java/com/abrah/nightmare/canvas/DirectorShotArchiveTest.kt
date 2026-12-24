@@ -55,6 +55,23 @@ class DirectorShotArchiveTest {
         }
     }
 
+    @Test fun timedGuideWireSettingsRequireActualH3Selection() {
+        val valid = DirectorH3WireRequest.Settings(832, 480, 56, 24)
+        assertEquals(56, valid.frames)
+        try {
+            DirectorH3WireRequest.Settings(832, 480, 57, 24)
+            fail("Unsupported H3 frame count must fail")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("unsupported"))
+        }
+        try {
+            DirectorH3WireRequest.Settings(832, 480, 56, 30)
+            fail("Untrained FPS must fail")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("24 FPS"))
+        }
+    }
+
     @Test fun nativeHandoffPreservesEveryTimedGuide() {
         val dir = createTempDir(prefix = "director-native-handoff-")
         try {
