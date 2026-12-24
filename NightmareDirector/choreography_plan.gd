@@ -71,12 +71,15 @@ static func preview_root_keyframes(scene: Dictionary, assigned: Dictionary) -> D
     var phase_count=assigned.phases.size()
     if phase_count==0:return {"error":"No choreography phases."}
     var results=[]
+    var previous_frame=0
     for i in range(phase_count):
         var phase=assigned.phases[i]
         if not phase is Dictionary or not phase.has("frame") or not phase.has("cumulative_rotation_degrees"):
             return {"error":"Invalid phase record."}
         var frame=int(phase.frame)
         if frame<1 or frame>54:return {"error":"Phase frame outside shot."}
+        if frame<=previous_frame:return {"error":"Choreography frames must increase without duplicates."}
+        previous_frame=frame
         var angle=deg_to_rad(float(phase.cumulative_rotation_degrees))
         # Outbound spins travel away from the lead; return spins draw back in.
         # Keep the starting separation at the final pose to preserve continuity.
