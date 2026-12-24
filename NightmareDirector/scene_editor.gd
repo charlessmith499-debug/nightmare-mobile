@@ -1707,6 +1707,7 @@ func _build_shot_ui():
     _button(pose_row,"Cancel spin preview",_cancel_spin_preview)
     _button(pose_row,"Plan spin shots",_plan_spin_shots)
     _button(pose_row,"Check pose guides",_check_pose_guides)
+    _button(pose_row,"Render missing guides",_render_missing_pose_guides)
     _button(pose_row,"Save pose",_capture_keyframe)
     _button(pose_row,"Load pose",_load_keyframe)
     _button(pose_row,"Remove pose",_remove_keyframe)
@@ -2121,6 +2122,66 @@ func _check_pose_guides() -> void:
     dialog.confirmed.connect(dialog.queue_free)
     dialog.canceled.connect(dialog.queue_free)
     dialog.popup_centered_ratio(0.7)
+
+## Render missing guide PNGs with the shot camera, without replacing pose snapshots.
+## Stage guide paths first and update the timeline only after every capture succeeds.
+func _render_missing_pose_guides() -> void:
+    if capturing:
+        _message("A guide capture is already running.")
+        return
+    if timeline.shots.is_empty():
+        _message("Create shots before rendering guides.")
+        return
+    var budget=timeline.abi114_report(false)
+    if not budget.overflow_shots.is_empty():
+        _message("Reduce intermediate poses in shots "+str(budget.overflow_shots)+" before rendering.")
+        return
+    _commit_fields()
+    var original=snapshot()
+    var tasks=[]
+    for i in range(timeline.shots.size()):
+        var shot=timeline.shots[i]
+        if (i==0 or shot.transition=="cut") and shot.start_guide.is_empty():
+            tasks.append({"shot":i,"side":"start","scene":shot.start.duplicate(true)})
+        for j in range(shot.keyframes.size()):
+            var key=shot.keyframes[j]
+            if str(key.get("guide","")).is_empty():
+                tasks.append({"shot":i,"side":"key","key_index":j,"scene":key.scene.duplicate(true)})
+        if shot.end_guide.is_empty():
+            tasks.append({"shot":i,"side":"end","scene":shot.end.duplicate(true)})
+    if tasks.is_empty():
+        _message("All required pose-guide images are already assigned.")
+        return
+    var staged=[]
+    var failure=""
+    for task in tasks:
+        if not restore_snapshot(task.scene):
+            failure="Cannot restore the saved pose for shot "+str(task.shot+1)+"."
+            break
+        var guide=await _capture_guide()
+        if guide.is_empty():
+            failure="Could not capture the pose image for shot "+str(task.shot+1)+"."
+            break
+        staged.append({"task":task,"guide":guide})
+    var restored=restore_snapshot(original)
+    if not restored:
+        _message("Guide capture stopped: could not restore the editor scene. No timeline guides changed.")
+        return
+    if not failure.is_empty():
+        _message(failure+" Existing guide assignments preserved.")
+        return
+    for result in staged:
+        var task=result.task
+        var shot=timeline.shots[task.shot]
+        if task.side=="start":
+            shot.start_guide=result.guide
+        elif task.side=="end":
+            shot.end_guide=result.guide
+            if task.shot+1<timeline.shots.size() and timeline.shots[task.shot+1].transition=="continuous":
+                timeline.shots[task.shot+1].start_guide=result.guide
+        else:
+            shot.keyframes[task.key_index].guide=result.guide
+    _message("Rendered "+str(staged.size())+" missing pose-guide images. Review before sending to H3.")
 
 func _capture_keyframe():
     if capturing or shot_index<0:return
