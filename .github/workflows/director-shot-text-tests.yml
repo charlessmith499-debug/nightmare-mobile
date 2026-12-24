@@ -28,5 +28,7 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/h3_master_import_test.gd
       - name: Run H3 ZIP export roundtrip test
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/h3_zip_roundtrip_test.gd
+      - name: Run H3 settings and transition regression tests
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/h3_settings_transition_regression_test.gd
       - name: Run parser and persistence tests
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_text_test.gd
