@@ -141,9 +141,13 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
             return {"error":"Invalid shot group."}
         if int(group.get("start_phase_index",-1))!=cursor:
             return {"error":"Choreography phases are out of sequence."}
+        if bool(group.get("continuous",false))!=(cursor>0):
+            return {"error":"Invalid choreography continuity flag."}
         var count=group.phases.size()
         if count<1 or cursor+count>keys.size():
             return {"error":"Missing choreography keyframes."}
+        if int(group.get("end_phase_index",-1))!=cursor+count-1:
+            return {"error":"Choreography group endpoint mismatch."}
         if int(group.get("total_guides",999))>4:
             return {"error":"Guide budget exceeded."}
         for j in range(cursor,cursor+count):
@@ -151,9 +155,9 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
                 return {"error":"Invalid choreography snapshot."}
         cursor+=count
     if cursor!=keys.size():return {"error":"Unassigned choreography phases."}
-    if not initial_scene.is_empty() and not initial_scene.get("items") is Array:
-        return {"error":"Invalid starting choreography scene."}
-    if not shots.is_empty() and not initial_scene.is_empty() and shots.back().end!=initial_scene:
+    if not initial_scene.get("items") is Array:
+        return {"error":"An explicit original starting scene is required for choreography."}
+    if not shots.is_empty() and shots.back().end!=initial_scene:
         return {"error":"Choreography start does not match previous shot end. Align the scene before planning."}
     var backup=shots.duplicate(true)
     cursor=0
