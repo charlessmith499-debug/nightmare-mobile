@@ -1,7 +1,7 @@
 diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
 --- a/dit/DitEngine.cpp
 +++ b/dit/DitEngine.cpp
-@@ -427,5 +427,48 @@ bool engine_generate_video(dit_ctx *ctx, const dit_video_params *params,
+@@ -427,4 +427,47 @@ bool engine_generate_video(dit_ctx *ctx, const dit_video_params *params,
      gen.init_image.data = const_cast<uint8_t *>(params->start_image_rgb);
    }
  
