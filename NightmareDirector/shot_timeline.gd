@@ -187,3 +187,23 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
         shots=backup
         return {"error":"Choreography exceeds actual ABI114 guide limit."}
     return {"added_shots":groups.size(),"total_phases":cursor,"warning":"Pose guides require rendering and physical-contact review."}
+
+## Report missing pose-guide images before a planned shot is transferred to H3.
+## This does not confuse saved pose snapshots with actual rendered image files.
+func guide_readiness_report(motion_context: bool=false) -> Dictionary:
+    var budget=abi114_report(motion_context)
+    var missing=[]
+    for i in range(shots.size()):
+        var shot=shots[i]
+        var continuation=i>0 and shot.transition=="continuous"
+        var absent=[]
+        if not continuation and str(shot.start_guide).strip_edges().is_empty():
+            absent.append("start")
+        if str(shot.end_guide).strip_edges().is_empty():
+            absent.append("end")
+        for key in shot.keyframes:
+            if str(key.get("guide","")).strip_edges().is_empty():
+                absent.append("frame "+str(key.frame))
+        if not absent.is_empty():
+            missing.append({"shot":i+1,"missing":absent})
+    return {"ready":missing.is_empty() and budget.overflow_shots.is_empty(),"missing_guides":missing,"overflow_shots":budget.overflow_shots}
