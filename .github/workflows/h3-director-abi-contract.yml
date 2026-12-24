@@ -1,0 +1,49 @@
+name: H3 Director ABI contract (source only)
+on:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'backend/src/PipelineDit.hpp'
+      - 'backend/src/VideoEndpoint.hpp'
+      - 'backend/src/DitEngine.h'
+      - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorH3WireRequest.kt'
+      - '.github/workflows/h3-director-abi-contract.yml'
+  workflow_dispatch:
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check fail-closed ABI 111 and staged ABI 112 wiring
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          header = Path('backend/src/DitEngine.h').read_text()
+          pipe = Path('backend/src/PipelineDit.hpp').read_text()
+          endpoint = Path('backend/src/VideoEndpoint.hpp').read_text()
+          patch = Path('backend-patches/dit/107-h3-timed-guides-abi112.patch').read_text()
+          wire = Path('app/src/main/java/com/abrah/nightmare/canvas/DirectorH3WireRequest.kt').read_text()
+          assert '#define DIT_ENGINE_ABI_VERSION 111' in header
+          assert '#if DIT_ENGINE_ABI_VERSION >= 112' in pipe
+          assert 'H3 timed guides require ABI 112' in pipe
+          assert 'params.timed_guide_frames = req.timed_guide_frames.data()' in pipe
+          assert 'json.contains("timed_guides") || json.contains("end_image")' in endpoint
+          assert 'Director timed guides require ABI 112' in endpoint
+          assert 'decode_h3_guide(guide["image"]' in endpoint
+          assert 'gen.h3_timed_guide_images = timed_images.data()' in patch
+          assert '#define DIT_ENGINE_ABI_VERSION 112' in patch
+          for name in ('"end_image"', '"timed_guides"', '"out"', '"frames"', '"fps"'):
+              assert name in wire, name
+          # A malformed hunk is not a valid staged engine patch.
+          chunks = re.split(r'(?=^@@ -)', patch, flags=re.M)
+          for chunk in chunks[1:]:
+              first, *body = chunk.splitlines()
+              m = re.match(r'@@ -(\d+),(\d+) \+(\d+),(\d+) @@', first)
+              assert m, first
+              old = sum(line.startswith((' ', '-')) for line in body if line and not line.startswith('diff --git'))
+              new = sum(line.startswith((' ', '+')) for line in body if line and not line.startswith('diff --git'))
+              assert (old, new) == (int(m[2]), int(m[4])), (first, old, new)
+          print('ABI contract and staged patch hunk counts verified; no APK built')
+          PY
