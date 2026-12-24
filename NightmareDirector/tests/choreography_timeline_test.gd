@@ -20,6 +20,10 @@ func _initialize() -> void:
     for i in range(1,timeline.shots.size()):
         assert(timeline.shots[i].transition=="continuous")
         assert(timeline.shots[i].start==timeline.shots[i-1].end)
+    var audit=timeline.guide_readiness_report(false)
+    assert(not audit.ready)
+    assert(audit.missing_guides.size()==timeline.shots.size())
+    assert(audit.overflow_shots.is_empty())
     var before=timeline.to_dict()
     var invalid=partition.duplicate(true)
     invalid.groups[0].total_guides=5
