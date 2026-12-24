@@ -37,7 +37,8 @@ jobs:
           assert 'latents.keyframe_indices.push_back(frame_index)' in video
           assert 'sd_vid_gen_params->h3_timed_guide_frames[i]' in video
           assert 'add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i]' in video
-          assert 'keyframes and Ref2VA references cannot be used together' not in video
+          assert 'timed guides and Ref2VA references cannot be mixed until validated' in video
+          assert 'if (has_references && (!start_image.empty() || !end_image.empty() ||' in video
           print('Native guide wiring static checks passed; model inference NOT tested')
           PY
       - name: Compile patched H3 diffusion engine (CPU smoke build)
