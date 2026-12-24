@@ -1,5 +1,5 @@
---- a/src/DitEngine.h
-+++ b/src/DitEngine.h
+--- a/include/DitEngine.h
++++ b/include/DitEngine.h
 @@ -36,7 +36,7 @@
  // 110: MiniMax-H3 video with audio -- dit_ctx_params.audio_vae_path and
  // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
@@ -12,7 +12,7 @@
 @@ -206,5 +206,16 @@
    // it. Gets generate_video's user_data.
    dit_audio_cb on_audio;
-+  // --- ABI 112: H3 pose-guide conditioning. Append-only after ABI 110.
++  // --- ABI 112: H3 pose-guide conditioning. Append-only after ABI 111.
 +  // start_image_rgb is frame zero; end_image_rgb is frames-1.
 +  // Interior frames must be strictly increasing in (0, frames-1).
 +  // Each guide is width * height * 3 RGB8 bytes, owned by caller until
