@@ -72,6 +72,13 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
             var shot=timeline.shots[i]
             for field in ["action","camera","dialogue","sound"]:
                 shot[field]=entry[field]
+            # Continuous shots inherit the preceding end pose and guide.
+            # Cuts retain their independently authored starting scene.
+            if i>0 and shot.transition!=entry.transition:
+                if entry.transition=="continuous":
+                    shot.start=timeline.shots[i-1].end.duplicate(true)
+                    shot.start_guide=timeline.shots[i-1].end_guide
+                shot.transition=entry.transition
         # Existing later shots are deliberately retained.
     if sections.size()==HEADERS.size():timeline.original_pasted_text=source
     return {"ok":true,"sections":sections.keys(),"shots":new_shots.size()}
