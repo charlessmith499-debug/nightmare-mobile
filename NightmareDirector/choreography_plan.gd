@@ -78,7 +78,10 @@ static func preview_root_keyframes(scene: Dictionary, assigned: Dictionary) -> D
         var frame=int(phase.frame)
         if frame<1 or frame>54:return {"error":"Phase frame outside shot."}
         var angle=deg_to_rad(float(phase.cumulative_rotation_degrees))
-        var orbit=separation.rotated(Vector3.UP,angle)
+        # Outbound spins travel away from the lead; return spins draw back in.
+        # Keep the starting separation at the final pose to preserve continuity.
+        var travel=clampf(float(phase.get("travel_fraction",0.0)),0.0,1.0)
+        var orbit=separation.rotated(Vector3.UP,angle)*(1.0+0.4*travel)
         var snapshot=scene.duplicate(true)
         for item in snapshot.items:
             if str(item.get("id",""))!=follow_id:continue
@@ -102,10 +105,25 @@ static func expand_rotation_samples(plan: Dictionary, first_frame: int=1, last_f
         return {"error":"Insufficient frames for quarter-turn samples. Split the choreography across shots."}
     var expanded=[]
     var cumulative=0.0
+    var outbound_count=0
+    for phase in phases:
+        if str(phase.get("phase",""))=="outbound":outbound_count+=1
+    var return_count=phases.size()-outbound_count
+    if outbound_count==0 or return_count==0:
+        return {"error":"Both outbound and return phases are required."}
+    var outward_progress=0
+    var inward_progress=0
     for phase in phases:
         var step=float(phase.get("rotation_degrees",0))/4.0
         for quarter in range(4):
             cumulative+=step
+            var fraction=0.0
+            if str(phase.get("phase",""))=="outbound":
+                outward_progress+=1
+                fraction=float(outward_progress)/float(outbound_count*4)
+            else:
+                inward_progress+=1
+                fraction=1.0-float(inward_progress)/float(return_count*4)
             expanded.append({
                 "phase":phase.get("phase",""),
                 "ordinal":phase.get("ordinal",0),
@@ -113,6 +131,7 @@ static func expand_rotation_samples(plan: Dictionary, first_frame: int=1, last_f
                 "follow_actor":plan.follow_actor,
                 "handhold":plan.handhold,
                 "cumulative_rotation_degrees":cumulative,
+                "travel_fraction":fraction,
                 "contact_required":true,
                 "weight_transfer_required":true,
                 "note":str(phase.get("note",""))+" Quarter "+str(quarter+1)+"/4."
