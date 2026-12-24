@@ -1,0 +1,28 @@
+--- a/src/DitEngine.h
++++ b/src/DitEngine.h
+@@ -36,7 +36,7 @@
+ // 110: MiniMax-H3 video with audio -- dit_ctx_params.audio_vae_path and
+ // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
+ // is skipped: the shelved FlashVSR branch used it.
+-#define DIT_ENGINE_ABI_VERSION 110
++#define DIT_ENGINE_ABI_VERSION 111
+ 
+ // Name of the single symbol the core resolves after dlopen.
+ #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
+@@ -206,6 +206,20 @@
+   // it. Gets generate_video's user_data.
+   dit_audio_cb on_audio;
++  // --- ABI 111: H3 pose-guide conditioning. Append-only after ABI 110.
++  // start_image_rgb is frame zero; end_image_rgb is frames-1.
++  // Interior frames must be strictly increasing in (0, frames-1).
++  // Each guide is width * height * 3 RGB8 bytes, owned by caller until
++  // generate_video returns. Only H3 supports these fields.
++  const uint8_t *end_image_rgb;
++  int end_width;
++  int end_height;
++  const uint8_t *const *timed_guide_rgb;
++  const int32_t *timed_guide_frames;
++  int timed_guide_count;
+ } dit_video_params;
+ 
+ // One decoded frame, RGB8, valid only during the call.
