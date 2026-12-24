@@ -35,6 +35,26 @@ class DirectorShotArchiveTest {
         }
     }
 
+    @Test fun rejectsCollapsedTimedGuidesAtShortH3Duration() {
+        val dir = createTempDir(prefix = "director-h3-collision-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val shot = DirectorShotArchive.MaterializedShot(
+                1, "Precise movement", image("start.png"), image("end.png"),
+                listOf(26 to image("a.png"), 27 to image("b.png")),
+                "cut", "", "", ""
+            )
+            try {
+                DirectorShotArchive.renderPlanForH3(listOf(shot), 22)
+                fail("Colliding guide frames must be rejected")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("collide"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun orderedTimedGuidesAndContinuity() {
         val dir = createTempDir(prefix = "director-plan-")
         try {
