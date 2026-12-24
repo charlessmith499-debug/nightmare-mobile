@@ -126,7 +126,7 @@ func abi114_report(motion_context=false) -> Dictionary:
 ## Import a preplanned spin sequence as consecutive shots. This is atomic:
 ## the timeline is unchanged if the plan, snapshots or guide budget fail.
 ## Guide images are deliberately blank until rendered and reviewed.
-func append_choreography(preview: Dictionary, partition: Dictionary, action_prefix: String="Coordinated spin") -> Dictionary:
+func append_choreography(preview: Dictionary, partition: Dictionary, action_prefix: String="Coordinated spin", initial_scene: Dictionary={}) -> Dictionary:
     if preview.has("error") or partition.has("error"):
         return {"error":"Choreography preview or partition failed."}
     var keys=preview.get("keyframes",[])
@@ -151,11 +151,13 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
                 return {"error":"Invalid choreography snapshot."}
         cursor+=count
     if cursor!=keys.size():return {"error":"Unassigned choreography phases."}
+    if not initial_scene.is_empty() and not initial_scene.get("items") is Array:
+        return {"error":"Invalid starting choreography scene."}
     var backup=shots.duplicate(true)
     cursor=0
     for group in groups:
         var count=group.phases.size()
-        var scene=keys[cursor].scene
+        var scene=initial_scene if cursor==0 and not initial_scene.is_empty() else keys[cursor].scene
         var index=append_shot(scene,shots.is_empty())
         if index<0:
             shots=backup
