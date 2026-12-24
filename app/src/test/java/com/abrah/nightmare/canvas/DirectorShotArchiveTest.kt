@@ -55,6 +55,29 @@ class DirectorShotArchiveTest {
         }
     }
 
+    @Test fun nativeHandoffPreservesEveryTimedGuide() {
+        val dir = createTempDir(prefix = "director-native-handoff-")
+        try {
+            fun image(name: String) = File(dir, name).apply { writeBytes(byteArrayOf(1)) }
+            val start = image("start.png")
+            val mid = image("mid.png")
+            val end = image("end.png")
+            val shot = DirectorShotArchive.MaterializedShot(
+                1, "Spin", start, end, listOf(27 to mid), "cut", "", "", ""
+            )
+            val plan = DirectorShotArchive.renderPlanForH3(listOf(shot), 124)
+            val requests = DirectorShotArchive.nativeGuideRequests(plan)
+            assertEquals(1, requests.size)
+            assertEquals(124, requests[0].frames)
+            assertEquals(start, requests[0].startImage)
+            assertEquals(listOf(mid), requests[0].interiorImages)
+            assertEquals(listOf(60), requests[0].interiorFrames)
+            assertEquals(end, requests[0].endImage)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun orderedTimedGuidesAndContinuity() {
         val dir = createTempDir(prefix = "director-plan-")
         try {
