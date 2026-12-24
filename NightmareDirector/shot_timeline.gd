@@ -153,6 +153,8 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
     if cursor!=keys.size():return {"error":"Unassigned choreography phases."}
     if not initial_scene.is_empty() and not initial_scene.get("items") is Array:
         return {"error":"Invalid starting choreography scene."}
+    if not shots.is_empty() and not initial_scene.is_empty() and shots.back().end!=initial_scene:
+        return {"error":"Choreography start does not match previous shot end. Align the scene before planning."}
     var backup=shots.duplicate(true)
     cursor=0
     for group in groups:
