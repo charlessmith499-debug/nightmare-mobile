@@ -55,10 +55,12 @@ static func _workflow(timeline, mapped: Dictionary, soundtrack: String, mapping:
         else:missing.append(port)
     nodes.append(_node("description","core.prompt",0,1200,{"prompt":timeline.compile_prompt(),"negative":""},{}))
     bind["prompt"]="description:prompt"
-    var render_params={"width":"640","height":"480","seconds":"2.3","seed":"0","soundtrack_wav":soundtrack if soundtrack.get_extension().to_lower()=="wav" else ""}
+    # Resolution, duration and frame rate belong to the phone's live H3
+    # configuration. Never silently override them with Director defaults.
+    var render_params={"soundtrack_wav":soundtrack if soundtrack.get_extension().to_lower()=="wav" else ""}
     nodes.append(_node("render","h3.sample",650,160,render_params,bind))
     nodes.append(_node("output","core.output",1100,160,{},{"media":"render:video"}))
-    return {"format":2,"nodes":nodes,"requires":[],"director_binding":{"timeline":"Workflow/timeline.json","resolve_archive_paths":true,"use_current_h3_render_settings":true,"missing_reference_ports":missing,"actor_count":chars.size(),"requires_more_than_two_identity_ports":chars.size()>2,"soundtrack":soundtrack}}
+    return {"format":2,"nodes":nodes,"requires":[],"director_binding":{"timeline":"Workflow/timeline.json","resolve_archive_paths":true,"use_current_h3_render_settings":true,"required_phone_settings":["width","height","frames","fps"],"missing_reference_ports":missing,"actor_count":chars.size(),"requires_more_than_two_identity_ports":chars.size()>2,"soundtrack":soundtrack}}
 static func write(path: String, timeline, scene: Dictionary, soundtrack: String) -> String:
     if timeline.shots.is_empty():return "Export failed: add at least one shot first."
     var data=timeline.to_dict()
@@ -100,7 +102,7 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
         return "Export failed: %d missing shot guide images. Capture every start, end and keyframe guide first." % missing_guides.size()
     if not abi.overflow_shots.is_empty():
         return "Export failed: H3 supports at most 4 guides per shot. Reduce guides in shots %s." % str(abi.overflow_shots)
-    var manifest={"abi114_guide_report":abi,"missing_guide_images":missing_guides,"workflow":"Workflow/shot.json","schema":1,"profile":"Director.ShotGuides.1","model":"MiniMax H3 Reference","fps":24,"frames_per_part":56,"shared_boundary_frames":1,"frames":timeline.frame_count(),"shots":data.shots.size(),"prompt":"Workflow/prompt.txt","timeline":"Workflow/timeline.json","scene":"Metadata/scene.json","soundtrack":mapping.get(soundtrack,""),"assets":public_assets}
+    var manifest={"abi114_guide_report":abi,"missing_guide_images":missing_guides,"workflow":"Workflow/shot.json","schema":1,"profile":"Director.ShotGuides.1","model":"MiniMax H3 Reference","render_settings_source":"phone_current_h3","required_phone_settings":["width","height","frames","fps"],"guide_frames_per_part":56,"shared_boundary_guide_frames":1,"total_guide_frames":timeline.frame_count(),"shots":data.shots.size(),"prompt":"Workflow/prompt.txt","timeline":"Workflow/timeline.json","scene":"Metadata/scene.json","soundtrack":mapping.get(soundtrack,""),"assets":public_assets}
     var destination=ProjectSettings.globalize_path(path)
     var tmp=destination+".tmp"
     var zip=ZIPPacker.new()
