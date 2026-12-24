@@ -1775,6 +1775,7 @@ func _refresh_shots():
     _refresh_keys()
 
 func _switch_shot(index: int):
+    if guide_batch_active:return
     # An unsaved preview must not silently become the next shot's scene.
     if not spin_preview_base.is_empty():
         var original=spin_preview_base.duplicate(true)
@@ -1794,6 +1795,7 @@ func _add_scene_from_toolbar() -> void:
     _new_shot(true)
 
 func _new_shot(new_scene: bool):
+    if guide_batch_active:return
     if capturing:return
     _commit_fields()
     shot_index=timeline.append_shot(snapshot(),new_scene)
@@ -1804,11 +1806,13 @@ func _new_shot(new_scene: bool):
     _message("Shot "+str(shot_index+1)+" · "+("new scene start captured." if new_scene or shot_index==0 else "start inherits previous end.")+" Edit scene, then Set end.")
 
 func _load_boundary(side: String):
+    if guide_batch_active:return
     if shot_index<0:return
     if restore_snapshot(timeline.shots[shot_index][side]):_message("Loaded shot "+str(shot_index+1)+" "+side)
     else:_message("Could not restore shot boundary.")
 
 func _capture_boundary(side: String):
+    if guide_batch_active:return
     if capturing or shot_index<0:return
     if side=="start" and shot_index>0 and timeline.shots[shot_index].transition=="continuous":_message("Start is locked to previous shot end. Change that end instead.");return
     _commit_fields()
@@ -2061,6 +2065,7 @@ func _preview_spin_phase() -> void:
 ## Generate a continuous shot sequence from the currently selected lead/follower.
 ## Does not send any work to H3 or replace existing shots.
 func _plan_spin_shots() -> void:
+    if guide_batch_active:return
     if capturing:
         _message("Finish the current capture before planning shots.")
         return
@@ -2125,8 +2130,10 @@ func _check_pose_guides() -> void:
 
 ## Render missing guide PNGs with the shot camera, without replacing pose snapshots.
 ## Stage guide paths first and update the timeline only after every capture succeeds.
+var guide_batch_active=false
+
 func _render_missing_pose_guides() -> void:
-    if capturing:
+    if capturing or guide_batch_active:
         _message("A guide capture is already running.")
         return
     if timeline.shots.is_empty():
@@ -2152,6 +2159,7 @@ func _render_missing_pose_guides() -> void:
     if tasks.is_empty():
         _message("All required pose-guide images are already assigned.")
         return
+    guide_batch_active=true
     var staged=[]
     var failure=""
     for task in tasks:
@@ -2164,6 +2172,7 @@ func _render_missing_pose_guides() -> void:
             break
         staged.append({"task":task,"guide":guide})
     var restored=restore_snapshot(original)
+    guide_batch_active=false
     if not restored:
         _message("Guide capture stopped: could not restore the editor scene. No timeline guides changed.")
         return
@@ -2184,6 +2193,7 @@ func _render_missing_pose_guides() -> void:
     _message("Rendered "+str(staged.size())+" missing pose-guide images. Review before sending to H3.")
 
 func _capture_keyframe():
+    if guide_batch_active:return
     if capturing or shot_index<0:return
     spin_preview_base={}
     spin_preview_context=""
@@ -2197,12 +2207,14 @@ func _capture_keyframe():
         _refresh_shots()
         _message("Saved shot "+str(index+1)+", pose frame "+str(frame)+". "+str(timeline.shots[index].keyframes.size())+" intermediate poses.")
 func _load_keyframe():
+    if guide_batch_active:return
     var key=timeline.get_keyframe(shot_index,int(pose_frame.value))
     if key.is_empty():_message("No pose at that frame.");return
     if restore_snapshot(key.scene):
         pose_note.text=key.note
         _message("Loaded intermediate pose.")
 func _remove_keyframe():
+    if guide_batch_active:return
     if shot_index<0:return
     _commit_fields()
     var keys=timeline.shots[shot_index].keyframes
