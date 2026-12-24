@@ -1705,6 +1705,7 @@ func _build_shot_ui():
     spin_return_count.value=4
     _button(pose_row,"Preview spin phase",_preview_spin_phase)
     _button(pose_row,"Cancel spin preview",_cancel_spin_preview)
+    _button(pose_row,"Plan spin shots",_plan_spin_shots)
     _button(pose_row,"Save pose",_capture_keyframe)
     _button(pose_row,"Load pose",_load_keyframe)
     _button(pose_row,"Remove pose",_remove_keyframe)
@@ -2054,6 +2055,49 @@ func _preview_spin_phase() -> void:
     pose_frame.value=int(chosen.frame)
     pose_note.text=str(chosen.note)
     _message("Spin phase preview only. Check hand contact and footwork, then Save pose to keep it.")
+
+## Generate a continuous shot sequence from the currently selected lead/follower.
+## Does not send any work to H3 or replace existing shots.
+func _plan_spin_shots() -> void:
+    if capturing:
+        _message("Finish the current capture before planning shots.")
+        return
+    var leader=_find(selected_id)
+    if leader.is_empty() or leader.get("kind","")!="actor":
+        _message("Select the leading actor first.")
+        return
+    var follower_ids=[]
+    for candidate in items:
+        if candidate.get("kind","")=="actor" and str(candidate.get("id",""))!=selected_id:
+            follower_ids.append(str(candidate.id))
+    if follower_ids.size()!=1:
+        _message("Spin planning requires exactly two actors.")
+        return
+    var plan=ChoreographyPlan.plan_spin_pair(selected_id,follower_ids[0],int(spin_out_count.value),int(spin_return_count.value))
+    var sampled=ChoreographyPlan.expand_rotation_samples(plan,1,54)
+    if sampled.has("error"):
+        _message(str(sampled.error))
+        return
+    var base=spin_preview_base.duplicate(true) if not spin_preview_base.is_empty() else snapshot()
+    var preview=ChoreographyPlan.preview_root_keyframes(base,sampled)
+    if preview.has("error"):
+        _message(str(preview.error))
+        return
+    var partition=ChoreographyPlan.partition_for_guide_budget(sampled,4,false)
+    if partition.has("error"):
+        _message(str(partition.error))
+        return
+    _commit_fields()
+    var result=timeline.append_choreography(preview,partition)
+    if result.has("error"):
+        _message(str(result.error))
+        return
+    spin_preview_base={}
+    spin_preview_context=""
+    shot_index=timeline.shots.size()-int(result.added_shots)
+    _refresh_shots()
+    _load_boundary("start")
+    _message("Planned "+str(result.added_shots)+" continuous spin shots. Review poses, render guides and verify contacts before H3 export.")
 
 func _capture_keyframe():
     if capturing or shot_index<0:return
