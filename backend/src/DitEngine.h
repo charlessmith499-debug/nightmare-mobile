@@ -40,7 +40,7 @@ extern "C" {
 // 110: MiniMax-H3 video with audio -- dit_ctx_params.audio_vae_path and
 // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
 // is skipped: the shelved FlashVSR branch used it.
-#define DIT_ENGINE_ABI_VERSION 112
+#define DIT_ENGINE_ABI_VERSION 111
 
 // Name of the single symbol the core resolves after dlopen.
 #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
