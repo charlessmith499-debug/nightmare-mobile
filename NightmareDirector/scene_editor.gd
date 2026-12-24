@@ -2116,7 +2116,7 @@ func _check_pose_guides() -> void:
         details.append("Guide overflow in shots "+str(report.overflow_shots))
     var dialog=AcceptDialog.new()
     dialog.title="Pose guides still needed"
-    dialog.dialog_text="\\n".join(details)
+    dialog.dialog_text="\n".join(details)
     add_child(dialog)
     dialog.confirmed.connect(dialog.queue_free)
     dialog.canceled.connect(dialog.queue_free)
