@@ -1,0 +1,16 @@
+--- a/src/VideoEndpoint.hpp
++++ b/src/VideoEndpoint.hpp
+@@ -26,6 +26,15 @@
+     try {
+       auto json = nlohmann::json::parse(request.body);
++      // H3 Director requires ABI 112 all the way to stable-diffusion.cpp.
++      // Never silently ignore supplied timed guides or degrade to I2V.
++      // Remove this guard only when the endpoint, engine and ABI are wired
++      // and the native conditioning regression passes.
++      if (json.contains("timed_guides") || json.contains("end_image") ||
++          json.contains("director_shots")) {
++        throw std::invalid_argument(
++            "H3 timed-guide conditioning requires verified ABI 112 backend");
++      }
+       auto req = std::make_shared<VideoRequest>();
+       req->prompt = json.value("prompt", std::string());
