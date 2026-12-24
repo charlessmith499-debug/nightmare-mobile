@@ -56,6 +56,49 @@ object DirectorShotArchive {
      * fixed phone render duration. Map them onto the selected H3 latent length
      * while keeping boundaries exact and rejecting collapsed keyframes.
      */
+    /**
+     * Explicit Android-to-native handoff. The current engine does NOT accept
+     * this structure yet; callers must verify native ABI support before use.
+     * No guide is silently dropped or replaced with a single image.
+     */
+    data class NativeTimedGuideRequest(
+        val shotIndex: Int,
+        val frames: Int,
+        val startImage: File,
+        val interiorImages: List<File>,
+        val interiorFrames: List<Int>,
+        val endImage: File,
+        val transition: String,
+        val prompt: String,
+    )
+
+    fun nativeGuideRequests(plan: List<RenderShot>): List<NativeTimedGuideRequest> {
+        require(plan.isNotEmpty()) { "Empty H3 shot plan" }
+        return plan.mapIndexed { index, shot ->
+            require(shot.index == index + 1) { "Out-of-order H3 shot plan" }
+            val frames = shot.lastGlobalFrame - shot.firstGlobalFrame + 1
+            require(frames in com.abrah.nightmare.npu.H3Node.LENGTHS) {
+                "Unsupported H3 native request duration"
+            }
+            require(shot.guides.size in 2..4) { "H3 native request requires 2-4 guides" }
+            require(shot.guides.first().frame == 0 && shot.guides.last().frame == frames - 1) {
+                "H3 native request must include both boundary guides"
+            }
+            val interior = shot.guides.drop(1).dropLast(1)
+            require(interior.size <= 2 && interior.map { it.frame } ==
+                interior.map { it.frame }.sorted().distinct() &&
+                interior.all { it.frame in 1 until frames - 1 }) {
+                "Invalid H3 native interior guide frames"
+            }
+            require(shot.guides.all { it.image.isFile }) { "H3 native guide missing" }
+            NativeTimedGuideRequest(
+                shot.index, frames, shot.guides.first().image,
+                interior.map { it.image }, interior.map { it.frame },
+                shot.guides.last().image, shot.transition, shot.prompt
+            )
+        }
+    }
+
     fun renderPlanForH3(shots: List<MaterializedShot>, selectedFrames: Int): List<RenderShot> {
         require(selectedFrames in com.abrah.nightmare.npu.H3Node.LENGTHS) {
             "Unsupported selected H3 frame count"
