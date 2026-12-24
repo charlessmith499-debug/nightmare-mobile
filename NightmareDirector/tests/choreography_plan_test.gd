@@ -52,6 +52,13 @@ func _initialize() -> void:
     assert(is_equal_approx(float(quarter_preview.keyframes[15].scene.items[1].position[0]),2.8))
     assert(is_equal_approx(float(quarter_preview.keyframes[31].scene.items[1].position[0]),2.0))
     assert(original==untouched)
+    var duplicated_frames=quarter.duplicate(true)
+    duplicated_frames.phases[1].frame=duplicated_frames.phases[0].frame
+    assert(Planner.preview_root_keyframes(original,duplicated_frames).has("error"))
+    var reverse_frames=quarter.duplicate(true)
+    reverse_frames.phases[1].frame=1
+    assert(Planner.preview_root_keyframes(original,reverse_frames).has("error"))
+    assert(original==untouched)
     var overlapping=original.duplicate(true)
     overlapping.items[1].position=[0.0,0.0,0.0]
     assert(Planner.preview_root_keyframes(overlapping,quarter).has("error"))
