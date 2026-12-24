@@ -298,6 +298,39 @@ class PipelineDit : public Pipeline {
       params.lora_count = static_cast<int>(lora_paths.size());
     }
 
+    std::vector<const uint8_t *> guide_ptrs;
+    // Director timed guides require an ABI 112 engine. The currently shipped
+    // ABI 111 core must reject them rather than silently drop pose guidance.
+    if (!req.end_rgb.empty() || !req.timed_guide_rgb.empty() ||
+        !req.timed_guide_frames.empty()) {
+#if DIT_ENGINE_ABI_VERSION >= 112
+      const size_t expected = static_cast<size_t>(req.width) * req.height * 3;
+      if (!isH3() || req.start_rgb.size() != expected ||
+          req.end_rgb.size() != expected ||
+          req.timed_guide_rgb.size() != req.timed_guide_frames.size() ||
+          req.timed_guide_rgb.size() > 2 || !req.ref_rgb.empty() ||
+          req.control_count > 0)
+        throw std::invalid_argument("invalid H3 timed guide request");
+      int previous = 0;
+      for (size_t i = 0; i < req.timed_guide_rgb.size(); ++i) {
+        const int frame = req.timed_guide_frames[i];
+        if (frame <= previous || frame >= req.frames - 1 ||
+            req.timed_guide_rgb[i].size() != expected)
+          throw std::invalid_argument("invalid H3 interior guide");
+        previous = frame;
+        guide_ptrs.push_back(req.timed_guide_rgb[i].data());
+      }
+      params.end_image_rgb = req.end_rgb.data();
+      params.end_width = req.width;
+      params.end_height = req.height;
+      params.timed_guide_rgb = guide_ptrs.data();
+      params.timed_guide_frames = req.timed_guide_frames.data();
+      params.timed_guide_count = static_cast<int>(guide_ptrs.size());
+#else
+      throw std::invalid_argument(
+          "H3 timed guides require ABI 112; deployed engine is ABI 111");
+#endif
+    }
     params.on_audio = &PipelineDit::forwardVideoAudio;  // engine ABI 110
     VideoCallbacks callbacks;
     callbacks.progress = &progress_callback;
