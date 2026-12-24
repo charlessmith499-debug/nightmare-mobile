@@ -122,3 +122,60 @@ func abi114_report(motion_context=false) -> Dictionary:
         rows.append({"shot":i+1,"timed_guides":timed,"motion_history":history,"total":count})
         if count>4:overflow.append(i+1)
     return {"max_guides":4,"motion_context":motion_context,"shots":rows,"overflow_shots":overflow}
+
+## Import a preplanned spin sequence as consecutive shots. This is atomic:
+## the timeline is unchanged if the plan, snapshots or guide budget fail.
+## Guide images are deliberately blank until rendered and reviewed.
+func append_choreography(preview: Dictionary, partition: Dictionary, action_prefix: String="Coordinated spin") -> Dictionary:
+    if preview.has("error") or partition.has("error"):
+        return {"error":"Choreography preview or partition failed."}
+    var keys=preview.get("keyframes",[])
+    var groups=partition.get("groups",[])
+    if not keys is Array or not groups is Array or keys.is_empty() or groups.is_empty():
+        return {"error":"No choreography frames or shot groups."}
+    if shots.size()+groups.size()>1000:
+        return {"error":"Shot limit exceeded."}
+    var cursor=0
+    for group in groups:
+        if not group is Dictionary or not group.get("phases") is Array:
+            return {"error":"Invalid shot group."}
+        if int(group.get("start_phase_index",-1))!=cursor:
+            return {"error":"Choreography phases are out of sequence."}
+        var count=group.phases.size()
+        if count<1 or cursor+count>keys.size():
+            return {"error":"Missing choreography keyframes."}
+        if int(group.get("total_guides",999))>4:
+            return {"error":"Guide budget exceeded."}
+        for j in range(cursor,cursor+count):
+            if not keys[j] is Dictionary or not keys[j].get("scene") is Dictionary or not keys[j].scene.get("items") is Array:
+                return {"error":"Invalid choreography snapshot."}
+        cursor+=count
+    if cursor!=keys.size():return {"error":"Unassigned choreography phases."}
+    var backup=shots.duplicate(true)
+    cursor=0
+    for group in groups:
+        var count=group.phases.size()
+        var scene=keys[cursor].scene
+        var index=append_shot(scene,shots.is_empty())
+        if index<0:
+            shots=backup
+            return {"error":"Could not append choreography shot."}
+        var shot=shots[index]
+        shot.action=action_prefix+": "+str(group.phases[0].get("note",""))+" Through "+str(group.phases[count-1].get("note",""))
+        # The last sample becomes the end boundary; all earlier samples
+        # are interior keyframes, respecting the 4-guide ABI budget.
+        var final_scene=keys[cursor+count-1].scene
+        if not set_boundary(index,"end",final_scene):
+            shots=backup
+            return {"error":"Could not set choreography shot boundary."}
+        for local in range(count-1):
+            var frame=int(floor(float(local+1)*float(PART_FRAMES-1)/float(count)))
+            if not set_keyframe(index,frame,keys[cursor+local].scene,"",str(keys[cursor+local].get("note",""))):
+                shots=backup
+                return {"error":"Could not save choreography keyframe."}
+        cursor+=count
+    var report=abi114_report(bool(partition.get("motion_context",false)))
+    if not report.overflow_shots.is_empty():
+        shots=backup
+        return {"error":"Choreography exceeds actual ABI114 guide limit."}
+    return {"added_shots":groups.size(),"total_phases":cursor,"warning":"Pose guides require rendering and physical-contact review."}
