@@ -29,6 +29,16 @@ func _initialize() -> void:
     mismatched.items[1].position=[9.0,0.0,0.0]
     assert(timeline.append_choreography(preview,partition,"Coordinated spin",mismatched).has("error"))
     assert(timeline.to_dict()==before)
+    assert(timeline.append_choreography(preview,partition).has("error"))
+    assert(timeline.to_dict()==before)
+    var broken=partition.duplicate(true)
+    broken.groups[0].end_phase_index=99
+    assert(timeline.append_choreography(preview,broken,"Coordinated spin",scene).has("error"))
+    assert(timeline.to_dict()==before)
+    broken=partition.duplicate(true)
+    broken.groups[0].continuous=true
+    assert(timeline.append_choreography(preview,broken,"Coordinated spin",scene).has("error"))
+    assert(timeline.to_dict()==before)
     var saved=timeline.to_dict()
     var restored=Timeline.new()
     assert(restored.from_dict(saved))
