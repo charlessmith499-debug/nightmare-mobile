@@ -206,13 +206,6 @@ typedef struct {
   // Receives the soundtrack of a model that makes one (MiniMax-H3); NULL drops
   // it. Gets generate_video's user_data.
   dit_audio_cb on_audio;
-  // ABI 112: H3 timed pose guides, appended after ABI 111 fields.
-  const uint8_t *end_image_rgb;
-  int end_width;
-  int end_height;
-  const uint8_t *const *timed_guide_rgb;
-  const int32_t *timed_guide_frames;
-  int timed_guide_count;
 } dit_video_params;
 
 // One decoded frame, RGB8, valid only during the call. Frames arrive in order
