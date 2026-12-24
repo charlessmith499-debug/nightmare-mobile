@@ -51,6 +51,31 @@ object DirectorShotArchive {
         val lastGlobalFrame: Int,
     )
 
+    /**
+     * Director keyframes are authored on a 56-frame guide timeline, not at a
+     * fixed phone render duration. Map them onto the selected H3 latent length
+     * while keeping boundaries exact and rejecting collapsed keyframes.
+     */
+    fun renderPlanForH3(shots: List<MaterializedShot>, selectedFrames: Int): List<RenderShot> {
+        require(selectedFrames in com.abrah.nightmare.npu.H3Node.LENGTHS) {
+            "Unsupported selected H3 frame count"
+        }
+        val last = selectedFrames - 1
+        val mapped = shots.map { shot ->
+            val frames = shot.keyframes.map { (frame, image) ->
+                require(frame in 1..54) { "Director guide frame must be within 1..54" }
+                val target = ((frame.toLong() * last + 27L) / 55L).toInt()
+                require(target in 1 until last) { "Director guide collapsed onto H3 boundary" }
+                target to image
+            }
+            require(frames.map { it.first } == frames.map { it.first }.sorted().distinct()) {
+                "Director keyframes collide at selected H3 duration"
+            }
+            shot.copy(keyframes = frames)
+        }
+        return renderPlan(mapped, selectedFrames)
+    }
+
     fun renderPlan(shots: List<MaterializedShot>, framesPerShot: Int = 56): List<RenderShot> {
         require(framesPerShot in 2..10000) { "Invalid H3 frames per shot" }
         val lastFrame = framesPerShot - 1
