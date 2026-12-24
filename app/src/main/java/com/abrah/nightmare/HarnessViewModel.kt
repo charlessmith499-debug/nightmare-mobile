@@ -1270,11 +1270,19 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                         ).toFile()
                         try {
                             val shots = director.materializeGuides(temp, guideDir)
-                            val plan = director.renderPlan(shots)
+                            // The editor's 56-frame guide grid is not the phone's
+                            // selected clip duration. Preserve the authored plan,
+                            // then validate an explicit native handoff contract.
+                            val plan = director.renderPlanForH3(
+                                shots, com.abrah.nightmare.npu.H3Node.framesFor(
+                                    com.abrah.nightmare.npu.H3Node.DEFAULT_SECONDS
+                                )
+                            )
+                            val requests = director.nativeGuideRequests(plan)
                             throw java.io.IOException(
-                                "Director plan validated (${plan.size} shots, " +
-                                "${plan.sumOf { it.guides.size }} timed guides). " +
-                                "H3 backend timed-guide conditioning is not implemented. " +
+                                "Director native handoff validated (${requests.size} shots, " +
+                                "${requests.sumOf { it.interiorFrames.size }} interior timed guides). " +
+                                "H3 backend timed-guide ABI is not connected. " +
                                 "No incomplete render was started."
                             )
                         } finally {
