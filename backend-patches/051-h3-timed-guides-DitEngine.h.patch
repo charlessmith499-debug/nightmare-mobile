@@ -9,7 +9,7 @@
  
  // Name of the single symbol the core resolves after dlopen.
  #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
-@@ -206,6 +206,20 @@
+@@ -206,5 +206,16 @@
    // it. Gets generate_video's user_data.
    dit_audio_cb on_audio;
 +  // --- ABI 111: H3 pose-guide conditioning. Append-only after ABI 110.
