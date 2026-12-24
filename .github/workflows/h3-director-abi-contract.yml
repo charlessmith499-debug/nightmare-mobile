@@ -40,6 +40,7 @@ jobs:
           chunks = re.split(r'(?=^@@ -)', patch, flags=re.M)
           for chunk in chunks[1:]:
               first, *body = chunk.splitlines()
+              body = list(__import__('itertools').takewhile(lambda line: not line.startswith(('diff --git ', '--- a/', '+++ b/')), body))
               m = re.match(r'@@ -(\d+),(\d+) \+(\d+),(\d+) @@', first)
               assert m, first
               old = sum(line.startswith((' ', '-')) for line in body if line and not line.startswith('diff --git'))
