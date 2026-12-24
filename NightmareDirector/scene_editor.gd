@@ -1706,6 +1706,7 @@ func _build_shot_ui():
     _button(pose_row,"Preview spin phase",_preview_spin_phase)
     _button(pose_row,"Cancel spin preview",_cancel_spin_preview)
     _button(pose_row,"Plan spin shots",_plan_spin_shots)
+    _button(pose_row,"Check pose guides",_check_pose_guides)
     _button(pose_row,"Save pose",_capture_keyframe)
     _button(pose_row,"Load pose",_load_keyframe)
     _button(pose_row,"Remove pose",_remove_keyframe)
@@ -2098,6 +2099,28 @@ func _plan_spin_shots() -> void:
     _refresh_shots()
     _load_boundary("start")
     _message("Planned "+str(result.added_shots)+" continuous spin shots. Review poses, render guides and verify contacts before H3 export.")
+
+## Give the user a precise list of guides still requiring rendering.
+func _check_pose_guides() -> void:
+    if timeline.shots.is_empty():
+        _message("No shots to inspect.")
+        return
+    var report=timeline.guide_readiness_report(false)
+    if report.ready:
+        _message("All shot boundaries and intermediate poses have guide references within the four-guide budget.")
+        return
+    var details=[]
+    for entry in report.missing_guides:
+        details.append("Shot "+str(entry.shot)+": "+", ".join(entry.missing))
+    if not report.overflow_shots.is_empty():
+        details.append("Guide overflow in shots "+str(report.overflow_shots))
+    var dialog=AcceptDialog.new()
+    dialog.title="Pose guides still needed"
+    dialog.dialog_text="\\n".join(details)
+    add_child(dialog)
+    dialog.confirmed.connect(dialog.queue_free)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(0.7)
 
 func _capture_keyframe():
     if capturing or shot_index<0:return
