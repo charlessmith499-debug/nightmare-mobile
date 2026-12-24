@@ -109,6 +109,44 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
         if (req->start_rgb.empty() || w != req->width || h != req->height)
           throw std::invalid_argument("start image must be width x height");
       }
+      // Staged ABI 112 decoder. The fail-closed guard above intentionally
+      // rejects these fields before execution until the native engine is ready.
+      auto decode_h3_guide = [&](const nlohmann::json &encoded,
+                                 std::vector<uint8_t> &rgb) {
+        if (!encoded.is_string() || encoded.get<std::string>().size() > 24000000)
+          throw std::invalid_argument("invalid H3 guide encoding");
+        const std::string raw = base64_decode(encoded.get<std::string>());
+        const std::vector<uint8_t> bytes(raw.begin(), raw.end());
+        int w = 0, h = 0;
+        decode_reference_image(bytes, rgb, w, h);
+        if (w != req->width || h != req->height ||
+            rgb.size() != static_cast<size_t>(w) * h * 3)
+          throw std::invalid_argument("H3 timed guide dimensions mismatch");
+      };
+      if (json.contains("end_image")) {
+        if (!pipeline->isH3() || req->start_rgb.empty())
+          throw std::invalid_argument("H3 end guide requires a start guide");
+        decode_h3_guide(json["end_image"], req->end_rgb);
+      }
+      if (json.contains("timed_guides")) {
+        const auto &guides = json["timed_guides"];
+        if (!pipeline->isH3() || req->start_rgb.empty() ||
+            !guides.is_array() || guides.size() > 2)
+          throw std::invalid_argument("invalid H3 timed guide collection");
+        int previous = 0;
+        for (const auto &guide : guides) {
+          if (!guide.is_object() || !guide.contains("frame") ||
+              !guide["frame"].is_number_integer() || !guide.contains("image"))
+            throw std::invalid_argument("invalid H3 timed guide entry");
+          const int frame = guide["frame"].get<int>();
+          if (frame <= previous || frame >= req->frames - 1)
+            throw std::invalid_argument("H3 timed guide frames must be ordered");
+          previous = frame;
+          req->timed_guide_frames.push_back(frame);
+          req->timed_guide_rgb.emplace_back();
+          decode_h3_guide(guide["image"], req->timed_guide_rgb.back());
+        }
+      }
       // nightmare (033): Wan 2.2 Fun Control. "control_video" is a FILE in the
       // NMV1 layout this endpoint writes ("NMV1", int32 w, h, count, fps, then
       // RGB8 frames): a 49-frame 704x1280 control video is 132 MB, too big for
