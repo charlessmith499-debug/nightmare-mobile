@@ -24,7 +24,7 @@ object DirectorH3WireRequest {
         }
     }
 
-    private fun png(file: File): String {
+    private fun png(file: File, settings: Settings): String {
         require(file.isFile && file.length() in 8L..16_000_000L) { "Invalid H3 guide image file" }
         val bytes = file.readBytes()
         val signature = byteArrayOf(
@@ -32,6 +32,15 @@ object DirectorH3WireRequest {
         )
         require(bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(signature)) {
             "H3 guide must be a PNG image"
+        }
+        // The backend requires decoded images to match the selected output size.
+        // PNG IHDR dimensions are big-endian at byte offsets 16 and 20.
+        require(bytes.size >= 24) { "Truncated H3 PNG header" }
+        fun dimension(offset: Int): Long =
+            (0..3).fold(0L) { n, i -> (n shl 8) or (bytes[offset + i].toLong() and 255L) }
+        require(dimension(16) == settings.width.toLong() &&
+            dimension(20) == settings.height.toLong()) {
+            "H3 guide dimensions must match selected output dimensions"
         }
         return Base64.getEncoder().encodeToString(bytes)
     }
@@ -42,8 +51,11 @@ object DirectorH3WireRequest {
      */
     fun encode(
         request: DirectorShotArchive.NativeTimedGuideRequest,
-        settings: Settings
+        settings: Settings,
+        outputPath: String
     ): JSONObject {
+        require(outputPath.isNotBlank() && outputPath.startsWith("/") &&
+            !outputPath.contains('\\u0000')) { "H3 output path must be an absolute local path" }
         require(request.frames == settings.frames) {
             "Director guide positions do not match selected H3 duration"
         }
@@ -55,16 +67,17 @@ object DirectorH3WireRequest {
         }
         val guides = JSONArray()
         request.interiorFrames.zip(request.interiorImages).forEach { (frame, file) ->
-            guides.put(JSONObject().put("frame", frame).put("image", png(file)))
+            guides.put(JSONObject().put("frame", frame).put("image", png(file, settings)))
         }
         return JSONObject()
             .put("prompt", request.prompt)
+            .put("out", outputPath)
             .put("width", settings.width)
             .put("height", settings.height)
             .put("frames", settings.frames)
             .put("fps", settings.fps)
-            .put("image", png(request.startImage))
-            .put("end_image", png(request.endImage))
+            .put("image", png(request.startImage, settings))
+            .put("end_image", png(request.endImage, settings))
             .put("timed_guides", guides)
     }
 }
