@@ -6,6 +6,7 @@ on:
       - 'backend/src/PipelineDit.hpp'
       - 'backend/src/VideoEndpoint.hpp'
       - 'backend/src/DirectorGuideGate.hpp'
+      - 'backend/tests/director_guide_gate_test.cpp'
       - 'backend/src/DitEngine.h'
       - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorH3WireRequest.kt'
@@ -16,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compile and run backend fail-closed request gate regression
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror backend/tests/director_guide_gate_test.cpp -o /tmp/director_guide_gate_test
+          /tmp/director_guide_gate_test
       - name: Check fail-closed ABI 111 and staged ABI 112 wiring
         run: |
           python3 - <<'PY'
