@@ -418,6 +418,19 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun delayedConnectionFailureCannotRevokeReplacementGeneration() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val oldAttempt = gate.begin()
+        val oldInfo = gate.nextRefresh()!!
+        gate.end() // Serialized replacement disconnects authenticated socket.
+        val newAttempt = gate.begin()
+        val newInfo = gate.nextRefresh()!!
+        assertEquals(false, gate.revokeIfCurrent(oldAttempt))
+        assertEquals(false, gate.acceptRefresh(oldInfo))
+        assertEquals(true, gate.accept(newAttempt))
+        assertEquals(true, gate.acceptRefresh(newInfo))
+    }
+
     @Test fun securityExceptionRevokesOnlyCurrentConnectionAttempt() {
         val gate = DirectorWifiDirectCallbackGate()
         val old = gate.begin()
