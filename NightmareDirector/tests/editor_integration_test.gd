@@ -71,6 +71,18 @@ func _run() -> void:
     var saved=editor._read_saved_project(editor.SAVE_FILE)
     assert(not saved.is_empty())
     assert(saved.scene.items.size()==editor.items.size())
+    # A corrupt latest save must not overwrite the last known-good backup.
+    assert(editor.save_scene())
+    var backup=editor.SAVE_FILE+".bak"
+    assert(editor._read_saved_project(backup).size()>0)
+    var corrupt=FileAccess.open(editor.SAVE_FILE,FileAccess.WRITE)
+    assert(corrupt!=null)
+    corrupt.store_string("{invalid director json")
+    corrupt.close()
+    assert(editor._read_saved_project(editor.SAVE_FILE).is_empty())
+    editor.load_scene()
+    assert(editor._read_saved_project(backup).size()>0)
+    assert(editor.items.size()==count+1)
     assert(editor.restore_snapshot(before))
     assert(editor.items.size()==count+1)
     assert(editor._find(actor_id).size()>0)
