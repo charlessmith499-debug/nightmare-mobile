@@ -66,7 +66,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -841,6 +841,23 @@
+@@ -841,6 +841,25 @@
                  int64_t count         = condition.shape()[2] *
                                  static_cast<int64_t>(axes.first.size() * axes.second.size());
 -                bool is_first    = keyframe_indices.empty() || keyframe_indices[static_cast<int64_t>(index)] == 0;
