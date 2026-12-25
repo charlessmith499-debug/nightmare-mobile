@@ -63,3 +63,19 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +            if (!has_references && !add_keyframe(end_image, request->frames - 1, "end")) {
                  return std::nullopt;
              }
+diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
+--- a/src/model/diffusion/minimax_h3.hpp
++++ b/src/model/diffusion/minimax_h3.hpp
+@@ -843,3 +843,10 @@
+-                bool is_first    = keyframe_indices.empty() || keyframe_indices[static_cast<int64_t>(index)] == 0;
+-                float keyframe_t = is_first ? static_cast<float>(text_len)
+-                                            : static_cast<float>(text_len) + video_duration - FRAME_RESCALE;
++                // ABI 112: preserve interior pixel-frame timing in H3 temporal RoPE.
++                // The VAE uses one initial frame followed by four-frame groups.
++                const int64_t last_frame = std::max<int64_t>(1, 4 * (latent_t - 1));
++                const int64_t frame = keyframe_indices.empty()
++                    ? 0 : static_cast<int64_t>(keyframe_indices[static_cast<int64_t>(index)]);
++                const float fraction = std::clamp(static_cast<float>(frame) /
++                                                   static_cast<float>(last_frame), 0.f, 1.f);
++                float keyframe_t = static_cast<float>(text_len) +
++                                   fraction * (video_duration - FRAME_RESCALE);
