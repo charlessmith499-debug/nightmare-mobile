@@ -183,7 +183,7 @@ func _pull() -> void:
         else:
             continue
         var queued_reply={"type":"QUEUED","filename":name,"payload":parsed}
-        if JSON.stringify(queued_reply).length()>1048576:
+        if (JSON.stringify(queued_reply)+"\n").to_utf8_buffer().size()>1048576:
             _reply({"type":"ERROR","reason":"queued payload too large"})
             return
         leases[name]=now
