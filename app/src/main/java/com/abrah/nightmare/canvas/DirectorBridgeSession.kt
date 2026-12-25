@@ -75,5 +75,7 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     override fun close() {
         client?.close()
         client = null
+        ownerAddress = null
+        pairing = null
     }
 }
