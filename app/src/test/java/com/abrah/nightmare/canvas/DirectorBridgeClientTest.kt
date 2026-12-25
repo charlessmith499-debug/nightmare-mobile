@@ -29,6 +29,21 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun sessionRejectsUnpairedOwnerAndDoesNotReconnectAfterLoss() {
+        val states = mutableListOf<String>()
+        val session = DirectorBridgeSession { states.add(it) }
+        session.setPairing(
+            """{"transport":"wifi_direct","host":"192.168.49.1","port":47651,"token":"1234567890123456"}"""
+        )
+        session.onGroupOwner("192.168.49.2")
+        assertEquals("owner_mismatch", states.last())
+        session.onGroupLost()
+        session.retryConnection()
+        assertEquals("disconnected", states.last())
+        assertThrows(IllegalStateException::class.java) { session.pull() }
+        session.close()
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
