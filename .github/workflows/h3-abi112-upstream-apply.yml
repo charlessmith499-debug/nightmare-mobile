@@ -135,3 +135,47 @@ jobs:
           if not all(checks.values()):
               raise SystemExit("H3 timed-guide source regression failed")
           PY
+
+      - name: Compile patched MiniMax-H3 video pipeline translation unit
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          git -C "$vendor" submodule update --init --recursive --depth 1
+          c++ -std=c++17 -fsyntax-only -Wno-unused-parameter \
+            -I "$vendor/include" -I "$vendor/src" \
+            -I "$vendor/ggml/include" -I "$vendor/ggml/src" \
+            "$vendor/src/pipeline/video.cpp"
+          echo "Patched MiniMax-H3 video pipeline syntax compilation passed"
+
+      - name: Execute H3 ABI 112 dependency interface smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          cat > /tmp/h3_guides_smoke.cpp <<'EOF'
+          #include "stable-diffusion.h"
+          #include <cassert>
+          #include <type_traits>
+          #include <cstdint>
+          int main() {
+              static_assert(std::is_same<decltype(sd_vid_gen_params_t::h3_timed_guide_images), const sd_image_t*>::value);
+              static_assert(std::is_same<decltype(sd_vid_gen_params_t::h3_timed_guide_frames), const int32_t*>::value);
+              static_assert(std::is_same<decltype(sd_vid_gen_params_t::h3_timed_guide_count), int>::value);
+              uint8_t pixels[3] = {0, 0, 0};
+              sd_image_t guides[2] = {};
+              guides[0].data = pixels;
+              guides[1].data = pixels;
+              int32_t positions[2] = {8, 16};
+              sd_vid_gen_params_t params{};
+              params.h3_timed_guide_images = guides;
+              params.h3_timed_guide_frames = positions;
+              params.h3_timed_guide_count = 2;
+              assert(params.h3_timed_guide_images[1].data == pixels);
+              assert(params.h3_timed_guide_frames[0] < params.h3_timed_guide_frames[1]);
+              assert(params.h3_timed_guide_count == 2);
+          }
+          EOF
+          c++ -std=c++17 -Wall -Wextra -Werror -I "$vendor/include" /tmp/h3_guides_smoke.cpp -o /tmp/h3_guides_smoke
+          /tmp/h3_guides_smoke
+          echo "Executable H3 dependency interface smoke test passed (not a model inference test)"
