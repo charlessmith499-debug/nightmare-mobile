@@ -599,7 +599,7 @@ jobs:
                   float t=layout.positions.at(static_cast<size_t>(seg.start)*3);
                   assert(std::isfinite(t));
                   if(i==0) assert(std::abs(t-2.f)<.0001f);
-                  if(i==3) assert(std::abs(t-(2.f+20.f))<.0001f);
+                  if(i==3) assert(std::abs(t-(2.f+(17.f-1.f)*5.f/3.f))<.0001f);
                   if(i>0) assert(t>layout.positions.at(static_cast<size_t>(layout.sequence_segments[i].start)*3));
               }
               assert(layout.positions.size()==static_cast<size_t>(layout.video_segment.end)*3);
