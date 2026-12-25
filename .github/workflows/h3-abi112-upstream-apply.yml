@@ -59,4 +59,33 @@ jobs:
           EOF
           cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -I "$header" /tmp/h3_abi112_contract.c
           c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -x c++ -I "$header" /tmp/h3_abi112_contract.c
+          # Verify ABI 112 is an append-only extension of the ABI 111 video
+          # parameters, including ordering and pointer/integer field types.
+          cat > /tmp/h3_abi112_layout.cpp <<'EOF'
+          #include "DitEngine.h"
+          #include <cstddef>
+          #include <type_traits>
+          static_assert(DIT_ENGINE_ABI_VERSION == 112);
+          static_assert(std::is_standard_layout<dit_video_params>::value);
+          static_assert(offsetof(dit_video_params, end_image_rgb) >
+                        offsetof(dit_video_params, on_audio));
+          static_assert(offsetof(dit_video_params, end_width) >
+                        offsetof(dit_video_params, end_image_rgb));
+          static_assert(offsetof(dit_video_params, end_height) >
+                        offsetof(dit_video_params, end_width));
+          static_assert(offsetof(dit_video_params, timed_guide_rgb) >
+                        offsetof(dit_video_params, end_height));
+          static_assert(offsetof(dit_video_params, timed_guide_frames) >
+                        offsetof(dit_video_params, timed_guide_rgb));
+          static_assert(offsetof(dit_video_params, timed_guide_count) >
+                        offsetof(dit_video_params, timed_guide_frames));
+          static_assert(std::is_same<decltype(dit_video_params::end_image_rgb),
+                                     const uint8_t *>::value);
+          static_assert(std::is_same<decltype(dit_video_params::timed_guide_rgb),
+                                     const uint8_t *const *>::value);
+          static_assert(std::is_same<decltype(dit_video_params::timed_guide_frames),
+                                     const int32_t *>::value);
+          EOF
+          c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -I "$header" /tmp/h3_abi112_layout.cpp
+          echo "ABI 112 append-only layout and native field types verified"
           echo "ABI 112 patched upstream header compiled in C and C++ (engine translation units not built)"
