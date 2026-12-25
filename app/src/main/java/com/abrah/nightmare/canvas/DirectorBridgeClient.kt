@@ -1,10 +1,8 @@
 package com.abrah.nightmare.canvas
 
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.Closeable
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -18,7 +16,7 @@ class DirectorBridgeClient private constructor(
     private val socket: Socket,
     private val token: String,
 ) : Closeable {
-    private val input = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+    private val input = socket.getInputStream()
     private val output = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
 
     companion object {
@@ -62,15 +60,15 @@ class DirectorBridgeClient private constructor(
         output.flush()
         // Bound memory while reading, not after readLine has already buffered an untrusted reply.
         val maxReplyChars = if (type == "PULL") MAX_QUEUED_REPLY_CHARS else MAX_CONTROL_REPLY_CHARS
-        val replyBuffer = StringBuilder()
+        val replyBytes = java.io.ByteArrayOutputStream()
         while (true) {
             val next = input.read()
             if (next == -1) throw java.io.EOFException("Director disconnected")
             if (next == 10) break
-            require(replyBuffer.length < maxReplyChars) { "Director reply exceeds control limit" }
-            replyBuffer.append(next.toChar())
+            require(replyBytes.size() < maxReplyChars) { "Director reply exceeds control limit" }
+            replyBytes.write(next)
         }
-        val line = replyBuffer.toString().trimEnd('\r')
+        val line = replyBytes.toByteArray().toString(Charsets.UTF_8).trimEnd('\r')
         val reply = JSONObject(line)
         require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED")) {
             "Unexpected Director reply"
