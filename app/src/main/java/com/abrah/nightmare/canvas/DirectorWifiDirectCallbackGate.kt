@@ -20,6 +20,20 @@ internal class DirectorWifiDirectCallbackGate {
         active = false
     }
 
+    /** Atomically revoke only the attempt whose Android call failed. */
+    @Synchronized fun revokeIfCurrent(attempt: Int): Boolean {
+        if (!accept(attempt)) return false
+        end()
+        return true
+    }
+
+    /** A stale refresh exception must not tear down a newer connection. */
+    @Synchronized fun revokeIfRefreshCurrent(ticket: Pair<Int, Int>): Boolean {
+        if (!acceptRefresh(ticket)) return false
+        end()
+        return true
+    }
+
     @Synchronized fun current(): Int = generation
 
     @Synchronized fun accept(attempt: Int): Boolean = active && attempt == generation
