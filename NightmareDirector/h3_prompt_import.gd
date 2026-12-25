@@ -32,6 +32,7 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
         elif lower.begins_with("shot ") and stripped.ends_with(":"):
             var n=stripped.substr(5,stripped.length()-6)
             marker=n.is_valid_int() and int(n)>0
+            if marker:parsed_number=int(n)
         if marker:
             if not current.is_empty():output.append(current)
             shot_number=parsed_number
