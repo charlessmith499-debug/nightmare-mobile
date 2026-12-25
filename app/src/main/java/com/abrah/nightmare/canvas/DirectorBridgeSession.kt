@@ -32,6 +32,7 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         ownerAddress = host
         val expected = JSONObject(config).optString("host")
         if (host != expected) {
+            ownerAddress = null
             close()
             onState("owner_mismatch")
             return
