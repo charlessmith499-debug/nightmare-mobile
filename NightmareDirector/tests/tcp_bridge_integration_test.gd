@@ -121,7 +121,11 @@ func _run() -> void:
             response+=recovered.get_utf8_string(recovered.get_available_bytes())
             if response.contains("\n"):break
         await process_frame
-    assert(JSON.parse_string(response.strip_edges()).get("type")=="RECEIVED")
+    if not JSON.parse_string(response.strip_edges()) is Dictionary or JSON.parse_string(response.strip_edges()).get("type")!="RECEIVED":
+        push_error("Checkpoint first SHOT_COMPLETE response: "+response)
+        bridge.stop()
+        quit(1)
+        return
     var committed=incoming.path_join("bridge_checkpoint_project_checkpoint_shot_r2.json")
     var asset=incoming.path_join("assets/checkpoint_project_checkpoint_shot_r2_000.png")
     assert(FileAccess.file_exists(committed))
