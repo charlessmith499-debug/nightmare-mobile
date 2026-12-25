@@ -417,6 +417,21 @@ class DirectorBridgeClientTest {
         assertThrows(IllegalStateException::class.java) { session.pull() }
     }
 
+
+    @Test fun staleWifiDirectCallbacksAreRejectedAfterDisconnectAndNewAttempt() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val first = gate.begin()
+        assertEquals(true, gate.accept(first))
+        gate.end()
+        assertEquals(false, gate.accept(first))
+        val second = gate.begin()
+        assertEquals(false, gate.accept(first))
+        assertEquals(true, gate.accept(second))
+        assertEquals(true, gate.accept(gate.current()))
+        gate.end()
+        assertEquals(false, gate.accept(second))
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
