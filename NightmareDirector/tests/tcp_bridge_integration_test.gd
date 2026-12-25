@@ -44,6 +44,61 @@ func _run() -> void:
         quit(1)
         return
     assert(bridge.control_state.has("H3_SETTINGS"))
+    # A disconnected client with an incomplete SHOT_COMPLETE line must not commit a result.
+    var partial=StreamPeerTCP.new()
+    assert(partial.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(100):
+        partial.poll()
+        bridge.poll()
+        if partial.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    # Release the first client so the bridge can accept the interrupted transfer.
+    client.disconnect_from_host()
+    for i in range(100):
+        bridge.poll()
+        if bridge.peer==null:break
+        await process_frame
+    for i in range(100):
+        partial.poll()
+        bridge.poll()
+        if bridge.peer!=null:break
+        await process_frame
+    assert(bridge.peer!=null)
+    partial.put_data(("{\\"token\\":\\""+token+"\\",\\"type\\":\\"SHOT_COMPLETE\\",\\"result\\":").to_utf8_buffer())
+    for i in range(10):
+        partial.poll()
+        bridge.poll()
+        await process_frame
+    partial.disconnect_from_host()
+    for i in range(100):
+        bridge.poll()
+        if bridge.peer==null:break
+        await process_frame
+    assert(bridge.peer==null)
+    assert(bridge.buffer.is_empty())
+    var in_dir=DirAccess.open(incoming)
+    assert(in_dir!=null)
+    for filename in in_dir.get_files():
+        assert(not filename.begins_with("bridge_") or filename=="bridge_control_state.json")
+    # The authenticated bridge must accept a fresh client after interrupted input.
+    var recovered=StreamPeerTCP.new()
+    assert(recovered.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(100):
+        recovered.poll()
+        bridge.poll()
+        if recovered.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    recovered.put_data((JSON.stringify({"token":token,"type":"PULL"})+"\\n").to_utf8_buffer())
+    response=""
+    for i in range(120):
+        recovered.poll()
+        bridge.poll()
+        if recovered.get_available_bytes()>0:
+            response+=recovered.get_utf8_string(recovered.get_available_bytes())
+            if response.contains("\\n"):break
+        await process_frame
+    assert(response.contains("\\"type\\":\\"EMPTY\\""))
+    recovered.disconnect_from_host()
     bridge.stop()
     assert(not bridge.server.is_listening())
     print("DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED")
