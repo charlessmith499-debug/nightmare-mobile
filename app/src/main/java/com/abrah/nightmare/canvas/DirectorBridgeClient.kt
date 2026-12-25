@@ -23,7 +23,8 @@ class DirectorBridgeClient private constructor(
 
     companion object {
         const val PORT = 47651
-        private const val MAX_REPLY_CHARS = 65_536
+        private const val MAX_CONTROL_REPLY_CHARS = 65_536
+        private const val MAX_QUEUED_REPLY_CHARS = 1_048_576
         fun connect(pairingJson: String, timeoutMs: Int = 5_000): DirectorBridgeClient {
             val pairing = JSONObject(pairingJson)
             require(pairing.optString("transport") == "wifi_direct") { "Unsupported Director transport" }
@@ -60,12 +61,13 @@ class DirectorBridgeClient private constructor(
         output.newLine()
         output.flush()
         // Bound memory while reading, not after readLine has already buffered an untrusted reply.
+        val maxReplyChars = if (type == "PULL") MAX_QUEUED_REPLY_CHARS else MAX_CONTROL_REPLY_CHARS
         val replyBuffer = StringBuilder()
         while (true) {
             val next = input.read()
             if (next == -1) throw java.io.EOFException("Director disconnected")
             if (next == 10) break
-            require(replyBuffer.length < MAX_REPLY_CHARS) { "Director reply exceeds control limit" }
+            require(replyBuffer.length < maxReplyChars) { "Director reply exceeds control limit" }
             replyBuffer.append(next.toChar())
         }
         val line = replyBuffer.toString().trimEnd('\r')
