@@ -66,7 +66,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -843,3 +843,10 @@
+@@ -843,3 +843,9 @@
 -                bool is_first    = keyframe_indices.empty() || keyframe_indices[static_cast<int64_t>(index)] == 0;
 -                float keyframe_t = is_first ? static_cast<float>(text_len)
 -                                            : static_cast<float>(text_len) + video_duration - FRAME_RESCALE;
