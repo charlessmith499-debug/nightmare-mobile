@@ -3,7 +3,17 @@ package com.abrah.nightmare.canvas
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
+import java.util.Base64
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// The Android SDK's plain JVM org.json classes throw “Method ... not mocked”.
+// Use the project's existing Robolectric runtime for the actual wire JSON test.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, application = android.app.Application::class)
 class DirectorShotArchiveTest {
     @Test fun mapsDirectorGuidesToSelectedH3Duration() {
         val dir = createTempDir(prefix = "director-h3-mapped-")
@@ -234,44 +244,55 @@ class DirectorShotArchiveTest {
         }
     }
     @Test fun rejectsMalformedNativeGuidePngHeadersBeforeWireEncoding() {
-        val dir = createTempDir(prefix = "director-h3-png-")
+        val dir = kotlin.io.path.createTempDirectory("director-h3-png-").toFile()
         try {
             val settings = DirectorH3WireRequest.Settings(832, 480, 56, 24)
-            fun header(): ByteArray = ByteArray(33).apply {
-                val signature = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10)
-                signature.copyInto(this, 0)
-                this[11] = 13
-                "IHDR".toByteArray().copyInto(this, 12)
-                this[18] = 3; this[19] = 64.toByte() // 832
-                this[22] = 1; this[23] = 224.toByte() // 480
-            }
-            val valid = File(dir, "start.png").apply { writeBytes(header()) }
-            val end = File(dir, "end.png").apply { writeBytes(header()) }
+            // Generate a complete PNG, not a 33-byte IHDR pretending to be an image.
+            val start = File(dir, "start.png")
+            assertTrue(ImageIO.write(BufferedImage(832, 480, BufferedImage.TYPE_INT_RGB), "png", start))
+            val valid = start.readBytes()
+            val end = File(dir, "end.png").apply { writeBytes(valid) }
+            val middle = File(dir, "middle.png").apply { writeBytes(valid) }
             val request = DirectorShotArchive.NativeTimedGuideRequest(
-                1, 56, valid, emptyList(), emptyList(), end, "cut", "Pose"
+                1, 56, start, listOf(middle), listOf(27), end, "cut", "Pose"
             )
-            assertEquals(0, DirectorH3WireRequest.encode(request, settings, "/tmp/h3.nmv1")
-                .getJSONArray("timed_guides").length())
+            val encoded = DirectorH3WireRequest.encode(request, settings, "/tmp/h3.nmv1")
+            assertEquals(56, encoded.getInt("frames"))
+            assertEquals(1, encoded.getJSONArray("timed_guides").length())
+            assertEquals(27, encoded.getJSONArray("timed_guides").getJSONObject(0).getInt("frame"))
+            assertArrayEquals(valid, Base64.getDecoder().decode(encoded.getString("image")))
+            assertArrayEquals(valid, Base64.getDecoder().decode(encoded.getString("end_image")))
+            assertArrayEquals(valid, Base64.getDecoder().decode(
+                encoded.getJSONArray("timed_guides").getJSONObject(0).getString("image")))
             val malformed = listOf(
-                header().copyOf(24),
-                header().apply { this[11] = 12 },
-                header().apply { this[12] = 'X'.code.toByte() },
-                header().apply { this[18] = 2 },
-                header().apply { this[23] = 0 }
+                valid.copyOf(24),                       // truncated IHDR
+                valid.copyOf(33),                       // IHDR without IDAT/IEND
+                valid.copyOf().apply { this[11] = 12 }, // invalid IHDR length
+                valid.copyOf().apply { this[12] = 'X'.code.toByte() },
+                valid.copyOf().apply { this[18] = 2 },  // wrong width
+                valid.copyOf().apply { this[23] = 0 },  // wrong height
+                valid.copyOf().apply { this[24] = 0 },  // invalid bit depth
+                valid.copyOf().apply { this[32] = (this[32].toInt() xor 1).toByte() }, // bad CRC
+                valid.copyOf(valid.size - 1),           // truncated IEND
+                valid + byteArrayOf(0)                  // bytes after IEND
             )
-            for ((index, bytes) in malformed.withIndex()) {
-                valid.writeBytes(bytes)
-                try {
-                    DirectorH3WireRequest.encode(request, settings, "/tmp/h3.nmv1")
-                    fail("Malformed PNG variant $index must be rejected")
-                } catch (expected: IllegalArgumentException) {
-                    assertTrue(expected.message!!.contains("PNG") ||
-                        expected.message!!.contains("dimensions"))
+            // Identical admission rules apply to start, interior, and end guides.
+            for (file in listOf(start, middle, end)) {
+                for ((index, bytes) in malformed.withIndex()) {
+                    file.writeBytes(bytes)
+                    try {
+                        DirectorH3WireRequest.encode(request, settings, "/tmp/h3.nmv1")
+                        fail("Malformed PNG variant $index in " + file.name + " must be rejected")
+                    } catch (expected: IllegalArgumentException) {
+                        assertTrue(expected.message!!.contains("PNG") ||
+                            expected.message!!.contains("dimensions"))
+                    } finally {
+                        file.writeBytes(valid)
+                    }
                 }
             }
         } finally {
             dir.deleteRecursively()
         }
     }
-
 }

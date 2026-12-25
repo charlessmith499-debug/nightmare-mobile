@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Base64
+import java.util.zip.CRC32
 
 /**
  * Explicit Director -> H3 /video wire representation.
@@ -27,6 +28,7 @@ object DirectorH3WireRequest {
     private fun png(file: File, settings: Settings): String {
         require(file.isFile && file.length() in 8L..16_000_000L) { "Invalid H3 guide image file" }
         val bytes = file.readBytes()
+        require(bytes.size in 8..16_000_000) { "Invalid H3 guide image size" }
         val signature = byteArrayOf(
             0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
         )
@@ -49,6 +51,50 @@ object DirectorH3WireRequest {
             dimension(20) == settings.height.toLong()) {
             "H3 guide dimensions must match selected output dimensions"
         }
+        // The native decoder remains the authority for pixel decompression, but
+        // a fabricated IHDR alone is never a complete PNG. Check the header
+        // format and bounded chunk framing/CRC before sending anything.
+        val depth = bytes[24].toInt() and 255
+        val color = bytes[25].toInt() and 255
+        val validDepth = when (color) {
+            0 -> depth in listOf(1, 2, 4, 8, 16)
+            2, 4, 6 -> depth == 8 || depth == 16
+            3 -> depth in listOf(1, 2, 4, 8)
+            else -> false
+        }
+        require(validDepth && bytes[26] == 0.toByte() && bytes[27] == 0.toByte() &&
+            bytes[28].toInt() in 0..1) { "Invalid H3 PNG IHDR format" }
+        var offset = 8
+        var idatBytes = 0L
+        var seenIdat = false
+        var idatClosed = false
+        var ended = false
+        while (offset <= bytes.size - 12) {
+            val length = dimension(offset)
+            require(length <= bytes.size.toLong() - offset - 12) { "Truncated H3 PNG chunk" }
+            val dataEnd = offset + 8 + length.toInt()
+            val type = String(bytes, offset + 4, 4, Charsets.US_ASCII)
+            require(type.all { it in 'A'..'Z' || it in 'a'..'z' }) { "Invalid H3 PNG chunk type" }
+            val crc = CRC32().apply { update(bytes, offset + 4, 4 + length.toInt()) }
+            require(crc.value == dimension(dataEnd)) { "Invalid H3 PNG chunk CRC" }
+            when (type) {
+                "IHDR" -> require(offset == 8 && length == 13L) { "Unexpected H3 PNG IHDR" }
+                "IDAT" -> {
+                    require(!idatClosed) { "Non-contiguous H3 PNG IDAT chunks" }
+                    seenIdat = true
+                    idatBytes += length
+                }
+                "IEND" -> {
+                    require(length == 0L && idatBytes > 0 &&
+                        dataEnd + 4 == bytes.size) { "Invalid H3 PNG IEND or missing image data" }
+                    ended = true
+                }
+                else -> if (seenIdat) idatClosed = true
+            }
+            offset = dataEnd + 4
+            if (ended) break
+        }
+        require(ended) { "Incomplete H3 PNG image" }
         return Base64.getEncoder().encodeToString(bytes)
     }
 
@@ -72,9 +118,15 @@ object DirectorH3WireRequest {
             request.interiorFrames.all { it in 1 until settings.frames - 1 }) {
             "Invalid H3 interior guide frame ordering"
         }
+        // Validate every input before constructing any part of the wire JSON.
+        val start = png(request.startImage, settings)
+        val end = png(request.endImage, settings)
+        val interiors = request.interiorFrames.zip(request.interiorImages).map { (frame, file) ->
+            frame to png(file, settings)
+        }
         val guides = JSONArray()
-        request.interiorFrames.zip(request.interiorImages).forEach { (frame, file) ->
-            guides.put(JSONObject().put("frame", frame).put("image", png(file, settings)))
+        interiors.forEach { (frame, image) ->
+            guides.put(JSONObject().put("frame", frame).put("image", image))
         }
         return JSONObject()
             .put("prompt", request.prompt)
@@ -83,8 +135,8 @@ object DirectorH3WireRequest {
             .put("height", settings.height)
             .put("frames", settings.frames)
             .put("fps", settings.fps)
-            .put("image", png(request.startImage, settings))
-            .put("end_image", png(request.endImage, settings))
+            .put("image", start)
+            .put("end_image", end)
             .put("timed_guides", guides)
     }
 }
