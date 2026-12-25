@@ -22,4 +22,4 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Compile and run Android JVM unit tests only
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: bash ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
