@@ -1,0 +1,57 @@
+extends SceneTree
+# Headless application integration: real scene, real actor skeleton, persistence,
+# UI wiring, and safe non-Android bridge initialization. No APK or phone required.
+func _initialize() -> void:
+    call_deferred("_run")
+
+func _run() -> void:
+    var packed=load("res://main.tscn")
+    assert(packed is PackedScene)
+    var editor=packed.instantiate()
+    root.add_child(editor)
+    await process_frame
+    await process_frame
+    assert(editor.items.size()>=2)
+    assert(editor.wifi_direct==null)
+    assert(not editor.wifi_direct_ready)
+    assert(editor.director_bridge!=null)
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing"]
+    var labels={}
+    for button in editor.find_children("*","Button",true,false):
+        labels[button.text]=true
+    for name in required:
+        assert(labels.has(name))
+    var count=editor.items.size()
+    var actor_id=editor.add_actor("slim_woman",Vector3(2,0,0))
+    assert(not actor_id.is_empty())
+    assert(editor.items.size()==count+1)
+    var item=editor._find(actor_id)
+    var rig=editor._rig(item)
+    assert(rig!=null and rig.get_bone_count()>0)
+    var bone=0
+    var name=rig.get_bone_name(bone)
+    var pose=Quaternion(Vector3(0,1,0),0.12)
+    rig.set_bone_pose_rotation(bone,pose)
+    rig.force_update_all_bone_transforms()
+    var bones=editor._bone_snapshot(item)
+    assert(bones.has(name))
+    rig.set_bone_pose_rotation(bone,Quaternion.IDENTITY)
+    editor._apply_bones(item,bones)
+    assert(rig.get_bone_pose_rotation(bone).is_equal_approx(pose))
+    var before=editor.snapshot()
+    assert(editor.save_scene())
+    var saved=editor._read_saved_project(editor.SAVE_FILE)
+    assert(not saved.is_empty())
+    assert(saved.scene.items.size()==editor.items.size())
+    assert(editor.restore_snapshot(before))
+    assert(editor.items.size()==count+1)
+    assert(editor._find(actor_id).size()>0)
+    assert(editor._rig(editor._find(actor_id))!=null)
+    editor._connect_bridge()
+    assert(editor.bridge_wanted)
+    assert(not editor.wifi_direct_ready)
+    editor._disconnect_bridge()
+    assert(not editor.bridge_wanted)
+    print("DIRECTOR_EDITOR_INTEGRATION_PASSED")
+    editor.queue_free()
+    quit(0)
