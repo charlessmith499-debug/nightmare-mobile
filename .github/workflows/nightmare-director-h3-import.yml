@@ -1,3 +1,4 @@
+# Verification rerun: ABI 112 patch applies; keep deployed ABI 111 and fail-closed rendering.
 name: Nightmare Director H3 importer Kotlin verification
 on:
   workflow_dispatch:
