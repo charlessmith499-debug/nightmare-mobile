@@ -50,7 +50,12 @@ class DirectorBridgeClient private constructor(
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("token", token).put("type", type)
-        if (payload != null) {\n            if (type == "SHOT_COMPLETE") {\n                request.put("result", payload.getJSONObject("result"))\n                request.put("images", payload.getJSONArray("images"))\n            } else request.put("payload", payload)\n        }
+        if (payload != null) {
+            if (type == "SHOT_COMPLETE") {
+                request.put("result", payload.getJSONObject("result"))
+                request.put("images", payload.getJSONArray("images"))
+            } else request.put("payload", payload)
+        }
         output.write(request.toString())
         output.newLine()
         output.flush()
