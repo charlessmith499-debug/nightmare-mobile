@@ -1,0 +1,63 @@
+package com.abrah.nightmare.canvas
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
+
+/**
+ * Phone-side Wi-Fi Direct peer lifecycle. Host UI requests runtime permission,
+ * calls connectToDirector, then receives the group-owner address. Never renders.
+ * On disconnect, call refresh() after the Android connection-change broadcast.
+ */
+class DirectorWifiDirectPeer(
+    private val context: Context,
+    private val onOwner: (String) -> Unit,
+    private val onLost: () -> Unit,
+    private val onError: (String) -> Unit,
+) {
+    private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
+    private val channel = manager.initialize(context, context.mainLooper, null)
+    private var wanted = false
+
+    fun requiredPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+        else Manifest.permission.ACCESS_FINE_LOCATION
+
+    fun hasPermission(): Boolean =
+        context.checkSelfPermission(requiredPermission()) == PackageManager.PERMISSION_GRANTED
+
+    fun connectToDirector(deviceAddress: String) {
+        require(Regex("(?i)^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$").matches(deviceAddress)) {
+            "Invalid Director Wi-Fi Direct device address"
+        }
+        if (!hasPermission()) {
+            onError("Wi-Fi Direct permission required")
+            return
+        }
+        wanted = true
+        val config = android.net.wifi.p2p.WifiP2pConfig().apply {
+            this.deviceAddress = deviceAddress
+            wps.setup = android.net.wifi.WpsInfo.PBC
+        }
+        manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() = refresh()
+            override fun onFailure(reason: Int) = onError("Wi-Fi Direct connect failed: $reason")
+        })
+    }
+
+    fun refresh() {
+        if (!wanted || !hasPermission()) return
+        manager.requestConnectionInfo(channel) { info ->
+            val host = info.groupOwnerAddress?.hostAddress
+            if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
+            else onLost()
+        }
+    }
+
+    fun disconnect() {
+        wanted = false
+        onLost()
+    }
+}
