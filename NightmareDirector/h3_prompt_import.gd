@@ -36,7 +36,7 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
         if marker:
             if not current.is_empty():output.append(current)
             shot_number=parsed_number
-            current={"number":shot_number,"action":"","camera":"","dialogue":"","sound":"","transition":"continuous","provided":{"action":false,"camera":false,"dialogue":false,"sound":false,"transition":false}}
+            current={"number":shot_number,"action":"","camera":"","dialogue":"","sound":"","transition":"continuous","invalid_transition":false,"provided":{"action":false,"camera":false,"dialogue":false,"sound":false,"transition":false}}
             section="action"
             continue
         if current.is_empty():continue
@@ -48,8 +48,10 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
             section="sound";stripped=stripped.substr(6).strip_edges()
         elif lower.begins_with("transition:"):
             current.provided.transition=true
-            if "cut" in lower:current.transition="cut"
-            elif "continuous" in lower:current.transition="continuous"
+            var value=stripped.substr(11).strip_edges().to_lower()
+            if value=="cut":current.transition="cut"
+            elif value=="continuous":current.transition="continuous"
+            else:current.invalid_transition=true
             continue
         if not stripped.is_empty():
             current.provided[section]=true
@@ -65,6 +67,8 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
         new_shots=numbered_shots(sections.detailed_description)
         if new_shots.size()>1000:return {"ok":false,"error":"Too many numbered shots."}
         for i in range(new_shots.size()):
+            if new_shots[i].get("invalid_transition",false):
+                return {"ok":false,"error":"Shot transition must be cut or continuous."}
             if int(new_shots[i].get("number",-1))!=i+1:
                 return {"ok":false,"error":"Shot numbers must be sequential starting at 1, without duplicates."}
         if new_shots.is_empty() and not sections.detailed_description.strip_edges().is_empty():return {"ok":false,"error":"Detailed description needs [Shot 1] markers."}
