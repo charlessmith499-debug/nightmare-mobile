@@ -372,6 +372,37 @@ class DirectorBridgeClientTest {
         }
     }
 
+
+    @Test fun queuedUnicodeReplyIsBoundedByUtf8BytesNotCharacters() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val served = executor.submit<Unit> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    socket.getInputStream().bufferedReader().readLine()
+                    val writer = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
+                    val reply = JSONObject().put("type", "QUEUED")
+                        .put("payload", JSONObject().put("dialogue", "雪".repeat(400_000)))
+                    writer.write(reply.toString())
+                    writer.newLine()
+                    writer.flush()
+                }
+            }
+            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use { client ->
+                val error = assertThrows(IllegalArgumentException::class.java) { client.pull() }
+                assertEquals("Director reply exceeds control limit", error.message)
+            }
+            served.get(8, TimeUnit.SECONDS)
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
