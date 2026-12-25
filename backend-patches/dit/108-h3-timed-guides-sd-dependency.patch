@@ -40,9 +40,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +                previous_guide_frame = frame;
 +            }
              if (sd_vid_gen_params->ref_images_count < 0 || sd_vid_gen_params->ref_videos_count < 0 ||
-@@ -672,3 +695,15 @@
-                                                                                                                  : "MiniMax-H3 end-frame conditioning");
-             }
+@@ -675,1 +698,13 @@
 +            if (!has_references) {
 +                for (int i = 0; i < guide_count; ++i) {
 +                    const auto& guide = sd_vid_gen_params->h3_timed_guide_images[i];
