@@ -219,6 +219,49 @@ class DirectorBridgeClientTest {
         }
     }
 
+
+    @Test fun repeatedGroupOwnerBroadcastDoesNotDropAuthenticatedSession() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val received = executor.submit<List<JSONObject>> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    val requests = mutableListOf<JSONObject>()
+                    repeat(2) {
+                        requests.add(JSONObject(reader.readLine()))
+                        writer.write(JSONObject().put("type", "EMPTY").toString())
+                        writer.newLine()
+                        writer.flush()
+                    }
+                    requests
+                }
+            }
+            val states = mutableListOf<String>()
+            val session = DirectorBridgeSession { states.add(it) }
+            try {
+                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("EMPTY", session.pull().getString("type"))
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("EMPTY", session.pull().getString("type"))
+                assertEquals(1, states.count { it == "connected" })
+                val requests = received.get(8, TimeUnit.SECONDS)
+                assertEquals(listOf("PULL", "PULL"), requests.map { it.getString("type") })
+                requests.forEach { assertEquals("1234567890123456", it.getString("token")) }
+            } finally {
+                session.close()
+            }
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
