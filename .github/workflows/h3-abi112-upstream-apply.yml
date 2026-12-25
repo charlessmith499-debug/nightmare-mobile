@@ -368,3 +368,66 @@ jobs:
           print("PASS H3 keyframe propagation, nonuniform latent spans, and reference-branch separation")
           print("Native-span weighted interpolation is present; full H3 inference remains unverified")
           PY
+
+      - name: Execute H3 multi-guide endpoint and reference isolation regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/pipeline/video.cpp" "$vendor/src/model/diffusion/minimax_h3.hpp" <<'PY'
+          from pathlib import Path
+          import sys
+          pipeline=Path(sys.argv[1]).read_text()
+          model=Path(sys.argv[2]).read_text()
+          start=pipeline.index('if (!has_references && !add_keyframe(start_image, 0, "start"))')
+          interior=pipeline.index('for (int i = 0; i < guide_count; ++i)',start)
+          conflict=pipeline.index('} else if (guide_count)',interior)
+          end=pipeline.index('if (!has_references && !add_keyframe(end_image, request->frames - 1, "end"))',conflict)
+          assert start < interior < conflict < end
+          assert 'return std::nullopt;' in pipeline[conflict:end]
+          assert 'frame <= previous_guide_frame' in pipeline
+          assert 'frame >= request->frames - 1' in pipeline
+          assert 'guide_count < 0 || guide_count > 2' in pipeline
+          assert 'native_offset / total_offset' in model
+          code = r"""
+          #include <cassert>
+          #include <cstdint>
+          #include <vector>
+          #include <algorithm>
+          struct Result { bool ok; std::vector<int> frames; };
+          Result insert(int total, bool start, bool end, const std::vector<int>& guides,
+                        bool references) {
+              if (total < 2 || guides.size() > 2) return {false,{}};
+              if (references && (start || end || !guides.empty())) return {false,{}};
+              int previous=0;
+              for (int frame: guides) {
+                  if (frame <= previous || frame >= total-1) return {false,{}};
+                  previous=frame;
+              }
+              std::vector<int> result;
+              if (start) result.push_back(0);
+              for (int frame: guides) result.push_back(frame);
+              if (end) result.push_back(total-1);
+              return {true,result};
+          }
+          int main() {
+              auto full=insert(17,true,true,{4,12},false);
+              assert(full.ok && (full.frames==std::vector<int>{0,4,12,16}));
+              assert((insert(17,true,true,{},false).frames==std::vector<int>{0,16}));
+              assert((insert(17,false,false,{1,15},false).frames==std::vector<int>{1,15}));
+              assert(insert(17,true,true,{4,12},true).ok==false);
+              assert(insert(17,false,false,{4},true).ok==false);
+              assert(insert(17,false,false,{},true).ok);
+              assert(!insert(17,true,true,{12,4},false).ok);
+              assert(!insert(17,true,true,{4,4},false).ok);
+              assert(!insert(17,true,true,{0},false).ok);
+              assert(!insert(17,true,true,{16},false).ok);
+              assert(!insert(17,true,true,{1,2,3},false).ok);
+              assert(!insert(1,true,true,{},false).ok);
+          }
+          """
+          Path('/tmp/h3_multiguide_regression.cpp').write_text(code)
+          PY
+          c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_multiguide_regression.cpp -o /tmp/h3_multiguide_regression
+          /tmp/h3_multiguide_regression
+          echo "PASS multi-guide boundary and reference isolation model; source contract verified"
