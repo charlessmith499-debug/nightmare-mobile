@@ -418,6 +418,21 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun confirmedGroupLossRequiresFreshConnectBeforeOwnerCanReturn() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val attempt = gate.begin()
+        val lostGroup = gate.nextRefresh()!!
+        assertEquals(true, gate.acceptRefresh(lostGroup))
+        gate.end() // Android reported groupFormed=false: socket is closed.
+        assertEquals(false, gate.active)
+        assertEquals(null, gate.nextRefresh()) // Later broadcast cannot revive.
+        assertEquals(false, gate.accept(attempt))
+        assertEquals(false, gate.acceptRefresh(lostGroup))
+        val newAttempt = gate.begin() // Explicit reconnect required.
+        assertEquals(true, gate.accept(newAttempt))
+        assertEquals(true, gate.acceptRefresh(gate.nextRefresh()!!))
+    }
+
     @Test fun delayedConnectionFailureCannotRevokeReplacementGeneration() {
         val gate = DirectorWifiDirectCallbackGate()
         val oldAttempt = gate.begin()
