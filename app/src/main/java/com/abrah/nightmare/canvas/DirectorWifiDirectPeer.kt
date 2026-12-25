@@ -56,10 +56,20 @@ class DirectorWifiDirectPeer(
     }
 
     fun refresh() {
-        if (!callbacks.active || !hasPermission()) return
+        if (!callbacks.active) return
+        if (!hasPermission()) {
+            disconnect()
+            onError("Wi-Fi Direct permission revoked")
+            return
+        }
         val ticket = callbacks.nextRefresh() ?: return
         manager.requestConnectionInfo(channel) { info ->
-            if (!callbacks.acceptRefresh(ticket) || !hasPermission()) return@requestConnectionInfo
+            if (!callbacks.acceptRefresh(ticket)) return@requestConnectionInfo
+            if (!hasPermission()) {
+                disconnect()
+                onError("Wi-Fi Direct permission revoked")
+                return@requestConnectionInfo
+            }
             val host = info.groupOwnerAddress?.hostAddress
             if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
             else onLost()
