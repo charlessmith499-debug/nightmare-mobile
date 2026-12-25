@@ -1,7 +1,7 @@
 diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 --- a/include/stable-diffusion.h
 +++ b/include/stable-diffusion.h
-@@ -413,6 +413,9 @@ typedef struct {
+@@ -413,4 +413,7 @@ typedef struct {
      int clip_skip;
      sd_image_t init_image;
      sd_image_t end_image;
@@ -12,7 +12,7 @@ diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -438,6 +438,26 @@
+@@ -438,4 +438,27 @@
          }
  
          if (sd_version_is_minimax_h3(sd->version)) {
@@ -40,7 +40,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +                previous_guide_frame = frame;
 +            }
              if (sd_vid_gen_params->ref_images_count < 0 || sd_vid_gen_params->ref_videos_count < 0 ||
-@@ -672,6 +692,15 @@
+@@ -672,3 +695,15 @@
                                                                                                                   : "MiniMax-H3 end-frame conditioning");
              }
 +            if (!has_references) {
