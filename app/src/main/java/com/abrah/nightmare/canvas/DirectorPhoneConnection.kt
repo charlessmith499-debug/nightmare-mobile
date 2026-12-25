@@ -5,7 +5,8 @@ import android.content.Context
 /**
  * Opt-in Director connection owner for the phone application.
  * The UI must obtain Android runtime permission and a Wi-Fi Direct peer address.
- * Android connection-change broadcasts call refreshGroup(); host lifecycle calls close().
+ * Connected-group broadcasts call refreshGroup(); disconnected-group broadcasts
+ * call groupDisconnected() immediately; host lifecycle calls close().
  * No H3 execution or automatic rendering is reachable through this class.
  */
 class DirectorPhoneConnection(
@@ -30,6 +31,8 @@ class DirectorPhoneConnection(
     }
     fun connect(deviceAddress: String) = peer.connectToDirector(deviceAddress)
     fun refreshGroup() = peer.refresh()
+    /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
+    fun groupDisconnected() = peer.disconnect()
     fun retryAuthenticatedSocket() = session.retryConnection()
     fun pull(): org.json.JSONObject = session.pull()
 
