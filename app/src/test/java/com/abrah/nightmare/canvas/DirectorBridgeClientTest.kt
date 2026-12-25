@@ -280,7 +280,7 @@ class DirectorBridgeClientTest {
             }
             val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
-                val error = assertThrows(IllegalArgumentException::class.java) { client.pull() }
+                val error = assertThrows(IllegalArgumentException::class.java) { client.exchange("H3_SETTINGS") }
                 assertEquals("Director reply exceeds control limit", error.message)
             }
             served.get(8, TimeUnit.SECONDS)
