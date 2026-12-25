@@ -290,6 +290,30 @@ class DirectorBridgeClientTest {
         }
     }
 
+
+    @Test fun rejectsMalformedShotRevisionsBeforeSending() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+        try {
+            DirectorBridgeClient.connect(pairing).use { client ->
+                val images = org.json.JSONArray().put(JSONObject()
+                    .put("name", "end.png").put("base64", "aGVsbG8="))
+                for (revision in listOf("2", 1.5, 0, -1, 2147483648L)) {
+                    val result = JSONObject().put("type", "SHOT_COMPLETE")
+                        .put("project_id", "project1").put("shot_id", "shot1")
+                        .put("revision", revision)
+                    assertThrows(IllegalArgumentException::class.java) {
+                        client.submitShotResult(result, images)
+                    }
+                }
+            }
+        } finally {
+            server.close()
+        }
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
