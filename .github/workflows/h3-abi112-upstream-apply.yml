@@ -342,3 +342,28 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_rope_regression.cpp -o /tmp/h3_rope_regression
           /tmp/h3_rope_regression
           echo "H3 temporal RoPE mapping executable regressions passed"
+
+      - name: Verify H3 conditioning layout and Ref2VA isolation contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/model/diffusion/minimax_h3.hpp" "$vendor/src/pipeline/video.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          model=Path(sys.argv[1]).read_text()
+          pipeline=Path(sys.argv[2]).read_text()
+          assert "static const int spans[5] = {1, 4, 4, 4, 4};" in model
+          assert "cursor += video_span(t);" in model
+          assert "video_duration += video_span(t);" in model
+          assert "fraction * (video_duration - FRAME_RESCALE)" in model
+          assert "if (reference_blocks.empty())" in model
+          assert "if (has_references)" in pipeline
+          assert "else if (guide_count)" in pipeline
+          assert "MiniMax-H3 timed guides cannot be combined with Ref2VA references" in pipeline
+          assert "latents.keyframe_indices.push_back(frame_index);" in pipeline
+          assert "embeds.cond.c_ref_images       = latents.ref_latents;" in pipeline
+          assert "embeds.uncond.c_ref_images       = latents.ref_latents;" in pipeline
+          print("PASS H3 keyframe propagation, nonuniform latent spans, and reference-branch separation")
+          print("WARNING proportional temporal interpolation is not proven equivalent to nonuniform latent positions")
+          PY
