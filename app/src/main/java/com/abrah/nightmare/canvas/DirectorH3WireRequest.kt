@@ -33,9 +33,16 @@ object DirectorH3WireRequest {
         require(bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(signature)) {
             "H3 guide must be a PNG image"
         }
+        // A PNG signature and 24 bytes alone do not establish a valid IHDR.
+        // Reject truncated or spoofed chunk headers before reading dimensions.
+        require(bytes.size >= 33 &&
+            bytes[8] == 0.toByte() && bytes[9] == 0.toByte() &&
+            bytes[10] == 0.toByte() && bytes[11] == 13.toByte() &&
+            bytes.copyOfRange(12, 16).contentEquals("IHDR".toByteArray(Charsets.US_ASCII))) {
+            "Invalid or truncated H3 PNG IHDR"
+        }
         // The backend requires decoded images to match the selected output size.
         // PNG IHDR dimensions are big-endian at byte offsets 16 and 20.
-        require(bytes.size >= 24) { "Truncated H3 PNG header" }
         fun dimension(offset: Int): Long =
             (0..3).fold(0L) { n, i -> (n shl 8) or (bytes[offset + i].toLong() and 255L) }
         require(dimension(16) == settings.width.toLong() &&
