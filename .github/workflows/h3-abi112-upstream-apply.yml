@@ -179,3 +179,76 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -I "$vendor/include" /tmp/h3_guides_smoke.cpp -o /tmp/h3_guides_smoke
           /tmp/h3_guides_smoke
           echo "Executable H3 dependency interface smoke test passed (not a model inference test)"
+
+      - name: Execute extracted H3 timed-guide validation regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/pipeline/video.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          source = Path(sys.argv[1]).read_text()
+          begin = source.index("            const int guide_count = sd_vid_gen_params->h3_timed_guide_count;")
+          end = source.index("            if (sd_vid_gen_params->ref_images_count < 0", begin)
+          validation = source[begin:end]
+          assert 'return std::nullopt;' in validation
+          # Extract the exact checked-in upstream-patch validation body, not a handwritten copy.
+          assert 'frame <= previous_guide_frame' in validation
+          assert 'frame >= request->frames - 1' in validation
+          assert 'guide.channel != 3' in validation
+          conflict = 'if (has_references && guide_count) return std::nullopt;'
+          # The real pipeline's reference-conflict rejection must remain present.
+          assert 'else if (guide_count)' in source and 'cannot be combined with Ref2VA' in source
+          # Check actual insertion ordering in the compiled pipeline source.
+          interior = source.index('add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i], "interior")')
+          assert interior < source.index('if (!has_references &&', interior)
+          code = r"""
+          #include <cassert>
+          #include <cstdint>
+          #include <optional>
+          #include <vector>
+          struct Image { uint8_t* data; uint32_t width, height, channel; };
+          struct Params {
+              int h3_timed_guide_count;
+              const Image* h3_timed_guide_images;
+              const int32_t* h3_timed_guide_frames;
+          };
+          struct Request { int width, height, frames; };
+          struct Tensor { bool empty() const { return false; } };
+          #define LOG_ERROR(...) ((void)0)
+          std::optional<int> validate(const Params* sd_vid_gen_params, const Request* request,
+                                      const Tensor& start_image, bool has_references) {
+          """ + validation + """
+              """ + conflict + """
+              return guide_count;
+          }
+          int main() {
+              uint8_t pixels[3] = {0,0,0};
+              Image images[2] = {{pixels,64,64,3},{pixels,64,64,3}};
+              int32_t frames[2] = {8,16};
+              Params p{2,images,frames};
+              Request r{64,64,25};
+              Tensor start;
+              assert(validate(&p,&r,start,false) == 2);
+              assert(!validate(&p,&r,start,true));
+              frames[1]=8; assert(!validate(&p,&r,start,false)); // duplicate
+              frames[1]=7; assert(!validate(&p,&r,start,false)); // descending
+              frames[0]=0; frames[1]=16; assert(!validate(&p,&r,start,false)); // start reserved
+              frames[0]=8; frames[1]=24; assert(!validate(&p,&r,start,false)); // end reserved
+              frames[1]=16;
+              images[0].channel=4; assert(!validate(&p,&r,start,false));
+              images[0].channel=3; images[0].width=32; assert(!validate(&p,&r,start,false));
+              images[0].width=64; images[0].data=nullptr; assert(!validate(&p,&r,start,false));
+              images[0].data=pixels;
+              p.h3_timed_guide_count=3; assert(!validate(&p,&r,start,false));
+              p.h3_timed_guide_count=-1; assert(!validate(&p,&r,start,false));
+              p.h3_timed_guide_count=2;
+              p.h3_timed_guide_frames=nullptr; assert(!validate(&p,&r,start,false));
+          }
+          """
+          Path('/tmp/h3_validation_regressions.cpp').write_text(code)
+          PY
+          c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_validation_regressions.cpp -o /tmp/h3_validation_regressions
+          /tmp/h3_validation_regressions
+          echo "Extracted H3 timed-guide validation regressions passed (no model inference)"
