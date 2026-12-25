@@ -46,5 +46,30 @@ jobs:
               old = sum(line.startswith((' ', '-')) for line in body if line and not line.startswith('diff --git'))
               new = sum(line.startswith((' ', '+')) for line in body if line and not line.startswith('diff --git'))
               assert (old, new) == (int(m[2]), int(m[4])), (first, old, new)
+          # Source-only fail-closed regression checks: rejection must precede
+          # request construction, guide decoding, and output creation.
+          guard = endpoint.index('if (json.contains("timed_guides") || json.contains("end_image") ||')
+          reject = endpoint.index('Director timed guides require ABI 112 engine and endpoint support', guard)
+          request = endpoint.index('auto req = std::make_shared<VideoRequest>();')
+          decoder = endpoint.index('auto decode_h3_guide =')
+          assert guard < reject < request < decoder
+          assert 'json.contains("director_shots")' in endpoint[guard:reject]
+          assert 'throw std::invalid_argument(' in endpoint[guard:reject]
+          # ABI 111 must compile out all writes to ABI 112-only struct fields.
+          gated = pipe.index('#if DIT_ENGINE_ABI_VERSION >= 112')
+          denied = pipe.index('#else', gated)
+          closed = pipe.index('#endif', denied)
+          for field in ('params.end_image_rgb', 'params.timed_guide_rgb',
+                        'params.timed_guide_frames', 'params.timed_guide_count'):
+              assert field in pipe[gated:denied] and field not in pipe[denied:closed]
+          assert 'H3 timed guides require ABI 112' in pipe[denied:closed]
+          # The Kotlin encoder must validate ordering, counts, dimensions,
+          # start/end PNGs and output path before constructing a wire request.
+          for check in ('interiorFrames.size <= 2', 'interiorFrames.sorted().distinct()',
+                        'it in 1 until settings.frames - 1', 'dimension(16)',
+                        'dimension(20)', 'png(request.startImage, settings)',
+                        'png(request.endImage, settings)', 'outputPath.startsWith("/")'):
+              assert check in wire, check
+          print('Fail-closed request validation source regression checks passed')
           print('ABI contract and staged patch hunk counts verified; no APK built')
           PY
