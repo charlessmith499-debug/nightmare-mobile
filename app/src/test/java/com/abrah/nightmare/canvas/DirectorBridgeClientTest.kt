@@ -88,6 +88,46 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun authenticatedShotResultUsesTopLevelFieldsAndRejectsStaleResult() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val requestFuture = executor.submit<JSONObject> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val request = JSONObject(socket.getInputStream().bufferedReader().readLine())
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    writer.write(JSONObject().put("type", "ERROR")
+                        .put("reason", "shot not queued or revision is stale").toString())
+                    writer.newLine()
+                    writer.flush()
+                    request
+                }
+            }
+            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use { client ->
+                val result = JSONObject().put("type", "SHOT_COMPLETE")
+                    .put("project_id", "project1").put("shot_id", "shot1")
+                    .put("revision", 1)
+                    .put("ending_frames", org.json.JSONArray().put("frame.png"))
+                val images = org.json.JSONArray().put(JSONObject()
+                    .put("name", "frame.png").put("base64", "aGVsbG8="))
+                assertEquals("ERROR", client.submitShotResult(result, images).getString("type"))
+            }
+            val request = requestFuture.get(8, TimeUnit.SECONDS)
+            assertEquals("SHOT_COMPLETE", request.getString("type"))
+            assertEquals("1234567890123456", request.getString("token"))
+            assertEquals("shot1", request.getJSONObject("result").getString("shot_id"))
+            assertEquals("frame.png", request.getJSONArray("images")
+                .getJSONObject(0).getString("name"))
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
