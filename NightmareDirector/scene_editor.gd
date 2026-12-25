@@ -543,6 +543,9 @@ func _add_selected_object() -> void:
     _message(kind+" added and selected. Drag to move or use position controls.")
 
 func _add_actor_from_toolbar() -> void:
+    if actor_menu==null or actor_menu.selected<0 or actor_menu.selected>=actor_menu.item_count:
+        _message("Select an actor type before adding a mannequin.")
+        return
     var preset=PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")
     var actor_id=add_actor(preset)
     if actor_id.is_empty():
