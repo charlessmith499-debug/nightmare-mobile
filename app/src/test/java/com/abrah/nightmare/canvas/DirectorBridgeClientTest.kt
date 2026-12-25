@@ -418,6 +418,18 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun invalidReplacementAddressCannotKeepPreviousAttemptActive() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val previousAttempt = gate.begin()
+        val pendingOwner = gate.nextRefresh()!!
+        // Replacement revocation precedes address validation, including a
+        // malformed address that would cause connectToDirector to throw.
+        gate.end()
+        assertEquals(false, gate.accept(previousAttempt))
+        assertEquals(false, gate.acceptRefresh(pendingOwner))
+        assertEquals(false, gate.active)
+    }
+
     @Test fun deniedReplacementPermissionLeavesOldCallbacksRevoked() {
         val gate = DirectorWifiDirectCallbackGate()
         val oldAttempt = gate.begin()
