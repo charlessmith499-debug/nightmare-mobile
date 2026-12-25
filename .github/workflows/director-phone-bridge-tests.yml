@@ -10,6 +10,9 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeSession.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorPhoneConnection.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectBroadcastPolicy.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorH3WireRequest.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorShotArchive.kt'
+      - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt'
       - 'app/src/main/AndroidManifest.xml'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - '.github/workflows/director-phone-bridge-tests.yml'
@@ -43,5 +46,17 @@ jobs:
           test_dest=tools/director-bridge-verification/src/test/java/com/abrah/nightmare/canvas
           mkdir -p "$test_dest"
           cp app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt "$test_dest/"
+          # Compile and execute the real staged H3 wire encoder and archive
+          # without loading the heavyweight on-device inference implementation.
+          cp "$src/DirectorH3WireRequest.kt" "$src/DirectorShotArchive.kt" "$dest/"
+          cp app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt "$test_dest/"
+          stub=tools/director-bridge-verification/src/main/java/com/abrah/nightmare/npu
+          mkdir -p "$stub"
+          cat > "$stub/H3Node.kt" <<'EOF'
+          package com.abrah.nightmare.npu
+          object H3Node {
+              val LENGTHS = setOf(22, 39, 56, 73, 90, 107, 124)
+          }
+          EOF
       - name: Compile and run Android JVM unit tests only
         run: bash ./gradlew -p tools/director-bridge-verification testDebugUnitTest --no-daemon --stacktrace
