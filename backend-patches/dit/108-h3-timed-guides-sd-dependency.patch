@@ -40,12 +40,19 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +                previous_guide_frame = frame;
 +            }
              if (sd_vid_gen_params->ref_images_count < 0 || sd_vid_gen_params->ref_videos_count < 0 ||
-@@ -675,1 +698,13 @@
+@@ -675,5 +698,21 @@
+-            if (!has_references &&
+-                (!add_keyframe(start_image, 0, "start") ||
+-                 !add_keyframe(end_image, request->frames - 1, "end"))) {
++            if (!has_references && !add_keyframe(start_image, 0, "start")) {
++                return std::nullopt;
++            }
 +            if (!has_references) {
 +                for (int i = 0; i < guide_count; ++i) {
 +                    const auto& guide = sd_vid_gen_params->h3_timed_guide_images[i];
 +                    auto image = sd_image_to_tensor(guide, request->width, request->height);
-+                    if (!add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i], "interior")) {
++                    if (image.empty() ||
++                        !add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i], "interior")) {
 +                        return std::nullopt;
 +                    }
 +                }
@@ -53,4 +60,6 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +                LOG_ERROR("MiniMax-H3 timed guides cannot be combined with Ref2VA references");
 +                return std::nullopt;
 +            }
-             if (!has_references &&
++            if (!has_references && !add_keyframe(end_image, request->frames - 1, "end")) {
+                 return std::nullopt;
+             }
