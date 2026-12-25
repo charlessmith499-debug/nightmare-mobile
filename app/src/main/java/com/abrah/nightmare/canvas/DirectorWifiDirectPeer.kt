@@ -46,7 +46,11 @@ class DirectorWifiDirectPeer(
                 if (callbacks.accept(attempt)) refresh()
             }
             override fun onFailure(reason: Int) {
-                if (callbacks.accept(attempt)) onError("Wi-Fi Direct connect failed: $reason")
+                if (callbacks.accept(attempt)) {
+                    callbacks.end()
+                    onLost()
+                    onError("Wi-Fi Direct connect failed: $reason")
+                }
             }
         })
     }
