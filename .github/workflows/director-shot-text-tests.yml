@@ -45,4 +45,4 @@ jobs:
       - name: Run real Director editor integration test
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/editor_integration_test.gd
       - name: Run Director TCP bridge loopback integration
-        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/tcp_bridge_integration_test.gd
+        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/tcp_bridge_integration_test.gd
