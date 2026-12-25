@@ -418,6 +418,34 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun securityExceptionRevokesOnlyCurrentConnectionAttempt() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val old = gate.begin()
+        val pending = gate.nextRefresh()!!
+        assertEquals(true, gate.revokeIfCurrent(old))
+        assertEquals(false, gate.active)
+        assertEquals(false, gate.acceptRefresh(pending))
+        val replacement = gate.begin()
+        assertEquals(false, gate.revokeIfCurrent(old))
+        assertEquals(true, gate.accept(replacement))
+        assertEquals(true, gate.revokeIfCurrent(replacement))
+        assertEquals(false, gate.active)
+    }
+
+    @Test fun staleRefreshSecurityExceptionCannotCloseNewerAttempt() {
+        val gate = DirectorWifiDirectCallbackGate()
+        gate.begin()
+        val stale = gate.nextRefresh()!!
+        val latest = gate.nextRefresh()!!
+        assertEquals(false, gate.revokeIfRefreshCurrent(stale))
+        assertEquals(true, gate.acceptRefresh(latest))
+        assertEquals(true, gate.revokeIfRefreshCurrent(latest))
+        assertEquals(false, gate.active)
+        val replacement = gate.begin()
+        assertEquals(false, gate.revokeIfRefreshCurrent(latest))
+        assertEquals(true, gate.accept(replacement))
+    }
+
     @Test fun pairingReplacementInvalidatesOldWifiDirectCallbackGeneration() {
         val gate = DirectorWifiDirectCallbackGate()
         val previous = gate.begin()
