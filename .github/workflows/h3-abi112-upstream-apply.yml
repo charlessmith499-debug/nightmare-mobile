@@ -305,7 +305,7 @@ jobs:
           from pathlib import Path
           import sys
           s=Path(sys.argv[1]).read_text()
-          begin=s.index("                const int64_t last_frame = std::max<int64_t>(1, 4 * (latent_t - 1));")
+          begin=s.index("                const int64_t frame = keyframe_indices.empty()")
           end=s.index("                for (int64_t t = 0; t < condition.shape()[2]; ++t)",begin)
           fragment=s[begin:end]
           assert "keyframe_indices[static_cast<int64_t>(index)]" in fragment
