@@ -73,6 +73,30 @@ static func mark_generating(manifest: Dictionary, index: int) -> bool:
     record.status="generating"
     return true
 
+# JSON.parse_string represents numeric values as floats even when written as
+# integer literals. Accept only exact integers in the bridge's Int range.
+static func _whole_number(value: Variant, minimum: int, maximum: int) -> bool:
+    if value is int:
+        return value >= minimum and value <= maximum
+    if value is float:
+        return is_finite(value) and value == floor(value) and value >= minimum and value <= maximum
+    return false
+
+static func _read_manifest(path: String) -> Dictionary:
+    if not FileAccess.file_exists(path):return {}
+    var parser=JSON.new()
+    if parser.parse(FileAccess.get_file_as_string(path))!=OK:return {}
+    var parsed=parser.data
+    if not parsed is Dictionary or not validate_manifest(parsed):return {}
+    # Normalize the JSON number representation before revision comparisons,
+    # filename formatting, subsequent increments and protocol generation.
+    parsed.version=int(parsed.version)
+    for record in parsed.shots:
+        record.index=int(record.index)
+        record.revision=int(record.revision)
+        record.result_revision=int(record.result_revision)
+    return parsed
+
 static func save_manifest(manifest: Dictionary, path: String) -> bool:
     if not validate_manifest(manifest):return false
     var tmp=path+".tmp"
@@ -81,37 +105,60 @@ static func save_manifest(manifest: Dictionary, path: String) -> bool:
     file.store_string(JSON.stringify(manifest,"  "))
     file.flush()
     file.close()
+    # Check the persisted temporary copy before rotating any known-good state.
+    if _read_manifest(tmp).is_empty():return false
     var absolute=ProjectSettings.globalize_path(path)
     var temp_absolute=ProjectSettings.globalize_path(tmp)
     var dir=DirAccess.open(absolute.get_base_dir())
     if dir==null:return false
     var filename=absolute.get_file()
     var backup=filename+".bak"
-    if dir.file_exists(backup):dir.remove(backup)
     if dir.file_exists(filename):
-        if dir.rename(filename,backup)!=OK:return false
-    if dir.rename(temp_absolute.get_file(),filename)!=OK:
-        if dir.file_exists(backup):dir.rename(backup,filename)
-        return false
+        if not _read_manifest(path).is_empty():
+            # Until this rename succeeds, the primary remains recoverable.
+            if dir.file_exists(backup) and dir.remove(backup)!=OK:return false
+            if dir.rename(filename,backup)!=OK:return false
+        else:
+            # Never replace a good backup with a broken primary. Preserve
+            # invalid bytes separately for diagnosis rather than deleting them.
+            var corrupt=filename+".corrupt"
+            var suffix=1
+            while dir.file_exists(corrupt):
+                corrupt=filename+".corrupt."+str(suffix)
+                suffix+=1
+            if dir.rename(filename,corrupt)!=OK:return false
+    # On failure, retain the last valid backup. load_manifest can recover
+    # without requiring the primary file to exist.
+    if dir.rename(temp_absolute.get_file(),filename)!=OK:return false
     return true
 
 static func load_manifest(path: String) -> Dictionary:
-    if not FileAccess.file_exists(path):return {}
-    var parsed=JSON.parse_string(FileAccess.get_file_as_string(path))
-    if not parsed is Dictionary or not validate_manifest(parsed):return {}
-    return parsed
+    var primary=_read_manifest(path)
+    if not primary.is_empty():return primary
+    return _read_manifest(path+".bak")
 
 static func validate_manifest(manifest: Dictionary) -> bool:
-    if manifest.get("protocol")!="Nightmare.DirectorShotExchange" or manifest.get("version")!=VERSION:return false
+    if manifest.get("protocol")!="Nightmare.DirectorShotExchange" or not _whole_number(manifest.get("version"),VERSION,VERSION):return false
     if not manifest.get("project_id") is String or manifest.project_id.is_empty():return false
     if not manifest.get("shots") is Array or manifest.shots.is_empty():return false
     var ids={}
-    for record in manifest.shots:
+    var previous_id=""
+    for i in range(manifest.shots.size()):
+        var record=manifest.shots[i]
         if not record is Dictionary:return false
         var id=record.get("shot_id","")
         if not id is String or id.is_empty() or ids.has(id):return false
         ids[id]=true
-        if not record.get("revision") is int or record.revision<1:return false
+        if not _whole_number(record.get("index"),i,i):return false
+        if not _whole_number(record.get("revision"),1,2147483647):return false
+        if not _whole_number(record.get("result_revision"),0,int(record.revision)):return false
         if not record.get("status") in STATES:return false
-        if not record.get("ending_frames") is Array:return false
+        if not record.get("clip_uri") is String or not record.get("ending_frames") is Array:return false
+        if not record.get("depends_on") is String:return false
+        if record.depends_on!="" and (i==0 or record.depends_on!=previous_id):return false
+        for frame in record.ending_frames:
+            if not frame is String or frame.is_empty():return false
+        if record.status in ["completed","approved","needs_review"]:
+            if record.clip_uri.is_empty() or record.ending_frames.is_empty() or record.result_revision!=record.revision:return false
+        previous_id=id
     return true

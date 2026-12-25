@@ -7,6 +7,7 @@ on:
       - 'NightmareDirector/shot_text_parser.gd'
       - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
+      - 'NightmareDirector/shot_exchange.gd'
       - 'NightmareDirector/scene_editor.gd'
       - 'NightmareDirector/director_tcp_bridge.gd'
       - 'NightmareDirector/tests/**'
@@ -36,6 +37,8 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_text_test.gd
       - name: Run multi-actor shot timeline persistence tests
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/multi_actor_timeline_test.gd
+      - name: Run Director checkpoint persistence and recovery regressions
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_exchange_recovery_test.gd
       - name: Run timeline integrity and rejected-import regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/timeline_integrity_test.gd
       - name: Headless Director scene startup and native-independent UI smoke
