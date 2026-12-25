@@ -551,6 +551,7 @@ jobs:
           #include <cmath>
           #include <cstdint>
           #include <memory>
+          #include <stdexcept>
           #include <utility>
           #include <vector>
           #define GGML_ASSERT(x) assert(x)
@@ -609,6 +610,39 @@ jobs:
               assert(ref.sequence_segments[1].kind==SequenceKind::CONDITION_VIDEO);
               assert(ref.sequence_segments[1].index==0);
               assert(ref.positions.size()==static_cast<size_t>(ref.video_segment.end)*3);
+              // Different spatial dimensions and temporal depths exercise real token accounting.
+              auto mixed=Harness::build_layout(3,1,6,4,1,{V({6,4,2}),V({4,6,1})},{},I({2},{0,0}),{},I{},.25f,.75f);
+              assert(mixed.sequence_segments.size()==5);
+              assert(mixed.sequence_segments[1].end-mixed.sequence_segments[1].start==12);
+              assert(mixed.sequence_segments[2].end-mixed.sequence_segments[2].start==6);
+              assert(mixed.audio_segment.end-mixed.audio_segment.start==2);
+              assert(mixed.video_segment.end-mixed.video_segment.start==6);
+              assert(mixed.positions.size()==static_cast<size_t>(mixed.video_segment.end)*3);
+              // Empty guide list and one latent frame are valid boundaries.
+              auto bare=Harness::build_layout(1,1,4,4,1,{},{},I{}, {},I{},.1f,.2f);
+              assert(bare.sequence_segments.size()==3);
+              assert(bare.video_segment.end-bare.video_segment.start==4);
+              assert(bare.positions.size()==static_cast<size_t>(bare.video_segment.end)*3);
+              // Ref2VA audio and video/audio blocks follow reference-block order.
+              std::vector<MiniMaxH3ReferenceBlock> combo={
+                  {MiniMaxH3ReferenceKind::AUDIO,-1,0},
+                  {MiniMaxH3ReferenceKind::VIDEO_AUDIO,0,0}};
+              auto combined=Harness::build_layout(2,2,4,4,1,{V({4,4,2})},{V({3})},
+                                                   I{},combo,I{},.3f,.6f);
+              assert(combined.sequence_segments.size()==6);
+              assert(combined.sequence_segments[1].kind==SequenceKind::CONDITION_AUDIO);
+              assert(combined.sequence_segments[2].kind==SequenceKind::CONDITION_AUDIO);
+              assert(combined.sequence_segments[3].kind==SequenceKind::CONDITION_VIDEO);
+              assert(combined.sequence_segments[3].end-combined.sequence_segments[3].start==8);
+              assert(combined.positions.size()==static_cast<size_t>(combined.video_segment.end)*3);
+              // Malformed keyframe cardinality must not silently map missing indices.
+              bool rejected=false;
+              try {
+                  (void)Harness::build_layout(2,2,4,4,1,{V({4,4,1}),V({4,4,1})},{},
+                                              I({1},{0}),{},I{},.3f,.6f);
+              } catch (const std::out_of_range&) {rejected=true;}
+              assert(rejected);
+
           }
           """
           Path('/tmp/h3_actual_layout.cpp').write_text(header+actual+footer)
