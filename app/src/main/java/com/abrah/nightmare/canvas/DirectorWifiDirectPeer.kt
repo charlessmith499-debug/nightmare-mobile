@@ -20,6 +20,7 @@ class DirectorWifiDirectPeer(
     private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
     private val channel = manager.initialize(context, context.mainLooper, null)
     private val callbacks = DirectorWifiDirectCallbackGate()
+    // Serialize generation checks with socket-lifecycle callbacks.
 
     fun requiredPermission(): String =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
@@ -28,7 +29,7 @@ class DirectorWifiDirectPeer(
     fun hasPermission(): Boolean =
         context.checkSelfPermission(requiredPermission()) == PackageManager.PERMISSION_GRANTED
 
-    fun connectToDirector(deviceAddress: String) {
+    @Synchronized fun connectToDirector(deviceAddress: String) {
         // Every replacement request revokes the previous authenticated socket,
         // including malformed addresses and denied permissions.
         callbacks.end()
@@ -47,12 +48,11 @@ class DirectorWifiDirectPeer(
         }
         try {
             manager.connect(channel, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
+            override fun onSuccess() = synchronized(this@DirectorWifiDirectPeer) {
                 if (callbacks.accept(attempt)) refresh()
             }
-            override fun onFailure(reason: Int) {
-                if (callbacks.accept(attempt)) {
-                    callbacks.end()
+            override fun onFailure(reason: Int) = synchronized(this@DirectorWifiDirectPeer) {
+                if (callbacks.revokeIfCurrent(attempt)) {
                     onLost()
                     onError("Wi-Fi Direct connect failed: $reason")
                 }
@@ -66,7 +66,7 @@ class DirectorWifiDirectPeer(
         }
     }
 
-    fun refresh() {
+    @Synchronized fun refresh() {
         if (!callbacks.active) return
         if (!hasPermission()) {
             disconnect()
@@ -75,17 +75,17 @@ class DirectorWifiDirectPeer(
         }
         val ticket = callbacks.nextRefresh() ?: return
         try {
-            manager.requestConnectionInfo(channel) { info ->
-            if (!callbacks.acceptRefresh(ticket)) return@requestConnectionInfo
+            manager.requestConnectionInfo(channel) { info -> synchronized(this@DirectorWifiDirectPeer) {
+            if (!callbacks.acceptRefresh(ticket)) return@synchronized
             if (!hasPermission()) {
                 disconnect()
                 onError("Wi-Fi Direct permission revoked")
-                return@requestConnectionInfo
+                return@synchronized
             }
             val host = info.groupOwnerAddress?.hostAddress
             if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
             else onLost()
-            }
+            } }
         } catch (error: SecurityException) {
             if (callbacks.revokeIfRefreshCurrent(ticket)) {
                 onLost()
@@ -94,7 +94,7 @@ class DirectorWifiDirectPeer(
         }
     }
 
-    fun disconnect() {
+    @Synchronized fun disconnect() {
         callbacks.end()
         onLost()
     }
