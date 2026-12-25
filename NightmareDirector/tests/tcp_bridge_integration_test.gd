@@ -100,6 +100,7 @@ func _run() -> void:
     assert(JSON.parse_string(response.strip_edges()).get("type")=="EMPTY")
     # Persist an authenticated shot with a real PNG, then restart the bridge.
     var queued={"type":"SHOT_READY","project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"shot":{},"references":{}}
+    assert(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outgoing))==OK)
     var queued_path=outgoing.path_join("checkpoint_shot.json")
     var outgoing_file=FileAccess.open(queued_path,FileAccess.WRITE)
     assert(outgoing_file!=null)
