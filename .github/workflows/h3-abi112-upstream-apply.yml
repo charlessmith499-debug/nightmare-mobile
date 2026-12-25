@@ -531,3 +531,88 @@ jobs:
           assert all(checks.values())
           print('Patched H3 layout and tensor-shape source invariants passed; runtime layout execution not claimed')
           PY
+
+      - name: Execute extracted real H3 build_layout with controlled tensors
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/model/diffusion/minimax_h3.hpp" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          start=s.index('    static float video_span(int64_t frame)')
+          end=s.index('    struct MiniMaxH3Runner :',start)
+          actual=s[start:end]
+          assert 'static PackedSequenceLayout build_layout(' in actual
+          header=r"""
+          #include <algorithm>
+          #include <cassert>
+          #include <cmath>
+          #include <cstdint>
+          #include <memory>
+          #include <utility>
+          #include <vector>
+          #define GGML_ASSERT(x) assert(x)
+          namespace sd {
+          template<class T> struct Tensor {
+              std::vector<int64_t> dims;
+              std::vector<T> values;
+              Tensor()=default;
+              Tensor(std::vector<int64_t> d,std::vector<T> v={}):dims(std::move(d)),values(std::move(v)){}
+              bool empty() const {return dims.empty();}
+              const std::vector<int64_t>& shape() const {return dims;}
+              T operator[](int64_t i) const {return values.at(static_cast<size_t>(i));}
+          };
+          }
+          enum class SequenceKind {TEXT,CONDITION_VIDEO,CONDITION_AUDIO,TARGET_VIDEO,TARGET_AUDIO};
+          struct SequenceSegment {int64_t start,end;SequenceKind kind;int32_t index=-1;};
+          struct TokenModulationSpan {int64_t start,end;int timestep;};
+          enum class MiniMaxH3ReferenceKind {IMAGE,VIDEO,AUDIO,VIDEO_AUDIO};
+          struct MiniMaxH3ReferenceBlock {
+              MiniMaxH3ReferenceKind kind;
+              int32_t video_index=-1,audio_index=-1;
+          };
+          struct Harness {
+              static constexpr float FRAME_RESCALE=5.f/3.f;
+              static constexpr float VISUAL_COND_TIMESTEP=1.f;
+              struct PackedSequenceLayout {
+                  std::vector<float> positions;
+                  std::vector<TokenModulationSpan> segments;
+                  std::vector<SequenceSegment> sequence_segments;
+                  TokenModulationSpan video_segment{},audio_segment{};
+                  std::vector<float> timesteps;
+              };
+          """
+          footer=r"""
+          };
+          int main() {
+              using V=sd::Tensor<float>;
+              using I=sd::Tensor<int32_t>;
+              std::vector<V> guides={V({4,4,1}),V({4,4,1}),V({4,4,1}),V({4,4,1})};
+              auto layout=Harness::build_layout(2,5,4,4,2,guides,{},I({4},{0,4,12,16}),{},I{},.5f,.5f);
+              assert(layout.sequence_segments.size()==7);
+              for(int i=0;i<4;++i) {
+                  const auto& seg=layout.sequence_segments[1+i];
+                  assert(seg.kind==SequenceKind::CONDITION_VIDEO && seg.index==i);
+                  assert(seg.end-seg.start==4);
+                  float t=layout.positions.at(static_cast<size_t>(seg.start)*3);
+                  assert(std::isfinite(t));
+                  if(i==0) assert(std::abs(t-2.f)<.0001f);
+                  if(i==3) assert(std::abs(t-(2.f+20.f))<.0001f);
+                  if(i>0) assert(t>layout.positions.at(static_cast<size_t>(layout.sequence_segments[i].start)*3));
+              }
+              assert(layout.positions.size()==static_cast<size_t>(layout.video_segment.end)*3);
+              std::vector<MiniMaxH3ReferenceBlock> refs={{MiniMaxH3ReferenceKind::IMAGE,0,-1}};
+              auto ref=Harness::build_layout(2,5,4,4,2,{V({4,4,1})},{},I{},refs,I{},.5f,.5f);
+              assert(ref.sequence_segments.size()==4);
+              assert(ref.sequence_segments[1].kind==SequenceKind::CONDITION_VIDEO);
+              assert(ref.sequence_segments[1].index==0);
+              assert(ref.positions.size()==static_cast<size_t>(ref.video_segment.end)*3);
+          }
+          """
+          Path('/tmp/h3_actual_layout.cpp').write_text(header+actual+footer)
+          PY
+          c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_actual_layout.cpp -o /tmp/h3_actual_layout
+          /tmp/h3_actual_layout
+          echo "PASS extracted actual H3 build_layout controlled tensor and Ref2VA cases"
