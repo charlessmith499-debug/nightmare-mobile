@@ -1,0 +1,58 @@
+diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -413,6 +413,9 @@ typedef struct {
+     int clip_skip;
+     sd_image_t init_image;
+     sd_image_t end_image;
++    const sd_image_t* h3_timed_guide_images;
++    const int32_t* h3_timed_guide_frames;
++    int h3_timed_guide_count;
+     sd_image_t* ref_images;
+diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
+--- a/src/pipeline/video.cpp
++++ b/src/pipeline/video.cpp
+@@ -438,6 +438,26 @@
+         }
+ 
+         if (sd_version_is_minimax_h3(sd->version)) {
++            // ABI 112: fail closed on malformed or unsupported guide sequences.
++            // H3 keyframe_indices are pixel-frame positions, not latent offsets.
++            const int guide_count = sd_vid_gen_params->h3_timed_guide_count;
++            if (guide_count < 0 || guide_count > 2 ||
++                (guide_count && (!sd_vid_gen_params->h3_timed_guide_images ||
++                                 !sd_vid_gen_params->h3_timed_guide_frames ||
++                                 start_image.empty()))) {
++                LOG_ERROR("invalid MiniMax-H3 timed-guide inputs");
++                return std::nullopt;
++            }
++            int previous_guide_frame = 0;
++            for (int i = 0; i < guide_count; ++i) {
++                const auto& guide = sd_vid_gen_params->h3_timed_guide_images[i];
++                const int frame = sd_vid_gen_params->h3_timed_guide_frames[i];
++                if (!guide.data || guide.width != static_cast<uint32_t>(request->width) ||
++                    guide.height != static_cast<uint32_t>(request->height) ||
++                    guide.channel != 3 || frame <= previous_guide_frame ||
++                    frame >= request->frames - 1) {
++                    LOG_ERROR("invalid MiniMax-H3 timed-guide image or frame order");
++                    return std::nullopt;
++                }
++                previous_guide_frame = frame;
++            }
+             if (sd_vid_gen_params->ref_images_count < 0 || sd_vid_gen_params->ref_videos_count < 0 ||
+@@ -672,6 +692,15 @@
+                                                                                                                  : "MiniMax-H3 end-frame conditioning");
+             }
++            if (!has_references) {
++                for (int i = 0; i < guide_count; ++i) {
++                    const auto& guide = sd_vid_gen_params->h3_timed_guide_images[i];
++                    auto image = sd_image_to_tensor(guide, request->width, request->height);
++                    if (!add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i], "interior")) {
++                        return std::nullopt;
++                    }
++                }
++            } else if (guide_count) {
++                LOG_ERROR("MiniMax-H3 timed guides cannot be combined with Ref2VA references");
++                return std::nullopt;
++            }
+             if (!has_references &&
