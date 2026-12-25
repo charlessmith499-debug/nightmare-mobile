@@ -11,6 +11,7 @@ on:
       - 'app/src/main/AndroidManifest.xml'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - '.github/workflows/director-phone-bridge-tests.yml'
+      - 'tools/director-bridge-verification/**'
 permissions:
   contents: read
 jobs:
@@ -24,4 +25,4 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Compile and run Android JVM unit tests only
-        run: bash ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: bash ./gradlew -p tools/director-bridge-verification testDebugUnitTest --no-daemon --stacktrace
