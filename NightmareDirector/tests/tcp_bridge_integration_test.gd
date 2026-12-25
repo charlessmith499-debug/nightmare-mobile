@@ -98,7 +98,70 @@ func _run() -> void:
             if response.contains("\n"):break
         await process_frame
     assert(JSON.parse_string(response.strip_edges()).get("type")=="EMPTY")
+    # Persist an authenticated shot with a real PNG, then restart the bridge.
+    var queued={"type":"SHOT_READY","project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"shot":{},"references":{}}
+    var queued_path=outgoing.path_join("checkpoint_shot.json")
+    var outgoing_file=FileAccess.open(queued_path,FileAccess.WRITE)
+    assert(outgoing_file!=null)
+    outgoing_file.store_string(JSON.stringify(queued))
+    outgoing_file.close()
+    var frame=Image.create(2,2,false,Image.FORMAT_RGBA8)
+    frame.fill(Color.RED)
+    var png=frame.save_png_to_buffer()
+    assert(not png.is_empty())
+    var completion={"type":"SHOT_COMPLETE","project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"ending_frames":["end.png"]}
+    var request={"token":token,"type":"SHOT_COMPLETE","result":completion,"images":[{"name":"end.png","base64":Marshalls.raw_to_base64(png)}]}
+    recovered.put_data((JSON.stringify(request)+"\n").to_utf8_buffer())
+    response=""
+    for i in range(120):
+        recovered.poll()
+        bridge.poll()
+        if recovered.get_available_bytes()>0:
+            response+=recovered.get_utf8_string(recovered.get_available_bytes())
+            if response.contains("\n"):break
+        await process_frame
+    assert(JSON.parse_string(response.strip_edges()).get("type")=="RECEIVED")
+    var committed=incoming.path_join("bridge_checkpoint_project_checkpoint_shot_r2.json")
+    var asset=incoming.path_join("assets/checkpoint_project_checkpoint_shot_r2_000.png")
+    assert(FileAccess.file_exists(committed))
+    assert(FileAccess.get_file_as_bytes(asset)==png)
     recovered.disconnect_from_host()
+    bridge.stop()
+    assert(bridge.start(token,incoming,outgoing,"127.0.0.1")==OK)
+    assert(FileAccess.file_exists(committed))
+    assert(FileAccess.get_file_as_bytes(asset)==png)
+    var restarted=StreamPeerTCP.new()
+    assert(restarted.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(100):
+        restarted.poll()
+        bridge.poll()
+        if restarted.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    restarted.put_data((JSON.stringify(request)+"\n").to_utf8_buffer())
+    response=""
+    for i in range(120):
+        restarted.poll()
+        bridge.poll()
+        if restarted.get_available_bytes()>0:
+            response+=restarted.get_utf8_string(restarted.get_available_bytes())
+            if response.contains("\n"):break
+        await process_frame
+    var duplicate=JSON.parse_string(response.strip_edges())
+    assert(duplicate.get("type")=="RECEIVED" and duplicate.get("duplicate",false))
+    var stale=request.duplicate(true)
+    stale["result"]["revision"]=1
+    restarted.put_data((JSON.stringify(stale)+"\n").to_utf8_buffer())
+    response=""
+    for i in range(120):
+        restarted.poll()
+        bridge.poll()
+        if restarted.get_available_bytes()>0:
+            response+=restarted.get_utf8_string(restarted.get_available_bytes())
+            if response.contains("\n"):break
+        await process_frame
+    assert(JSON.parse_string(response.strip_edges()).get("type")=="ERROR")
+    assert(FileAccess.get_file_as_bytes(asset)==png)
+    restarted.disconnect_from_host()
     bridge.stop()
     assert(not bridge.server.is_listening())
     print("DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED")
