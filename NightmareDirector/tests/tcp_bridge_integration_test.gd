@@ -64,7 +64,7 @@ func _run() -> void:
         if bridge.peer!=null:break
         await process_frame
     assert(bridge.peer!=null)
-    partial.put_data(("{\\"token\\":\\""+token+"\\",\\"type\\":\\"SHOT_COMPLETE\\",\\"result\\":").to_utf8_buffer())
+    partial.put_data((JSON.stringify({"token":token,"type":"SHOT_COMPLETE"}) + "truncated").to_utf8_buffer())
     for i in range(10):
         partial.poll()
         bridge.poll()
@@ -88,16 +88,16 @@ func _run() -> void:
         bridge.poll()
         if recovered.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
         await process_frame
-    recovered.put_data((JSON.stringify({"token":token,"type":"PULL"})+"\\n").to_utf8_buffer())
+    recovered.put_data((JSON.stringify({"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
     response=""
     for i in range(120):
         recovered.poll()
         bridge.poll()
         if recovered.get_available_bytes()>0:
             response+=recovered.get_utf8_string(recovered.get_available_bytes())
-            if response.contains("\\n"):break
+            if response.contains("\n"):break
         await process_frame
-    assert(response.contains("\\"type\\":\\"EMPTY\\""))
+    assert(JSON.parse_string(response.strip_edges()).get("type")=="EMPTY")
     recovered.disconnect_from_host()
     bridge.stop()
     assert(not bridge.server.is_listening())
