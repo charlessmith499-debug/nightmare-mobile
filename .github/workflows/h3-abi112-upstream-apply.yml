@@ -552,6 +552,10 @@ jobs:
           #include <cstdint>
           #include <memory>
           #include <stdexcept>
+          #include <cstdio>
+          #include <csignal>
+          #include <sys/wait.h>
+          #include <unistd.h>
           #include <utility>
           #include <vector>
           #define GGML_ASSERT(x) assert(x)
@@ -642,7 +646,26 @@ jobs:
                                               I({1},{0}),{},I{},.3f,.6f);
               } catch (const std::out_of_range&) {rejected=true;}
               assert(rejected);
-
+              // Production GGML_ASSERT must abort on missing Ref2VA video/audio indices.
+              auto must_abort=[](bool missing_video) {
+                  pid_t pid=fork();
+                  assert(pid>=0);
+                  if(pid==0) {
+                      (void)freopen("/dev/null","w",stderr);
+                      std::vector<MiniMaxH3ReferenceBlock> bad={
+                          missing_video
+                              ? MiniMaxH3ReferenceBlock{MiniMaxH3ReferenceKind::IMAGE,1,-1}
+                              : MiniMaxH3ReferenceBlock{MiniMaxH3ReferenceKind::AUDIO,-1,1}};
+                      (void)Harness::build_layout(2,2,4,4,1,{V({4,4,1})},{V({2})},
+                                                  I{},bad,I{},.3f,.6f);
+                      _exit(0);
+                  }
+                  int status=0;
+                  assert(waitpid(pid,&status,0)==pid);
+                  assert(WIFSIGNALED(status) && WTERMSIG(status)==SIGABRT);
+              };
+              must_abort(true);
+              must_abort(false);
           }
           """
           Path('/tmp/h3_actual_layout.cpp').write_text(header+actual+footer)
