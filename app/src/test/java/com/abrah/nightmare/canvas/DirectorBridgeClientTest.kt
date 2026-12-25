@@ -418,6 +418,20 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun failedWifiDirectAttemptRevokesPendingRefreshAndCannotRevive() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val failedAttempt = gate.begin()
+        val pendingInfo = gate.nextRefresh()!!
+        assertEquals(true, gate.accept(failedAttempt))
+        gate.end() // Android connect ActionListener.onFailure revokes the attempt.
+        assertEquals(false, gate.accept(failedAttempt))
+        assertEquals(false, gate.acceptRefresh(pendingInfo))
+        assertEquals(false, gate.active)
+        val replacement = gate.begin()
+        assertEquals(false, gate.accept(failedAttempt))
+        assertEquals(true, gate.accept(replacement))
+    }
+
     @Test fun latestWifiDirectRefreshWinsWithinSameConnectionAttempt() {
         val gate = DirectorWifiDirectCallbackGate()
         gate.begin()
