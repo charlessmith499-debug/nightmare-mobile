@@ -66,7 +66,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -841,6 +841,20 @@
+@@ -841,6 +841,23 @@
                  int64_t count         = condition.shape()[2] *
                                  static_cast<int64_t>(axes.first.size() * axes.second.size());
 -                bool is_first    = keyframe_indices.empty() || keyframe_indices[static_cast<int64_t>(index)] == 0;
@@ -77,5 +77,21 @@ diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3
 +                const int64_t last_frame = std::max<int64_t>(1, 4 * (latent_t - 1));
 +                const int64_t frame = keyframe_indices.empty()
 +                    ? 0 : static_cast<int64_t>(keyframe_indices[static_cast<int64_t>(index)]);
-+                const float latent_frame = std::clamp(static_cast<float>(frame) / 4.f,\n+                                                      0.f, static_cast<float>(latent_t - 1));\n+                const int64_t whole = static_cast<int64_t>(latent_frame);\n+                float native_offset = 0.f;\n+                for (int64_t k = 0; k < whole; ++k) {\n+                    native_offset += video_span(k);\n+                }\n+                if (whole < latent_t - 1) {\n+                    native_offset += (latent_frame - static_cast<float>(whole)) * video_span(whole);\n+                }\n+                float total_offset = 0.f;\n+                for (int64_t k = 0; k < latent_t - 1; ++k) {\n+                    total_offset += video_span(k);\n+                }\n+                const float fraction = total_offset > 0.f ? native_offset / total_offset : 0.f;\n+                float keyframe_t = static_cast<float>(text_len) +\n+                                   fraction * (video_duration - FRAME_RESCALE);
++                const float latent_frame = std::clamp(static_cast<float>(frame) / 4.f,
++                                                      0.f, static_cast<float>(latent_t - 1));
++                const int64_t whole = static_cast<int64_t>(latent_frame);
++                float native_offset = 0.f;
++                for (int64_t k = 0; k < whole; ++k) {
++                    native_offset += video_span(k);
++                }
++                if (whole < latent_t - 1) {
++                    native_offset += (latent_frame - static_cast<float>(whole)) * video_span(whole);
++                }
++                float total_offset = 0.f;
++                for (int64_t k = 0; k < latent_t - 1; ++k) {
++                    total_offset += video_span(k);
++                }
++                const float fraction = total_offset > 0.f ? native_offset / total_offset : 0.f;
++                float keyframe_t = static_cast<float>(text_len) +
++                                   fraction * (video_duration - FRAME_RESCALE);
                  for (int64_t t = 0; t < condition.shape()[2]; ++t) {
