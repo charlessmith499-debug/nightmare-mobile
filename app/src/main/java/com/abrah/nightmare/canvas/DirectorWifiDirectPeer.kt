@@ -36,6 +36,10 @@ class DirectorWifiDirectPeer(
             onError("Wi-Fi Direct permission required")
             return
         }
+        // A replacement group must not inherit the previous authenticated TCP socket.
+        // Revoke old callbacks and close the session before Android starts connecting.
+        callbacks.end()
+        onLost()
         val attempt = callbacks.begin()
         val config = android.net.wifi.p2p.WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
