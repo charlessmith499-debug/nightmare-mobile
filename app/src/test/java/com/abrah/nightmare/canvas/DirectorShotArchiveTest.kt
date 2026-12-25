@@ -3,8 +3,10 @@ package com.abrah.nightmare.canvas
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
-import java.awt.image.BufferedImage
-import javax.imageio.ImageIO
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
 import java.util.Base64
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -243,14 +245,49 @@ class DirectorShotArchiveTest {
             dir.deleteRecursively()
         }
     }
+    // This fixture uses Android-compatible Java core APIs, not java.desktop.
+    // Each RGB scanline has filter type 0; the zlib stream and every chunk CRC
+    // are real, so a native PNG decoder can also read the generated image.
+    private fun completePng(width: Int, height: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        DataOutputStream(output).use { png ->
+            png.write(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10))
+            fun chunk(type: String, data: ByteArray) {
+                val name = type.toByteArray(Charsets.US_ASCII)
+                val crc = CRC32().apply {
+                    update(name)
+                    update(data)
+                }
+                png.writeInt(data.size)
+                png.write(name)
+                png.write(data)
+                png.writeInt(crc.value.toInt())
+            }
+            val header = ByteArrayOutputStream()
+            DataOutputStream(header).use { ihdr ->
+                ihdr.writeInt(width)
+                ihdr.writeInt(height)
+                ihdr.write(byteArrayOf(8, 2, 0, 0, 0)) // 8-bit RGB, no interlace
+            }
+            chunk("IHDR", header.toByteArray())
+            val compressed = ByteArrayOutputStream()
+            DeflaterOutputStream(compressed).use { zlib ->
+                val scanline = ByteArray(1 + width * 3)
+                repeat(height) { zlib.write(scanline) }
+            }
+            chunk("IDAT", compressed.toByteArray())
+            chunk("IEND", byteArrayOf())
+        }
+        return output.toByteArray()
+    }
+
     @Test fun rejectsMalformedNativeGuidePngHeadersBeforeWireEncoding() {
         val dir = kotlin.io.path.createTempDirectory("director-h3-png-").toFile()
         try {
             val settings = DirectorH3WireRequest.Settings(832, 480, 56, 24)
             // Generate a complete PNG, not a 33-byte IHDR pretending to be an image.
-            val start = File(dir, "start.png")
-            assertTrue(ImageIO.write(BufferedImage(832, 480, BufferedImage.TYPE_INT_RGB), "png", start))
-            val valid = start.readBytes()
+            val valid = completePng(settings.width, settings.height)
+            val start = File(dir, "start.png").apply { writeBytes(valid) }
             val end = File(dir, "end.png").apply { writeBytes(valid) }
             val middle = File(dir, "middle.png").apply { writeBytes(valid) }
             val request = DirectorShotArchive.NativeTimedGuideRequest(

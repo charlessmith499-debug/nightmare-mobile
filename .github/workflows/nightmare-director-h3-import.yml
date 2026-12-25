@@ -6,6 +6,7 @@ on:
     branches: [nightmare-director-wifidirect-build]
     paths:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorShotArchive.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorH3WireRequest.kt'
       - 'app/src/main/java/com/abrah/nightmare/HarnessViewModel.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt'
       - '.github/workflows/nightmare-director-h3-import.yml'
