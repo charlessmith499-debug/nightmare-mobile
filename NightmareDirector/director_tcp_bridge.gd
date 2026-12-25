@@ -182,8 +182,12 @@ func _pull() -> void:
             if not valid_clips:continue
         else:
             continue
+        var queued_reply={"type":"QUEUED","filename":name,"payload":parsed}
+        if JSON.stringify(queued_reply).length()>1048576:
+            _reply({"type":"ERROR","reason":"queued payload too large"})
+            return
         leases[name]=now
-        _reply({"type":"QUEUED","filename":name,"payload":parsed})
+        _reply(queued_reply)
         return
     _reply({"type":"EMPTY"})
 
