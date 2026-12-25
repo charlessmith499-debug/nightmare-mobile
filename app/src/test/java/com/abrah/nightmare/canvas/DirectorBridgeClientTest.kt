@@ -644,6 +644,31 @@ class DirectorBridgeClientTest {
         assertEquals(false, gate.accept(second))
     }
 
+    @Test fun retryAfterGroupLossOrSessionCloseCannotReviveAuthenticatedSocket() {
+        val states = mutableListOf<String>()
+        val session = DirectorBridgeSession { states.add(it) }
+        val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+        session.setPairing(pairing)
+        session.onGroupLost()
+        session.retryConnection()
+        assertThrows(IllegalStateException::class.java) { session.pull() }
+        session.close()
+        session.retryConnection()
+        assertThrows(IllegalStateException::class.java) { session.pull() }
+        assertEquals("disconnected", states.last())
+    }
+
+    @Test fun pairingReplacementClearsConfirmedOwnerBeforeRetry() {
+        val session = DirectorBridgeSession {}
+        val old = """{"transport":"wifi_direct","host":"192.168.49.1","port":47651,"token":"1234567890123456"}"""
+        val replacement = """{"transport":"wifi_direct","host":"192.168.49.2","port":47651,"token":"abcdefghijklmnop"}"""
+        session.setPairing(old)
+        session.setPairing(replacement)
+        session.retryConnection()
+        assertThrows(IllegalStateException::class.java) { session.pull() }
+        session.close()
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
