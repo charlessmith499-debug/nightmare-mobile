@@ -418,6 +418,16 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun permissionRevocationInvalidatesPendingWifiDirectOwnerResponse() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val attempt = gate.begin()
+        val pending = gate.nextRefresh()!!
+        gate.end() // Permission-revocation path disconnects and revokes the attempt.
+        assertEquals(false, gate.acceptRefresh(pending))
+        assertEquals(false, gate.accept(attempt))
+        assertEquals(false, gate.active)
+    }
+
     @Test fun failedWifiDirectAttemptRevokesPendingRefreshAndCannotRevive() {
         val gate = DirectorWifiDirectCallbackGate()
         val failedAttempt = gate.begin()
