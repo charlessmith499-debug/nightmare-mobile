@@ -68,5 +68,13 @@ func _initialize():
     assert(Import.apply(retained,"summary:\nNew summary.",scene).ok)
     assert(retained.shots[0].dialogue=="S1 says hello.")
     assert(retained.summary=="New summary.")
+    var before_bad_transition=retained.to_dict()
+    for bad in ["uncut", "crossfade", "cut to continuous", ""]:
+        var bad_prompt="detailed_description:\n[Shot 1]\nChange.\n[Shot 2]\nTurn.\nTransition: "+bad
+        assert(not Import.apply(retained,bad_prompt,scene).ok)
+        assert(retained.to_dict()==before_bad_transition)
+    assert(Import.apply(retained,"detailed_description:\n[Shot 1]\nStep again.\n[Shot 2]\nSpin again.\nTransition: continuous",scene).ok)
+    assert(retained.shots[1].transition=="continuous")
+    assert(retained.shots[1].start==retained.shots[0].end)
     print("H3_MASTER_IMPORT_TESTS_PASSED")
     quit(0)
