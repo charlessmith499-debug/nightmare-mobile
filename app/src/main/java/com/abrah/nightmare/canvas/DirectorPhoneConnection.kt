@@ -60,17 +60,17 @@ class DirectorPhoneConnection(
 
     fun requiredPermission(): String = peer.requiredPermission()
     fun hasPermission(): Boolean = peer.hasPermission()
-    fun configurePairing(pairingJson: String) {
+    @Synchronized fun configurePairing(pairingJson: String) {
         // Pairing changes invalidate pending Android callbacks as well as the TCP socket.
         // A new group-owner confirmation must follow the next explicit connect().
         peer.disconnect()
         session.setPairing(pairingJson)
         startBroadcastMonitoring()
     }
-    fun connect(deviceAddress: String) = peer.connectToDirector(deviceAddress)
-    fun refreshGroup() = peer.refresh()
+    @Synchronized fun connect(deviceAddress: String) = peer.connectToDirector(deviceAddress)
+    @Synchronized fun refreshGroup() = peer.refresh()
     /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
-    fun groupDisconnected() = peer.disconnect()
+    @Synchronized fun groupDisconnected() = peer.disconnect()
     fun retryAuthenticatedSocket() = session.retryConnection()
     fun pull(): org.json.JSONObject = session.pull()
 
