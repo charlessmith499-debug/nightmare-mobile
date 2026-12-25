@@ -38,7 +38,11 @@ func _run() -> void:
             response+=client.get_utf8_string(client.get_available_bytes())
             if response.contains("\n"):break
         await process_frame
-    assert(response.contains("\"type\":\"ACK\""))
+    if not response.contains("\"type\":\"ACK\""):
+        push_error("H3_SETTINGS response: "+response)
+        bridge.stop()
+        quit(1)
+        return
     assert(bridge.control_state.has("H3_SETTINGS"))
     bridge.stop()
     assert(not bridge.server.is_listening())
