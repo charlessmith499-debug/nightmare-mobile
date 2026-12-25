@@ -315,6 +315,7 @@ jobs:
           #include <cstdint>
           #include <vector>
           #include <cmath>
+          float video_span(int64_t k) { const int spans[5]={1,4,4,4,4}; return (5.f/3.f)*spans[k%5]; }
           float position(int64_t latent_t, int32_t pixel_frame) {
               int64_t text_len=10;
               float video_duration=20.f;
@@ -365,5 +366,5 @@ jobs:
           assert "embeds.cond.c_ref_images       = latents.ref_latents;" in pipeline
           assert "embeds.uncond.c_ref_images       = latents.ref_latents;" in pipeline
           print("PASS H3 keyframe propagation, nonuniform latent spans, and reference-branch separation")
-          print("WARNING proportional temporal interpolation is not proven equivalent to nonuniform latent positions")
+          print("Native-span weighted interpolation is present; full H3 inference remains unverified")
           PY
