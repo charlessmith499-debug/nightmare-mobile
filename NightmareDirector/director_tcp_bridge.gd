@@ -161,7 +161,7 @@ func _pull() -> void:
         var message_type=str(parsed.get("type",""))
         if message_type=="SHOT_READY":
             if not _safe_id(str(parsed.get("shot_id",""))):continue
-            if not parsed.get("revision") is int or int(parsed.revision)<1:continue
+            if not _valid_revision(parsed.get("revision")):continue
             if not parsed.get("shot") is Dictionary:continue
             if not parsed.get("references") is Dictionary:continue
         elif message_type=="PROJECT_ASSEMBLE":
@@ -175,7 +175,7 @@ func _pull() -> void:
                     valid_clips=false
                     break
                 var clip_id=str(clip.get("shot_id",""))
-                if not _safe_id(clip_id) or seen_shots.has(clip_id) or not clip.get("revision") is int or int(clip.revision)<1 or not clip.get("clip_uri") is String or str(clip.clip_uri).is_empty():
+                if not _safe_id(clip_id) or seen_shots.has(clip_id) or not _valid_revision(clip.get("revision")) or not clip.get("clip_uri") is String or str(clip.clip_uri).is_empty():
                     valid_clips=false
                     break
                 seen_shots[clip_id]=true
@@ -198,7 +198,7 @@ func _receive(message: Dictionary) -> void:
     var project=str(result.get("project_id",""))
     var shot=str(result.get("shot_id",""))
     var revision=result.get("revision",0)
-    if not _safe_id(project) or not _safe_id(shot) or not revision is int or revision<1:
+    if not _safe_id(project) or not _safe_id(shot) or not _valid_revision(revision):
         _reply({"type":"ERROR","reason":"invalid shot identity"})
         return
     var destination=incoming_dir.path_join("bridge_%s_%s_r%d.json" % [project,shot,revision])
@@ -281,6 +281,11 @@ func _receive(message: Dictionary) -> void:
     _remove_matching_outgoing(project,shot,revision)
     _reply({"type":"RECEIVED","shot_id":shot,"revision":revision})
 
+func _valid_revision(value: Variant) -> bool:
+    # Godot JSON parsing represents numeric JSON revisions as floating-point values.
+    # Accept only finite, positive, exactly integral numbers; reject strings and fractions.
+    return (value is int or value is float) and is_finite(float(value)) and float(value)>=1.0 and float(value)==floor(float(value)) and float(value)<=2147483647.0
+
 func _safe_id(value: String) -> bool:
     return not value.is_empty() and value==value.get_file() and value.is_valid_filename() and not value.contains("..") and not value.contains("/") and not value.contains("\\")
 
@@ -302,7 +307,7 @@ func _result_matches_outgoing(project: String, shot: String, revision: int) -> b
     for filename in directory.get_files():
         if not filename.ends_with(".json"):continue
         var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
-        if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and queued.get("revision",0)==revision:
+        if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and _valid_revision(queued.get("revision")) and int(queued.get("revision"))==revision:
             return true
     return false
 
