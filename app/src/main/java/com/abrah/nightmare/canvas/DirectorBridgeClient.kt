@@ -59,8 +59,16 @@ class DirectorBridgeClient private constructor(
         output.write(request.toString())
         output.newLine()
         output.flush()
-        val line = input.readLine() ?: throw java.io.EOFException("Director disconnected")
-        require(line.length <= MAX_REPLY_CHARS) { "Director reply exceeds control limit" }
+        // Bound memory while reading, not after readLine has already buffered an untrusted reply.
+        val replyBuffer = StringBuilder()
+        while (true) {
+            val next = input.read()
+            if (next == -1) throw java.io.EOFException("Director disconnected")
+            if (next == 10) break
+            require(replyBuffer.length < MAX_REPLY_CHARS) { "Director reply exceeds control limit" }
+            replyBuffer.append(next.toChar())
+        }
+        val line = replyBuffer.toString().trimEnd('\r')
         val reply = JSONObject(line)
         require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED")) {
             "Unexpected Director reply"
