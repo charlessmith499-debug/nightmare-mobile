@@ -62,6 +62,7 @@ class DirectorPhoneConnection(
         // A new group-owner confirmation must follow the next explicit connect().
         peer.disconnect()
         session.setPairing(pairingJson)
+        startBroadcastMonitoring()
     }
     fun connect(deviceAddress: String) = peer.connectToDirector(deviceAddress)
     fun refreshGroup() = peer.refresh()
