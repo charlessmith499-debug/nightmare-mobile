@@ -40,7 +40,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +                previous_guide_frame = frame;
 +            }
              if (sd_vid_gen_params->ref_images_count < 0 || sd_vid_gen_params->ref_videos_count < 0 ||
-@@ -675,5 +698,21 @@
+@@ -675,5 +698,19 @@
 -            if (!has_references &&
 -                (!add_keyframe(start_image, 0, "start") ||
 -                 !add_keyframe(end_image, request->frames - 1, "end"))) {
