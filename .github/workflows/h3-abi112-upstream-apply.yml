@@ -287,14 +287,58 @@ jobs:
               "conditional index propagation": "latents.keyframe_indices.size()" in pipeline and "latents.keyframe_indices);" in pipeline,
               "unconditional latent propagation": "embeds.uncond.c_ref_images       = latents.ref_latents;" in pipeline,
               "reference branch isolation": "if (has_references)" in pipeline and "else if (guide_count)" in pipeline,
-              "current first-frame-only temporal layout": "keyframe_indices[static_cast<int64_t>(index)] == 0" in model,
+              "interior temporal interpolation": "fraction * (video_duration - FRAME_RESCALE)" in model,
           }
           for name, passed in checks.items():
               print(("PASS " if passed else "FAIL ") + name)
           assert all(checks.values())
-          # The pinned H3 layout currently treats ALL nonzero indices as final-frame
-          # positions. A source propagation pass is not proof of interior timing.
-          # Keep ABI112 rendering disabled until the layout supports distinct times.
-          assert "video_duration - FRAME_RESCALE" in model
-          print("BLOCKED: interior temporal RoPE positions collapse to final-frame position in pinned H3 model")
+          assert "fraction * (video_duration - FRAME_RESCALE)" in model
+          print("H3 interior temporal interpolation present; full inference remains disabled")
           PY
+
+      - name: Execute H3 temporal RoPE mapping regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/model/diffusion/minimax_h3.hpp" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          begin=s.index("                const int64_t last_frame = std::max<int64_t>(1, 4 * (latent_t - 1));")
+          end=s.index("                for (int64_t t = 0; t < condition.shape()[2]; ++t)",begin)
+          fragment=s[begin:end]
+          assert "keyframe_indices[static_cast<int64_t>(index)]" in fragment
+          code = """
+          #include <algorithm>
+          #include <cassert>
+          #include <cstdint>
+          #include <vector>
+          #include <cmath>
+          float position(int64_t latent_t, int32_t pixel_frame) {
+              int64_t text_len=10;
+              float video_duration=20.f;
+              constexpr float FRAME_RESCALE=1.f;
+              std::vector<int32_t> values={pixel_frame};
+              const auto& keyframe_indices=values;
+              size_t index=0;
+          """ + fragment + """
+              return keyframe_t;
+          }
+          int main() {
+              assert(position(5,0)==10.f);
+              assert(position(5,16)==29.f);
+              assert(position(5,4)>position(5,0));
+              assert(position(5,8)>position(5,4));
+              assert(position(5,12)>position(5,8));
+              assert(position(5,12)<position(5,16));
+              assert(position(5,-1)==position(5,0));
+              assert(position(5,17)==position(5,16));
+              assert(std::isfinite(position(1,0)));
+          }
+          """
+          Path("/tmp/h3_rope_regression.cpp").write_text(code)
+          PY
+          c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_rope_regression.cpp -o /tmp/h3_rope_regression
+          /tmp/h3_rope_regression
+          echo "H3 temporal RoPE mapping executable regressions passed"
