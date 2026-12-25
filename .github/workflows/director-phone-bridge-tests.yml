@@ -12,6 +12,9 @@ on:
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - '.github/workflows/director-phone-bridge-tests.yml'
       - 'tools/director-bridge-verification/**'
+concurrency:
+  group: director-phone-bridge-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -24,5 +27,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Compile and run Android JVM unit tests only
         run: bash ./gradlew -p tools/director-bridge-verification testDebugUnitTest --no-daemon --stacktrace
