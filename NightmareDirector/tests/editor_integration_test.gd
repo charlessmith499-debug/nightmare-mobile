@@ -1,4 +1,5 @@
 extends SceneTree
+const Exchange=preload("res://shot_exchange.gd")
 # Headless application integration: real scene, real actor skeleton, persistence,
 # UI wiring, and safe non-Android bridge initialization. No APK or phone required.
 func _initialize() -> void:
@@ -15,7 +16,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing"]
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=true
@@ -137,6 +138,49 @@ func _run() -> void:
     assert(editor.items.size()==count+1)
     assert(editor._find(actor_id).size()>0)
     assert(editor._rig(editor._find(actor_id))!=null)
+    # Exercise the real checkpoint correction control and durable commit path.
+    # Both independent scenes have previous results; only the selected one
+    # is revised, while the old original and previously completed clip remain.
+    editor.shot_index=0
+    editor._refresh_shots()
+    editor._exchange_prepare()
+    assert(not editor.exchange_manifest.is_empty())
+    var checkpoint=editor.exchange_manifest.duplicate(true)
+    for shot_i in range(checkpoint.shots.size()):
+        var record=checkpoint.shots[shot_i]
+        var request=Exchange.shot_ready(checkpoint,editor.timeline.to_dict(),shot_i,{})
+        assert(editor._exchange_save_original(editor._exchange_original_request_path(record),request))
+        assert(Exchange.mark_generating(checkpoint,shot_i))
+        var response={"type":"SHOT_COMPLETE","version":1,"project_id":editor.project_id,"shot_id":record.shot_id,"revision":record.revision,"clip_uri":"phone://"+record.shot_id,"ending_frames":["user://"+record.shot_id+".png"]}
+        assert(Exchange.accept_complete(checkpoint,response))
+        assert(Exchange.approve_shot(checkpoint,shot_i))
+    assert(Exchange.save_manifest(checkpoint,editor._project_manifest_path()))
+    editor.exchange_manifest=checkpoint
+    editor.action_field.text="Corrected shot action"
+    editor._commit_fields()
+    var revision_plan=editor._exchange_revision_plan(0)
+    assert(not revision_plan.is_empty() and revision_plan.scope==[0])
+    var revision_button: Button
+    for button in editor.find_children("*","Button",true,false):
+        if button.text=="Revise checkpoint":revision_button=button
+    assert(revision_button!=null)
+    revision_button.pressed.emit()
+    var revision_dialog: ConfirmationDialog
+    for dialog in editor.find_children("*","ConfirmationDialog",true,false):
+        if dialog.title=="Revise checkpoint":revision_dialog=dialog
+    assert(revision_dialog!=null)
+    revision_dialog.confirmed.emit()
+    await process_frame
+    var revised=Exchange.load_manifest(editor._project_manifest_path())
+    assert(revised.shots[0].revision==2 and revised.shots[0].status=="pending")
+    assert(revised.shots[0].history[0].clip_uri=="phone://shot_0001")
+    assert(revised.shots[1].revision==1 and revised.shots[1].status=="approved")
+    assert(FileAccess.file_exists(editor._exchange_original_request_path(checkpoint.shots[0])))
+    assert(editor._exchange_require_manifest())
+    assert(editor.shot_menu.get_item_text(0).contains("r2 pending"))
+    editor.dialogue_field.text="Unsaved speaker dialogue"
+    editor._refresh_shot_status_labels()
+    assert(editor.dialogue_field.text=="Unsaved speaker dialogue")
     editor._connect_bridge()
     assert(editor.bridge_wanted)
     assert(not editor.wifi_direct_ready)

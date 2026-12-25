@@ -1743,6 +1743,7 @@ func _build_shot_ui():
     _button(exchange_row,"Preview ending",_exchange_preview_ending)
     _button(exchange_row,"Import result JSON",_exchange_pick_result)
     _button(exchange_row,"Approve clip",_exchange_approve)
+    _button(exchange_row,"Revise checkpoint",_exchange_revise_selected)
     _button(exchange_row,"Assembly file",_exchange_assemble)
 
 func _line(parent: Container,hint: String) -> LineEdit:
@@ -1760,13 +1761,27 @@ func _commit_fields():
         shot.dialogue=dialogue_field.text
         shot.sound=sound_field.text
 
+func _shot_menu_label(i: int) -> String:
+    var sh=timeline.shots[i]
+    var timed=sh.keyframes.size()+2-(1 if i>0 and sh.transition=="continuous" else 0)
+    var label="Shot "+str(i+1)+(" · new scene" if sh.transition=="cut" else "")+" · "+str(sh.keyframes.size()+2)+" poses"+(" · H3 limit exceeded" if timed>4 else "")
+    if exchange_manifest.get("project_id","")==project_id and exchange_manifest.get("shots",[]).size()==timeline.shots.size():
+        var record=exchange_manifest.shots[i]
+        label+=" · r%d %s" % [int(record.revision),str(record.status)]
+    return label
+
+# Status updates must not reload the action/dialogue fields: the user may be
+# editing a future shot while the phone reports an earlier result.
+func _refresh_shot_status_labels() -> void:
+    if not is_instance_valid(shot_menu) or shot_menu.item_count!=timeline.shots.size():return
+    for i in range(timeline.shots.size()):
+        shot_menu.set_item_text(i,_shot_menu_label(i))
+
 func _refresh_shots():
     if not is_instance_valid(shot_menu):return
     shot_menu.clear()
     for i in range(timeline.shots.size()):
-        var sh=timeline.shots[i]
-        var timed=sh.keyframes.size()+2-(1 if i>0 and sh.transition=="continuous" else 0)
-        shot_menu.add_item("Shot "+str(i+1)+(" · new scene" if sh.transition=="cut" else "")+" · "+str(sh.keyframes.size()+2)+" poses"+(" · H3 limit exceeded" if timed>4 else ""))
+        shot_menu.add_item(_shot_menu_label(i))
     if not timeline.shots.is_empty():
         shot_index=clampi(shot_index,0,timeline.shots.size()-1)
         shot_menu.select(shot_index)
@@ -2352,6 +2367,7 @@ func _exchange_poll_incoming():
         if not ShotExchange.accept_complete(candidate,prepared):continue
         if not ShotExchange.save_manifest(candidate,_project_manifest_path()):return
         exchange_manifest=candidate
+        _refresh_shot_status_labels()
         # Only archive after durable manifest write; a duplicate is harmless.
         var archived=EXCHANGE_PROCESSED.path_join(filename)
         if FileAccess.file_exists(archived):
@@ -2372,7 +2388,7 @@ func _exchange_prepare():
         # the same number of shots but entirely different contents.
         # Preserve existing clips, but never silently associate them with
         # the current timeline unless every recorded original request matches.
-        var compatible=true
+        var compatible=ShotExchange.dependencies_match(old,timeline.to_dict())
         for i in range(old.shots.size()):
             var record=old.shots[i]
             var source_path=_exchange_original_request_path(record)
@@ -2388,6 +2404,7 @@ func _exchange_prepare():
             _message("Existing render manifest belongs to different shot content; preserved without reassignment")
             return
         exchange_manifest=old
+        _refresh_shot_status_labels()
         _message("Existing shot manifest loaded; saved clips preserved")
         return
     if not old.is_empty():
@@ -2396,6 +2413,7 @@ func _exchange_prepare():
     var candidate=ShotExchange.new_manifest(project_id,timeline.to_dict())
     if ShotExchange.save_manifest(candidate,_project_manifest_path()):
         exchange_manifest=candidate
+        _refresh_shot_status_labels()
         _message("Exchange manifest prepared")
     else:
         _message("Could not save exchange manifest; existing state retained")
@@ -2412,6 +2430,9 @@ func _exchange_require_manifest() -> bool:
     if exchange_manifest.shots.size()!=timeline.shots.size():
         _message("Timeline/manifest mismatch; refusing unsafe transfer")
         return false
+    if not ShotExchange.dependencies_match(exchange_manifest,timeline.to_dict()):
+        _message("Shot transitions changed; revise the checkpoint before transfer")
+        return false
     # A manifest loaded directly from disk must pass the same original-request
     # identity check as one loaded through Prepare exchange.
     for i in range(exchange_manifest.shots.size()):
@@ -2426,6 +2447,94 @@ func _exchange_require_manifest() -> bool:
             _message("Active shot has no preserved request; refusing unsafe transfer")
             return false
     return true
+
+# A queued request may already be leased to the phone. Do not replace its
+# revision until the transfer finishes or a verified cancellation exists.
+func _exchange_revision_queue_clear(manifest: Dictionary, scope: Array[int]) -> bool:
+    var affected={}
+    for i in scope:affected[manifest.shots[i].shot_id]=true
+    var dir=DirAccess.open(EXCHANGE_OUTGOING)
+    if dir==null:return true
+    for name in dir.get_files():
+        if not name.ends_with(".json"):continue
+        var payload=JSON.parse_string(FileAccess.get_file_as_string(EXCHANGE_OUTGOING.path_join(name)))
+        if not payload is Dictionary or payload.get("project_id")!=manifest.project_id:continue
+        if payload.get("type")=="PROJECT_ASSEMBLE" or (payload.get("type")=="SHOT_READY" and affected.has(payload.get("shot_id"))):
+            return false
+    return true
+
+func _exchange_revision_plan(index: int) -> Dictionary:
+    if exchange_manifest.is_empty():
+        exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
+    if exchange_manifest.is_empty() or exchange_manifest.get("project_id")!=project_id:
+        _message("Prepare this project's exchange manifest before revising a checkpoint")
+        return {}
+    var edited=timeline.to_dict()
+    var scope=ShotExchange.revision_scope(exchange_manifest,edited,index)
+    if scope.is_empty():
+        _message("Cannot revise: affected shot active, timeline changed size, or dependency conflict")
+        return {}
+    if not _exchange_revision_queue_clear(exchange_manifest,scope):
+        _message("An affected transfer or assembly is still queued; finish it before revising")
+        return {}
+    # Preserve the old originals. Verify the identity of *all* saved requests,
+    # and require unchanged content outside this correction's dependency chain.
+    for i in range(exchange_manifest.shots.size()):
+        var record=exchange_manifest.shots[i]
+        var path=_exchange_original_request_path(record)
+        if FileAccess.file_exists(path):
+            var original=JSON.parse_string(FileAccess.get_file_as_string(path))
+            if not original is Dictionary or original.get("type")!="SHOT_READY" or original.get("project_id")!=project_id or original.get("shot_id")!=record.shot_id or original.get("revision")!=record.revision:
+                _message("Preserved original request identity conflicts; checkpoint unchanged")
+                return {}
+            if i not in scope and not ShotExchange.same_wire_payload(original.get("shot"),edited.shots[i]):
+                _message("An unrelated dispatched shot was edited; restore or revise that checkpoint separately")
+                return {}
+        elif record.status!="pending":
+            _message("An active or completed shot is missing its preserved original; checkpoint unchanged")
+            return {}
+    var candidate=exchange_manifest.duplicate(true)
+    if not ShotExchange.revise_shot(candidate,index,edited):return {}
+    return {"index":index,"scope":scope,"base":exchange_manifest.duplicate(true),"timeline":edited,"candidate":candidate}
+
+func _exchange_apply_revision(plan: Dictionary) -> bool:
+    _commit_fields()
+    if plan.is_empty():return false
+    # The phone may have reported progress while the confirmation was open.
+    # Revalidate the complete plan before saving any new revision.
+    var refreshed=_exchange_revision_plan(int(plan.index))
+    if refreshed.is_empty() or not ShotExchange.same_wire_payload(plan,refreshed):
+        _message("Checkpoint or edited timeline changed; review the correction again")
+        return false
+    if not save_scene():
+        _message("Correction not applied: project save failed")
+        return false
+    if not ShotExchange.save_manifest(refreshed.candidate,_project_manifest_path()):
+        _message("Correction not applied: previous manifest retained")
+        return false
+    exchange_manifest=refreshed.candidate
+    _refresh_shot_status_labels()
+    _message("Revised %d shot(s). Prior results preserved; corrected shots pending." % refreshed.scope.size())
+    return true
+
+func _exchange_revise_selected() -> void:
+    _commit_fields()
+    var plan=_exchange_revision_plan(shot_index)
+    if plan.is_empty():return
+    var first=int(plan.scope.front())+1
+    var last=int(plan.scope.back())+1
+    var affected="Shot %d" % first if first==last else "Shots %d–%d" % [first,last]
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Revise checkpoint"
+    dialog.dialog_text=affected+" will receive new pending revisions. Previous results and original requests are retained. Independent scenes are unchanged. No rendering will start."
+    dialog.ok_button_text="Save revision"
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        _exchange_apply_revision(plan)
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(0.75)
 
 func _exchange_write_json(path: String, data: Dictionary) -> bool:
     var file=FileAccess.open(path,FileAccess.WRITE)
@@ -2503,6 +2612,7 @@ func _exchange_send_shot():
         _message("Could not save shot state; request not dispatched")
         return
     exchange_manifest=candidate
+    _refresh_shot_status_labels()
     if not _exchange_queue_outgoing(payload):
         _message("Shot state saved; queued transfer failed. Original request preserved")
         return
@@ -2601,6 +2711,7 @@ func _exchange_read_result_path(path: String):
         _message("Could not save result; previous shot state preserved")
         return
     exchange_manifest=candidate
+    _refresh_shot_status_labels()
     _message("Clip references recorded; use Preview ending to inspect actual images")
 
 func _exchange_read_result():
@@ -2617,6 +2728,7 @@ func _exchange_approve():
         return
     if ShotExchange.save_manifest(candidate,_project_manifest_path()):
         exchange_manifest=candidate
+        _refresh_shot_status_labels()
         _message("Shot approved; next continuous shot can proceed")
     else:
         _message("Could not save approval; previous state retained")

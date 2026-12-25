@@ -32,6 +32,13 @@ func _initialize() -> void:
     check(not editor._exchange_queue_outgoing(changed),"reject changed queued request")
     editor.timeline.shots[0].keyframes[0].frame=28
     check(not editor._exchange_require_manifest(),"reject modified shot under old revision")
+    check(editor._exchange_revision_plan(0).is_empty(),"do not supersede queued or leased request")
+    var queued=editor.EXCHANGE_OUTGOING.path_join("SHOT_READY_%s_shot_0001_r1.json" % editor.project_id)
+    check(DirAccess.remove_absolute(ProjectSettings.globalize_path(queued))==OK,"simulate completed transfer removal")
+    var plan=editor._exchange_revision_plan(0)
+    check(not plan.is_empty() and plan.candidate.shots[0].revision==2,"edited shot receives a new staged revision")
+    check(FileAccess.file_exists(path),"old original request retained")
+    check(editor.exchange_manifest.shots[0].revision==1,"revision planning does not mutate live checkpoint")
     var basename=editor.project_id+"_end.png"
     var source=editor.EXCHANGE_INCOMING.path_join("assets").path_join(basename)
     var image=Image.create_empty(2,2,false,Image.FORMAT_RGB8)

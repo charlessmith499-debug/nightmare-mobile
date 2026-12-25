@@ -34,17 +34,75 @@ static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
         return true
     return false
 
-static func revise_shot(manifest: Dictionary, index: int) -> bool:
-    if index<0 or index>=manifest.get("shots",[]).size():return false
-    var record=manifest.shots[index]
-    record.revision+=1
-    record.status="pending"
-    record.clip_uri=""
-    record.ending_frames=[]
+# Build the dependency graph from the currently edited timeline. The first
+# shot has no predecessor, even when its authored transition is continuous.
+static func _timeline_dependencies(manifest: Dictionary, timeline: Dictionary) -> Array[String]:
+    var deps: Array[String]=[]
+    var shots=timeline.get("shots",[])
+    if not shots is Array or shots.size()!=manifest.shots.size():return deps
+    for i in range(shots.size()):
+        if not shots[i] is Dictionary:return []
+        var transition=shots[i].get("transition","continuous")
+        if transition not in ["cut","continuous"]:return []
+        deps.append("" if i==0 or transition=="cut" else manifest.shots[i-1].shot_id)
+    return deps
+
+static func dependencies_match(manifest: Dictionary, timeline: Dictionary) -> bool:
+    if not validate_manifest(manifest):return false
+    var deps=_timeline_dependencies(manifest,timeline)
+    if deps.is_empty():return false
+    for i in range(deps.size()):
+        if manifest.shots[i].depends_on!=deps[i]:return false
+    return true
+
+# A correction invalidates the selected shot and continuous dependents only.
+# Follow the union of old/new dependency edges so changing a scene cut cannot
+# accidentally retain a clip that was rendered against the previous boundary.
+# Do not mutate anything when an affected revision is still generating.
+static func revision_scope(manifest: Dictionary, timeline: Dictionary, index: int) -> Array[int]:
+    if not validate_manifest(manifest) or index<0 or index>=manifest.shots.size():return []
+    var deps=_timeline_dependencies(manifest,timeline)
+    if deps.is_empty():return []
+    var scope: Array[int]=[index]
     for j in range(index+1,manifest.shots.size()):
-        if manifest.shots[j].depends_on==manifest.shots[j-1].shot_id:
-            if manifest.shots[j].status in ["completed","approved"]:manifest.shots[j].status="needs_review"
-        else:break
+        var previous=manifest.shots[j-1].shot_id
+        if manifest.shots[j].depends_on!=previous and deps[j]!=previous:break
+        scope.append(j)
+    for j in range(manifest.shots.size()):
+        var record=manifest.shots[j]
+        if j in scope:
+            if record.status=="generating" or int(record.revision)>=2147483647:return []
+        elif record.depends_on!=deps[j]:
+            # An unrelated changed transition must receive its own correction.
+            return []
+    return scope
+
+static func revise_shot(manifest: Dictionary, index: int, timeline: Dictionary={}) -> bool:
+    if timeline.is_empty():
+        # Compatibility for callers that only revise existing dependency edges.
+        if not validate_manifest(manifest):return false
+        timeline={"shots":[]}
+        for record in manifest.shots:
+            timeline.shots.append({"transition":"cut" if record.depends_on=="" else "continuous"})
+    var scope=revision_scope(manifest,timeline,index)
+    if scope.is_empty():return false
+    var deps=_timeline_dependencies(manifest,timeline)
+    for i in scope:
+        var record=manifest.shots[i]
+        var history=record.get("history",[]).duplicate(true)
+        # Preserve the complete prior result and source revision. The original
+        # request and returned image/clip files are immutable and are not deleted.
+        history.append({"revision":int(record.revision),"status":record.status,
+            "clip_uri":record.clip_uri,"ending_frames":record.ending_frames.duplicate(true),
+            "depends_on":record.depends_on,"result_revision":int(record.result_revision)})
+        record.history=history
+        record.revision=int(record.revision)+1
+        record.status="pending"
+        record.clip_uri=""
+        record.ending_frames=[]
+        record.result_revision=0
+        record.depends_on=deps[i]
+    manifest.assembly_status="pending"
     return true
 
 static func assemble_request(manifest: Dictionary) -> Dictionary:
@@ -107,6 +165,9 @@ static func _read_manifest(path: String) -> Dictionary:
         record.index=int(record.index)
         record.revision=int(record.revision)
         record.result_revision=int(record.result_revision)
+        for archived in record.get("history",[]):
+            archived.revision=int(archived.revision)
+            archived.result_revision=int(archived.result_revision)
     return parsed
 
 static func save_manifest(manifest: Dictionary, path: String) -> bool:
@@ -172,5 +233,20 @@ static func validate_manifest(manifest: Dictionary) -> bool:
             if not frame is String or frame.is_empty():return false
         if record.status in ["completed","approved","needs_review"]:
             if record.clip_uri.is_empty() or record.ending_frames.is_empty() or record.result_revision!=record.revision:return false
+        var history=record.get("history",[])
+        if not history is Array:return false
+        var last_revision=0
+        for archived in history:
+            if not archived is Dictionary or not valid_revision(archived.get("revision")):return false
+            var archived_revision=int(archived.revision)
+            if archived_revision<=last_revision or archived_revision>=int(record.revision):return false
+            if not _whole_number(archived.get("result_revision"),0,archived_revision):return false
+            if not archived.get("status") in STATES or archived.status=="generating":return false
+            if not archived.get("clip_uri") is String or not archived.get("ending_frames") is Array or not archived.get("depends_on") is String:return false
+            for frame in archived.ending_frames:
+                if not frame is String or frame.is_empty():return false
+            if archived.status in ["completed","approved","needs_review"]:
+                if archived.clip_uri.is_empty() or archived.ending_frames.is_empty() or archived.result_revision!=archived.revision:return false
+            last_revision=archived_revision
         previous_id=id
     return true
