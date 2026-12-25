@@ -12,6 +12,7 @@ import java.io.Closeable
 class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     private var client: DirectorBridgeClient? = null
     private var pairing: String? = null
+    private var ownerAddress: String? = null
 
     @Synchronized
     fun setPairing(pairingJson: String) {
@@ -21,12 +22,14 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
             json.optString("token").length >= 16)
         close()
         pairing = pairingJson
+        ownerAddress = null
         onState("waiting_for_group")
     }
 
     @Synchronized
     fun onGroupOwner(host: String) {
         val config = pairing ?: return
+        ownerAddress = host
         val expected = JSONObject(config).optString("host")
         if (host != expected) {
             close()
@@ -56,7 +59,15 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     fun onGroupLost() {
         client?.close()
         client = null
+        ownerAddress = null
         onState("disconnected")
+    }
+
+    /** Retry only when the Android Wi-Fi Direct group is still confirmed. */
+    @Synchronized
+    fun retryConnection() {
+        val host = ownerAddress ?: return
+        if (client == null) onGroupOwner(host)
     }
 
     @Synchronized
