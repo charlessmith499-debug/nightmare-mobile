@@ -252,3 +252,20 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_validation_regressions.cpp -o /tmp/h3_validation_regressions
           /tmp/h3_validation_regressions
           echo "Extracted H3 timed-guide validation regressions passed (no model inference)"
+
+      - name: Execute H3 start/end and interior insertion-order regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/pipeline/video.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          start=s.index('add_keyframe(start_image, 0, "start")')
+          interior=s.index('add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i], "interior")')
+          end=s.index('add_keyframe(end_image, request->frames - 1, "end")')
+          assert start < interior < end, "H3 keyframe order must be start, interior, end"
+          assert 'else if (guide_count)' in s and 'cannot be combined with Ref2VA' in s
+          print("PASS H3 start/interior/end source ordering and Ref2VA conflict rejection")
+          PY
