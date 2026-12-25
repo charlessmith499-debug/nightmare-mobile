@@ -19,7 +19,8 @@ class DirectorWifiDirectPeer(
 ) {
     private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
     private val channel = manager.initialize(context, context.mainLooper, null)
-    private var wanted = false
+    @Volatile private var wanted = false
+    @Volatile private var generation = 0
 
     fun requiredPermission(): String =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
@@ -37,19 +38,27 @@ class DirectorWifiDirectPeer(
             return
         }
         wanted = true
+        generation++
+        val attempt = generation
         val config = android.net.wifi.p2p.WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
             wps.setup = android.net.wifi.WpsInfo.PBC
         }
         manager.connect(channel, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() = refresh()
-            override fun onFailure(reason: Int) = onError("Wi-Fi Direct connect failed: $reason")
+            override fun onSuccess() {
+                if (wanted && attempt == generation) refresh()
+            }
+            override fun onFailure(reason: Int) {
+                if (wanted && attempt == generation) onError("Wi-Fi Direct connect failed: $reason")
+            }
         })
     }
 
     fun refresh() {
         if (!wanted || !hasPermission()) return
+        val requestGeneration = generation
         manager.requestConnectionInfo(channel) { info ->
+            if (!wanted || requestGeneration != generation || !hasPermission()) return@requestConnectionInfo
             val host = info.groupOwnerAddress?.hostAddress
             if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
             else onLost()
@@ -58,6 +67,7 @@ class DirectorWifiDirectPeer(
 
     fun disconnect() {
         wanted = false
+        generation++
         onLost()
     }
 }
