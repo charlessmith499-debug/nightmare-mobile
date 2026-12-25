@@ -37,8 +37,8 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
             onState("owner_mismatch")
             return
         }
-        client?.close()
-        client = null
+        // Repeated Wi-Fi Direct connection-info broadcasts must not reset a live TCP session.
+        if (client != null) return
         try {
             client = DirectorBridgeClient.connect(config)
             onState("connected")
