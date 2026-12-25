@@ -7,6 +7,7 @@ on:
       - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
       - '.github/workflows/h3-abi112-upstream-apply.yml'
       - 'backend-patches/dit/108-h3-timed-guides-sd-dependency.patch'
+      - 'backend-patches/dit/105-h3-intermediate-timed-guides.sdcpp.patch'
 jobs:
   apply-check:
     runs-on: ubuntu-latest
