@@ -292,7 +292,7 @@ jobs:
           for name, passed in checks.items():
               print(("PASS " if passed else "FAIL ") + name)
           assert all(checks.values())
-          assert "fraction * (video_duration - FRAME_RESCALE)" in model
+          assert "native_offset / total_offset" in model
           print("H3 interior temporal interpolation present; full inference remains disabled")
           PY
 
@@ -356,7 +356,7 @@ jobs:
           assert "static const int spans[5] = {1, 4, 4, 4, 4};" in model
           assert "cursor += video_span(t);" in model
           assert "video_duration += video_span(t);" in model
-          assert "fraction * (video_duration - FRAME_RESCALE)" in model
+          assert "native_offset / total_offset" in model
           assert "if (reference_blocks.empty())" in model
           assert "if (has_references)" in pipeline
           assert "else if (guide_count)" in pipeline
