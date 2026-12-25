@@ -418,6 +418,18 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun pairingReplacementInvalidatesPendingBroadcastOwnerCallback() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val firstAttempt = gate.begin()
+        val pendingBroadcast = gate.nextRefresh()!!
+        gate.end() // configurePairing closes the old peer before replacing token.
+        assertEquals(false, gate.accept(firstAttempt))
+        assertEquals(false, gate.acceptRefresh(pendingBroadcast))
+        val replacement = gate.begin()
+        assertEquals(false, gate.acceptRefresh(pendingBroadcast))
+        assertEquals(true, gate.accept(replacement))
+    }
+
     @Test fun wifiDirectBroadcastPolicyRoutesConnectedDisconnectedAndMissingState() {
         val policy = DirectorWifiDirectBroadcastPolicy
         assertEquals(DirectorWifiDirectBroadcastPolicy.Action.IGNORE, policy.decide(false, true))
