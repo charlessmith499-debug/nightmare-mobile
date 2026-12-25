@@ -84,7 +84,12 @@ class DirectorWifiDirectPeer(
             }
             val host = info.groupOwnerAddress?.hostAddress
             if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
-            else onLost()
+            else {
+                // A confirmed group loss ends this attempt. A later broadcast
+                // cannot revive its authenticated socket without a new connect.
+                callbacks.end()
+                onLost()
+            }
             } }
         } catch (error: SecurityException) {
             if (callbacks.revokeIfRefreshCurrent(ticket)) {
