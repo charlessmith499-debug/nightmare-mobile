@@ -503,3 +503,31 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_conditioning_propagation.cpp -o /tmp/h3_conditioning_propagation
           /tmp/h3_conditioning_propagation
           echo "PASS H3 tensor-index and conditional/unconditional propagation model; patched source contract checked"
+
+      - name: Verify patched H3 layout tensor cardinality and segment source invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/model/diffusion/minimax_h3.hpp" "$vendor/src/pipeline/video.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          model=Path(sys.argv[1]).read_text()
+          pipeline=Path(sys.argv[2]).read_text()
+          layout=model[model.index('static PackedSequenceLayout build_layout('):model.index('static PackedSequenceLayout build_layout(')+18000]
+          cond=layout[layout.index('if (reference_blocks.empty())'):layout.index('} else {',layout.index('if (reference_blocks.empty())'))]
+          checks={
+              'one conditioning segment per video': 'for (size_t index = 0; index < condition_videos.size(); ++index)' in cond,
+              'conditioning token cardinality from actual tensor shape': 'condition.shape()[2] *' in cond and 'axes.first.size() * axes.second.size()' in cond,
+              'conditioning temporal position replicated per token': 'append_position(keyframe_t, h, w);' in cond,
+              'conditioning sequence kind': 'SequenceKind::CONDITION_VIDEO' in cond,
+              'conditioning sequence segment count': 'row + count' in cond and 'row += count;' in cond,
+              'native temporal mapping': 'native_offset / total_offset' in cond,
+              'reference blocks separate from timed conditioning': 'if (reference_blocks.empty())' in layout,
+              'tensor shape backed position ids': 'latents.keyframe_indices.size()' in pipeline and 'latents.keyframe_indices);' in pipeline,
+          }
+          for name,ok in checks.items():
+              print(('PASS ' if ok else 'FAIL ')+name)
+          assert all(checks.values())
+          print('Patched H3 layout and tensor-shape source invariants passed; runtime layout execution not claimed')
+          PY
