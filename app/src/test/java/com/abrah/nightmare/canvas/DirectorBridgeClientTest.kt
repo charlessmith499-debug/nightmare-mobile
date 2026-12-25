@@ -124,6 +124,101 @@ class DirectorBridgeClientTest {
         }
     }
 
+
+    @Test fun duplicateShotCompletionReceivesIdempotentAcknowledgement() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val received = executor.submit<List<JSONObject>> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    val requests = mutableListOf<JSONObject>()
+                    repeat(2) { index ->
+                        requests.add(JSONObject(reader.readLine()))
+                        writer.write(JSONObject().put("type", "RECEIVED")
+                            .put("shot_id", "shot1").put("revision", 2)
+                            .put("duplicate", index == 1).toString())
+                        writer.newLine()
+                        writer.flush()
+                    }
+                    requests
+                }
+            }
+            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val result = JSONObject().put("type", "SHOT_COMPLETE")
+                .put("project_id", "project1").put("shot_id", "shot1")
+                .put("revision", 2).put("ending_frames", org.json.JSONArray().put("end.png"))
+            val images = org.json.JSONArray().put(JSONObject()
+                .put("name", "end.png").put("base64", "aGVsbG8="))
+            DirectorBridgeClient.connect(pairing).use { client ->
+                assertEquals(false, client.submitShotResult(result, images).getBoolean("duplicate"))
+                assertEquals(true, client.submitShotResult(result, images).getBoolean("duplicate"))
+            }
+            val requests = received.get(8, TimeUnit.SECONDS)
+            assertEquals(2, requests.size)
+            assertEquals(requests[0].toString(), requests[1].toString())
+            requests.forEach {
+                assertEquals("SHOT_COMPLETE", it.getString("type"))
+                assertEquals("1234567890123456", it.getString("token"))
+            }
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun disconnectRequiresConfirmedOwnerBeforeAuthenticatedReconnect() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 2,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val received = executor.submit<List<JSONObject>> {
+                val requests = mutableListOf<JSONObject>()
+                repeat(2) { index ->
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = socket.getInputStream().bufferedReader()
+                        val writer = socket.getOutputStream().bufferedWriter()
+                        requests.add(JSONObject(reader.readLine()))
+                        if (index == 1) {
+                            writer.write(JSONObject().put("type", "EMPTY").toString())
+                            writer.newLine()
+                            writer.flush()
+                        }
+                    }
+                }
+                requests
+            }
+            val states = mutableListOf<String>()
+            val session = DirectorBridgeSession { states.add(it) }
+            try {
+                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("connected", states.last())
+                assertThrows(java.io.EOFException::class.java) { session.pull() }
+                assertEquals("disconnected", states.last())
+                session.retryConnection()
+                assertThrows(IllegalStateException::class.java) { session.pull() }
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("connected", states.last())
+                assertEquals("EMPTY", session.pull().getString("type"))
+                val requests = received.get(8, TimeUnit.SECONDS)
+                assertEquals(listOf("PULL", "PULL"), requests.map { it.getString("type") })
+                requests.forEach { assertEquals("1234567890123456", it.getString("token")) }
+            } finally {
+                session.close()
+            }
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
