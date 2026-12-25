@@ -83,6 +83,27 @@ func _run() -> void:
     assert(rig.get_bone_pose_rotation(selected.index).is_equal_approx(locked_pose))
     editor._toggle_joint_lock()
     assert(not editor._find(actor_id).locked_joints.has(selected.name))
+    # A locked joint must survive a real scene snapshot/restore roundtrip.
+    editor._toggle_joint_lock()
+    var locked_snapshot=editor.snapshot()
+    assert(editor.restore_snapshot(locked_snapshot))
+    var restored_actor=editor._find(actor_id)
+    assert(restored_actor.locked_joints.has(selected.name))
+    editor._select(actor_id)
+    editor._refresh_joint_menu()
+    for menu_index in range(editor.joint_menu.item_count):
+        if str(editor.joint_menu.get_item_text(menu_index))==selected.name:
+            editor.joint_menu.select(menu_index)
+            break
+    editor._refresh_joint_controls()
+    var restored_joint=editor._selected_joint()
+    assert(not restored_joint.is_empty())
+    assert(restored_actor.locked_joints.has(restored_joint.name))
+    var before_locked_rotation=restored_joint.rig.get_bone_pose_rotation(restored_joint.index)
+    editor.joint_rotation[0].value=75.0
+    editor._apply_joint_rotation()
+    assert(restored_joint.rig.get_bone_pose_rotation(restored_joint.index).is_equal_approx(before_locked_rotation))
+    editor._toggle_joint_lock()
     # Scene switching must preserve each shot's stored boundary.
     var first=editor.snapshot()
     assert(editor.timeline.append_shot(first,true)==0)
