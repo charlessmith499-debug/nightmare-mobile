@@ -31,8 +31,11 @@ class DirectorPhoneConnection(
             } else {
                 intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO)
             }
-            if (networkInfo?.isConnected == true) refreshGroup()
-            else groupDisconnected()
+            when (DirectorWifiDirectBroadcastPolicy.decide(true, networkInfo?.isConnected)) {
+                DirectorWifiDirectBroadcastPolicy.Action.REFRESH -> refreshGroup()
+                DirectorWifiDirectBroadcastPolicy.Action.DISCONNECT -> groupDisconnected()
+                DirectorWifiDirectBroadcastPolicy.Action.IGNORE -> Unit
+            }
         }
     }
     private val peer = DirectorWifiDirectPeer(
