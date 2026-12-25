@@ -67,4 +67,4 @@ diff --git a/include/DitEngine.h b/include/DitEngine.h
 +  int timed_guide_count;
  } dit_video_params;
  
- // One decoded frame, RGB8, valid only during the call.
+ // One decoded frame, RGB8, valid only during the call. Frames arrive in order
