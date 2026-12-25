@@ -418,6 +418,15 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun wifiDirectBroadcastPolicyRoutesConnectedDisconnectedAndMissingState() {
+        val policy = DirectorWifiDirectBroadcastPolicy
+        assertEquals(DirectorWifiDirectBroadcastPolicy.Action.IGNORE, policy.decide(false, true))
+        assertEquals(DirectorWifiDirectBroadcastPolicy.Action.IGNORE, policy.decide(false, false))
+        assertEquals(DirectorWifiDirectBroadcastPolicy.Action.REFRESH, policy.decide(true, true))
+        assertEquals(DirectorWifiDirectBroadcastPolicy.Action.DISCONNECT, policy.decide(true, false))
+        assertEquals(DirectorWifiDirectBroadcastPolicy.Action.DISCONNECT, policy.decide(true, null))
+    }
+
     @Test fun disconnectedBroadcastInvalidatesPendingOwnerBeforeAsyncRefresh() {
         val gate = DirectorWifiDirectCallbackGate()
         val oldAttempt = gate.begin()
