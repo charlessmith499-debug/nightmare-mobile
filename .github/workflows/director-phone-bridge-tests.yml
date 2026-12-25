@@ -9,6 +9,7 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectCallbackGate.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeSession.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorPhoneConnection.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectBroadcastPolicy.kt'
       - 'app/src/main/AndroidManifest.xml'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - '.github/workflows/director-phone-bridge-tests.yml'
@@ -36,7 +37,7 @@ jobs:
           src=app/src/main/java/com/abrah/nightmare/canvas
           dest=tools/director-bridge-verification/src/main/java/com/abrah/nightmare/canvas
           mkdir -p "$dest"
-          for name in DirectorBridgeClient DirectorBridgeSession DirectorWifiDirectPeer DirectorWifiDirectCallbackGate DirectorPhoneConnection; do
+          for name in DirectorBridgeClient DirectorBridgeSession DirectorWifiDirectPeer DirectorWifiDirectCallbackGate DirectorWifiDirectBroadcastPolicy DirectorPhoneConnection; do
             cp "$src/$name.kt" "$dest/$name.kt"
           done
           test_dest=tools/director-bridge-verification/src/test/java/com/abrah/nightmare/canvas
