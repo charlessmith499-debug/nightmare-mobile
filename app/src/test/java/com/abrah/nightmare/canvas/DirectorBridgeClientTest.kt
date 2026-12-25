@@ -403,6 +403,20 @@ class DirectorBridgeClientTest {
         }
     }
 
+
+    @Test fun explicitCloseRevokesPairingAndBlocksLateOwnerCallbacks() {
+        val states = mutableListOf<String>()
+        val session = DirectorBridgeSession { states.add(it) }
+        session.setPairing(
+            """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+        )
+        session.close()
+        session.onGroupOwner("127.0.0.1")
+        session.retryConnection()
+        assertEquals(listOf("waiting_for_group"), states)
+        assertThrows(IllegalStateException::class.java) { session.pull() }
+    }
+
     @Test fun pairingPortMatchesTabletProtocol() {
         assertEquals(47651, DirectorBridgeClient.PORT)
     }
