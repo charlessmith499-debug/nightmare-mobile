@@ -233,4 +233,45 @@ class DirectorShotArchiveTest {
             dir.deleteRecursively()
         }
     }
+    @Test fun rejectsMalformedNativeGuidePngHeadersBeforeWireEncoding() {
+        val dir = createTempDir(prefix = "director-h3-png-")
+        try {
+            val settings = DirectorH3WireRequest.Settings(832, 480, 56, 24)
+            fun header(): ByteArray = ByteArray(33).apply {
+                val signature = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10)
+                signature.copyInto(this, 0)
+                this[11] = 13
+                "IHDR".toByteArray().copyInto(this, 12)
+                this[18] = 3; this[19] = 64.toByte() // 832
+                this[22] = 1; this[23] = 224.toByte() // 480
+            }
+            val valid = File(dir, "start.png").apply { writeBytes(header()) }
+            val end = File(dir, "end.png").apply { writeBytes(header()) }
+            val request = DirectorShotArchive.NativeTimedGuideRequest(
+                1, 56, valid, emptyList(), emptyList(), end, "cut", "Pose"
+            )
+            assertEquals(0, DirectorH3WireRequest.encode(request, settings, "/tmp/h3.nmv1")
+                .getJSONArray("timed_guides").length())
+            val malformed = listOf(
+                header().copyOf(24),
+                header().apply { this[11] = 12 },
+                header().apply { this[12] = 'X'.code.toByte() },
+                header().apply { this[18] = 2 },
+                header().apply { this[23] = 0 }
+            )
+            for ((index, bytes) in malformed.withIndex()) {
+                valid.writeBytes(bytes)
+                try {
+                    DirectorH3WireRequest.encode(request, settings, "/tmp/h3.nmv1")
+                    fail("Malformed PNG variant $index must be rejected")
+                } catch (expected: IllegalArgumentException) {
+                    assertTrue(expected.message!!.contains("PNG") ||
+                        expected.message!!.contains("dimensions"))
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
 }
