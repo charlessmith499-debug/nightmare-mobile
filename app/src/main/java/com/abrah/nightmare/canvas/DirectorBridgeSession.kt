@@ -1,0 +1,67 @@
+package com.abrah.nightmare.canvas
+
+import org.json.JSONObject
+import java.io.Closeable
+
+/**
+ * Safe phone-side connection coordinator. The Android host owns permissions,
+ * broadcasts, and the DirectorWifiDirectPeer lifecycle. This controller only
+ * opens authenticated transport after the group-owner address is known.
+ * No rendering or shot execution is permitted here.
+ */
+class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
+    private var client: DirectorBridgeClient? = null
+    private var pairing: String? = null
+
+    @Synchronized
+    fun setPairing(pairingJson: String) {
+        val json = JSONObject(pairingJson)
+        require(json.optString("transport") == "wifi_direct" &&
+            json.optInt("port") == DirectorBridgeClient.PORT &&
+            json.optString("token").length >= 16)
+        close()
+        pairing = pairingJson
+        onState("waiting_for_group")
+    }
+
+    @Synchronized
+    fun onGroupOwner(host: String) {
+        val config = pairing ?: return
+        val expected = JSONObject(config).optString("host")
+        if (host != expected) {
+            close()
+            onState("owner_mismatch")
+            return
+        }
+        client?.close()
+        client = null
+        try {
+            client = DirectorBridgeClient.connect(config)
+            onState("connected")
+        } catch (error: Exception) {
+            onState("disconnected")
+        }
+    }
+
+    @Synchronized
+    fun pull(): JSONObject {
+        val active = client ?: throw IllegalStateException("Director bridge disconnected")
+        return try { active.pull() } catch (error: Exception) {
+            onGroupLost()
+            throw error
+        }
+    }
+
+    @Synchronized
+    fun onGroupLost() {
+        client?.close()
+        client = null
+        onState("disconnected")
+    }
+
+    @Synchronized
+    override fun close() {
+        client?.close()
+        client = null
+    }
+}
