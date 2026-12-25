@@ -418,6 +418,20 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun pairingReplacementInvalidatesOldWifiDirectCallbackGeneration() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val previous = gate.begin()
+        val pendingOwner = gate.nextRefresh()!!
+        // DirectorPhoneConnection.configurePairing calls peer.disconnect first.
+        gate.end()
+        assertEquals(false, gate.accept(previous))
+        assertEquals(false, gate.acceptRefresh(pendingOwner))
+        assertEquals(false, gate.active)
+        val next = gate.begin()
+        assertEquals(false, gate.accept(previous))
+        assertEquals(true, gate.accept(next))
+    }
+
     @Test fun invalidReplacementAddressCannotKeepPreviousAttemptActive() {
         val gate = DirectorWifiDirectCallbackGate()
         val previousAttempt = gate.begin()
