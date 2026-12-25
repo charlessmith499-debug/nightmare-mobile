@@ -9,17 +9,17 @@ android {
     sourceSets {
         getByName("main") {
             java.srcDir("../../app/src/main/java")
-            java.setIncludes(listOf(
+            java.include(
                 "**/DirectorBridgeClient.kt",
                 "**/DirectorBridgeSession.kt",
                 "**/DirectorWifiDirectPeer.kt",
                 "**/DirectorPhoneConnection.kt"
-            ))
+            )
             manifest.srcFile("src/main/AndroidManifest.xml")
         }
         getByName("test") {
             java.srcDir("../../app/src/test/java")
-            java.setIncludes(listOf("**/DirectorBridgeClientTest.kt"))
+            java.include("**/DirectorBridgeClientTest.kt")
         }
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
