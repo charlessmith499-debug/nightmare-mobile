@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
       - '.github/workflows/h3-abi112-upstream-apply.yml'
+      - 'backend-patches/dit/108-h3-timed-guides-sd-dependency.patch'
 jobs:
   apply-check:
     runs-on: ubuntu-latest
@@ -98,6 +99,11 @@ jobs:
           vendor="$engine/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
           git -C "$engine" submodule update --init --depth 1 app/src/main/cpp/3rdparty/stable-diffusion.cpp
           test "$(git -C "$vendor" rev-parse HEAD)" = "35a3d48b23581d2be7c3ad95e92f34662bb5f305"
+          # Patch only the pinned, checked-out dependency in this ephemeral CI workspace.
+          dep_patch="$GITHUB_WORKSPACE/nightmare/backend-patches/dit/108-h3-timed-guides-sd-dependency.patch"
+          git -C "$vendor" apply --check "$dep_patch"
+          git -C "$vendor" apply "$dep_patch"
+          grep -q 'add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames' "$vendor/src/pipeline/video.cpp"
           src="$engine/app/src/main/cpp"
           c++ -std=c++17 -fsyntax-only -Wno-unused-parameter \
             -I "$src/include" -I "$vendor" -I "$vendor/include" \
