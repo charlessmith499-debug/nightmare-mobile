@@ -109,3 +109,29 @@ jobs:
             -I "$src/include" -I "$vendor" -I "$vendor/include" \
             "$src/dit/DitEngine.cpp"
           echo "Patched DitEngine.cpp syntax compilation passed; no library or APK produced"
+
+      - name: Verify H3 timed-guide conditioning regression contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor" <<'PY'
+          from pathlib import Path
+          import sys
+          root = Path(sys.argv[1])
+          header = (root / "include/stable-diffusion.h").read_text()
+          video = (root / "src/pipeline/video.cpp").read_text()
+          checks = {
+              "guide images exposed": "const sd_image_t* h3_timed_guide_images;" in header,
+              "guide frame indices exposed": "const int32_t* h3_timed_guide_frames;" in header,
+              "guide count bounded": "guide_count < 0 || guide_count > 2" in video,
+              "ordered interior positions": "frame <= previous_guide_frame" in video and "frame >= request->frames - 1" in video,
+              "image shape validation": "guide.channel != 3" in video and "guide.width != static_cast<uint32_t>(request->width)" in video,
+              "H3 actual keyframe insertion": 'add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames[i], "interior")' in video,
+              "reference mixing rejected": "MiniMax-H3 timed guides cannot be combined with Ref2VA references" in video,
+          }
+          for name, ok in checks.items():
+              print(f"{'PASS' if ok else 'FAIL'} {name}")
+          if not all(checks.values()):
+              raise SystemExit("H3 timed-guide source regression failed")
+          PY
