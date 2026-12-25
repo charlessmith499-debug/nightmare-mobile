@@ -19,8 +19,7 @@ class DirectorWifiDirectPeer(
 ) {
     private val manager = context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager
     private val channel = manager.initialize(context, context.mainLooper, null)
-    @Volatile private var wanted = false
-    @Volatile private var generation = 0
+    private val callbacks = DirectorWifiDirectCallbackGate()
 
     fun requiredPermission(): String =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
@@ -37,16 +36,14 @@ class DirectorWifiDirectPeer(
             onError("Wi-Fi Direct permission required")
             return
         }
-        wanted = true
-        generation++
-        val attempt = generation
+        val attempt = callbacks.begin()
         val config = android.net.wifi.p2p.WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
             wps.setup = android.net.wifi.WpsInfo.PBC
         }
         manager.connect(channel, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                if (wanted && attempt == generation) refresh()
+                if (callbacks.accept(attempt)) refresh()
             }
             override fun onFailure(reason: Int) {
                 if (wanted && attempt == generation) onError("Wi-Fi Direct connect failed: $reason")
@@ -55,10 +52,10 @@ class DirectorWifiDirectPeer(
     }
 
     fun refresh() {
-        if (!wanted || !hasPermission()) return
-        val requestGeneration = generation
+        if (!callbacks.active || !hasPermission()) return
+        val requestGeneration = callbacks.current()
         manager.requestConnectionInfo(channel) { info ->
-            if (!wanted || requestGeneration != generation || !hasPermission()) return@requestConnectionInfo
+            if (!callbacks.accept(requestGeneration) || !hasPermission()) return@requestConnectionInfo
             val host = info.groupOwnerAddress?.hostAddress
             if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
             else onLost()
@@ -66,8 +63,7 @@ class DirectorWifiDirectPeer(
     }
 
     fun disconnect() {
-        wanted = false
-        generation++
+        callbacks.end()
         onLost()
     }
 }
