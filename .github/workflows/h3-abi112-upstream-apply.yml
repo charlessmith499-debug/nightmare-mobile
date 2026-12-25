@@ -431,3 +431,75 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_multiguide_regression.cpp -o /tmp/h3_multiguide_regression
           /tmp/h3_multiguide_regression
           echo "PASS multi-guide boundary and reference isolation model; source contract verified"
+
+      - name: Execute H3 conditioning tensor propagation contract regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/pipeline/video.cpp" "$vendor/src/model/diffusion/minimax_h3.hpp" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          model=Path(sys.argv[2]).read_text()
+          start=s.index('embeds.cond.c_ref_images       = latents.ref_latents;')
+          finish=s.index('return embeds;',start)
+          fragment=s[start:finish]
+          required=[
+            'embeds.cond.c_position_ids = sd::Tensor<int32_t>(',
+            'latents.keyframe_indices.size()',
+            'latents.keyframe_indices);',
+            'embeds.uncond.c_ref_images       = latents.ref_latents;',
+            'embeds.uncond.c_position_ids     = embeds.cond.c_position_ids;',
+            'embeds.cond.c_reference_blocks = latents.minimax_reference_blocks;',
+            'embeds.uncond.c_reference_blocks = latents.minimax_reference_blocks;',
+          ]
+          for expression in required:
+            assert expression in fragment, expression
+          assert fragment.index('if (!latents.keyframe_indices.empty())') < fragment.index('if (request.use_uncond)')
+          assert 'extra->keyframe_indices == nullptr ? empty_int : *extra->keyframe_indices' in model
+          code = r"""
+          #include <cassert>
+          #include <cstdint>
+          #include <vector>
+          struct Tensor {
+              std::vector<int32_t> values;
+              bool empty() const { return values.empty(); }
+          };
+          struct Cond {
+              std::vector<int> ref_images;
+              std::vector<int> reference_blocks;
+              Tensor position_ids;
+          };
+          struct Embeds { Cond cond, uncond; };
+          Embeds prepare(const std::vector<int>& latents, const std::vector<int32_t>& frames,
+                         const std::vector<int>& blocks, bool use_uncond) {
+              Embeds embeds;
+              embeds.cond.ref_images=latents;
+              embeds.cond.reference_blocks=blocks;
+              if (!frames.empty()) embeds.cond.position_ids.values=frames;
+              if (use_uncond) {
+                  embeds.uncond.ref_images=latents;
+                  embeds.uncond.reference_blocks=blocks;
+                  embeds.uncond.position_ids=embeds.cond.position_ids;
+              }
+              return embeds;
+          }
+          int main() {
+              auto guides=prepare({10,20,30,40},{0,4,12,16},{},true);
+              assert((guides.cond.position_ids.values==std::vector<int32_t>{0,4,12,16}));
+              assert(guides.uncond.position_ids.values==guides.cond.position_ids.values);
+              assert(guides.cond.ref_images==guides.uncond.ref_images);
+              assert(guides.cond.ref_images.size()==guides.cond.position_ids.values.size());
+              auto no_cfg=prepare({10,20},{0,16},{},false);
+              assert(no_cfg.uncond.position_ids.empty());
+              auto refs=prepare({},{},{7,8},true);
+              assert(refs.cond.position_ids.empty() && refs.uncond.position_ids.empty());
+              assert(refs.cond.reference_blocks==refs.uncond.reference_blocks);
+          }
+          """
+          Path('/tmp/h3_conditioning_propagation.cpp').write_text(code)
+          PY
+          c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_conditioning_propagation.cpp -o /tmp/h3_conditioning_propagation
+          /tmp/h3_conditioning_propagation
+          echo "PASS H3 tensor-index and conditional/unconditional propagation model; patched source contract checked"
