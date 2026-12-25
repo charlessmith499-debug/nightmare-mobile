@@ -269,3 +269,32 @@ jobs:
           assert 'else if (guide_count)' in s and 'cannot be combined with Ref2VA' in s
           print("PASS H3 start/interior/end source ordering and Ref2VA conflict rejection")
           PY
+
+      - name: Verify H3 keyframe propagation and latent-index limitations
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/pipeline/video.cpp" "$vendor/src/model/diffusion/minimax_h3.hpp" <<'PY'
+          from pathlib import Path
+          import sys
+          pipeline=Path(sys.argv[1]).read_text()
+          model=Path(sys.argv[2]).read_text()
+          checks={
+              "keyframe frame-index storage": "latents.keyframe_indices.push_back(frame_index);" in pipeline,
+              "keyframe latent pairing": "latents.ref_latents.push_back(add_visual_noise(std::move(latent)));" in pipeline,
+              "conditional latent propagation": "embeds.cond.c_ref_images       = latents.ref_latents;" in pipeline,
+              "conditional index propagation": "latents.keyframe_indices.size()" in pipeline and "latents.keyframe_indices);" in pipeline,
+              "unconditional latent propagation": "embeds.uncond.c_ref_images       = latents.ref_latents;" in pipeline,
+              "reference branch isolation": "if (has_references)" in pipeline and "else if (guide_count)" in pipeline,
+              "current first-frame-only temporal layout": "keyframe_indices[static_cast<int64_t>(index)] == 0" in model,
+          }
+          for name, passed in checks.items():
+              print(("PASS " if passed else "FAIL ") + name)
+          assert all(checks.values())
+          # The pinned H3 layout currently treats ALL nonzero indices as final-frame
+          # positions. A source propagation pass is not proof of interior timing.
+          # Keep ABI112 rendering disabled until the layout supports distinct times.
+          assert "video_duration - FRAME_RESCALE" in model
+          print("BLOCKED: interior temporal RoPE positions collapse to final-frame position in pinned H3 model")
+          PY
