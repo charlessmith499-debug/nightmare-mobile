@@ -5,6 +5,8 @@ on:
     branches: [nightmare-director-wifidirect-build]
     paths:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeClient.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectPeer.kt'
+      - 'app/src/main/AndroidManifest.xml'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - '.github/workflows/director-phone-bridge-tests.yml'
 permissions:
