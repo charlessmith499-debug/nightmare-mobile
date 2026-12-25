@@ -29,13 +29,13 @@ class DirectorWifiDirectPeer(
         context.checkSelfPermission(requiredPermission()) == PackageManager.PERMISSION_GRANTED
 
     fun connectToDirector(deviceAddress: String) {
+        // Every replacement request revokes the previous authenticated socket,
+        // including malformed addresses and denied permissions.
+        callbacks.end()
+        onLost()
         require(Regex("(?i)^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$").matches(deviceAddress)) {
             "Invalid Director Wi-Fi Direct device address"
         }
-        // Revoke the old authenticated socket even if a replacement cannot start
-        // because Android permission was revoked between user actions.
-        callbacks.end()
-        onLost()
         if (!hasPermission()) {
             onError("Wi-Fi Direct permission required")
             return
