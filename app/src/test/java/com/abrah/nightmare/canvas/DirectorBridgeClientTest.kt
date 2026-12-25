@@ -3,7 +3,10 @@ package com.abrah.nightmare.canvas
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class DirectorBridgeClientTest {
     @Test fun rejectsMalformedPairingBeforeOpeningSocket() {
         assertThrows(IllegalArgumentException::class.java) {
