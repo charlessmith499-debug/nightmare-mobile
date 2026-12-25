@@ -16,7 +16,7 @@ static func shot_ready(manifest: Dictionary, timeline: Dictionary, index: int, r
     return {"type":"SHOT_READY","version":VERSION,"project_id":manifest.project_id,"shot_id":record.shot_id,"revision":record.revision,"index":index,"shot":shot.duplicate(true),"references":references.duplicate(true),"depends_on":record.depends_on,"previous_ending_frames":manifest.shots[index-1].ending_frames.duplicate(true) if record.depends_on!="" else []}
 
 static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
-    if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=VERSION or response.get("project_id")!=manifest.get("project_id"):return false
+    if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=VERSION or response.get("project_id")!=manifest.get("project_id") or not valid_revision(response.get("revision")):return false
     for record in manifest.get("shots",[]):
         if record.shot_id!=response.get("shot_id"):continue
         if record.revision!=response.get("revision") or record.status not in ["generating","completed"]:return false
@@ -81,6 +81,18 @@ static func _whole_number(value: Variant, minimum: int, maximum: int) -> bool:
     if value is float:
         return is_finite(value) and value == floor(value) and value >= minimum and value <= maximum
     return false
+
+static func valid_revision(value: Variant) -> bool:
+    return _whole_number(value,1,2147483647)
+
+# Deep Variant equality distinguishes integer and floating-point container
+# values even when the same JSON request was just written and read. Compare
+# both sides in the persisted wire representation, not their in-memory types.
+static func same_wire_payload(left: Variant, right: Variant) -> bool:
+    if not left is Dictionary or not right is Dictionary:return false
+    var a=JSON.parse_string(JSON.stringify(left))
+    var b=JSON.parse_string(JSON.stringify(right))
+    return a is Dictionary and b is Dictionary and a==b
 
 static func _read_manifest(path: String) -> Dictionary:
     if not FileAccess.file_exists(path):return {}
@@ -150,7 +162,7 @@ static func validate_manifest(manifest: Dictionary) -> bool:
         if not id is String or id.is_empty() or ids.has(id):return false
         ids[id]=true
         if not _whole_number(record.get("index"),i,i):return false
-        if not _whole_number(record.get("revision"),1,2147483647):return false
+        if not valid_revision(record.get("revision")):return false
         if not _whole_number(record.get("result_revision"),0,int(record.revision)):return false
         if not record.get("status") in STATES:return false
         if not record.get("clip_uri") is String or not record.get("ending_frames") is Array:return false

@@ -47,6 +47,13 @@ func _initialize():
     check(DirAccess.remove_absolute(ProjectSettings.globalize_path(path))==OK,"simulate interrupted primary replacement")
     var backup=Exchange.load_manifest(path)
     check(not backup.is_empty() and backup.shots[0].status=="approved","missing primary recovers valid backup")
+    var payload={"revision":1,"shot":{"frames":[0,27,55],"angle":0.12345678901234567}}
+    var roundtrip=JSON.parse_string(JSON.stringify(payload))
+    check(Exchange.same_wire_payload(payload,roundtrip),"same request is recognized after numeric JSON roundtrip")
+    var changed=roundtrip.duplicate(true)
+    changed.shot.frames[1]=28
+    check(not Exchange.same_wire_payload(payload,changed),"changed timed guide is never treated as a duplicate")
+    check(Exchange.valid_revision(1.0) and not Exchange.valid_revision(1.25) and not Exchange.valid_revision(true),"wire revision accepts only exact positive integers")
     var invalid=recovered.duplicate(true)
     invalid.shots[0].revision=1.25
     check(not Exchange.validate_manifest(invalid),"fractional revision rejected")

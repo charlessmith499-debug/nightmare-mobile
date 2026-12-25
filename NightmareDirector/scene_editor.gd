@@ -2265,7 +2265,7 @@ func _exchange_queue_outgoing(payload: Dictionary) -> bool:
     var destination=EXCHANGE_OUTGOING.path_join(filename)
     if FileAccess.file_exists(destination):
         var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
-        return previous is Dictionary and previous==payload
+        return ShotExchange.same_wire_payload(previous,payload)
     var tmp=destination+".tmp"
     # A previous interrupted write must not leave a partial request behind.
     # Replacing the temporary file is safe; the final queued file is immutable.
@@ -2283,11 +2283,13 @@ func _exchange_queue_outgoing(payload: Dictionary) -> bool:
 func _exchange_ingest_frames(response: Dictionary) -> Dictionary:
     var prepared=response.duplicate(true)
     var frames=prepared.get("ending_frames",[])
-    if not frames is Array or frames.is_empty():return {}
+    if not frames is Array or frames.is_empty() or frames.size()>8:return {}
     var project_id=str(prepared.get("project_id",""))
     var shot_id=str(prepared.get("shot_id",""))
-    var revision=prepared.get("revision",0)
-    if not revision is int or revision<1:return {}
+    var revision_value=prepared.get("revision",0)
+    if not ShotExchange.valid_revision(revision_value):return {}
+    var revision=int(revision_value)
+    prepared["revision"]=revision
     for token in [project_id,shot_id]:
         if token.is_empty() or not token.is_valid_filename() or token.contains(".."):return {}
     var target=EXCHANGE_ASSETS.path_join(project_id).path_join(shot_id).path_join("r%d" % revision)
@@ -2328,7 +2330,7 @@ func _exchange_poll_incoming():
         var path=EXCHANGE_INCOMING.path_join(filename)
         var response=JSON.parse_string(FileAccess.get_file_as_string(path))
         if not response is Dictionary:continue
-        if response.get("type")!="SHOT_COMPLETE":continue
+        if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=ShotExchange.VERSION or not ShotExchange.valid_revision(response.get("revision")):continue
         # The incoming folder is shared by all projects. Never stage images
         # from another project or associate them with the active manifest.
         if str(response.get("project_id",""))!=project_id:continue
@@ -2376,7 +2378,7 @@ func _exchange_prepare():
             var source_path=_exchange_original_request_path(record)
             if FileAccess.file_exists(source_path):
                 var saved_request=JSON.parse_string(FileAccess.get_file_as_string(source_path))
-                if not saved_request is Dictionary or saved_request.get("project_id")!=old.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or saved_request.get("shot")!=timeline.shots[i]:
+                if not saved_request is Dictionary or saved_request.get("project_id")!=old.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or not ShotExchange.same_wire_payload(saved_request.get("shot"),timeline.shots[i]):
                     compatible=false
                     break
             elif record.status!="pending":
@@ -2417,7 +2419,7 @@ func _exchange_require_manifest() -> bool:
         var original_path=_exchange_original_request_path(record)
         if FileAccess.file_exists(original_path):
             var saved_request=JSON.parse_string(FileAccess.get_file_as_string(original_path))
-            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or saved_request.get("shot")!=timeline.shots[i]:
+            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or not ShotExchange.same_wire_payload(saved_request.get("shot"),timeline.shots[i]):
                 _message("Saved render request differs from current shot; restore the original or create a new revision")
                 return false
         elif record.status!="pending":
@@ -2437,7 +2439,7 @@ func _exchange_save_original(path: String, payload: Dictionary) -> bool:
     # Never expose a partially written source file as a recoverable request.
     if FileAccess.file_exists(path):
         var saved=JSON.parse_string(FileAccess.get_file_as_string(path))
-        return saved is Dictionary and saved==payload
+        return ShotExchange.same_wire_payload(saved,payload)
     var temporary=path+".tmp"
     if not _exchange_write_json(temporary,payload):return false
     var dir=DirAccess.open(path.get_base_dir())
@@ -2445,7 +2447,7 @@ func _exchange_save_original(path: String, payload: Dictionary) -> bool:
     if FileAccess.file_exists(path):
         dir.remove(temporary.get_file())
         var saved=JSON.parse_string(FileAccess.get_file_as_string(path))
-        return saved is Dictionary and saved==payload
+        return ShotExchange.same_wire_payload(saved,payload)
     if dir.rename(temporary.get_file(),path.get_file())!=OK:
         dir.remove(temporary.get_file())
         return false
