@@ -5,6 +5,7 @@ on:
     paths:
       - 'backend/src/PipelineDit.hpp'
       - 'backend/src/VideoEndpoint.hpp'
+      - 'backend/src/DirectorGuideGate.hpp'
       - 'backend/src/DitEngine.h'
       - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorH3WireRequest.kt'
@@ -29,7 +30,7 @@ jobs:
           assert '#if DIT_ENGINE_ABI_VERSION >= 112' in pipe
           assert 'H3 timed guides require ABI 112' in pipe
           assert 'params.timed_guide_frames = req.timed_guide_frames.data()' in pipe
-          assert 'json.contains("timed_guides") || json.contains("end_image")' in endpoint
+          assert 'rejectDirectorGuideRequest({json.contains("timed_guides")' in endpoint
           assert 'Director timed guides require ABI 112' in endpoint
           assert 'decode_h3_guide(guide["image"]' in endpoint
           assert 'gen.h3_timed_guide_images = timed_images.data()' in patch
@@ -48,12 +49,14 @@ jobs:
               assert (old, new) == (int(m[2]), int(m[4])), (first, old, new)
           # Source-only fail-closed regression checks: rejection must precede
           # request construction, guide decoding, and output creation.
-          guard = endpoint.index('if (json.contains("timed_guides") || json.contains("end_image") ||')
+          guard = endpoint.index('if (rejectDirectorGuideRequest({json.contains("timed_guides")')
           reject = endpoint.index('Director timed guides require ABI 112 engine and endpoint support', guard)
           request = endpoint.index('auto req = std::make_shared<VideoRequest>();')
           decoder = endpoint.index('auto decode_h3_guide =')
           assert guard < reject < request < decoder
           assert 'json.contains("director_shots")' in endpoint[guard:reject]
+          gate = Path('backend/src/DirectorGuideGate.hpp').read_text()
+          assert 'fields.timed_guides || fields.end_image || fields.director_shots' in gate
           assert 'throw std::invalid_argument(' in endpoint[guard:reject]
           # ABI 111 must compile out all writes to ABI 112-only struct fields.
           gated = pipe.index('#if DIT_ENGINE_ABI_VERSION >= 112')
