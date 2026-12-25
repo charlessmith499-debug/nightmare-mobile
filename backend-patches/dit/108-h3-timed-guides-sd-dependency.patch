@@ -66,7 +66,9 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -843,3 +843,9 @@
+@@ -841,6 +841,12 @@
+                 int64_t count         = condition.shape()[2] *
+                                 static_cast<int64_t>(axes.first.size() * axes.second.size());
 -                bool is_first    = keyframe_indices.empty() || keyframe_indices[static_cast<int64_t>(index)] == 0;
 -                float keyframe_t = is_first ? static_cast<float>(text_len)
 -                                            : static_cast<float>(text_len) + video_duration - FRAME_RESCALE;
@@ -79,3 +81,4 @@ diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3
 +                                                   static_cast<float>(last_frame), 0.f, 1.f);
 +                float keyframe_t = static_cast<float>(text_len) +
 +                                   fraction * (video_duration - FRAME_RESCALE);
+                 for (int64_t t = 0; t < condition.shape()[2]; ++t) {
