@@ -418,6 +418,48 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun replacementGroupRevokesAuthenticatedSocketUntilOwnerIsReconfirmed() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 2,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val served = executor.submit<Boolean> {
+                server.accept().use { first ->
+                    first.soTimeout = 5000
+                    val closedByReplacement = first.getInputStream().read() == -1
+                    server.accept().use { second ->
+                        second.soTimeout = 5000
+                        val request = JSONObject(second.getInputStream().bufferedReader().readLine())
+                        second.getOutputStream().bufferedWriter().apply {
+                            write(JSONObject().put("type", "EMPTY").toString())
+                            newLine()
+                            flush()
+                        }
+                        closedByReplacement && request.getString("type") == "PULL" &&
+                            request.getString("token") == "1234567890123456"
+                    }
+                }
+            }
+            val session = DirectorBridgeSession {}
+            try {
+                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.onGroupOwner("127.0.0.1")
+                session.onGroupLost() // Called before starting a replacement Wi-Fi Direct attempt.
+                session.retryConnection()
+                assertThrows(IllegalStateException::class.java) { session.pull() }
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("EMPTY", session.pull().getString("type"))
+                assertEquals(true, served.get(8, TimeUnit.SECONDS))
+            } finally {
+                session.close()
+            }
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun permissionRevocationInvalidatesPendingWifiDirectOwnerResponse() {
         val gate = DirectorWifiDirectCallbackGate()
         val attempt = gate.begin()
