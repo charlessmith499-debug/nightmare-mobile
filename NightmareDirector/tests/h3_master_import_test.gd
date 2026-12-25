@@ -26,5 +26,14 @@ func _initialize():
     assert(loaded.prompt_sections.subject_definitions=="S1 is Alice.")
     assert(loaded.original_pasted_text==raw)
     assert(loaded.compile_prompt().contains("A new dance."))
+    var before_invalid=timeline.to_dict()
+    for invalid in [
+        "detailed_description:\n[Shot 1]\nFirst.\n[Shot 1]\nDuplicate.",
+        "detailed_description:\n[Shot 2]\nMissing first.",
+        "detailed_description:\n[Shot 1]\nFirst.\n[Shot 3]\nSkipped second."
+    ]:
+        var rejected=Import.apply(timeline,invalid,scene)
+        assert(not rejected.ok)
+        assert(timeline.to_dict()==before_invalid)
     print("H3_MASTER_IMPORT_TESTS_PASSED")
     quit(0)
