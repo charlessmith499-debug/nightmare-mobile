@@ -34,6 +34,10 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/h3_settings_transition_regression_test.gd
       - name: Run parser and persistence tests
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_text_test.gd
+      - name: Run multi-actor shot timeline persistence tests
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/multi_actor_timeline_test.gd
+      - name: Run timeline integrity and rejected-import regressions
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/timeline_integrity_test.gd
       - name: Headless Director scene startup and native-independent UI smoke
         run: |
           set -euo pipefail
