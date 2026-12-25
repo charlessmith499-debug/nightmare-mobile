@@ -42,3 +42,5 @@ jobs:
             exit 1
           fi
           echo "Director scene startup smoke passed without Android bridge"
+      - name: Run real Director editor integration test
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/editor_integration_test.gd
