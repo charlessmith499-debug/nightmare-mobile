@@ -1,6 +1,12 @@
 package com.abrah.nightmare.canvas
 
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.NetworkInfo
+import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
 
 /**
  * Opt-in Director connection owner for the phone application.
@@ -14,12 +20,40 @@ class DirectorPhoneConnection(
     onState: (String) -> Unit,
 ) : AutoCloseable {
     private val session = DirectorBridgeSession(onState)
+    private val appContext = context.applicationContext
+    private var receiverRegistered = false
+    private val connectionReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return
+            val networkInfo = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
+            } else {
+                intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO)
+            }
+            if (networkInfo?.isConnected == true) refreshGroup()
+            else groupDisconnected()
+        }
+    }
     private val peer = DirectorWifiDirectPeer(
         context,
         onOwner = { host -> session.onGroupOwner(host) },
         onLost = { session.onGroupLost() },
         onError = { onState("wifi_direct_error") },
     )
+
+    /** Call when opt-in pairing is activated; close() unregisters. */
+    @Synchronized fun startBroadcastMonitoring() {
+        if (receiverRegistered) return
+        val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            appContext.registerReceiver(connectionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.registerReceiver(connectionReceiver, filter)
+        }
+        receiverRegistered = true
+    }
 
     fun requiredPermission(): String = peer.requiredPermission()
     fun hasPermission(): Boolean = peer.hasPermission()
@@ -36,7 +70,11 @@ class DirectorPhoneConnection(
     fun retryAuthenticatedSocket() = session.retryConnection()
     fun pull(): org.json.JSONObject = session.pull()
 
-    override fun close() {
+    @Synchronized override fun close() {
+        if (receiverRegistered) {
+            appContext.unregisterReceiver(connectionReceiver)
+            receiverRegistered = false
+        }
         peer.disconnect()
         session.close()
     }
