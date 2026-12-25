@@ -94,8 +94,12 @@ class DirectorBridgeClient private constructor(
      */
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject {
         require(result.optString("type") == "SHOT_COMPLETE") { "Invalid shot result type" }
+        val revision = result.opt("revision")
+        val validRevision = revision is Number && revision.toDouble().isFinite() &&
+            revision.toDouble() >= 1.0 && revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
+            revision.toDouble() == kotlin.math.floor(revision.toDouble())
         require(result.optString("project_id").isNotBlank() &&
-            result.optString("shot_id").isNotBlank() && result.optInt("revision") > 0) {
+            result.optString("shot_id").isNotBlank() && validRevision) {
             "Invalid shot result identity"
         }
         require(images.length() in 1..8) { "Invalid ending-frame count" }
