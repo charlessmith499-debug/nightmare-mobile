@@ -45,7 +45,8 @@ class DirectorWifiDirectPeer(
             this.deviceAddress = deviceAddress
             wps.setup = android.net.wifi.WpsInfo.PBC
         }
-        manager.connect(channel, config, object : WifiP2pManager.ActionListener {
+        try {
+            manager.connect(channel, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
                 if (callbacks.accept(attempt)) refresh()
             }
@@ -56,7 +57,13 @@ class DirectorWifiDirectPeer(
                     onError("Wi-Fi Direct connect failed: $reason")
                 }
             }
-        })
+            })
+        } catch (error: SecurityException) {
+            if (callbacks.revokeIfCurrent(attempt)) {
+                onLost()
+                onError("Wi-Fi Direct permission revoked")
+            }
+        }
     }
 
     fun refresh() {
@@ -67,7 +74,8 @@ class DirectorWifiDirectPeer(
             return
         }
         val ticket = callbacks.nextRefresh() ?: return
-        manager.requestConnectionInfo(channel) { info ->
+        try {
+            manager.requestConnectionInfo(channel) { info ->
             if (!callbacks.acceptRefresh(ticket)) return@requestConnectionInfo
             if (!hasPermission()) {
                 disconnect()
@@ -77,6 +85,12 @@ class DirectorWifiDirectPeer(
             val host = info.groupOwnerAddress?.hostAddress
             if (info.groupFormed && !info.isGroupOwner && !host.isNullOrBlank()) onOwner(host)
             else onLost()
+            }
+        } catch (error: SecurityException) {
+            if (callbacks.revokeIfRefreshCurrent(ticket)) {
+                onLost()
+                onError("Wi-Fi Direct permission revoked")
+            }
         }
     }
 
