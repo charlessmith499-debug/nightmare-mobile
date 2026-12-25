@@ -6,22 +6,6 @@ android {
     namespace = "com.abrah.nightmare.bridge.verification"
     compileSdk = 35
     defaultConfig { minSdk = 31 }
-    sourceSets {
-        getByName("main") {
-            java.srcDir("../../app/src/main/java")
-            java.include(
-                "**/DirectorBridgeClient.kt",
-                "**/DirectorBridgeSession.kt",
-                "**/DirectorWifiDirectPeer.kt",
-                "**/DirectorPhoneConnection.kt"
-            )
-            manifest.srcFile("src/main/AndroidManifest.xml")
-        }
-        getByName("test") {
-            java.srcDir("../../app/src/test/java")
-            java.include("**/DirectorBridgeClientTest.kt")
-        }
-    }
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
 dependencies {
