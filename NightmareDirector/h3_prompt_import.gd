@@ -19,19 +19,23 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
     var output: Array[Dictionary]=[]
     var current: Dictionary={}
     var section="action"
+    var shot_number=0
     for line in description.replace("\r\n","\n").replace("\r","\n").split("\n"):
         var stripped=line.strip_edges()
         var lower=stripped.to_lower()
         var marker=false
+        var parsed_number=0
         if lower.begins_with("[shot ") and stripped.ends_with("]"):
             var n=stripped.substr(6,stripped.length()-7)
             marker=n.is_valid_int() and int(n)>0
+            if marker:parsed_number=int(n)
         elif lower.begins_with("shot ") and stripped.ends_with(":"):
             var n=stripped.substr(5,stripped.length()-6)
             marker=n.is_valid_int() and int(n)>0
         if marker:
             if not current.is_empty():output.append(current)
-            current={"action":"","camera":"","dialogue":"","sound":"","transition":"continuous"}
+            shot_number=parsed_number
+            current={"number":shot_number,"action":"","camera":"","dialogue":"","sound":"","transition":"continuous"}
             section="action"
             continue
         if current.is_empty():continue
@@ -56,6 +60,9 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
     if sections.has("detailed_description"):
         new_shots=numbered_shots(sections.detailed_description)
         if new_shots.size()>1000:return {"ok":false,"error":"Too many numbered shots."}
+        for i in range(new_shots.size()):
+            if int(new_shots[i].get("number",-1))!=i+1:
+                return {"ok":false,"error":"Shot numbers must be sequential starting at 1, without duplicates."}
         if new_shots.is_empty() and not sections.detailed_description.strip_edges().is_empty():return {"ok":false,"error":"Detailed description needs [Shot 1] markers."}
     # Apply only explicitly supplied sections. Never wipe unrelated sections.
     for key in sections:timeline.prompt_sections[key]=sections[key]
