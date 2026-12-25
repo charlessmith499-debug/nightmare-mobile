@@ -22,10 +22,12 @@ class DirectorPhoneConnection(
     private val session = DirectorBridgeSession(onState)
     private val appContext = context.applicationContext
     private var receiverRegistered = false
+    private var closed = false
     private val connectionReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION")
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return
+        override fun onReceive(context: Context, intent: Intent) = synchronized(this@DirectorPhoneConnection) {
+            if (closed || !receiverRegistered) return@synchronized
+            if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return@synchronized
             val networkInfo = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
             } else {
@@ -47,6 +49,7 @@ class DirectorPhoneConnection(
 
     /** Call when opt-in pairing is activated; close() unregisters. */
     @Synchronized fun startBroadcastMonitoring() {
+        check(!closed) { "Director connection already closed" }
         if (receiverRegistered) return
         val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -61,20 +64,26 @@ class DirectorPhoneConnection(
     fun requiredPermission(): String = peer.requiredPermission()
     fun hasPermission(): Boolean = peer.hasPermission()
     @Synchronized fun configurePairing(pairingJson: String) {
+        check(!closed) { "Director connection already closed" }
         // Pairing changes invalidate pending Android callbacks as well as the TCP socket.
         // A new group-owner confirmation must follow the next explicit connect().
         peer.disconnect()
         session.setPairing(pairingJson)
         startBroadcastMonitoring()
     }
-    @Synchronized fun connect(deviceAddress: String) = peer.connectToDirector(deviceAddress)
-    @Synchronized fun refreshGroup() = peer.refresh()
+    @Synchronized fun connect(deviceAddress: String) {
+        check(!closed) { "Director connection already closed" }
+        peer.connectToDirector(deviceAddress)
+    }
+    @Synchronized fun refreshGroup() { if (!closed) peer.refresh() }
     /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
-    @Synchronized fun groupDisconnected() = peer.disconnect()
+    @Synchronized fun groupDisconnected() { if (!closed) peer.disconnect() }
     fun retryAuthenticatedSocket() = session.retryConnection()
     fun pull(): org.json.JSONObject = session.pull()
 
     @Synchronized override fun close() {
+        if (closed) return
+        closed = true
         if (receiverRegistered) {
             appContext.unregisterReceiver(connectionReceiver)
             receiverRegistered = false
