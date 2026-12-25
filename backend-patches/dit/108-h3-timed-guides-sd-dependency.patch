@@ -12,7 +12,7 @@ diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -438,4 +438,30 @@
+@@ -438,4 +438,29 @@
          }
  
          if (sd_version_is_minimax_h3(sd->version)) {
