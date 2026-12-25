@@ -418,6 +418,21 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun latestWifiDirectRefreshWinsWithinSameConnectionAttempt() {
+        val gate = DirectorWifiDirectCallbackGate()
+        gate.begin()
+        val old = gate.nextRefresh()!!
+        val latest = gate.nextRefresh()!!
+        assertEquals(false, gate.acceptRefresh(old))
+        assertEquals(true, gate.acceptRefresh(latest))
+        gate.end()
+        assertEquals(false, gate.acceptRefresh(latest))
+        gate.begin()
+        assertEquals(false, gate.acceptRefresh(latest))
+        val newTicket = gate.nextRefresh()!!
+        assertEquals(true, gate.acceptRefresh(newTicket))
+    }
+
     @Test fun staleWifiDirectCallbacksAreRejectedAfterDisconnectAndNewAttempt() {
         val gate = DirectorWifiDirectCallbackGate()
         val first = gate.begin()
