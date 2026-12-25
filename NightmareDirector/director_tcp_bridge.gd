@@ -129,7 +129,7 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
         var frames=payload.get("frames",0)
         var fps=payload.get("fps",0)
         # Phone frame rates can be fractional (e.g. 29.97 fps).
-        if not width is int or not height is int or not frames is int or (not fps is int and not fps is float) or width<1 or height<1 or frames<1 or not is_finite(float(fps)) or float(fps)<=0.0:
+        if (not (width is int or width is float) or not (height is int or height is float) or not (frames is int or frames is float) or not (fps is int or fps is float) or not is_finite(float(width)) or not is_finite(float(height)) or not is_finite(float(frames)) or not is_finite(float(fps)) or float(width)<1 or float(height)<1 or float(frames)<1 or float(fps)<=0.0 or float(width)!=floor(float(width)) or float(height)!=floor(float(height)) or float(frames)!=floor(float(frames))):
             _reply({"type":"ERROR","reason":"invalid H3 settings"})
             return
     var state=control_state.duplicate(true)
