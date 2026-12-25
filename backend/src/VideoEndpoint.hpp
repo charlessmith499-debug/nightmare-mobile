@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "PipelineDit.hpp"
+#include "DirectorGuideGate.hpp"
 #include "SDUtils.hpp"
 #include "httplib.h"
 #include "json.hpp"
@@ -46,8 +47,9 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       // ABI 112 is not installed in the currently deployed engine. Reject the
       // entire Director request before any generation or output-file creation.
       // Explicitly recognize all three new wire fields so none can be ignored.
-      if (json.contains("timed_guides") || json.contains("end_image") ||
-          json.contains("director_shots")) {
+      if (rejectDirectorGuideRequest({json.contains("timed_guides"),
+                                      json.contains("end_image"),
+                                      json.contains("director_shots")})) {
         throw std::invalid_argument(
             "Director timed guides require ABI 112 engine and endpoint support");
       }
