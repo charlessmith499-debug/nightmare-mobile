@@ -8,6 +8,11 @@
          Any future plugin download must be host-mediated and manifest-declared,
          never a raw socket from JS. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Phone-side Director Wi-Fi Direct pairing; runtime permission remains opt-in. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
 
     <!-- For OpService, the headless op runner. "Foreground" here means process
          priority, not the screen: it is what keeps a 30 s render alive while the
