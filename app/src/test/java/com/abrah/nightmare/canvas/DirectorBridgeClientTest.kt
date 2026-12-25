@@ -418,6 +418,19 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun deniedReplacementPermissionLeavesOldCallbacksRevoked() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val oldAttempt = gate.begin()
+        val oldRefresh = gate.nextRefresh()!!
+        // connectToDirector revokes before checking permission; denied permission
+        // must never revive the old connection or leave a pending refresh valid.
+        gate.end()
+        assertEquals(false, gate.active)
+        assertEquals(false, gate.accept(oldAttempt))
+        assertEquals(false, gate.acceptRefresh(oldRefresh))
+        assertEquals(null, gate.nextRefresh())
+    }
+
     @Test fun replacementGroupRevokesAuthenticatedSocketUntilOwnerIsReconfirmed() {
         val server = ServerSocket(DirectorBridgeClient.PORT, 2,
             java.net.InetAddress.getByName("127.0.0.1"))
