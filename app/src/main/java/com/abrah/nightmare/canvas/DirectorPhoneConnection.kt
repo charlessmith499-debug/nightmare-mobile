@@ -69,7 +69,14 @@ class DirectorPhoneConnection(
         // A new group-owner confirmation must follow the next explicit connect().
         peer.disconnect()
         session.setPairing(pairingJson)
-        startBroadcastMonitoring()
+        try {
+            startBroadcastMonitoring()
+        } catch (error: RuntimeException) {
+            // No authenticated pairing may remain usable without group-loss monitoring.
+            peer.disconnect()
+            session.close()
+            throw error
+        }
     }
     @Synchronized fun connect(deviceAddress: String) {
         check(!closed) { "Director connection already closed" }
@@ -78,8 +85,13 @@ class DirectorPhoneConnection(
     @Synchronized fun refreshGroup() { if (!closed) peer.refresh() }
     /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
     @Synchronized fun groupDisconnected() { if (!closed) peer.disconnect() }
-    fun retryAuthenticatedSocket() = session.retryConnection()
-    fun pull(): org.json.JSONObject = session.pull()
+    @Synchronized fun retryAuthenticatedSocket() {
+        if (!closed) session.retryConnection()
+    }
+    @Synchronized fun pull(): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return session.pull()
+    }
 
     @Synchronized override fun close() {
         if (closed) return
