@@ -37,3 +37,26 @@ jobs:
           grep -q '^#define DIT_ENGINE_ABI_VERSION 112$' "$engine/app/src/main/cpp/include/DitEngine.h"
           grep -q 'gen.h3_timed_guide_images = timed_images.data()' "$engine/app/src/main/cpp/dit/DitEngine.cpp"
           echo "ABI 112 engine patch application passed; no build or APK was started"
+
+      - name: Compile ABI 112 C and C++ header contracts against patched upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          header="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/include"
+          cat > /tmp/h3_abi112_contract.c <<'EOF'
+          #include "DitEngine.h"
+          #if DIT_ENGINE_ABI_VERSION != 112
+          #error Expected ABI 112
+          #endif
+          void check_h3_abi112(dit_video_params *p) {
+            p->end_image_rgb = 0;
+            p->end_width = 0;
+            p->end_height = 0;
+            p->timed_guide_rgb = 0;
+            p->timed_guide_frames = 0;
+            p->timed_guide_count = 0;
+          }
+          EOF
+          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -I "$header" /tmp/h3_abi112_contract.c
+          c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -x c++ -I "$header" /tmp/h3_abi112_contract.c
+          echo "ABI 112 patched upstream header compiled in C and C++ (engine translation units not built)"
