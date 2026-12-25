@@ -7,10 +7,6 @@ import org.json.JSONObject
 import java.net.ServerSocket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-
-@RunWith(RobolectricTestRunner::class)
 class DirectorBridgeClientTest {
     @Test fun rejectsMalformedPairingBeforeOpeningSocket() {
         assertThrows(IllegalArgumentException::class.java) {
