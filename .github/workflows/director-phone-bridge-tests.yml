@@ -28,5 +28,18 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+      - name: Stage only Director bridge Kotlin sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=app/src/main/java/com/abrah/nightmare/canvas
+          dest=tools/director-bridge-verification/src/main/java/com/abrah/nightmare/canvas
+          mkdir -p "$dest"
+          for name in DirectorBridgeClient DirectorBridgeSession DirectorWifiDirectPeer DirectorPhoneConnection; do
+            cp "$src/$name.kt" "$dest/$name.kt"
+          done
+          test_dest=tools/director-bridge-verification/src/test/java/com/abrah/nightmare/canvas
+          mkdir -p "$test_dest"
+          cp app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt "$test_dest/"
       - name: Compile and run Android JVM unit tests only
         run: bash ./gradlew -p tools/director-bridge-verification testDebugUnitTest --no-daemon --stacktrace
