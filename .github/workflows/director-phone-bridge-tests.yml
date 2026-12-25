@@ -55,7 +55,7 @@ jobs:
           cat > "$stub/H3Node.kt" <<'EOF'
           package com.abrah.nightmare.npu
           object H3Node {
-              val LENGTHS = setOf(22, 39, 56, 73, 90, 107, 124)
+              val LENGTHS: List<Int> = (1..7).map { 17 * it + 5 } + 243
           }
           EOF
       - name: Compile and run Android JVM unit tests only
