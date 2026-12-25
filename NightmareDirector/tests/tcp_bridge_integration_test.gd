@@ -112,6 +112,7 @@ func _run() -> void:
     assert(not png.is_empty())
     var completion={"type":"SHOT_COMPLETE","project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"ending_frames":["end.png"]}
     var request={"token":token,"type":"SHOT_COMPLETE","result":completion,"images":[{"name":"end.png","base64":Marshalls.raw_to_base64(png)}]}
+    print("CHECKPOINT_ID_DIAGNOSTIC project=",bridge._safe_id("checkpoint_project")," shot=",bridge._safe_id("checkpoint_shot")," revision_type=",typeof(completion["revision"])," revision=",completion["revision"])
     recovered.put_data((JSON.stringify(request)+"\n").to_utf8_buffer())
     response=""
     for i in range(120):
