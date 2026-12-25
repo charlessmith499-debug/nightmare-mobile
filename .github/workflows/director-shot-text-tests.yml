@@ -8,6 +8,7 @@ on:
       - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/scene_editor.gd'
+      - 'NightmareDirector/director_tcp_bridge.gd'
       - 'NightmareDirector/tests/**'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - '.github/workflows/director-shot-text-tests.yml'
