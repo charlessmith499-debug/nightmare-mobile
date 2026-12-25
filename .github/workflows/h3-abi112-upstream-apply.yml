@@ -650,3 +650,76 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_actual_layout.cpp -o /tmp/h3_actual_layout
           /tmp/h3_actual_layout
           echo "PASS extracted actual H3 build_layout controlled tensor and Ref2VA cases"
+
+      - name: Execute extracted production H3 timed-guide input validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
+          python3 - "$vendor/src/pipeline/video.cpp" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          begin=s.index('            const int guide_count = sd_vid_gen_params->h3_timed_guide_count;')
+          end=s.index('            if (sd_vid_gen_params->ref_images_count',begin)
+          guard=s[begin:end]
+          assert 'request->frames < 2' in guard
+          assert 'request->width <= 0' in guard
+          assert 'request->height <= 0' in guard
+          assert 'frame <= previous_guide_frame' in guard
+          assert 'frame >= request->frames - 1' in guard
+          assert 'guide.channel != 3' in guard
+          assert 'guide.width != static_cast<uint32_t>(request->width)' in guard
+          assert 'guide.height != static_cast<uint32_t>(request->height)' in guard
+          assert 'timed guides cannot be combined with Ref2VA references' in s
+          prefix=r"""
+          #include <cassert>
+          #include <cstdint>
+          #include <optional>
+          #include <vector>
+          struct Image {const uint8_t* data; uint32_t width,height; int channel; bool empty() const {return !data;}};
+          struct Params {
+              int h3_timed_guide_count;
+              const Image* h3_timed_guide_images;
+              const int32_t* h3_timed_guide_frames;
+          };
+          struct Request {int frames,width,height;};
+          #define LOG_ERROR(x) ((void)0)
+          bool validate(const Params* sd_vid_gen_params,const Request* request,Image start_image) {
+          """
+          suffix=r"""
+              return true;
+          }
+          int main() {
+              uint8_t pixel=0;
+              Image start{&pixel,4,4,3};
+              Image guides[2]={{&pixel,4,4,3},{&pixel,4,4,3}};
+              int32_t frames[2]={4,8};
+              Params p{2,guides,frames};
+              Request req{17,4,4};
+              assert(validate(&p,&req,start));
+              req.frames=1;assert(!validate(&p,&req,start));req.frames=17;
+              req.width=0;assert(!validate(&p,&req,start));req.width=4;
+              req.height=0;assert(!validate(&p,&req,start));req.height=4;
+              frames[1]=4;assert(!validate(&p,&req,start));frames[1]=8;
+              frames[1]=16;assert(!validate(&p,&req,start));frames[1]=8;
+              guides[0].channel=4;assert(!validate(&p,&req,start));guides[0].channel=3;
+              guides[0].width=5;assert(!validate(&p,&req,start));guides[0].width=4;
+              guides[0].data=nullptr;assert(!validate(&p,&req,start));guides[0].data=&pixel;
+              p.h3_timed_guide_frames=nullptr;assert(!validate(&p,&req,start));p.h3_timed_guide_frames=frames;
+              p.h3_timed_guide_images=nullptr;assert(!validate(&p,&req,start));p.h3_timed_guide_images=guides;
+              p.h3_timed_guide_count=3;assert(!validate(&p,&req,start));p.h3_timed_guide_count=2;
+              assert(!validate(&p,&req,Image{nullptr,0,0,0}));
+          }
+          """
+          # Production validation body uses std::nullopt, so preserve its return semantics.
+          prefix=prefix.replace('bool validate(', 'std::optional<bool> validate(')
+          guard=guard.replace('return std::nullopt;', 'return std::nullopt;')
+          suffix=suffix.replace('return true;', 'return true;')
+          suffix=suffix.replace('assert(!validate(', 'assert(!validate(')
+          # std::optional<bool> truthiness indicates rejection without confusing false values.
+          Path('/tmp/h3_real_guard.cpp').write_text(prefix+guard+suffix)
+          PY
+          c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_real_guard.cpp -o /tmp/h3_real_guard
+          /tmp/h3_real_guard
+          echo "PASS actual production timed-guide validation body rejects malformed inputs"
