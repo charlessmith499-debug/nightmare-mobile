@@ -22,7 +22,12 @@ class DirectorPhoneConnection(
 
     fun requiredPermission(): String = peer.requiredPermission()
     fun hasPermission(): Boolean = peer.hasPermission()
-    fun configurePairing(pairingJson: String) = session.setPairing(pairingJson)
+    fun configurePairing(pairingJson: String) {
+        // Pairing changes invalidate pending Android callbacks as well as the TCP socket.
+        // A new group-owner confirmation must follow the next explicit connect().
+        peer.disconnect()
+        session.setPairing(pairingJson)
+    }
     fun connect(deviceAddress: String) = peer.connectToDirector(deviceAddress)
     fun refreshGroup() = peer.refresh()
     fun retryAuthenticatedSocket() = session.retryConnection()
