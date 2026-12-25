@@ -46,18 +46,18 @@ class DirectorBridgeClient private constructor(
 
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
-        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS")) {
+        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE")) {
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("token", token).put("type", type)
-        if (payload != null) request.put("payload", payload)
+        if (payload != null) {\n            if (type == "SHOT_COMPLETE") {\n                request.put("result", payload.getJSONObject("result"))\n                request.put("images", payload.getJSONArray("images"))\n            } else request.put("payload", payload)\n        }
         output.write(request.toString())
         output.newLine()
         output.flush()
         val line = input.readLine() ?: throw java.io.EOFException("Director disconnected")
         require(line.length <= MAX_REPLY_CHARS) { "Director reply exceeds control limit" }
         val reply = JSONObject(line)
-        require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR")) {
+        require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED")) {
             "Unexpected Director reply"
         }
         return reply
@@ -74,6 +74,19 @@ class DirectorBridgeClient private constructor(
         return exchange("RENDER_STATUS", JSONObject()
             .put("project_id", projectId).put("status", status)
             .put("shot_id", shotId).put("progress_percent", progress))
+    }
+    /**
+     * Transfers only an already-produced result. This API cannot launch a render.
+     * Images must be supplied as authenticated base64 frames matching ending_frames.
+     */
+    fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject {
+        require(result.optString("type") == "SHOT_COMPLETE") { "Invalid shot result type" }
+        require(result.optString("project_id").isNotBlank() &&
+            result.optString("shot_id").isNotBlank() && result.optInt("revision") > 0) {
+            "Invalid shot result identity"
+        }
+        require(images.length() in 1..8) { "Invalid ending-frame count" }
+        return exchange("SHOT_COMPLETE", JSONObject().put("result", result).put("images", images))
     }
     override fun close() = socket.close()
 }
