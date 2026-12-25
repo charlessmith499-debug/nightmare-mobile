@@ -12,7 +12,7 @@ diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -438,4 +438,27 @@
+@@ -438,4 +438,30 @@
          }
  
          if (sd_version_is_minimax_h3(sd->version)) {
@@ -20,7 +20,9 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +            // H3 keyframe_indices are pixel-frame positions, not latent offsets.
 +            const int guide_count = sd_vid_gen_params->h3_timed_guide_count;
 +            if (guide_count < 0 || guide_count > 2 ||
-+                (guide_count && (!sd_vid_gen_params->h3_timed_guide_images ||
++                (guide_count && (request->frames < 2 || request->width <= 0 ||
++                                 request->height <= 0 ||
++                                 !sd_vid_gen_params->h3_timed_guide_images ||
 +                                 !sd_vid_gen_params->h3_timed_guide_frames ||
 +                                 start_image.empty()))) {
 +                LOG_ERROR("invalid MiniMax-H3 timed-guide inputs");
