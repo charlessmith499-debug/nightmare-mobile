@@ -418,6 +418,21 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun disconnectedBroadcastInvalidatesPendingOwnerBeforeAsyncRefresh() {
+        val gate = DirectorWifiDirectCallbackGate()
+        val oldAttempt = gate.begin()
+        val pendingInfo = gate.nextRefresh()!!
+        // DirectorPhoneConnection.groupDisconnected delegates immediately to
+        // peer.disconnect; it does not wait for requestConnectionInfo.
+        gate.end()
+        assertEquals(false, gate.accept(oldAttempt))
+        assertEquals(false, gate.acceptRefresh(pendingInfo))
+        assertEquals(null, gate.nextRefresh())
+        val newAttempt = gate.begin()
+        assertEquals(false, gate.acceptRefresh(pendingInfo))
+        assertEquals(true, gate.accept(newAttempt))
+    }
+
     @Test fun confirmedGroupLossRequiresFreshConnectBeforeOwnerCanReturn() {
         val gate = DirectorWifiDirectCallbackGate()
         val attempt = gate.begin()
