@@ -36,7 +36,7 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
         if marker:
             if not current.is_empty():output.append(current)
             shot_number=parsed_number
-            current={"number":shot_number,"action":"","camera":"","dialogue":"","sound":"","transition":"continuous"}
+            current={"number":shot_number,"action":"","camera":"","dialogue":"","sound":"","transition":"continuous","provided":{"action":false,"camera":false,"dialogue":false,"sound":false,"transition":false}}
             section="action"
             continue
         if current.is_empty():continue
@@ -47,9 +47,12 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
         elif lower.begins_with("sound:"):
             section="sound";stripped=stripped.substr(6).strip_edges()
         elif lower.begins_with("transition:"):
+            current.provided.transition=true
             if "cut" in lower:current.transition="cut"
+            elif "continuous" in lower:current.transition="continuous"
             continue
         if not stripped.is_empty():
+            current.provided[section]=true
             if current[section]!="":current[section]+="\n"
             current[section]+=stripped
     if not current.is_empty():output.append(current)
@@ -79,10 +82,10 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
                 timeline.append_shot(scene,entry.transition=="cut")
             var shot=timeline.shots[i]
             for field in ["action","camera","dialogue","sound"]:
-                shot[field]=entry[field]
+                if entry.provided[field]:shot[field]=entry[field]
             # Continuous shots inherit the preceding end pose and guide.
             # Cuts retain their independently authored starting scene.
-            if i>0 and shot.transition!=entry.transition:
+            if i>0 and entry.provided.transition and shot.transition!=entry.transition:
                 if entry.transition=="continuous":
                     shot.start=timeline.shots[i-1].end.duplicate(true)
                     shot.start_guide=timeline.shots[i-1].end_guide
