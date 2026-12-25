@@ -31,7 +31,7 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
         if saved is Dictionary:control_state=saved
     # The Wi-Fi Direct listener must never silently bind to every interface.
     # Bind address comes from the native Android group-owner address.
-    if not IP.is_valid_ip_address(bind_address):
+    if not bind_address.is_valid_ip_address():
         secret=""
         control_state={}
         return ERR_INVALID_PARAMETER
