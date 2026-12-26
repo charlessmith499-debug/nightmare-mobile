@@ -107,6 +107,8 @@ func _test_custom_support(editor,actor_id: String,other_id: String) -> void:
     editor._toggle_render_camera_preview()
     assert(not editor.support_marker_preview.visible)
     editor._toggle_render_camera_preview()
+    assert(not editor.support_marker_preview.visible) # camera selection cleared the prop selection
+    editor._select(id)
     assert(editor.support_marker_preview.visible)
     # Actor follows the authored anchor and frame, not GLB center/height.
     assert(editor.pose_on_support(actor_id,id))

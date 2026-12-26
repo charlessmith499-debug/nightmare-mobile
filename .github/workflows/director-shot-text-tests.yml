@@ -46,6 +46,8 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/facial_pose_test.gd
       - name: Run locked support and handheld contact regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/contact_pose_test.gd
+      - name: Run isolated shot camera selection and aspect regressions
+        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_camera_test.gd
       - name: Run Director checkpoint persistence and recovery regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_exchange_recovery_test.gd
       - name: Run checkpoint correction and dependent-revision regressions
@@ -66,5 +68,16 @@ jobs:
           echo "Director scene startup smoke passed without Android bridge"
       - name: Run real Director editor integration test
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/editor_integration_test.gd
+      - name: Verify actual shot camera guide PNG pixels (software graphics)
+        run: |
+          set -euo pipefail
+          if ! command -v xvfb-run >/dev/null || ! command -v xauth >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
+          fi
+          timeout 90s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/shot_camera_test.gd 2>&1 | tee /tmp/director_camera_graphics.log
+          grep -F DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED /tmp/director_camera_graphics.log
+          grep -F DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED /tmp/director_camera_graphics.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_camera_graphics.log; then exit 1; fi
       - name: Run Director TCP bridge loopback integration
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/tcp_bridge_integration_test.gd

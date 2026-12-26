@@ -3,6 +3,10 @@ extends Node3D
 const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
 const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch"]
 const MAX_ITEMS = 32
+# A dedicated visual layer keeps editor-only gizmos out of the shot image,
+# without hiding them from the editor during preview or guide capture.
+const EDITOR_GIZMO_LAYER = 1 << 19
+const SHOT_GUIDE_MAX_EDGE = 768
 const SAVE_FILE = "user://director_project_v3.json"
 const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
@@ -79,6 +83,11 @@ var selected_id = ""
 var next_id = 1
 var camera: Camera3D
 var render_camera: Camera3D
+var render_viewport: SubViewport
+var render_background_rect: TextureRect
+var render_preview_panel: PanelContainer
+var render_preview_image: TextureRect
+var render_preview_label: Label
 var render_camera_marker: MeshInstance3D
 var render_preview = false
 var shot_camera_fields: Array[SpinBox] = []
@@ -142,6 +151,7 @@ func _ready():
 func _process(_delta):
     director_bridge.poll()
     _refresh_bridge_status()
+    if render_preview and not capturing:_refresh_render_viewport_size()
 
 func _refresh_bridge_status() -> void:
     if bridge_status_label==null:return
@@ -324,10 +334,31 @@ func _create_stage():
     camera.fov = 39
     camera.current = true
     add_child(camera)
+    # The authoritative shot camera lives in its own viewport, sharing the
+    # actual scene world. The editor camera always remains the main camera.
+    render_viewport=SubViewport.new()
+    render_viewport.name="ShotImageViewport"
+    render_viewport.size=Vector2i(640,384)
+    render_viewport.world_3d=get_world_3d()
+    render_viewport.gui_disable_input=true
+    render_viewport.render_target_update_mode=SubViewport.UPDATE_DISABLED
+    add_child(render_viewport)
+    var shot_background=CanvasLayer.new()
+    shot_background.layer=-1
+    render_viewport.add_child(shot_background)
+    render_background_rect=TextureRect.new()
+    shot_background.add_child(render_background_rect)
+    render_background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    render_background_rect.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+    render_background_rect.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    render_background_rect.mouse_filter=Control.MOUSE_FILTER_IGNORE
+    render_background_rect.hide()
     render_camera = Camera3D.new()
     render_camera.name = "ShotRenderCamera"
     render_camera.fov = 39
-    add_child(render_camera)
+    render_camera.cull_mask &= ~EDITOR_GIZMO_LAYER
+    render_viewport.add_child(render_camera)
+    render_camera.current=true
     render_camera.position = Vector3(0, 2.0, 5.0)
     render_camera.look_at(Vector3(0, 1.0, 0))
     render_camera_marker = MeshInstance3D.new()
@@ -336,7 +367,14 @@ func _create_stage():
     marker_mesh.size = Vector3(0.25, 0.18, 0.35)
     render_camera_marker.mesh = marker_mesh
     render_camera_marker.material_override = material(Color("#86c5ed"))
+    render_camera_marker.layers=EDITOR_GIZMO_LAYER
     add_child(render_camera_marker)
+    # Camera local -Z is forward. A contrasting lens and ray make that
+    # direction visible rather than just showing a rectangular marker.
+    var lens=box(render_camera_marker,Vector3(.13,.13,.12),Vector3(0,0,-.21),Color("#c0e6f9"))
+    lens.layers=EDITOR_GIZMO_LAYER
+    var aim=box(render_camera_marker,Vector3(.025,.025,.7),Vector3(0,0,-.62),Color("#86c5ed"))
+    aim.layers=EDITOR_GIZMO_LAYER
     render_camera_marker.global_transform = render_camera.global_transform
     var camera_pick_body = StaticBody3D.new()
     camera_pick_body.set_meta("director_camera_marker",true)
@@ -354,6 +392,7 @@ func _create_stage():
     var sm = material(Color("#52c6ae"))
     sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     selection_marker.material_override = sm
+    selection_marker.layers=EDITOR_GIZMO_LAYER
     add_child(selection_marker)
 
 func _create_ui():
@@ -440,7 +479,7 @@ func _create_ui():
     _button(itemrow,"Remove",remove_selected)
     _button(itemrow,"Frame all",frame_all)
     _button(itemrow,"Move shot camera",_place_render_camera_at_editor)
-    _button(itemrow,"Preview shot camera",_toggle_render_camera_preview)
+    _button(itemrow,"Select shot camera",_toggle_render_camera_preview)
     _button(itemrow,"Camera up",func(): _nudge_render_camera(Vector3(0,0.1,0)))
     _button(itemrow,"Camera down",func(): _nudge_render_camera(Vector3(0,-0.1,0)))
     _button(itemrow,"Camera left",func(): _nudge_render_camera(Vector3(-0.1,0,0)))
@@ -509,8 +548,65 @@ func _create_ui():
     bottom.add_child(bridge_status_label)
     controls_expanded=true
     controls_scroll.visible = true
+    _create_render_preview(ui)
     get_viewport().size_changed.connect(_fit_ui)
     call_deferred("_fit_ui")
+
+func _create_render_preview(ui: Control) -> void:
+    render_preview_panel=PanelContainer.new()
+    render_preview_panel.name="ShotCameraPreview"
+    ui.add_child(render_preview_panel)
+    render_preview_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+    var layout=VBoxContainer.new()
+    render_preview_panel.add_child(layout)
+    var header=HFlowContainer.new()
+    layout.add_child(header)
+    render_preview_label=Label.new()
+    render_preview_label.name="ShotPreviewAspect"
+    render_preview_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    render_preview_label.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+    render_preview_label.add_theme_font_size_override("font_size",12)
+    header.add_child(render_preview_label)
+    var close=Button.new()
+    close.name="CloseShotPreview"
+    close.text="Close"
+    close.custom_minimum_size=Vector2(56,36)
+    close.pressed.connect(func(): _set_render_camera_selected(false))
+    header.add_child(close)
+    render_preview_image=TextureRect.new()
+    render_preview_image.name="ShotPreviewImage"
+    render_preview_image.texture=render_viewport.get_texture()
+    render_preview_image.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+    render_preview_image.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    render_preview_image.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+    render_preview_image.size_flags_vertical=Control.SIZE_EXPAND_FILL
+    render_preview_image.mouse_filter=Control.MOUSE_FILTER_IGNORE
+    layout.add_child(render_preview_image)
+    render_preview_panel.hide()
+
+# Render buffers are bounded for a tablet guide, preserving the phone's
+# aspect ratio when known. This is not a phone sampling-size restriction.
+func _render_viewport_spec() -> Dictionary:
+    var phone=director_bridge.phone_settings()
+    var viewport_size=get_viewport().get_visible_rect().size
+    var source=Vector2(maxf(2,viewport_size.x),maxf(2,viewport_size.y))
+    var title="Shot preview · editor aspect"
+    if not phone.is_empty():
+        var ratio=float(phone.width)/float(phone.height)
+        # A corrupted or impractically extreme report cannot cause unsafe
+        # texture allocation; use the editor aspect with an explicit label.
+        if ratio>=0.0625 and ratio<=16.0:
+            source=Vector2(float(phone.width),float(phone.height))
+            title="Shot preview · "+("phone " if director_bridge.is_control_live("H3_SETTINGS") else "last phone ")+str(phone.width)+"×"+str(phone.height)
+        else:title="Shot preview · editor aspect (invalid phone aspect)"
+    var scale=minf(1.0,float(SHOT_GUIDE_MAX_EDGE)/maxf(source.x,source.y))
+    return {"size":Vector2i(maxi(2,roundi(source.x*scale)),maxi(2,roundi(source.y*scale))),"title":title}
+
+func _refresh_render_viewport_size() -> void:
+    if not is_instance_valid(render_viewport):return
+    var spec=_render_viewport_spec()
+    if render_viewport.size!=spec.size:render_viewport.size=spec.size
+    if is_instance_valid(render_preview_label) and render_preview_label.text!=spec.title:render_preview_label.text=spec.title
 
 func _fit_ui():
     # Two independently scrolling edge rails; the 3D stage remains visible
@@ -541,6 +637,13 @@ func _fit_ui():
         if child is ScrollContainer:
             child.custom_minimum_size=Vector2.ZERO
             child.visible=controls_expanded
+    if is_instance_valid(render_preview_panel):
+        var gap=maxf(80.0,safe.size.x-2.0*rail_width-4.0*margin)
+        var preview_width=minf(340.0,gap)
+        var preview_height=minf(240.0,maxf(120.0,safe.size.y*.34))
+        render_preview_panel.position=safe.position+Vector2((safe.size.x-preview_width)*.5,safe.size.y-preview_height-margin)
+        render_preview_panel.size=Vector2(preview_width,preview_height)
+        if not capturing:_refresh_render_viewport_size()
 
 func _add_selected_object() -> void:
     if prop_menu.selected<0:
@@ -571,6 +674,7 @@ func _add_actor_from_toolbar() -> void:
     _message("Actor added. Select and pose the new model.")
 
 func _new_project() -> void:
+    _set_render_camera_selected(false)
     for entry in items.duplicate():
         if is_instance_valid(entry.node): entry.node.queue_free()
     items.clear()
@@ -848,6 +952,7 @@ func _refresh_items():
                 if e.id==previous:support_menu.select(support_menu.item_count-1)
 
 func _select(id: String):
+    _set_render_camera_selected(false)
     var q=_find(id)
     selected_id=id if not q.is_empty() else ""
     updating=true
@@ -937,9 +1042,13 @@ func duplicate_selected():
 
 func _place_render_camera_at_editor() -> void:
     render_camera.global_transform = camera.global_transform
-    render_camera_marker.global_transform = render_camera.global_transform
+    _sync_render_camera_marker()
     _refresh_shot_camera_fields()
+    _set_render_camera_selected(true)
     _message("Shot camera placed at the editor viewpoint.")
+
+func _sync_render_camera_marker() -> void:
+    render_camera_marker.global_transform=render_camera.global_transform
 
 func _refresh_shot_camera_fields() -> void:
     if shot_camera_fields.size()!=4 or render_camera==null:return
@@ -953,20 +1062,28 @@ func _apply_shot_camera_fields() -> void:
     if shot_camera_fields_updating or render_camera==null or shot_camera_fields.size()!=4:return
     render_camera.rotation_degrees=Vector3(shot_camera_fields[0].value,shot_camera_fields[1].value,shot_camera_fields[2].value)
     render_camera.fov=shot_camera_fields[3].value
-    render_camera_marker.global_transform=render_camera.global_transform
+    _sync_render_camera_marker()
+    _set_render_camera_selected(true)
 
 func _nudge_render_camera(offset: Vector3) -> void:
     render_camera.position += offset
-    render_camera_marker.global_transform = render_camera.global_transform
+    _sync_render_camera_marker()
+    _set_render_camera_selected(true)
     _message("Shot camera position updated.")
 
-func _toggle_render_camera_preview() -> void:
-    render_preview = not render_preview
-    render_camera.current = render_preview
-    camera.current = not render_preview
-    render_camera_marker.visible = not render_preview
+func _set_render_camera_selected(value: bool) -> void:
+    if not is_instance_valid(render_preview_panel):return
+    if value and not selected_id.is_empty():_select("")
+    render_preview=value
+    render_preview_panel.visible=value
+    if value:_refresh_render_viewport_size()
+    if not capturing:render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if value else SubViewport.UPDATE_DISABLED
+    render_camera_marker.material_override=material(Color("#f3c65f") if value else Color("#86c5ed"))
     _refresh_support_marker_preview()
-    _message("Shot camera preview" if render_preview else "Editor camera restored")
+    if value:_message("Shot camera selected. Drag its marker or adjust the controls.")
+
+func _toggle_render_camera_preview() -> void:
+    _set_render_camera_selected(not render_preview)
 
 func _update_camera():
     camera_pitch=clamp(camera_pitch,-.1,1.1)
@@ -974,8 +1091,6 @@ func _update_camera():
     var offset=Vector3(sin(camera_yaw)*cos(camera_pitch),sin(camera_pitch),cos(camera_yaw)*cos(camera_pitch))*camera_distance
     camera.position=camera_target+offset
     camera.look_at(camera_target)
-    if render_camera_marker!=null:
-        render_camera_marker.visible = not render_preview
 
 func frame_all():
     if items.is_empty():return
@@ -1028,7 +1143,11 @@ func _try_begin_joint_drag(screen_position: Vector2) -> bool:
     _message("Dragging joint: "+bone_name)
     return true
 
+func _input(_event):
+    if capturing:get_viewport().set_input_as_handled()
+
 func _unhandled_input(event):
+    if capturing:return
     if event is InputEventMouseButton:
         if event.button_index==MOUSE_BUTTON_WHEEL_UP and event.pressed:camera_distance-=.4;_update_camera()
         elif event.button_index==MOUSE_BUTTON_WHEEL_DOWN and event.pressed:camera_distance+=.4;_update_camera()
@@ -1037,19 +1156,22 @@ func _unhandled_input(event):
                 var from=camera.project_ray_origin(event.position)
                 var to=from+camera.project_ray_normal(event.position)*100
                 var hit=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from,to))
-                if not render_preview and _try_begin_joint_drag(event.position):
-                    pass
-                elif not render_preview and hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
+                if hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
+                    _set_render_camera_selected(true)
                     var camera_ground=_ground_at(event.position,render_camera.position.y)
                     if camera_ground!=null:
                         drag_offset=render_camera.position-camera_ground
                         dragging_render_camera=true
+                elif _try_begin_joint_drag(event.position):
+                    pass
                 elif hit.has("collider") and hit.collider.has_meta("director_id"):
                     _select(str(hit.collider.get_meta("director_id")))
                     var q=_find(selected_id)
                     var g=_ground_at(event.position,q.node.position.y)
                     if g!=null:drag_offset=q.node.position-g;moving=true
-                else:orbiting=true
+                else:
+                    _set_render_camera_selected(false)
+                    orbiting=true
             else:
                 moving=false
                 orbiting=false
@@ -1071,7 +1193,7 @@ func _unhandled_input(event):
             var camera_ground=_ground_at(event.position,render_camera.position.y)
             if camera_ground!=null:
                 render_camera.position=camera_ground+drag_offset
-                render_camera_marker.global_transform=render_camera.global_transform
+                _sync_render_camera_marker()
         elif moving:
             var q=_find(selected_id)
             if q.is_empty():return
@@ -1157,7 +1279,7 @@ func restore_snapshot(data: Dictionary) -> bool:
                 render_camera.position=Vector3(float(shot_pos[0]),float(shot_pos[1]),float(shot_pos[2]))
                 render_camera.rotation_degrees=Vector3(float(shot_rot[0]),float(shot_rot[1]),float(shot_rot[2]))
                 render_camera.fov=clampf(float(shot_cam.get("fov",39.0)),10.0,120.0)
-                render_camera_marker.global_transform=render_camera.global_transform
+                _sync_render_camera_marker()
                 _refresh_shot_camera_fields()
     _select(str(data.get("selected","")))
     return true
@@ -1319,6 +1441,8 @@ func set_background(path: String) -> bool:
     else:background_rect.texture=null
     background_path=path
     background_rect.visible=path!=""
+    render_background_rect.texture=background_rect.texture
+    render_background_rect.visible=background_rect.visible
     stage_env.background_mode=Environment.BG_CANVAS if path!="" else Environment.BG_COLOR
     stage_env.background_canvas_max_layer=-1
     for part in floor_parts:part.visible=path==""
@@ -1697,8 +1821,9 @@ func _refresh_support_marker_preview() -> void:
         center.mesh=dot
         center.material_override=material(Color("#f3c65f"))
         support_marker_preview.add_child(center)
-        box(support_marker_preview,Vector3(.025,.25,.025),Vector3(0,.125,0),Color("#74dd9c"))
-        box(support_marker_preview,Vector3(.025,.025,.30),Vector3(0,0,.15),Color("#86c5ed"))
+        center.layers=EDITOR_GIZMO_LAYER
+        box(support_marker_preview,Vector3(.025,.25,.025),Vector3(0,.125,0),Color("#74dd9c")).layers=EDITOR_GIZMO_LAYER
+        box(support_marker_preview,Vector3(.025,.025,.30),Vector3(0,0,.15),Color("#86c5ed")).layers=EDITOR_GIZMO_LAYER
     var prop=_find(selected_id)
     support_marker_preview.visible=not render_preview and prop.get("kind")=="prop" and ContactPose.valid_support_marker(prop.get("support_marker"))
     if not support_marker_preview.visible:return
@@ -2336,30 +2461,19 @@ func _capture_boundary(side: String):
     _message("Saved shot "+str(index+1)+" "+side+(" and guide image." if guide!="" else " state (no guide image)."))
 
 func _capture_guide() -> String:
-    # Pose guides must match the movable shot camera, never the editor orbit.
+    # The exact same isolated shot viewport produces both the selected-camera
+    # preview and a guide PNG. No main viewport/camera switch or overlay pixels.
+    if capturing:return ""
     var guide=""
     capturing=true
     if DisplayServer.get_name()!="headless":
-        var selection_was_visible=selection_marker.visible
-        var camera_marker_was_visible=render_camera_marker.visible
-        var support_marker_was_visible=is_instance_valid(support_marker_preview) and support_marker_preview.visible
-        var editor_was_current=camera.current
-        ui_layer.hide()
-        selection_marker.hide()
-        render_camera_marker.hide()
-        if is_instance_valid(support_marker_preview):support_marker_preview.hide()
-        render_camera.current=true
-        camera.current=false
+        _refresh_render_viewport_size()
+        render_viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
         await RenderingServer.frame_post_draw
-        var img=get_viewport().get_texture().get_image()
-        camera.current=editor_was_current
-        render_camera.current=not editor_was_current
-        ui_layer.show()
-        selection_marker.visible=selection_was_visible
-        render_camera_marker.visible=camera_marker_was_visible
-        if is_instance_valid(support_marker_preview):support_marker_preview.visible=support_marker_was_visible
-        if img!=null and not img.is_empty():
+        var img=render_viewport.get_texture().get_image()
+        if img!=null and not img.is_empty() and img.get_size()==render_viewport.size:
             guide=_store_asset(img.save_png_to_buffer(),"png")
+        render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if render_preview else SubViewport.UPDATE_DISABLED
     capturing=false
     return guide
 

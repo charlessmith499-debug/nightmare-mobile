@@ -1,0 +1,147 @@
+extends SceneTree
+# Test real scene callbacks with a tiny rig fixture, plus actual shot PNG
+# pixels under a graphical renderer. Headless mode verifies state/geometry.
+const Timeline=preload("res://shot_timeline.gd")
+
+func _initialize():
+    call_deferred("_run")
+
+func _fixture() -> PackedScene:
+    var node=Node3D.new()
+    var rig=Skeleton3D.new()
+    node.add_child(rig)
+    rig.owner=node
+    rig.add_bone("Hips")
+    var mesh=MeshInstance3D.new()
+    mesh.mesh=BoxMesh.new()
+    mesh.position.y=.8
+    node.add_child(mesh)
+    mesh.owner=node
+    var packed=PackedScene.new()
+    assert(packed.pack(node)==OK)
+    node.free()
+    return packed
+
+func _run():
+    var editor=load("res://main.tscn").instantiate()
+    var fixture=_fixture()
+    editor.loaded_assets={"slim_man":fixture,"slim_woman":fixture}
+    root.add_child(editor)
+    await process_frame
+    await physics_frame
+    assert(not editor.render_preview and not editor.render_preview_panel.visible)
+    assert(editor.get_viewport().get_camera_3d()==editor.camera)
+    assert(editor.render_viewport.get_camera_3d()==editor.render_camera)
+    assert(editor.render_viewport.world_3d==editor.get_world_3d())
+    assert(editor.render_viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED)
+    assert(editor.render_preview_image.texture==editor.render_viewport.get_texture())
+    assert(editor.render_camera.cull_mask & editor.EDITOR_GIZMO_LAYER==0)
+    assert(editor.selection_marker.layers==editor.EDITOR_GIZMO_LAYER)
+    assert(editor.render_camera_marker.layers==editor.EDITOR_GIZMO_LAYER)
+    for part in editor.render_camera_marker.find_children("*","MeshInstance3D",true,false):
+        assert(part.layers==editor.EDITOR_GIZMO_LAYER)
+    # Project the actual marker into the editor and exercise its pick callback.
+    editor.render_camera.position=Vector3(0,1.4,1.4)
+    editor.render_camera.rotation=Vector3.ZERO
+    editor._sync_render_camera_marker()
+    await physics_frame
+    await physics_frame
+    var button=InputEventMouseButton.new()
+    button.button_index=MOUSE_BUTTON_LEFT
+    button.pressed=true
+    button.position=editor.camera.unproject_position(editor.render_camera_marker.global_position)
+    editor._unhandled_input(button)
+    assert(editor.render_preview and editor.render_preview_panel.visible)
+    assert(editor.selected_id.is_empty())
+    assert(editor.render_camera_marker.visible)
+    assert(editor.camera.current)
+    var before=editor.render_camera.global_position
+    assert(editor.dragging_render_camera)
+    var motion=InputEventMouseMotion.new()
+    motion.position=button.position+Vector2(24,12)
+    editor._unhandled_input(motion)
+    assert(not editor.render_camera.global_position.is_equal_approx(before))
+    button.pressed=false
+    editor._unhandled_input(button)
+    assert(not editor.dragging_render_camera and editor.render_preview)
+    # Orbit and lens controls are independent while the preview is live.
+    editor._nudge_render_camera(Vector3(0,.2,0))
+    editor.shot_camera_fields[1].value=30
+    editor.shot_camera_fields[3].value=48
+    assert(is_equal_approx(editor.render_camera.rotation_degrees.y,30))
+    assert(is_equal_approx(editor.render_camera.fov,48))
+    var shot_transform=editor.render_camera.global_transform
+    editor.camera_yaw+=.35
+    editor._update_camera()
+    assert(editor.render_camera.global_transform.is_equal_approx(shot_transform))
+    assert(editor.get_viewport().get_camera_3d()==editor.camera)
+    assert(editor.render_camera_marker.global_transform.is_equal_approx(shot_transform))
+    # Phone aspect controls preview/capture framing, not the editor orbit.
+    editor.director_bridge.control_state={"H3_SETTINGS":{"width":1920,"height":1080,"frames":36,"fps":24}}
+    editor._refresh_render_viewport_size()
+    assert(editor.render_viewport.size==Vector2i(768,432))
+    assert(editor.render_preview_label.text.contains("last phone"))
+    editor.director_bridge.control_state.H3_SETTINGS.width=384
+    editor.director_bridge.control_state.H3_SETTINGS.height=640
+    editor._refresh_render_viewport_size()
+    assert(editor.render_viewport.size==Vector2i(384,640))
+    editor.director_bridge.control_state.H3_SETTINGS.width=2147483647
+    editor._refresh_render_viewport_size()
+    assert(editor.render_preview_label.text.contains("invalid phone aspect"))
+    assert(editor.render_viewport.size.x<=editor.SHOT_GUIDE_MAX_EDGE)
+    editor.director_bridge.control_state.H3_SETTINGS.width=384
+    editor._refresh_render_viewport_size()
+    var snapshot=editor.snapshot()
+    var timeline=Timeline.new()
+    assert(timeline.append_shot(snapshot,true)==0)
+    assert(timeline.wire_dict().shots[0].start.shot_camera==snapshot.shot_camera)
+    var close=editor.render_preview_panel.find_child("CloseShotPreview",true,false)
+    assert(close is Button)
+    close.pressed.emit()
+    assert(not editor.render_preview and not editor.render_preview_panel.visible)
+    assert(editor.render_viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED)
+    editor._set_render_camera_selected(true)
+    editor._select(editor.items[0].id)
+    assert(not editor.render_preview and not editor.render_preview_panel.visible)
+    editor._set_render_camera_selected(true)
+    assert(editor.restore_snapshot(snapshot))
+    assert(not editor.render_preview and not editor.render_preview_panel.visible)
+    assert(editor.render_camera.global_transform.is_equal_approx(shot_transform))
+    assert(editor.render_camera_marker.global_transform.is_equal_approx(shot_transform))
+    assert(is_equal_approx(editor.render_camera.fov,48))
+    # The same source background is bound in both viewport canvases.
+    var background=Image.create_empty(16,16,false,Image.FORMAT_RGB8)
+    background.fill(Color("#248c53"))
+    var path="user://shot_camera_fixture_"+str(Time.get_ticks_usec())+".png"
+    assert(background.save_png(path)==OK)
+    assert(editor.set_background(path))
+    assert(editor.render_background_rect.visible)
+    assert(editor.render_background_rect.texture==editor.background_rect.texture)
+    if DisplayServer.get_name()!="headless":
+        # Aim above normal scene items at a shared-world colored mesh.
+        # The camera gizmo's blue forward ray must not contaminate the PNG.
+        editor.render_camera.position=Vector3(0,8,0)
+        editor.render_camera.rotation=Vector3.ZERO
+        editor._sync_render_camera_marker()
+        var subject=editor.box(editor.stage,Vector3(.8,.8,.8),Vector3(0,8,-3),Color("#b84a37"))
+        assert(subject.layers & editor.EDITOR_GIZMO_LAYER==0)
+        await process_frame
+        var guide=await editor._capture_guide()
+        assert(not guide.is_empty())
+        var actual=Image.load_from_file(guide)
+        assert(actual!=null and not actual.is_empty())
+        assert(actual.get_size()==Vector2i(384,640))
+        var corner=actual.get_pixel(5,5)
+        var center=actual.get_pixel(192,320)
+        assert(corner.g>corner.r+.1 and corner.g>corner.b+.1)
+        assert(center.r>center.g+.06 and center.r>center.b+.06)
+        assert(not editor.render_preview and editor.camera.current)
+        assert(editor.render_camera_marker.visible and editor.render_viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED)
+        print("DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED ",actual.get_size()," background=",corner," subject=",center)
+    else:
+        assert(await editor._capture_guide()=="")
+    assert(editor.set_background(""))
+    assert(not editor.render_background_rect.visible and editor.render_background_rect.texture==null)
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+    print("DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED")
+    quit(0)
