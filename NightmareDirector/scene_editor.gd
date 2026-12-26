@@ -687,8 +687,10 @@ func _new_project() -> void:
     exchange_manifest = {}
     shot_index = -1
     soundtrack_path = ""
+    _reset_shot_camera()
     set_background("")
     _refresh_items()
+    _select("")
     _refresh_shots()
     _message("New project created. Save to keep it.")
 
@@ -1047,6 +1049,13 @@ func _place_render_camera_at_editor() -> void:
     _set_render_camera_selected(true)
     _message("Shot camera placed at the editor viewpoint.")
 
+func _reset_shot_camera() -> void:
+    render_camera.position=Vector3(0,2,5)
+    render_camera.look_at(Vector3(0,1,0))
+    render_camera.fov=39
+    _sync_render_camera_marker()
+    _refresh_shot_camera_fields()
+
 func _sync_render_camera_marker() -> void:
     render_camera_marker.global_transform=render_camera.global_transform
 
@@ -1217,7 +1226,7 @@ func snapshot() -> Dictionary:
 
 
 func restore_snapshot(data: Dictionary) -> bool:
-    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or data.items.size()>MAX_ITEMS:return false
+    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Timeline.valid_shot_camera(data) or data.items.size()>MAX_ITEMS:return false
     var ids={}
     for row in data.items:
         if not row is Dictionary:return false
@@ -1265,22 +1274,17 @@ func restore_snapshot(data: Dictionary) -> bool:
         camera_yaw=float(cam.yaw);camera_pitch=float(cam.pitch);camera_distance=float(cam.distance)
         camera_target=Vector3(cam.target[0],cam.target[1],cam.target[2]);camera.fov=float(cam.get("fov",39))
         _update_camera()
-    var shot_cam=data.get("shot_camera",{})
-    if shot_cam is Dictionary:
-        var shot_pos=shot_cam.get("position",[])
-        var shot_rot=shot_cam.get("rotation",[])
-        if shot_pos is Array and shot_pos.size()==3 and shot_rot is Array and shot_rot.size()==3:
-            var valid_camera=true
-            for value in shot_pos+shot_rot:
-                if (not value is float and not value is int) or not is_finite(float(value)) or abs(float(value))>360.0:
-                    valid_camera=false
-                    break
-            if valid_camera:
-                render_camera.position=Vector3(float(shot_pos[0]),float(shot_pos[1]),float(shot_pos[2]))
-                render_camera.rotation_degrees=Vector3(float(shot_rot[0]),float(shot_rot[1]),float(shot_rot[2]))
-                render_camera.fov=clampf(float(shot_cam.get("fov",39.0)),10.0,120.0)
-                _sync_render_camera_marker()
-                _refresh_shot_camera_fields()
+    # Validate before replacing the editable scene. Legacy scenes lacking a
+    # shot camera get a deterministic default instead of inheriting the
+    # previous shot's position/FOV.
+    if data.has("shot_camera"):
+        var shot_cam=data.shot_camera
+        render_camera.position=Vector3(shot_cam.position[0],shot_cam.position[1],shot_cam.position[2])
+        render_camera.rotation_degrees=Vector3(shot_cam.rotation[0],shot_cam.rotation[1],shot_cam.rotation[2])
+        render_camera.fov=float(shot_cam.fov)
+    else:_reset_shot_camera()
+    _sync_render_camera_marker()
+    _refresh_shot_camera_fields()
     _select(str(data.get("selected","")))
     return true
 

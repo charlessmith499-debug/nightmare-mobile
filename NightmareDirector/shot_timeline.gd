@@ -9,8 +9,23 @@ var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":
 var music=""
 var summary="One continuous sequence. Follow the numbered shots in order."
 var ambience="None unless specified in an individual shot."
+# Older scene snapshots may omit the shot camera. Present fields must be
+# complete and finite; a malformed camera is never an implicit fallback.
+static func valid_shot_camera(scene: Variant) -> bool:
+    if not scene is Dictionary:return false
+    if not scene.has("shot_camera"):return true
+    var shot=scene.shot_camera
+    if not shot is Dictionary:return false
+    for key in ["position","rotation"]:
+        var values=shot.get(key)
+        if not values is Array or values.size()!=3:return false
+        for value in values:
+            if (not value is int and not value is float) or not is_finite(float(value)) or absf(float(value))>360.0:return false
+    var fov=shot.get("fov")
+    return (fov is int or fov is float) and is_finite(float(fov)) and float(fov)>=10.0 and float(fov)<=120.0
+
 func append_shot(scene: Dictionary, new_scene=false) -> int:
-    if shots.size()>=1000 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene):return -1
+    if shots.size()>=1000 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not valid_shot_camera(scene):return -1
     var start=scene.duplicate(true) if shots.is_empty() or new_scene else shots.back().end.duplicate(true)
     var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
     shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
@@ -18,7 +33,7 @@ func append_shot(scene: Dictionary, new_scene=false) -> int:
 func frame_count() -> int:
     return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
 func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
-    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene):return false
+    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not valid_shot_camera(scene):return false
     shots[i][side]=scene.duplicate(true)
     shots[i][side+"_guide"]=guide
     if side=="end" and i+1<shots.size() and shots[i+1].transition=="continuous":
@@ -26,7 +41,7 @@ func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
         shots[i+1].start_guide=guide
     return true
 func set_keyframe(i: int,frame: int,scene: Dictionary,guide="",note="") -> bool:
-    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene):return false
+    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not valid_shot_camera(scene):return false
     var entry={"frame":frame,"scene":scene.duplicate(true),"guide":guide,"note":note}
     var keys=shots[i].keyframes
     for j in range(keys.size()):
@@ -47,7 +62,7 @@ func from_dict(data: Dictionary) -> bool:
     for s in data.shots:
         if not s is Dictionary:return false
         for k in ["start","end"]:
-            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)):return false
+            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)) or not valid_shot_camera(s.get(k)):return false
         for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
             if not s.get(k) is String:return false
         var copy=s.duplicate(true)
@@ -71,7 +86,7 @@ func from_dict(data: Dictionary) -> bool:
         if not replacement.is_empty() and copy.transition=="continuous" and replacement.back().end!=copy.start:return false
         var last=0
         for k in copy.keyframes:
-            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
+            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not valid_shot_camera(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
             var frame=int(k.get("frame",-1))
             if frame<=last or frame>=PART_FRAMES-1:return false
             last=frame
