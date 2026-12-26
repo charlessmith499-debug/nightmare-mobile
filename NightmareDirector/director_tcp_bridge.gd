@@ -197,6 +197,13 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
             _reply({"type":"ERROR","reason":"invalid render status identity, revision or progress"})
             return
         project=payload.project_id
+        # Media readiness is a claim about a specific leased shot, never a
+        # generic heartbeat. Do not display it for an unqueued or stale shot.
+        if payload.status=="media_ready" and not _result_matches_outgoing(
+            project,str(payload.shot_id),int(payload.revision)
+        ):
+            _reply({"type":"ERROR","reason":"media readiness does not match a queued shot"})
+            return
         var previous=render_status_for(project)
         if not previous.is_empty() and previous.shot_id==payload.shot_id and previous.revision>payload.revision:
             _reply({"type":"ERROR","reason":"stale render status revision"})
