@@ -8,14 +8,9 @@ import java.io.DataOutputStream
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 import java.util.Base64
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
-// The Android SDK's plain JVM org.json classes throw “Method ... not mocked”.
-// Use the project's existing Robolectric runtime for the actual wire JSON test.
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE, application = android.app.Application::class)
+// These archive/PNG/JSON tests use the real org.json test dependency and
+// Java core APIs only; no Android runtime or dynamic SDK download is needed.
 class DirectorShotArchiveTest {
     @Test fun mapsDirectorGuidesToSelectedH3Duration() {
         val dir = createTempDir(prefix = "director-h3-mapped-")

@@ -14,8 +14,5 @@ android {
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    // DirectorShotArchiveTest also runs under the app's real Android JSON
-    // runtime. Keep this source-only verification harness on the same runner.
-    testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("org.json:json:20240303")
 }

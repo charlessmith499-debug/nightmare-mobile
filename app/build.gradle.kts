@@ -225,6 +225,8 @@ dependencies {
 
     // Roborazzi: composables to PNG on the JVM, no device, no IDE.
     testImplementation("junit:junit:4.13.2")
+    // Real JSON implementation for pure JVM archive/wire tests; not packaged in APKs.
+    testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("io.github.takahirom.roborazzi:roborazzi:1.26.0")
@@ -271,5 +273,9 @@ afterEvaluate {
         mustRunAfter(b)
         filter { includeTestsMatching("*ResultsFullscreenTest") }
     }
-    base.configure { finalizedBy(isolated) }
+    // The dedicated importer CI runs only its selected archive tests.
+    // Retain the fullscreen finalizer for normal app test runs.
+    if (!project.hasProperty("directorImporterOnly")) {
+        base.configure { finalizedBy(isolated) }
+    }
 }
