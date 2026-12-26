@@ -157,6 +157,13 @@ class DirectorPhoneConnection(
         }
         val payload = reply.optJSONObject("payload")
             ?: throw IllegalArgumentException("Queued Director request has no payload")
+        require(payload.optString("type") == "SHOT_READY") {
+            "Queued Director entry is not a render shot; assembly requires its own handler"
+        }
+        require(payload.optJSONObject("shot") != null &&
+            payload.optJSONObject("references") != null) {
+            "Queued Director shot lacks required scene or references"
+        }
         val projectId = payload.optString("project_id")
         val shotId = payload.optString("shot_id")
         val revision = payload.opt("revision")
