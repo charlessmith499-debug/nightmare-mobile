@@ -133,6 +133,49 @@ class DirectorPhoneConnection(
         return session.downloadQueuedMedia(payload, java.io.File(appContext.cacheDir, "director-media-v1"))
     }
 
+    /**
+     * Pull one authenticated Director queue entry and stage its verified media.
+     * This is a single worker-thread operation: no automatic render or ABI bypass.
+     * Callers receive the exact queued JSON and immutable local media paths together,
+     * instead of accidentally executing a request before its assets are available.
+     */
+    data class StagedQueuedShot(
+        val request: org.json.JSONObject,
+        val media: Map<String, java.io.File>,
+    )
+
+    fun pullAndStageQueuedShot(): StagedQueuedShot? {
+        check(!closed) { "Director connection already closed" }
+        val reply = session.pull()
+        when (reply.optString("type")) {
+            "EMPTY" -> return null
+            "QUEUED" -> Unit
+            "ERROR" -> throw IllegalStateException(
+                "Director rejected queue request: " + reply.optString("reason")
+            )
+            else -> throw IllegalStateException("Unexpected Director queue reply")
+        }
+        val payload = reply.optJSONObject("payload")
+            ?: throw IllegalArgumentException("Queued Director request has no payload")
+        val projectId = payload.optString("project_id")
+        val shotId = payload.optString("shot_id")
+        val revision = payload.opt("revision")
+        val safeId = Regex("[A-Za-z0-9_-]{1,128}")
+        require(safeId.matches(projectId) && safeId.matches(shotId) &&
+            revision is Number && revision.toDouble().isFinite() &&
+            revision.toDouble() >= 1.0 &&
+            revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
+            revision.toDouble() == kotlin.math.floor(revision.toDouble())) {
+            "Invalid queued Director shot identity"
+        }
+        // The download routine validates each declared hash and byte count before
+        // returning. No H3 execution is reachable through this operation.
+        val media = session.downloadQueuedMedia(
+            payload, java.io.File(appContext.cacheDir, "director-media-v1")
+        )
+        return StagedQueuedShot(org.json.JSONObject(payload.toString()), media.toMap())
+    }
+
     /** Publish the actual current phone settings; does not launch a render. */
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
