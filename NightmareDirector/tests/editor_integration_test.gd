@@ -48,7 +48,10 @@ func _run() -> void:
     _assert_mannequin_material(toolbar_actor)
     var male_pose=editor._bone_snapshot(toolbar_actor)
     var male_transform=toolbar_actor.node.global_transform
-    assert(editor._pose_on_one_foot(toolbar_actor,"left"))
+    if not editor._pose_on_one_foot(toolbar_actor,"left"):
+        push_error("Actual slim_man one-foot stance rejected; inspect rig diagnostics.")
+        quit(1)
+        return
     print("ACTUAL_ONE_FOOT_STANCE_SLIM_MAN_PASSED")
     editor._apply_bones(toolbar_actor,male_pose)
     toolbar_actor.node.global_transform=male_transform
@@ -91,7 +94,10 @@ func _run() -> void:
     _assert_mannequin_material(item)
     var female_pose=editor._bone_snapshot(item)
     var female_transform=item.node.global_transform
-    assert(editor._pose_on_one_foot(item,"right"))
+    if not editor._pose_on_one_foot(item,"right"):
+        push_error("Actual slim_woman one-foot stance rejected; inspect rig diagnostics.")
+        quit(1)
+        return
     print("ACTUAL_ONE_FOOT_STANCE_SLIM_WOMAN_PASSED")
     editor._apply_bones(item,female_pose)
     item.node.global_transform=female_transform

@@ -1740,17 +1740,15 @@ func _aim_segment(rig: Skeleton3D, a: String, b: String, direction: Vector3):
     var old=rig.get_bone_global_pose(i)
     var diff=rig.get_bone_global_pose(j).origin-old.origin
     if diff.length()<.0001:return
-    # The target direction is in skeleton coordinates. Godot bone pose
-    # rotations are relative to the bone REST transform, not its parent
-    # directly. Convert the desired global orientation back through both.
+    # The target direction is in skeleton coordinates. Godot 4 bone pose
+    # rotation is already the local transform relative to its parent
+    # (reset_bone_poses initializes it from rest). Do not invert rest again.
     var rotate=Quaternion(diff.normalized(),direction.normalized())
     var wanted=Basis(rotate)*old.basis
     var parent=rig.get_bone_parent(i)
     var parent_basis=rig.get_bone_global_pose(parent).basis if parent>=0 else Basis.IDENTITY
     var local_basis=parent_basis.inverse()*wanted
-    var rest_basis=rig.get_bone_rest(i).basis
-    var pose_basis=rest_basis.inverse()*local_basis
-    rig.set_bone_pose_rotation(i,pose_basis.orthonormalized().get_rotation_quaternion())
+    rig.set_bone_pose_rotation(i,local_basis.orthonormalized().get_rotation_quaternion())
     rig.force_update_all_bone_transforms()
 
 func pose_on_support(actor_id: String, prop_id: String) -> bool:
@@ -2108,7 +2106,9 @@ func _pose_on_one_foot(item: Dictionary,requested_side: String) -> bool:
         for part in ["UpLeg","Leg","Foot","ToeBase"]:
             var name=leg_side.capitalize()+part
             var index=ContactPose.bone(rig,name)
-            if index<0 or (part!="ToeBase" and item.get("locked_joints",{}).has(rig.get_bone_name(index))):return false
+            if index<0 or (part!="ToeBase" and item.get("locked_joints",{}).has(rig.get_bone_name(index))):
+                print("DIRECTOR_ONE_FOOT_UNAVAILABLE ",item.preset," ",name," index=",index)
+                return false
             bones[name]=index
     var pelvis=ContactPose.pelvis(rig)
     if pelvis<0:return false
@@ -2139,6 +2139,7 @@ func _pose_on_one_foot(item: Dictionary,requested_side: String) -> bool:
     var raised_toe=rig.to_global(rig.get_bone_global_pose(bones[lifted.capitalize()+"ToeBase"]).origin)
     var ground=minf(foot_world.y,toe_world.y)
     if minf(raised_foot.y,raised_toe.y)-ground<.05:
+        print("DIRECTOR_ONE_FOOT_CLEARANCE_REJECTED ",item.preset," planted=",ground," lifted=",minf(raised_foot.y,raised_toe.y))
         item.node.global_transform=saved_transform
         _apply_bones(item,saved)
         return false
@@ -2341,7 +2342,7 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
         if angle_match!=null:
             bend_degrees=clampf(float(angle_match.get_string(1)),0.0,150.0)
         var rest_rotation=rig.get_bone_rest(index).basis.get_rotation_quaternion()
-        rig.set_bone_pose_rotation(index,rest_rotation.inverse()*Quaternion(bend.axis,deg_to_rad(bend_degrees))*rest_rotation)
+        rig.set_bone_pose_rotation(index,Quaternion(bend.axis,deg_to_rad(bend_degrees))*rest_rotation)
         applied+=1
     if applied>0 or not support_type.is_empty():
         rig.force_update_all_bone_transforms()

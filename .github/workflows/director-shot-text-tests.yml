@@ -23,6 +23,7 @@ permissions:
 jobs:
   godot-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install Godot 4.4.1
@@ -73,7 +74,7 @@ jobs:
           fi
           echo "Director scene startup smoke passed without Android bridge"
       - name: Run real Director editor integration test
-        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/editor_integration_test.gd
+        run: timeout 60s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/editor_integration_test.gd
       - name: Verify actual shot camera guide PNG pixels (software graphics)
         run: |
           set -euo pipefail
