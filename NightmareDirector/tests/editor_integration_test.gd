@@ -29,7 +29,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera"]
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera","Character wardrobe","Paste pose instruction"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=true
@@ -46,6 +46,12 @@ func _run() -> void:
     assert(toolbar_actor.preset=="slim_man")
     assert(editor._rig(toolbar_actor)!=null)
     _assert_mannequin_material(toolbar_actor)
+    var male_pose=editor._bone_snapshot(toolbar_actor)
+    var male_transform=toolbar_actor.node.global_transform
+    assert(editor._pose_on_one_foot(toolbar_actor,"left"))
+    print("ACTUAL_ONE_FOOT_STANCE_SLIM_MAN_PASSED")
+    editor._apply_bones(toolbar_actor,male_pose)
+    toolbar_actor.node.global_transform=male_transform
     print("ACTUAL_FACE_MORPH_CHANNELS_SLIM_MAN ",FacePose.capabilities(toolbar_actor.node))
     for side in ["left","right"]:
         var marker=ContactPose.hand_marker(editor._rig(toolbar_actor),side)
@@ -83,6 +89,12 @@ func _run() -> void:
     var rig=editor._rig(item)
     assert(rig!=null and rig.get_bone_count()>0)
     _assert_mannequin_material(item)
+    var female_pose=editor._bone_snapshot(item)
+    var female_transform=item.node.global_transform
+    assert(editor._pose_on_one_foot(item,"right"))
+    print("ACTUAL_ONE_FOOT_STANCE_SLIM_WOMAN_PASSED")
+    editor._apply_bones(item,female_pose)
+    item.node.global_transform=female_transform
     for side in ["left","right"]:
         var marker=ContactPose.hand_marker(rig,side)
         print("ACTUAL_HAND_RIG_SLIM_WOMAN ",side," available=",not marker.is_empty()," palm=",marker.get("palm",false))

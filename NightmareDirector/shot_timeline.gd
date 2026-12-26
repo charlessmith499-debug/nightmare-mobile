@@ -3,6 +3,7 @@ const PART_FRAMES=56
 const FPS=24
 const FacePose=preload("res://facial_pose.gd")
 const ContactPose=preload("res://contact_pose.gd")
+const Appearance=preload("res://actor_appearance.gd")
 var shots: Array[Dictionary]=[]
 var original_pasted_text=""
 var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":"","detailed_description":"","overall_soundscape":"","non_diegetic_music":""}
@@ -25,7 +26,7 @@ static func valid_shot_camera(scene: Variant) -> bool:
     return (fov is int or fov is float) and is_finite(float(fov)) and float(fov)>=10.0 and float(fov)<=120.0
 
 func append_shot(scene: Dictionary, new_scene=false) -> int:
-    if shots.size()>=1000 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not valid_shot_camera(scene):return -1
+    if shots.size()>=1000 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not Appearance.valid_scene(scene) or not valid_shot_camera(scene):return -1
     var start=scene.duplicate(true) if shots.is_empty() or new_scene else shots.back().end.duplicate(true)
     var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
     shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
@@ -33,7 +34,7 @@ func append_shot(scene: Dictionary, new_scene=false) -> int:
 func frame_count() -> int:
     return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
 func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
-    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not valid_shot_camera(scene):return false
+    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not Appearance.valid_scene(scene) or not valid_shot_camera(scene):return false
     shots[i][side]=scene.duplicate(true)
     shots[i][side+"_guide"]=guide
     if side=="end" and i+1<shots.size() and shots[i+1].transition=="continuous":
@@ -41,7 +42,7 @@ func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
         shots[i+1].start_guide=guide
     return true
 func set_keyframe(i: int,frame: int,scene: Dictionary,guide="",note="") -> bool:
-    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not valid_shot_camera(scene):return false
+    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not Appearance.valid_scene(scene) or not valid_shot_camera(scene):return false
     var entry={"frame":frame,"scene":scene.duplicate(true),"guide":guide,"note":note}
     var keys=shots[i].keyframes
     for j in range(keys.size()):
@@ -62,7 +63,7 @@ func from_dict(data: Dictionary) -> bool:
     for s in data.shots:
         if not s is Dictionary:return false
         for k in ["start","end"]:
-            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)) or not valid_shot_camera(s.get(k)):return false
+            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)) or not Appearance.valid_scene(s.get(k)) or not valid_shot_camera(s.get(k)):return false
         for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
             if not s.get(k) is String:return false
         var copy=s.duplicate(true)
@@ -86,7 +87,7 @@ func from_dict(data: Dictionary) -> bool:
         if not replacement.is_empty() and copy.transition=="continuous" and replacement.back().end!=copy.start:return false
         var last=0
         for k in copy.keyframes:
-            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not valid_shot_camera(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
+            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not Appearance.valid_scene(k.get("scene")) or not valid_shot_camera(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
             var frame=int(k.get("frame",-1))
             if frame<=last or frame>=PART_FRAMES-1:return false
             last=frame
@@ -117,6 +118,74 @@ func characters() -> Array[Dictionary]:
                     for field in ["subject","reference"]:
                         if previous.get(field,"")=="" and item.get(field,"")!="":previous[field]=item[field]
     return out
+# Identity is stable by actor ID, independent of pose, display name and
+# wardrobe. Legacy conflicts remain editable but block H3 export/transfer.
+func identity_issues() -> Array[Dictionary]:
+    var known={}
+    var issues: Array[Dictionary]=[]
+    for index in range(shots.size()):
+        var shot=shots[index]
+        var states=[shot.start,shot.end]
+        for key in shot.keyframes:states.append(key.scene)
+        for state in states:
+            for actor in state.items:
+                if actor.get("kind")!="actor":continue
+                var id=str(actor.get("id",""))
+                if id.is_empty():continue
+                if not known.has(id):known[id]={}
+                for field in ["preset","reference"]:
+                    var value=str(actor.get(field,""))
+                    if value.is_empty():continue
+                    if not known[id].has(field):known[id][field]=value
+                    elif known[id][field]!=value:
+                        var issue={"actor_id":id,"shot":index+1,"field":field}
+                        if issue not in issues:issues.append(issue)
+    return issues
+
+func set_actor_reference(actor_id: String,path: String) -> bool:
+    if actor_id.is_empty() or not Appearance.valid_reference(path):return false
+    var found=false
+    for shot in shots:
+        var states=[shot.start,shot.end]
+        for key in shot.keyframes:states.append(key.scene)
+        for state in states:
+            for actor in state.items:
+                if actor.get("kind")=="actor" and actor.get("id")==actor_id:
+                    actor.reference=path
+                    found=true
+    return found
+
+func wardrobe_notes_for_shot(index: int,actor_list: Variant=null) -> String:
+    if index<0 or index>=shots.size():return ""
+    var shot=shots[index]
+    var states=[{"scene":shot.start,"at":"Opening pose"}]
+    for key in shot.keyframes:states.append({"scene":key.scene,"at":"Director guide frame %d of 55" % int(key.frame)})
+    states.append({"scene":shot.end,"at":"Ending pose"})
+    var active={}
+    for state in states:
+        for item in state.scene.items:
+            if item.get("kind")=="actor" and not Appearance.packed_wardrobe(item.get("wardrobe",{})).is_empty():active[item.id]=true
+    if active.is_empty():return ""
+    var labels={}
+    for actor in shot_speakers(index,actor_list):labels[actor.actor_id]=actor.code+" ("+actor.name+")"
+    var prior={}
+    var notes: Array[String]=[]
+    for state in states:
+        var present={}
+        for item in state.scene.items:
+            var id=item.get("id","")
+            if item.get("kind")!="actor" or not active.has(id):continue
+            present[id]=true
+            var outfit=Appearance.packed_wardrobe(item.get("wardrobe",{}))
+            if not prior.has(id) or prior[id]!=outfit:
+                var desc=Appearance.describe(outfit)
+                if not prior.has(id) and outfit.is_empty():desc="use clothing defined by this actor's identity reference; preserve face, hair and body proportions"
+                notes.append("%s: %s — %s." % [state.at,labels.get(id,id),desc])
+            prior[id]=outfit
+        for id in prior.keys():
+            if not present.has(id):prior.erase(id)
+    return "\n".join(notes)
+
 # Dialogue is an independent shot property. Stable actor IDs, not names or
 # positions in the viewport, identify the speaker; names may be duplicated.
 func _dialogue_shape_valid(lines: Variant) -> bool:
@@ -274,10 +343,12 @@ func action_for_shot(index: int,actor_list: Variant=null) -> String:
     if index<0 or index>=shots.size():return ""
     var face=face_notes_for_shot(index,actor_list)
     var contact=contact_notes_for_shot(index,actor_list)
-    if face.is_empty() and contact.is_empty():return shots[index].action
+    var wardrobe=wardrobe_notes_for_shot(index,actor_list)
+    if face.is_empty() and contact.is_empty() and wardrobe.is_empty():return shots[index].action
     var action=shots[index].action.strip_edges()
     if not face.is_empty():action+="\n\nFacial movement, in order:\n"+face
     if not contact.is_empty():action+="\n\nObject contact, in order:\n"+contact
+    if not wardrobe.is_empty():action+="\n\nClothing changes, in order:\n"+wardrobe
     return action.strip_edges()
 
 # Only the render/bridge representation compiles dialogue and facial intent
@@ -305,9 +376,9 @@ func compile_prompt() -> String:
         var actor=chars[i]
         var name=clean(str(actor.get("subject","")))
         if name.is_empty():name="Actor "+str(i+1)
-        out+="S%d is %s. Preserve identity, hair, proportions and clothing from the assigned character reference.\n" % [i+1,name]
+        out+="S%d is %s. Preserve identity, hair and proportions from the assigned character reference. Keep reference clothing except explicitly authored clothing changes.\n" % [i+1,name]
     if not str(prompt_sections.subject_definitions).strip_edges().is_empty():out="subject_definitions:\n"+str(prompt_sections.subject_definitions).strip_edges()+"\n"
-    out+="\nsummary:\n"+clean(summary)+"\n\nretention_analysis:\n"+(clean(str(prompt_sections.retention_analysis)) if not str(prompt_sections.retention_analysis).strip_edges().is_empty() else "Character references define identity and clothing. Pose guides define body position and object contact only, not appearance. Environment reference defines setting. Keep subjects distinct.")+"\n\ndetailed_description:\nComplete each numbered shot before starting the next. In continuous shots preserve prior ending positions, physical contacts, camera orientation and movement direction. Only change scene at explicitly marked scene cuts. Do not repeat completed actions.\n"
+    out+="\nsummary:\n"+clean(summary)+"\n\nretention_analysis:\n"+(clean(str(prompt_sections.retention_analysis)) if not str(prompt_sections.retention_analysis).strip_edges().is_empty() else "Character references define identity and default clothing; explicit timed wardrobe instructions override clothing only. Pose guides define body position and object contact only, not appearance. Environment reference defines setting. Keep subjects distinct.")+"\n\ndetailed_description:\nComplete each numbered shot before starting the next. In continuous shots preserve prior ending positions, physical contacts, camera orientation and movement direction. Only change scene at explicitly marked scene cuts. Do not repeat completed actions.\n"
     for i in range(shots.size()):
         var shot=shots[i]
         out+="\n[Shot %d]\n%s\n" % [i+1,clean(action_for_shot(i,chars))]

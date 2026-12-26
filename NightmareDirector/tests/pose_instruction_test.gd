@@ -1,0 +1,99 @@
+extends SceneTree
+const Contact=preload("res://contact_pose.gd")
+const PoseText=preload("res://pose_text_scope.gd")
+func _initialize():
+    call_deferred("_run")
+
+func _bone(rig: Skeleton3D,name: String,parent: int,at: Vector3) -> int:
+    rig.add_bone(name)
+    var i=rig.get_bone_count()-1
+    if parent>=0:rig.set_bone_parent(i,parent)
+    rig.set_bone_rest(i,Transform3D(Basis.IDENTITY,at))
+    rig.set_bone_pose_position(i,at)
+    return i
+
+func _fixture() -> PackedScene:
+    var actor=Node3D.new()
+    var rig=Skeleton3D.new()
+    actor.add_child(rig)
+    rig.owner=actor
+    var hips=_bone(rig,"mixamorig_Hips",-1,Vector3(0,.95,0))
+    for side in ["Left","Right"]:
+        var sign_value=-1.0 if side=="Left" else 1.0
+        var prefix="mixamorig_"+side
+        var arm=_bone(rig,prefix+"Arm",hips,Vector3(sign_value*.2,.35,0))
+        var fore=_bone(rig,prefix+"ForeArm",arm,Vector3(sign_value*.3,0,0))
+        var hand=_bone(rig,prefix+"Hand",fore,Vector3(sign_value*.25,0,0))
+        _bone(rig,prefix+"HandMiddle1",hand,Vector3(sign_value*.09,0,0))
+        _bone(rig,prefix+"HandIndex1",hand,Vector3(sign_value*.09,.02,0))
+        var leg=_bone(rig,prefix+"UpLeg",hips,Vector3(sign_value*.1,0,0))
+        var knee=_bone(rig,prefix+"Leg",leg,Vector3(0,-.4,0))
+        var foot=_bone(rig,prefix+"Foot",knee,Vector3(0,-.4,0))
+        _bone(rig,prefix+"ToeBase",foot,Vector3(0,0,.1))
+    var mesh=MeshInstance3D.new()
+    mesh.mesh=BoxMesh.new()
+    actor.add_child(mesh)
+    mesh.owner=actor
+    var scene=PackedScene.new()
+    assert(scene.pack(actor)==OK)
+    actor.free()
+    return scene
+
+func _foot_height(editor,item: Dictionary,side: String) -> float:
+    var rig=editor._rig(item)
+    var foot=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,side.capitalize()+"Foot")).origin)
+    var toe=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,side.capitalize()+"ToeBase")).origin)
+    return minf(foot.y,toe.y)
+
+func _run():
+    var editor=load("res://main.tscn").instantiate()
+    var fixture=_fixture()
+    editor.loaded_assets={"slim_man":fixture,"slim_woman":fixture}
+    root.add_child(editor)
+    await process_frame
+    var man=editor.items[0]
+    var woman=editor.items[1]
+    man.subject="Charles"
+    woman.subject="Candy"
+    assert(PoseText.selected("S1 raises left arm. S2 bends right knee.",editor._pose_actor_scope(),woman.id).text=="S2 bends right knee")
+    assert(PoseText.selected("S1 and S2 raise both arms.",editor._pose_actor_scope(),woman.id).text.is_empty())
+    assert(PoseText.selected("S99 raises right arm",editor._pose_actor_scope(),woman.id).text.is_empty())
+    assert(PoseText.selected("Do not raise left arm",editor._pose_actor_scope(),woman.id).text.is_empty())
+    assert(PoseText.selected("Candy raises left arm. Charles raises right arm.",editor._pose_actor_scope(),woman.id).text=="Candy raises left arm")
+    var man_before=editor._bone_snapshot(man)
+    var woman_before=editor._bone_snapshot(woman)
+    editor._select(woman.id)
+    editor._apply_pose_instruction(woman,"S1 raises right arm")
+    assert(editor._bone_snapshot(woman)==woman_before)
+    editor._apply_pose_instruction(woman,"S1 raises right arm. S2 raises left arm.")
+    assert(editor._bone_snapshot(man)==man_before)
+    assert(editor._bone_snapshot(woman)!=woman_before)
+    var arms_before=editor._bone_snapshot(woman)
+    var previous=woman.node.global_transform
+    var rig=editor._rig(woman)
+    var knee=rig.get_bone_name(Contact.bone(rig,"RightLeg"))
+    woman.locked_joints={knee:true}
+    assert(not editor._pose_on_one_foot(woman,"left"))
+    assert(editor._bone_snapshot(woman)==arms_before and woman.node.global_transform==previous)
+    woman.erase("locked_joints")
+    # Exercise the separate paste dialog without requiring a timeline shot.
+    editor._paste_pose_instruction()
+    var dialog: ConfirmationDialog
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.title.begins_with("Pose instruction"):dialog=candidate
+    assert(dialog!=null)
+    dialog.find_child("DirectPoseInstruction",true,false).text="The woman stands on one foot"
+    dialog.confirmed.emit()
+    await process_frame
+    assert(absf(_foot_height(editor,woman,"left")-.025)<.002)
+    assert(_foot_height(editor,woman,"right")>.075)
+    assert(editor._bone_snapshot(man)==man_before)
+    assert(editor._pose_on_one_foot(woman,"right"))
+    assert(absf(_foot_height(editor,woman,"right")-.025)<.002)
+    assert(_foot_height(editor,woman,"left")>.075)
+    var bed=editor.add_prop("Bed")
+    assert(editor.pose_on_support(woman.id,bed))
+    assert(not editor._pose_on_one_foot(woman,"left"))
+    assert(editor._find(woman.id).support.id==bed)
+    print("DIRECTOR_POSE_INSTRUCTION_REGRESSIONS_PASSED")
+    quit(0)

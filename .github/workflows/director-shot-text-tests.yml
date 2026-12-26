@@ -8,6 +8,8 @@ on:
       - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/facial_pose.gd'
+      - 'NightmareDirector/actor_appearance.gd'
+      - 'NightmareDirector/pose_text_scope.gd'
       - 'NightmareDirector/contact_pose.gd'
       - 'NightmareDirector/project_bundle.gd'
       - 'NightmareDirector/shot_exchange.gd'
@@ -44,6 +46,10 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_dialogue_test.gd
       - name: Run facial morph, actor-specific timed intent and H3 export regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/facial_pose_test.gd
+      - name: Run actor identity, wardrobe, picker and ZIP regressions
+        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/actor_appearance_test.gd
+      - name: Run actor-scoped direct pose and one-foot stance regressions
+        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/pose_instruction_test.gd
       - name: Run locked support and handheld contact regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/contact_pose_test.gd
       - name: Run isolated shot camera selection and aspect regressions

@@ -63,6 +63,9 @@ static func _workflow(timeline, mapped: Dictionary, soundtrack: String, mapping:
     return {"format":2,"nodes":nodes,"requires":[],"director_binding":{"timeline":"Workflow/timeline.json","resolve_archive_paths":true,"use_current_h3_render_settings":true,"required_phone_settings":["width","height","frames","fps"],"missing_reference_ports":missing,"actor_count":chars.size(),"requires_more_than_two_identity_ports":chars.size()>2,"soundtrack":soundtrack}}
 static func write(path: String, timeline, scene: Dictionary, soundtrack: String) -> String:
     if timeline.shots.is_empty():return "Export failed: add at least one shot first."
+    var identity_errors=timeline.identity_issues()
+    if not identity_errors.is_empty():
+        return "Export failed: conflicting actor "+str(identity_errors[0].actor_id)+" "+str(identity_errors[0].field)+". Resolve identity before export."
     var dialogue_errors=timeline.dialogue_issues()
     if not dialogue_errors.is_empty():
         return "Export failed: shot %d has %s. Correct its speaker mapping first." % [dialogue_errors[0].shot,dialogue_errors[0].reason]

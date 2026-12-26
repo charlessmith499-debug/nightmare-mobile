@@ -12,6 +12,8 @@ const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const FacePose = preload("res://facial_pose.gd")
 const ContactPose = preload("res://contact_pose.gd")
+const Appearance = preload("res://actor_appearance.gd")
+const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
 const H3PromptImport = preload("res://h3_prompt_import.gd")
@@ -30,6 +32,8 @@ var director_bridge = DirectorTCPBridge.new()
 var bridge_token = ""
 var android_pick_role = ""
 var android_pick_target = ""
+var android_pick_project = ""
+var android_pick_actor_instance = 0
 var wifi_direct: Object
 var wifi_direct_address = ""
 var wifi_direct_ready = false
@@ -514,6 +518,7 @@ func _create_ui():
     name_field.text_submitted.connect(func(_v): _set_name())
     _button(identity_row,"Set name",_set_name)
     _button(identity_row,"Character photo",func(): _pick_file("character"))
+    _button(identity_row,"Character wardrobe",_edit_wardrobe)
     support_menu=OptionButton.new()
     support_menu.custom_minimum_size=Vector2(140,44)
     identity_row.add_child(support_menu)
@@ -524,6 +529,7 @@ func _create_ui():
     _button(identity_row,"Release hand grip",_release_grip)
     _button(identity_row,"Reset pose",_reset_pose)
     _button(identity_row,"Pose from shot text",_pose_from_shot_text)
+    _button(identity_row,"Paste pose instruction",_paste_pose_instruction)
     _button(identity_row,"Facial expression",_edit_actor_face)
     var joint_row=HFlowContainer.new()
     scene_controls.add_child(joint_row)
@@ -1036,6 +1042,7 @@ func duplicate_selected():
         new_item["locked_joints"]=q.get("locked_joints",{}).duplicate(true)
         new_item["subject"]=q.get("subject","")
         new_item["reference"]=q.get("reference","")
+        if q.has("wardrobe"):new_item.wardrobe=q.wardrobe.duplicate(true)
         if q.has("face"):_set_actor_face(new_item,q.face)
     elif q.has("support_marker"):
         new_item.support_marker=q.support_marker.duplicate(true)
@@ -1220,13 +1227,14 @@ func snapshot() -> Dictionary:
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
             "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{}).duplicate(true)})
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
+        if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
         if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
     return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
 
 
 func restore_snapshot(data: Dictionary) -> bool:
-    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Timeline.valid_shot_camera(data) or data.items.size()>MAX_ITEMS:return false
+    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Appearance.valid_scene(data) or not Timeline.valid_shot_camera(data) or data.items.size()>MAX_ITEMS:return false
     var ids={}
     for row in data.items:
         if not row is Dictionary:return false
@@ -1260,6 +1268,7 @@ func restore_snapshot(data: Dictionary) -> bool:
         q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{}).duplicate(true);q["locked_joints"]=row.get("locked_joints",{})
         _apply_bones(q,row.get("bones",{}))
         if row.has("face"):_set_actor_face(q,row.face)
+        if row.has("wardrobe"):q.wardrobe=Appearance.packed_wardrobe(row.wardrobe)
         if row.has("grip"):q.grip=row.grip.duplicate(true)
         if row.has("support_marker"):q.support_marker=row.support_marker.duplicate(true)
     _refresh_items()
@@ -1463,9 +1472,14 @@ func _pick_file(role: String):
     var target=selected_id
     if role=="character" and (_find(target).is_empty() or _find(target).kind!="actor"):
         _message("Select an actor first.");return
+    var requested_project=project_id
+    var target_instance=0
+    if role=="character":target_instance=_find(target).node.get_instance_id()
     if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("pick_android_file"):
         android_pick_role=role
         android_pick_target=target
+        android_pick_project=requested_project
+        android_pick_actor_instance=target_instance
         wifi_direct.pick_android_file(role)
         return
     var dialog=FileDialog.new()
@@ -1479,7 +1493,7 @@ func _pick_file(role: String):
     add_child(dialog)
     dialog.canceled.connect(dialog.queue_free)
     dialog.file_selected.connect(func(path):
-        _accept_picked_file(role,target,path)
+        _accept_picked_file(role,target,path,requested_project,target_instance)
         dialog.queue_free()
     )
     dialog.popup_centered_ratio(.9)
@@ -1487,11 +1501,125 @@ func _pick_file(role: String):
 func _android_file_selected(path: String):
     var role=android_pick_role
     var target=android_pick_target
+    var requested_project=android_pick_project
+    var target_instance=android_pick_actor_instance
     android_pick_role=""
     android_pick_target=""
-    if role!="":_accept_picked_file(role,target,path)
+    android_pick_project=""
+    android_pick_actor_instance=0
+    if role!="" and not path.is_empty():_accept_picked_file(role,target,path,requested_project,target_instance)
 
-func _accept_picked_file(role: String,target: String,path: String):
+func _identity_edit_allowed(actor_id: String) -> bool:
+    var manifest=exchange_manifest
+    if manifest.is_empty():manifest=ShotExchange.load_manifest(_project_manifest_path())
+    if manifest.is_empty():return true
+    if manifest.get("project_id","")!=project_id or manifest.shots.size()!=timeline.shots.size():return false
+    for index in range(manifest.shots.size()):
+        var record=manifest.shots[index]
+        if record.status=="pending" and not FileAccess.file_exists(_exchange_original_request_path(record)):continue
+        for speaker in timeline.shot_speakers(index):
+            if speaker.actor_id==actor_id:return false
+    return true
+
+func _assign_actor_reference(actor_id: String,path: String) -> bool:
+    var item=_find(actor_id)
+    if item.is_empty() or item.kind!="actor" or not Appearance.valid_reference(path):return false
+    if not path.is_empty() and not FileAccess.file_exists(path):return false
+    if not _identity_edit_allowed(actor_id):
+        _message("Identity is locked by a preserved render request. Use a new actor or project to avoid changing completed/active shots.")
+        return false
+    # Update editable scene boundaries/keyframes only. Never mutate a saved
+    # immutable request, result, clip or revision history.
+    timeline.set_actor_reference(actor_id,path)
+    item.reference=path
+    _message("Identity reference cleared for "+item.label if path.is_empty() else "Identity photo assigned to "+item.label+" across its editable shots.")
+    return true
+
+func _set_actor_wardrobe(actor_id: String,value: Dictionary) -> bool:
+    var item=_find(actor_id)
+    if item.is_empty() or item.kind!="actor" or not Appearance.valid_wardrobe(value):return false
+    var packed=Appearance.packed_wardrobe(value)
+    if packed.is_empty():item.erase("wardrobe")
+    else:item.wardrobe=packed
+    return true
+
+func _edit_wardrobe() -> void:
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":
+        _message("Select an actor to edit clothing.")
+        return
+    var actor_id: String=item.id
+    var actor_node: Node3D=item.node
+    var requested_project=project_id
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Character wardrobe — "+item.label
+    dialog.ok_button_text="Save clothing"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(290,320)
+    var info=Label.new()
+    info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    info.text="Identity: "+item.label+" / "+item.preset.replace("_"," ")+". Clothing edits affect this pose only; save the shot boundary or keyframe."
+    layout.add_child(info)
+    var reference=item.get("reference","")
+    var thumbnail=TextureRect.new()
+    thumbnail.name="ActorIdentityThumbnail"
+    thumbnail.custom_minimum_size=Vector2(0,100)
+    thumbnail.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+    thumbnail.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    if reference!="":
+        var image=Image.load_from_file(reference)
+        if image!=null and not image.is_empty():thumbnail.texture=ImageTexture.create_from_image(image)
+    thumbnail.visible=thumbnail.texture!=null
+    layout.add_child(thumbnail)
+    var photo_label=Label.new()
+    photo_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    photo_label.text="Identity reference assigned (shared across this actor's shots)." if thumbnail.visible else "No identity image. Use Character photo to choose one."
+    layout.add_child(photo_label)
+    var fields={}
+    for key in Appearance.WARDROBE_FIELDS:
+        var field=LineEdit.new()
+        field.name="Wardrobe_"+key
+        field.placeholder_text=key.capitalize()+" — blank keeps reference"
+        field.max_length=160
+        field.text=item.get("wardrobe",{}).get(key,"")
+        layout.add_child(field)
+        fields[key]=field
+    var clear=CheckBox.new()
+    clear.name="ClearIdentityReference"
+    clear.text="Clear identity reference across actor's shots"
+    clear.visible=reference!=""
+    layout.add_child(clear)
+    var note=Label.new()
+    note.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    note.text="Clothing is stored as timed H3 intent. The approved wireframe mannequin remains unchanged; this is not a skin or garment simulation."
+    layout.add_child(note)
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var current=_find(actor_id)
+        if project_id!=requested_project or current.is_empty() or current.node!=actor_node:
+            note.text="Actor or project changed; edits were not applied."
+            return
+        var draft={}
+        for key in Appearance.WARDROBE_FIELDS:draft[key]=fields[key].text
+        if not Appearance.valid_wardrobe(draft):
+            note.text="Invalid clothing text. Use a single line per item."
+            return
+        if clear.button_pressed and not _assign_actor_reference(actor_id,""):
+            note.text="Identity is locked by an existing render request."
+            return
+        if _set_actor_wardrobe(actor_id,draft):
+            _message("Wardrobe saved for "+current.label+". Capture the pose to retain it.")
+            dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.85)
+
+func _accept_picked_file(role: String,target: String,path: String,requested_project: String="",target_instance: int=0):
+    if not requested_project.is_empty() and requested_project!=project_id:
+        _message("Picker belongs to a different project; file ignored.")
+        return
     match role:
         "project":
             _load_project_path(path)
@@ -1502,10 +1630,15 @@ func _accept_picked_file(role: String,target: String,path: String):
             if p!="" and set_background(p):_message("Background imported. Adjust camera and objects to match.")
             else:_message("Invalid background image.")
         "character":
-            var p=import_photo(path)
             var item=_find(target)
-            if p!="" and not item.is_empty():item["reference"]=p;_message("Identity photo assigned to "+item.label)
-            else:_message("Character photo not imported.")
+            if item.is_empty() or item.kind!="actor" or (target_instance!=0 and item.node.get_instance_id()!=target_instance):
+                _message("The selected actor was replaced or removed; photo ignored.")
+                return
+            if not _identity_edit_allowed(target):
+                _message("Identity locked by a preserved render request; photo not changed.")
+                return
+            var p=import_photo(path)
+            if p=="" or not _assign_actor_reference(target,p):_message("Character photo not imported.")
         "object":
             var p=_copy_asset(path,"glb")
             if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":_message("Object imported.")
@@ -1699,17 +1832,19 @@ func _sync_contacts() -> void:
         selection_marker.position=selected.node.position+Vector3(0,.012,0)
     _refresh_support_marker_preview()
 
-func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Array) -> bool:
+func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Array,offset: Array=[]) -> bool:
     var actor=_find(actor_id)
     var prop=_find(prop_id)
     if actor.is_empty() or prop.is_empty() or actor.kind!="actor" or prop.kind!="prop" or prop.preset not in ContactPose.HANDHELD or not ContactPose.valid_point(anchor):return false
+    if not offset.is_empty() and not ContactPose.valid_rotation(offset):return false
+    if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(anchor)):return false
     var hand=ContactPose.hand_marker(_rig(actor),side)
     if hand.is_empty():return false
     for item in items:
         if item.id!=prop_id and item.has("grip") and item.grip.actor_id==actor_id and item.grip.hand==side:return false
         if item.get("support",{}).get("id","")==prop_id:return false
     if prop.has("grip") and prop.grip.actor_id!=actor_id:return false
-    prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis)}
+    prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis) if offset.is_empty() else offset.duplicate(true)}
     _refresh_items()
     _sync_contacts()
     return true
@@ -1760,8 +1895,25 @@ func _edit_grip() -> void:
     hand.select(1)
     layout.add_child(hand)
     var fields=[]
+    var anchor_row=HFlowContainer.new()
+    layout.add_child(anchor_row)
     for label in ["Prop-local marker X","Prop-local marker Y","Prop-local marker Z"]:
-        fields.append(_spin(layout,label,-100,100,.01))
+        fields.append(_spin(anchor_row,label,-100,100,.01))
+    var orientation_row=HFlowContainer.new()
+    layout.add_child(orientation_row)
+    var angles=[]
+    for label in ["Grip pitch","Grip yaw","Grip roll"]:
+        var spin=_spin(orientation_row,label,-180,180,1)
+        spin.name=label.replace(" ","")
+        angles.append(spin)
+    var refresh_orientation=func():
+        var prop=choices[objects.selected]
+        var side=ContactPose.HANDS[hand.selected]
+        var marker=ContactPose.hand_marker(_rig(_find(actor_id)),side)
+        if marker.is_empty():return
+        var relative=prop.grip.rotation if prop.has("grip") and prop.grip.hand==side else ContactPose.relative_rotation(marker.transform.basis,prop.node.global_basis)
+        var euler=Basis(ContactPose.rotation(relative)).get_euler()*180.0/PI
+        for i in range(3):angles[i].value=euler[i]
     var refresh=func(index: int):
         var prop=choices[index]
         var anchor=ContactPose.point(prop.grip.anchor) if prop.has("grip") else ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
@@ -1769,18 +1921,21 @@ func _edit_grip() -> void:
         fields[0].value=anchor.x
         fields[1].value=anchor.y
         fields[2].value=anchor.z
+        refresh_orientation.call()
     objects.item_selected.connect(refresh)
+    hand.item_selected.connect(func(_index):refresh_orientation.call())
     refresh.call(0)
     var message=Label.new()
     message.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-    message.text="Set a contact marker on the prop's handle. Select the prop to release it."
+    message.text="Set a point on the actual handle and its orientation relative to the palm. Select the prop to release it."
     layout.add_child(message)
     dialog.add_child(layout)
     add_child(dialog)
     dialog.confirmed.connect(func():
         var side=ContactPose.HANDS[hand.selected]
-        if not attach_hand_grip(actor_id,choices[objects.selected].id,side,[fields[0].value,fields[1].value,fields[2].value]):
-            message.text="Could not lock grip. Check hand rig and existing contacts."
+        var q=Basis.from_euler(Vector3(angles[0].value,angles[1].value,angles[2].value)*PI/180.0).get_rotation_quaternion().normalized()
+        if not attach_hand_grip(actor_id,choices[objects.selected].id,side,[fields[0].value,fields[1].value,fields[2].value],[q.x,q.y,q.z,q.w]):
+            message.text="Could not lock grip. Check hand rig, prop-local bounds and existing contacts."
             return
         var marker=ContactPose.hand_marker(_rig(_find(actor_id)),side)
         _message("Palm contact locked." if marker.palm else "Wrist contact locked; finger landmarks unavailable.")
@@ -1897,6 +2052,101 @@ func _pose_on_object():
     if pose_on_support(selected_id,str(support_menu.get_item_metadata(support_menu.selected))):_message("Support contact locked. Release to move independently.")
     else:_message("Select an actor, then choose its support object.")
 
+func _pose_actor_scope() -> Array:
+    var actors=[]
+    var known=timeline.characters()
+    var recorded={}
+    for i in range(known.size()):
+        var previous=known[i]
+        var current=_find(previous.id)
+        var actor=previous if current.is_empty() else current
+        actors.append({"id":actor.id,"code":"S"+str(i+1),"subject":actor.get("subject",""),"label":actor.get("label",""),"preset":actor.get("preset","")})
+        recorded[actor.id]=true
+    for item in items:
+        if item.kind!="actor" or recorded.has(item.id):continue
+        actors.append({"id":item.id,"code":"S"+str(actors.size()+1),"subject":item.get("subject",""),"label":item.label,"preset":item.preset})
+    return actors
+
+func _paste_pose_instruction() -> void:
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":
+        _message("Select an actor before pasting a pose.")
+        return
+    var id: String=item.id
+    var actor_node: Node3D=item.node
+    var requested_project=project_id
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Pose instruction — "+item.label
+    dialog.ok_button_text="Apply pose"
+    var field=TextEdit.new()
+    field.name="DirectPoseInstruction"
+    field.custom_minimum_size=Vector2(320,130)
+    field.placeholder_text="Example: stand on left foot; raise right arm"
+    dialog.add_child(field)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var current=_find(id)
+        if project_id!=requested_project or current.is_empty() or current.node!=actor_node:
+            _message("Actor or project changed; pose not applied.")
+        else:
+            _select(id)
+            _apply_pose_instruction(current,field.text)
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.85)
+
+# Kinematic one-foot stance. Keep an explicit planted-foot floor anchor,
+# reject unsupported or locked rigs without silently altering the pose.
+func _pose_on_one_foot(item: Dictionary,requested_side: String) -> bool:
+    var rig=_rig(item)
+    if rig==null or ContactPose.locked_support(item.get("support",{})):return false
+    var side="right" if requested_side=="right" else "left"
+    var lifted="left" if side=="right" else "right"
+    var bones={}
+    for leg_side in [side,lifted]:
+        for part in ["UpLeg","Leg","Foot","ToeBase"]:
+            var name=leg_side.capitalize()+part
+            var index=ContactPose.bone(rig,name)
+            if index<0 or (part!="ToeBase" and item.get("locked_joints",{}).has(rig.get_bone_name(index))):return false
+            bones[name]=index
+    var pelvis=ContactPose.pelvis(rig)
+    if pelvis<0:return false
+    var saved=_bone_snapshot(item)
+    var saved_transform: Transform3D=item.node.global_transform
+    rig.force_update_all_bone_transforms()
+    var planted_foot=bones[side.capitalize()+"Foot"]
+    var planted_toe=bones[side.capitalize()+"ToeBase"]
+    var original=rig.to_global(rig.get_bone_global_pose(planted_foot).origin)
+    # Stand upright while retaining the actor's horizontal facing direction.
+    var yaw=item.node.rotation.y
+    item.node.rotation=Vector3(0,yaw,0)
+    rig.force_update_all_bone_transforms()
+    var hip=rig.get_bone_global_pose(bones[side.capitalize()+"UpLeg"]).origin
+    var center=rig.get_bone_global_pose(pelvis).origin
+    var inward=Vector3(center.x-hip.x,0,center.z-hip.z)
+    if inward.length()>.001:inward=inward.normalized()*.20
+    _aim_segment(rig,side.capitalize()+"UpLeg",side.capitalize()+"Leg",Vector3.DOWN+inward)
+    _aim_segment(rig,side.capitalize()+"Leg",side.capitalize()+"Foot",Vector3.DOWN)
+    _aim_segment(rig,side.capitalize()+"Foot",side.capitalize()+"ToeBase",Vector3(0,-.12,1))
+    _aim_segment(rig,lifted.capitalize()+"UpLeg",lifted.capitalize()+"Leg",Vector3(0,-.35,1))
+    _aim_segment(rig,lifted.capitalize()+"Leg",lifted.capitalize()+"Foot",Vector3(0,-.7,-.7))
+    _aim_segment(rig,lifted.capitalize()+"Foot",lifted.capitalize()+"ToeBase",Vector3(0,-.12,1))
+    rig.force_update_all_bone_transforms()
+    var foot_world=rig.to_global(rig.get_bone_global_pose(planted_foot).origin)
+    var toe_world=rig.to_global(rig.get_bone_global_pose(planted_toe).origin)
+    var raised_foot=rig.to_global(rig.get_bone_global_pose(bones[lifted.capitalize()+"Foot"]).origin)
+    var raised_toe=rig.to_global(rig.get_bone_global_pose(bones[lifted.capitalize()+"ToeBase"]).origin)
+    var ground=minf(foot_world.y,toe_world.y)
+    if minf(raised_foot.y,raised_toe.y)-ground<.05:
+        item.node.global_transform=saved_transform
+        _apply_bones(item,saved)
+        return false
+    item.node.global_position+=Vector3(original.x-foot_world.x,.025-ground,original.z-foot_world.z)
+    _sync_contacts()
+    _refresh_joint_controls()
+    return true
+
 func _pose_from_shot_text() -> void:
     # Match whole phrases, not isolated words, to avoid accidental limb poses.
     # Only the explicitly selected actor is changed.
@@ -1908,7 +2158,22 @@ func _pose_from_shot_text() -> void:
         _message("Select a shot containing pose instructions.")
         return
     # Read the current editor text, including edits not yet saved to the timeline.
-    var instruction=action_field.text.to_lower() if action_field!=null else str(timeline.shots[shot_index].action).to_lower()
+    var instruction=action_field.text if action_field!=null else str(timeline.shots[shot_index].action)
+    _apply_pose_instruction(item,instruction)
+
+func _apply_pose_instruction(item: Dictionary,text: String) -> void:
+    var scoped=PoseText.selected(text,_pose_actor_scope(),item.id)
+    var instruction: String=scoped.text.to_lower()
+    if instruction.strip_edges().is_empty():
+        _message("No unambiguous instruction for the selected actor; nothing changed.")
+        return
+    var stance=PoseText.planted_foot(instruction)
+    if not stance.is_empty():
+        if not _pose_on_one_foot(item,stance):
+            _message("One-foot pose not applied. Release furniture support or leg locks and check the actual rig.")
+            return
+        _message("One-foot pose applied on "+("right" if stance=="right" else "left")+" foot"+(" (default side)" if stance=="one" else "")+". Refine manually. Other instructions were not automatically applied.")
+        return
     var rig=_rig(item)
     if rig==null:return
     # Accept natural phrasing such as "she raises her left arm" rather than
@@ -1947,7 +2212,34 @@ func _pose_from_shot_text() -> void:
     if support_type.is_empty():
         for phrase in ["sit on couch","sits on couch","sitting on couch","sit on sofa","sits on sofa"]:
             if instruction.contains(phrase):support_type="Couch"
-    if not support_type.is_empty():
+    # Explicit imported furniture names take precedence over generic
+    # nearest-object matching. A valid authored surface is still required.
+    var named_mode=""
+    var named_matches=[]
+    var support_phrase=RegEx.new()
+    support_phrase.compile("\\b(sit|sits|sitting|lie|lies|lying|lay|lays|recline)\\s+(?:on|in)\\s+")
+    var support_match=support_phrase.search(instruction)
+    if support_match!=null:
+        named_mode="seated" if support_match.get_string(1).begins_with("sit") else "lying"
+        var target_text=PoseText.words(instruction.substr(support_match.get_end()))
+        for candidate in items:
+            if candidate.kind=="prop" and not candidate.label.strip_edges().is_empty() and target_text.contains(PoseText.words(candidate.label)):
+                named_matches.append(candidate)
+    if named_matches.size()>1:
+        _message("Multiple named supports match; select the intended object manually.")
+        return
+    if named_matches.size()==1:
+        var named=named_matches[0]
+        if ContactPose.support_mode(named)!=named_mode:
+            _message("Named object has no matching available sitting/lying surface.")
+            return
+        if not pose_on_support(item.id,named.id):
+            _message("Could not lock the named support.")
+            return
+        item=_find(item.id)
+        rig=_rig(item)
+        support_type=named.label
+    elif not support_type.is_empty():
         var closest_id=""
         var closest_distance=INF
         for candidate in items:
@@ -2055,7 +2347,9 @@ func _pose_from_shot_text() -> void:
         rig.force_update_all_bone_transforms()
         _sync_contacts()
         _refresh_joint_controls()
-        _message("Applied furniture pose and "+str(applied)+" limb directions. Refine and save the pose." if not support_type.is_empty() else "Applied "+str(applied)+" limb directions. Refine and save the pose.")
+        var result="Applied furniture pose and "+str(applied)+" limb directions. Refine and save the pose." if not support_type.is_empty() else "Applied "+str(applied)+" limb directions. Refine and save the pose."
+        if scoped.skipped>0:result+=" Skipped "+str(scoped.skipped)+" other/ambiguous clauses."
+        _message(result)
     else:
         _message("No supported limb instruction found; pose manually.")
 
@@ -2995,6 +3289,9 @@ func _exchange_poll_incoming():
 ## Local-file shot exchange UI. Mobile transport is NOT connected in this checkpoint.
 func _exchange_prepare():
     _commit_fields()
+    if not timeline.identity_issues().is_empty():
+        _message("Conflicting actor identity references or body types. Correct identity before transfer.")
+        return
     if timeline.shots.is_empty():
         _message("Add a shot before preparing exchange")
         return
@@ -3036,6 +3333,9 @@ func _exchange_prepare():
         _message("Could not save exchange manifest; existing state retained")
 
 func _exchange_require_manifest() -> bool:
+    if not timeline.identity_issues().is_empty():
+        _message("Conflicting actor identity references or body types. Correct identity before transfer.")
+        return false
     if exchange_manifest.is_empty():
         exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
     if exchange_manifest.is_empty():

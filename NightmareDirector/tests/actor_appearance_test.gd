@@ -1,0 +1,156 @@
+extends SceneTree
+const Appearance=preload("res://actor_appearance.gd")
+const Timeline=preload("res://shot_timeline.gd")
+const Bundle=preload("res://project_bundle.gd")
+const Exchange=preload("res://shot_exchange.gd")
+
+func _initialize():
+    call_deferred("_run")
+
+func _fixture() -> PackedScene:
+    var node=Node3D.new()
+    var rig=Skeleton3D.new()
+    node.add_child(rig)
+    rig.owner=node
+    rig.add_bone("Hips")
+    var mesh=MeshInstance3D.new()
+    mesh.mesh=BoxMesh.new()
+    node.add_child(mesh)
+    mesh.owner=node
+    var packed=PackedScene.new()
+    assert(packed.pack(node)==OK)
+    node.free()
+    return packed
+
+func _photo(color: Color) -> String:
+    var img=Image.create_empty(8,8,false,Image.FORMAT_RGB8)
+    img.fill(color)
+    var path="user://appearance_"+str(Time.get_ticks_usec())+".png"
+    assert(img.save_png(path)==OK)
+    return path
+
+func _actor(scene: Dictionary,id: String) -> Dictionary:
+    for item in scene.items:
+        if item.id==id:return item
+    return {}
+
+func _run():
+    var editor=load("res://main.tscn").instantiate()
+    var fixture=_fixture()
+    editor.loaded_assets={"slim_man":fixture,"slim_woman":fixture}
+    root.add_child(editor)
+    await process_frame
+    var a: String=editor.items[0].id
+    var b: String=editor.items[1].id
+    var red=_photo(Color.RED)
+    var green=_photo(Color.GREEN)
+    assert(editor.timeline.append_shot(editor.snapshot(),true)==0)
+    assert(editor.timeline.append_shot(editor.snapshot(),false)==1)
+    editor.shot_index=0
+    editor._refresh_shots()
+    var project: String=editor.project_id
+    var instance_id: int=editor._find(a).node.get_instance_id()
+    # A Gallery result targets the originally selected actor, not the
+    # actor selected while the external chooser was open.
+    editor._select(b)
+    editor._accept_picked_file("character",a,red,project,instance_id)
+    var ref_a: String=editor._find(a).reference
+    assert(not ref_a.is_empty() and FileAccess.file_exists(ref_a))
+    assert(editor._find(b).get("reference","").is_empty())
+    for shot in editor.timeline.shots:
+        assert(_actor(shot.start,a).reference==ref_a and _actor(shot.end,a).reference==ref_a)
+    editor._accept_picked_file("character",b,green,"different_project",editor._find(b).node.get_instance_id())
+    assert(editor._find(b).get("reference","").is_empty())
+    editor._accept_picked_file("character",b,green,project,editor._find(b).node.get_instance_id())
+    var ref_b: String=editor._find(b).reference
+    assert(ref_b!=ref_a)
+    editor._select(a)
+    var before=editor.snapshot()
+    editor._edit_wardrobe()
+    var dialog: ConfirmationDialog
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.title.begins_with("Character wardrobe"):dialog=candidate
+    assert(dialog!=null)
+    assert(dialog.find_child("ActorIdentityThumbnail",true,false).texture!=null)
+    dialog.find_child("Wardrobe_top",true,false).text="plain blue jacket"
+    dialog.canceled.emit()
+    await process_frame
+    assert(editor.snapshot()==before)
+    editor._edit_wardrobe()
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.title.begins_with("Character wardrobe"):dialog=candidate
+    dialog.find_child("Wardrobe_top",true,false).text="plain white hoodie"
+    dialog.find_child("Wardrobe_bottom",true,false).text="blue jeans"
+    dialog.find_child("Wardrobe_footwear",true,false).text="sneakers"
+    dialog.confirmed.emit()
+    await process_frame
+    assert(editor._find(a).wardrobe.top=="plain white hoodie")
+    assert(not editor._find(b).has("wardrobe"))
+    assert(editor._find(a).reference==ref_a)
+    assert(editor._bone_snapshot(editor._find(a))==_actor(before,a).bones)
+    assert(not editor._set_actor_wardrobe(a,{"top":"one\ntwo"}))
+    assert(not editor._set_actor_wardrobe(a,{"body_type":"different"}))
+    # Explicit clothing at an interior pose, then explicit return to
+    # reference outfit at the ending pose.
+    var first=editor.snapshot()
+    assert(editor.timeline.set_boundary(0,"start",first,red))
+    assert(editor._set_actor_wardrobe(a,{"top":"black coat","bottom":"blue jeans"}))
+    assert(editor.timeline.set_keyframe(0,27,editor.snapshot(),red,"clothing change"))
+    assert(editor._set_actor_wardrobe(a,{}))
+    assert(editor.timeline.set_boundary(0,"end",editor.snapshot(),green))
+    assert(editor.timeline.set_boundary(1,"end",editor.snapshot(),green))
+    editor.timeline.shots[0].action="Walk across the park."
+    var wire=editor.timeline.wire_dict()
+    var compiled: String=wire.shots[0].action
+    assert(compiled.contains("S1") and compiled.contains("plain white hoodie") and compiled.contains("black coat") and compiled.contains("return to the clothing defined") and compiled.contains("preserve face, hair and body proportions"))
+    assert(wire.shots[0].action_legacy=="Walk across the park.")
+    assert(not wire.shots[1].action.contains("black coat"))
+    var imported=Timeline.new()
+    assert(imported.from_dict(JSON.parse_string(JSON.stringify(wire))))
+    assert(imported.wire_dict().shots[0].action==compiled)
+    assert(imported.characters()[0].reference==ref_a and imported.characters()[1].reference==ref_b)
+    # Timeline restore rejects malformed wardrobe independently of identity.
+    var invalid=first.duplicate(true)
+    _actor(invalid,a).wardrobe={"top":123}
+    assert(not editor.restore_snapshot(invalid))
+    assert(not editor.timeline.set_boundary(0,"end",invalid))
+    # Conflicting legacy references may be inspected but never exported or sent.
+    var conflict=editor.timeline.to_dict()
+    _actor(conflict.shots[0].keyframes[0].scene,a).reference=ref_b
+    assert(imported.from_dict(conflict))
+    assert(not imported.identity_issues().is_empty())
+    var destination="user://appearance_test_"+str(Time.get_ticks_usec())+".zip"
+    assert(Bundle.write(destination,imported,editor.snapshot(),"").contains("conflicting actor"))
+    assert(imported.set_actor_reference(a,ref_a))
+    assert(imported.identity_issues().is_empty())
+    assert(Bundle.write(destination,imported,editor.snapshot(),"").begins_with("Director project exported"))
+    var zip=ZIPReader.new()
+    assert(zip.open(destination)==OK)
+    var archived=JSON.parse_string(zip.read_file("Workflow/timeline.json").get_string_from_utf8())
+    assert(_actor(archived.shots[0].start,a).reference.begins_with("Assets/"))
+    assert(_actor(archived.shots[0].start,a).wardrobe.top=="plain white hoodie")
+    assert(archived.shots[0].action.contains("black coat"))
+    zip.close()
+    # Active/finished requests protect a stable identity; wardrobe edits
+    # remain separately editable and do not rewrite immutable request state.
+    editor.exchange_manifest=Exchange.new_manifest(project,editor.timeline.to_dict())
+    assert(Exchange.mark_generating(editor.exchange_manifest,0))
+    assert(not editor._assign_actor_reference(a,ref_b))
+    assert(editor._find(a).reference==ref_a)
+    editor.exchange_manifest={}
+    assert(editor.restore_snapshot(first))
+    assert(editor._find(a).wardrobe.top=="plain white hoodie")
+    editor._accept_picked_file("character",a,green,project,instance_id)
+    assert(editor._find(a).reference==ref_a) # old actor instance replaced
+    # A fresh actor can intentionally duplicate an outfit, not share mutable wardrobe data.
+    editor._select(a)
+    editor.duplicate_selected()
+    var duplicate_id: String=editor.selected_id
+    assert(duplicate_id!=a and editor._find(duplicate_id).wardrobe==editor._find(a).wardrobe)
+    assert(editor._set_actor_wardrobe(duplicate_id,{"top":"red shirt"}))
+    assert(editor._find(a).wardrobe.top=="plain white hoodie")
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(destination))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(red))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(green))
+    print("DIRECTOR_ACTOR_APPEARANCE_REGRESSIONS_PASSED")
+    quit(0)

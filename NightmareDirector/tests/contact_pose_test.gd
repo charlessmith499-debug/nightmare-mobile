@@ -110,6 +110,11 @@ func _test_custom_support(editor,actor_id: String,other_id: String) -> void:
     assert(not editor.support_marker_preview.visible) # camera selection cleared the prop selection
     editor._select(id)
     assert(editor.support_marker_preview.visible)
+    # A named pose instruction resolves the imported support marker rather
+    # than choosing an unrelated built-in piece of furniture.
+    editor._select(actor_id)
+    editor._apply_pose_instruction(editor._find(actor_id),"lie on Imported platform")
+    assert(editor._find(actor_id).support.id==id)
     # Actor follows the authored anchor and frame, not GLB center/height.
     assert(editor.pose_on_support(actor_id,id))
     _check_support(editor,actor_id)
@@ -192,7 +197,12 @@ func _run():
     _check_support(editor,actor_id)
     assert(not editor.attach_hand_grip(actor_id,bed,"left",[0,0,0]))
     assert(not editor.attach_hand_grip(actor_id,prop,"right",[0,INF,0]))
-    assert(editor.attach_hand_grip(actor_id,prop,"right",[0,.1,0]))
+    assert(not editor.attach_hand_grip(actor_id,prop,"right",[20,20,20]))
+    assert(not editor.attach_hand_grip(actor_id,prop,"right",[0,.1,0],[0,0,0,0]))
+    var tilt=Quaternion(Vector3.RIGHT,PI/4)
+    assert(editor.attach_hand_grip(actor_id,prop,"right",[0,.1,0],[tilt.x,tilt.y,tilt.z,tilt.w]))
+    var palm=Contact.hand_marker(editor._rig(editor._find(actor_id)),"right")
+    assert(editor._find(prop).node.global_basis.orthonormalized().is_equal_approx(palm.transform.basis*Basis(tilt)))
     _check_grip(editor,prop)
     assert(not editor.attach_hand_grip(other_id,prop,"left",[0,.1,0]))
     assert(not editor.attach_hand_grip(actor_id,other,"right",[0,.15,0]))
