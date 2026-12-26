@@ -4,7 +4,9 @@ const Bridge=preload("res://director_tcp_bridge.gd")
 func _initialize() -> void:
     call_deferred("_run")
 func request(bridge, client: StreamPeerTCP, token: String, kind: String, payload: Dictionary) -> Dictionary:
-    client.put_data((JSON.stringify({"token":token,"type":kind,"payload":payload})+"\n").to_utf8_buffer())
+    var message={"bridge_version":1,"token":token,"type":kind,"payload":payload}
+    if kind=="SHOT_COMPLETE":message=payload
+    client.put_data((JSON.stringify(message)+"\n").to_utf8_buffer())
     var response=""
     for i in range(120):
         client.poll()
@@ -20,11 +22,12 @@ func _run() -> void:
     var bridge=Bridge.new()
     var token="director-test-token-123456789"
     var suffix=Crypto.new().generate_random_bytes(8).hex_encode()
+    var processed="user://processed_"+suffix
     var incoming="user://bridge_test_in_"+suffix
     var outgoing="user://bridge_test_out_"+suffix
     assert(bridge.start(token,incoming,outgoing,"not-an-ip")==ERR_INVALID_PARAMETER)
     assert(not bridge.server.is_listening())
-    assert(bridge.start(token,incoming,outgoing,"127.0.0.1")==OK)
+    assert(bridge.start(token,incoming,outgoing,"127.0.0.1",processed)==OK)
     var client=StreamPeerTCP.new()
     assert(client.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
     for i in range(100):
@@ -33,7 +36,7 @@ func _run() -> void:
         if client.get_status()==StreamPeerTCP.STATUS_CONNECTED:break
         await process_frame
     assert(client.get_status()==StreamPeerTCP.STATUS_CONNECTED)
-    client.put_data((JSON.stringify({"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
+    client.put_data((JSON.stringify({"bridge_version":1,"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
     var response=""
     for i in range(120):
         client.poll()
@@ -43,7 +46,7 @@ func _run() -> void:
             if response.contains("\n"):break
         await process_frame
     assert(response.contains("\"type\":\"EMPTY\""))
-    client.put_data((JSON.stringify({"token":token,"type":"H3_SETTINGS","payload":{"width":640,"height":384,"frames":36,"fps":29.97}})+"\n").to_utf8_buffer())
+    client.put_data((JSON.stringify({"bridge_version":1,"token":token,"type":"H3_SETTINGS","payload":{"width":640,"height":384,"frames":36,"fps":29.97}})+"\n").to_utf8_buffer())
     response=""
     for i in range(120):
         client.poll()
@@ -159,7 +162,7 @@ func _run() -> void:
         if bridge.peer!=null:break
         await process_frame
     assert(bridge.peer!=null)
-    partial.put_data((JSON.stringify({"token":token,"type":"SHOT_COMPLETE"}) + "truncated").to_utf8_buffer())
+    partial.put_data((JSON.stringify({"bridge_version":1,"token":token,"type":"SHOT_COMPLETE"}) + "truncated").to_utf8_buffer())
     for i in range(10):
         partial.poll()
         bridge.poll()
@@ -185,7 +188,7 @@ func _run() -> void:
         bridge.poll()
         if recovered.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
         await process_frame
-    recovered.put_data((JSON.stringify({"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
+    recovered.put_data((JSON.stringify({"bridge_version":1,"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
     response=""
     for i in range(120):
         recovered.poll()
@@ -207,8 +210,13 @@ func _run() -> void:
     frame.fill(Color.RED)
     var png=frame.save_png_to_buffer()
     assert(not png.is_empty())
-    var completion={"type":"SHOT_COMPLETE","project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"ending_frames":["end.png"]}
-    var request={"token":token,"type":"SHOT_COMPLETE","result":completion,"images":[{"name":"end.png","base64":Marshalls.raw_to_base64(png)}]}
+    var completion={"type":"SHOT_COMPLETE","version":1,"clip_uri":"phone://clip.mp4","project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"ending_frames":["end.png"]}
+    var request={"bridge_version":1,"token":token,"type":"SHOT_COMPLETE","result":completion,"images":[{"name":"end.png","base64":Marshalls.raw_to_base64(png)}]}
+    for change in [{"version":2},{"version":null},{"clip_uri":" "},{"clip_uri":false},{"project_id":"wrong"},{"revision":1}]:
+        var invalid=request.duplicate(true)
+        invalid.result.merge(change,true)
+        assert((await self.request(bridge,recovered,token,"SHOT_COMPLETE",invalid)).type=="ERROR")
+        assert(FileAccess.file_exists(queued_path))
     print("CHECKPOINT_ID_DIAGNOSTIC project=",bridge._safe_id("checkpoint_project")," shot=",bridge._safe_id("checkpoint_shot")," revision_type=",typeof(completion["revision"])," revision=",completion["revision"])
     recovered.put_data((JSON.stringify(request)+"\n").to_utf8_buffer())
     response=""
@@ -230,13 +238,19 @@ func _run() -> void:
     assert(FileAccess.get_file_as_bytes(asset)==png)
     recovered.disconnect_from_host()
     bridge.stop()
-    assert(bridge.start(token,incoming,outgoing,"127.0.0.1")==OK)
+    assert(bridge.start(token,incoming,outgoing,"127.0.0.1",processed)==OK)
     assert(FileAccess.file_exists(committed))
     assert(FileAccess.get_file_as_bytes(asset)==png)
     assert(bridge.phone_settings().width==640)
     assert(bridge.matching_render_status("checkpoint_project",manifest).progress_percent==17)
     assert(not bridge.is_control_live("H3_SETTINGS"))
     assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
+    assert(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(processed))==OK)
+    assert(DirAccess.rename_absolute(ProjectSettings.globalize_path(committed),ProjectSettings.globalize_path(processed.path_join(committed.get_file())))==OK)
+    # Reproduce a crash after result commit but before queue deletion.
+    outgoing_file=FileAccess.open(queued_path,FileAccess.WRITE)
+    outgoing_file.store_string(JSON.stringify(queued))
+    outgoing_file.close()
     var restarted=StreamPeerTCP.new()
     assert(restarted.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
     for i in range(100):
@@ -247,6 +261,10 @@ func _run() -> void:
     assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
     assert((await self.request(bridge,restarted,token,"RENDER_STATUS",status)).get("type")=="ACK")
     assert(bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
+    assert((await self.request(bridge,restarted,token,"PULL",{})).type=="EMPTY")
+    var conflict=request.duplicate(true)
+    conflict.result.clip_uri="phone://other.mp4"
+    assert((await self.request(bridge,restarted,token,"SHOT_COMPLETE",conflict)).type=="ERROR")
     restarted.put_data((JSON.stringify(request)+"\n").to_utf8_buffer())
     response=""
     for i in range(120):
@@ -258,6 +276,7 @@ func _run() -> void:
         await process_frame
     var duplicate=JSON.parse_string(response.strip_edges())
     assert(duplicate.get("type")=="RECEIVED" and duplicate.get("duplicate",false))
+    assert(duplicate.project_id==completion.project_id and not FileAccess.file_exists(queued_path))
     var stale=request.duplicate(true)
     stale["result"]["revision"]=1
     restarted.put_data((JSON.stringify(stale)+"\n").to_utf8_buffer())
@@ -271,6 +290,12 @@ func _run() -> void:
         await process_frame
     assert(JSON.parse_string(response.strip_edges()).get("type")=="ERROR")
     assert(FileAccess.get_file_as_bytes(asset)==png)
+    restarted.put_data((JSON.stringify({"token":token,"bridge_version":2,"type":"PULL"})+"\n").to_utf8_buffer())
+    for i in range(120):
+        bridge.poll()
+        if bridge.peer==null:break
+        await process_frame
+    assert(bridge.peer==null and bridge.compatibility_error.contains("Incompatible"))
     restarted.disconnect_from_host()
     bridge.stop()
     assert(not bridge.server.is_listening())

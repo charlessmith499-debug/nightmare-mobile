@@ -11,7 +11,7 @@ class DirectorBridgeClientTest {
     @Test fun rejectsMalformedPairingBeforeOpeningSocket() {
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(
-                """{"transport":"bluetooth","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+                """{"bridge_version":1,"transport":"bluetooth","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             )
         }
     }
@@ -19,12 +19,12 @@ class DirectorBridgeClientTest {
     @Test fun rejectsInvalidPortAndShortToken() {
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(
-                """{"transport":"wifi_direct","host":"127.0.0.1","port":9999,"token":"1234567890123456"}"""
+                """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":9999,"token":"1234567890123456"}"""
             )
         }
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(
-                """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"short"}"""
+                """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"short"}"""
             )
         }
     }
@@ -33,7 +33,7 @@ class DirectorBridgeClientTest {
         val states = mutableListOf<String>()
         val session = DirectorBridgeSession { states.add(it) }
         session.setPairing(
-            """{"transport":"wifi_direct","host":"192.168.49.1","port":47651,"token":"1234567890123456"}"""
+            """{"bridge_version":1,"transport":"wifi_direct","host":"192.168.49.1","port":47651,"token":"1234567890123456"}"""
         )
         session.onGroupOwner("192.168.49.2")
         assertEquals("owner_mismatch", states.last())
@@ -66,7 +66,7 @@ class DirectorBridgeClientTest {
                     requests
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeSession {}.use { session ->
                 session.setPairing(pairing)
                 session.onGroupOwner("127.0.0.1")
@@ -99,7 +99,7 @@ class DirectorBridgeClientTest {
         val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
         server.soTimeout = 5000
         try {
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
                 server.accept().use { remote ->
                     remote.soTimeout = 250
@@ -133,9 +133,9 @@ class DirectorBridgeClientTest {
                     request
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
-                val result = JSONObject().put("type", "SHOT_COMPLETE")
+                val result = JSONObject().put("type", "SHOT_COMPLETE").put("version", 1).put("clip_uri", "phone://clip")
                     .put("project_id", "project1").put("shot_id", "shot1")
                     .put("revision", 1)
                     .put("ending_frames", org.json.JSONArray().put("frame.png"))
@@ -156,6 +156,18 @@ class DirectorBridgeClientTest {
     }
 
 
+    @Test fun unsupportedBridgeVersionRevokesPendingConnection() {
+        val session = DirectorBridgeSession {}
+        val pairing = JSONObject("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+        for (version in listOf(2, "1", null)) {
+            session.setPairing(pairing.put("bridge_version", 1).toString())
+            assertThrows(IllegalArgumentException::class.java) {
+                session.setPairing(pairing.put("bridge_version", version).toString())
+            }
+            assertEquals(null, session.reserveGroupOwner("127.0.0.1"))
+        }
+    }
+
     @Test fun duplicateShotCompletionReceivesIdempotentAcknowledgement() {
         val server = ServerSocket(DirectorBridgeClient.PORT, 1,
             java.net.InetAddress.getByName("127.0.0.1"))
@@ -168,10 +180,10 @@ class DirectorBridgeClientTest {
                     val reader = socket.getInputStream().bufferedReader()
                     val writer = socket.getOutputStream().bufferedWriter()
                     val requests = mutableListOf<JSONObject>()
-                    repeat(2) { index ->
+                    repeat(3) { index ->
                         requests.add(JSONObject(reader.readLine()))
-                        writer.write(JSONObject().put("type", "RECEIVED")
-                            .put("shot_id", "shot1").put("revision", 2)
+                        writer.write(JSONObject().put("type", "RECEIVED").put("project_id", "project1")
+                            .put("shot_id", "shot1").put("revision", if (index == 2) 1 else 2)
                             .put("duplicate", index == 1).toString())
                         writer.newLine()
                         writer.flush()
@@ -179,8 +191,8 @@ class DirectorBridgeClientTest {
                     requests
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
-            val result = JSONObject().put("type", "SHOT_COMPLETE")
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val result = JSONObject().put("type", "SHOT_COMPLETE").put("version", 1).put("clip_uri", "phone://clip")
                 .put("project_id", "project1").put("shot_id", "shot1")
                 .put("revision", 2).put("ending_frames", org.json.JSONArray().put("end.png"))
             val images = org.json.JSONArray().put(JSONObject()
@@ -188,9 +200,10 @@ class DirectorBridgeClientTest {
             DirectorBridgeClient.connect(pairing).use { client ->
                 assertEquals(false, client.submitShotResult(result, images).getBoolean("duplicate"))
                 assertEquals(true, client.submitShotResult(result, images).getBoolean("duplicate"))
+                assertThrows(IllegalArgumentException::class.java) { client.submitShotResult(result, images) }
             }
             val requests = received.get(8, TimeUnit.SECONDS)
-            assertEquals(2, requests.size)
+            assertEquals(3, requests.size)
             assertEquals(requests[0].toString(), requests[1].toString())
             requests.forEach {
                 assertEquals("SHOT_COMPLETE", it.getString("type"))
@@ -228,7 +241,7 @@ class DirectorBridgeClientTest {
             val states = mutableListOf<String>()
             val session = DirectorBridgeSession { states.add(it) }
             try {
-                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
                 session.onGroupOwner("127.0.0.1")
                 assertEquals("connected", states.last())
                 assertThrows(java.io.EOFException::class.java) { session.pull() }
@@ -275,7 +288,7 @@ class DirectorBridgeClientTest {
             val states = mutableListOf<String>()
             val session = DirectorBridgeSession { states.add(it) }
             try {
-                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
                 session.onGroupOwner("127.0.0.1")
                 assertEquals("EMPTY", session.pull().getString("type"))
                 session.onGroupOwner("127.0.0.1")
@@ -309,7 +322,7 @@ class DirectorBridgeClientTest {
                     writer.flush()
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
                 val error = assertThrows(IllegalArgumentException::class.java) { client.exchange("H3_SETTINGS") }
                 assertEquals("Director reply exceeds control limit", error.message)
@@ -326,13 +339,13 @@ class DirectorBridgeClientTest {
         val server = ServerSocket(DirectorBridgeClient.PORT, 1,
             java.net.InetAddress.getByName("127.0.0.1"))
         server.soTimeout = 5000
-        val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+        val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
         try {
             DirectorBridgeClient.connect(pairing).use { client ->
                 val images = org.json.JSONArray().put(JSONObject()
                     .put("name", "end.png").put("base64", "aGVsbG8="))
                 for (revision in listOf("2", 1.5, 0, -1, 2147483648L)) {
-                    val result = JSONObject().put("type", "SHOT_COMPLETE")
+                    val result = JSONObject().put("type", "SHOT_COMPLETE").put("version", 1).put("clip_uri", "phone://clip")
                         .put("project_id", "project1").put("shot_id", "shot1")
                         .put("revision", revision)
                     assertThrows(IllegalArgumentException::class.java) {
@@ -365,7 +378,7 @@ class DirectorBridgeClientTest {
                     writer.flush()
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
                 assertEquals(90_000, client.pull().getJSONObject("payload").getString("shot").length)
             }
@@ -391,7 +404,7 @@ class DirectorBridgeClientTest {
                     writer.flush()
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
                 val error = assertThrows(IllegalArgumentException::class.java) { client.pull() }
                 assertEquals("Director reply exceeds control limit", error.message)
@@ -422,7 +435,7 @@ class DirectorBridgeClientTest {
                     writer.flush()
                 }
             }
-            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
             DirectorBridgeClient.connect(pairing).use { client ->
                 val error = assertThrows(IllegalArgumentException::class.java) { client.pull() }
                 assertEquals("Director reply exceeds control limit", error.message)
@@ -439,7 +452,7 @@ class DirectorBridgeClientTest {
         val states = mutableListOf<String>()
         val session = DirectorBridgeSession { states.add(it) }
         session.setPairing(
-            """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
         )
         session.close()
         session.onGroupOwner("127.0.0.1")
@@ -605,7 +618,7 @@ class DirectorBridgeClientTest {
             }
             val session = DirectorBridgeSession {}
             try {
-                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
                 session.onGroupOwner("127.0.0.1")
                 session.onGroupLost() // Called before starting a replacement Wi-Fi Direct attempt.
                 session.retryConnection()
@@ -678,7 +691,7 @@ class DirectorBridgeClientTest {
     @Test fun retryAfterGroupLossOrSessionCloseCannotReviveAuthenticatedSocket() {
         val states = mutableListOf<String>()
         val session = DirectorBridgeSession { states.add(it) }
-        val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+        val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
         session.setPairing(pairing)
         session.onGroupLost()
         session.retryConnection()
@@ -691,8 +704,8 @@ class DirectorBridgeClientTest {
 
     @Test fun pairingReplacementClearsConfirmedOwnerBeforeRetry() {
         val session = DirectorBridgeSession {}
-        val old = """{"transport":"wifi_direct","host":"192.168.49.1","port":47651,"token":"1234567890123456"}"""
-        val replacement = """{"transport":"wifi_direct","host":"192.168.49.2","port":47651,"token":"abcdefghijklmnop"}"""
+        val old = """{"bridge_version":1,"transport":"wifi_direct","host":"192.168.49.1","port":47651,"token":"1234567890123456"}"""
+        val replacement = """{"bridge_version":1,"transport":"wifi_direct","host":"192.168.49.2","port":47651,"token":"abcdefghijklmnop"}"""
         session.setPairing(old)
         session.setPairing(replacement)
         session.retryConnection()
@@ -720,7 +733,7 @@ class DirectorBridgeClientTest {
         val states = mutableListOf<String>()
         val session = DirectorBridgeSession { states.add(it) }
         try {
-            session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+            session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
             val pending = session.reserveGroupOwner("127.0.0.1")!!
             assertEquals(null, session.reserveGroupOwner("127.0.0.1"))
             session.onGroupLost()
@@ -739,10 +752,10 @@ class DirectorBridgeClientTest {
         server.soTimeout = 300
         val session = DirectorBridgeSession {}
         try {
-            session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+            session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
             val pending = session.reserveGroupOwner("127.0.0.1")!!
             assertThrows(IllegalArgumentException::class.java) {
-                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"short"}""")
+                session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"short"}""")
             }
             session.openReservedOwner(pending)
             assertEquals(null, session.reserveGroupOwner("127.0.0.1"))
@@ -770,7 +783,7 @@ class DirectorBridgeClientTest {
                     request.getString("type") == "PULL" && reader.read() == -1
                 }
             }
-            session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+            session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
             session.onGroupOwner("127.0.0.1")
             val pull = executor.submit<Boolean> { runCatching { session.pull() }.isFailure }
             assertEquals(true, requestStarted.await(3, TimeUnit.SECONDS))

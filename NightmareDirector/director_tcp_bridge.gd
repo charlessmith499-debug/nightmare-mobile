@@ -2,7 +2,10 @@ extends RefCounted
 ## Transport over an Android Wi-Fi Direct group only. Pairing is managed by the native plugin.
 ## Messages: {"token":"...","type":"PULL"} -> QUEUED or EMPTY
 ## {"token":"...","type":"SHOT_COMPLETE","result":{...},"images":[{"name":"...png","base64":"..."}]} -> RECEIVED
+const Exchange=preload("res://shot_exchange.gd")
 const Media=preload("res://director_media_transfer.gd")
+const PROTOCOL_VERSION = 1
+var compatibility_error=""
 const PORT = 47651
 const MAX_MESSAGE = 64 * 1024 * 1024
 const MAX_IMAGE = 6 * 1024 * 1024
@@ -12,11 +15,12 @@ var buffer: PackedByteArray = PackedByteArray()
 var secret = ""
 var incoming_dir = ""
 var outgoing_dir = ""
+var processed_dir = ""
 const LEASE_SECONDS = 120
 const MAX_FRAMES = 8
 var leases: Dictionary = {}
 
-func start(token: String, incoming: String, outgoing: String, bind_address: String) -> int:
+func start(token: String, incoming: String, outgoing: String, bind_address: String, processed: String="") -> int:
     if token.length() < 16 or bind_address.is_empty():return ERR_INVALID_PARAMETER
     if server.is_listening():stop()
     # A new connection session must not inherit outstanding shot leases.
@@ -25,6 +29,7 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
     secret=token
     incoming_dir=incoming
     outgoing_dir=outgoing
+    processed_dir=processed
     DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(incoming_dir))
     var saved_path=incoming_dir.path_join("bridge_control_state.json")
     control_state={}
@@ -93,7 +98,15 @@ func poll() -> void:
             peer=null
             buffer.clear()
             return
-        elif message.get("type")=="PULL":
+        elif message.get("bridge_version")!=PROTOCOL_VERSION:
+            compatibility_error="Incompatible phone bridge version. Update both apps and pair again."
+            _reply({"type":"ERROR","reason":compatibility_error})
+            peer.disconnect_from_host()
+            peer=null
+            buffer.clear()
+            return
+        compatibility_error=""
+        if message.get("type")=="PULL":
             _pull()
         elif message.get("type")=="ASSET_CHUNK":
             _asset_chunk(message.get("payload"))
@@ -219,6 +232,14 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
     control_reports[kind+":"+project]=Time.get_ticks_msec()
     _reply({"type":"ACK","for":kind})
 
+# The editor moves consumed receipts out of the inbox. They remain authoritative
+# for retries after a lost acknowledgement or a restart during queue cleanup.
+func _receipt(project: String, shot: String, revision: int) -> String:
+    var name="bridge_%s_%s_r%d.json" % [project,shot,revision]
+    if processed_dir!="" and FileAccess.file_exists(processed_dir.path_join(name)):
+        return processed_dir.path_join(name)
+    return incoming_dir.path_join(name)
+
 func _pull() -> void:
     var dir=DirAccess.open(outgoing_dir)
     if dir==null:
@@ -239,6 +260,7 @@ func _pull() -> void:
         if message_type=="SHOT_READY":
             if not _safe_id(str(parsed.get("shot_id",""))):continue
             if not _valid_revision(parsed.get("revision")):continue
+            if FileAccess.file_exists(_receipt(str(parsed.project_id),str(parsed.shot_id),int(parsed.revision))):continue
             if not parsed.get("shot") is Dictionary:continue
             if not parsed.get("references") is Dictionary:continue
         elif message_type=="PROJECT_ASSEMBLE":
@@ -296,13 +318,17 @@ func _receive(message: Dictionary) -> void:
     if not result is Dictionary or result.get("type")!="SHOT_COMPLETE" or not images is Array or images.is_empty() or images.size()>MAX_FRAMES:
         _reply({"type":"ERROR","reason":"invalid result"})
         return
+    # Never acknowledge a result that the checkpoint consumer must reject.
+    if result.get("version")!=Exchange.VERSION or not result.get("clip_uri") is String or result.clip_uri.strip_edges().is_empty() or not result.get("project_id") is String or not result.get("shot_id") is String:
+        _reply({"type":"ERROR","reason":"incompatible result version, identity or missing clip"})
+        return
     var project=str(result.get("project_id",""))
     var shot=str(result.get("shot_id",""))
     var revision=result.get("revision",0)
     if not _safe_id(project) or not _safe_id(shot) or not _valid_revision(revision):
         _reply({"type":"ERROR","reason":"invalid shot identity"})
         return
-    var destination=incoming_dir.path_join("bridge_%s_%s_r%d.json" % [project,shot,revision])
+    var destination=_receipt(project,shot,revision)
     if not FileAccess.file_exists(destination) and not _result_matches_outgoing(project,shot,revision):
         _reply({"type":"ERROR","reason":"shot not queued or revision is stale"})
         return
@@ -356,7 +382,7 @@ func _receive(message: Dictionary) -> void:
                 _reply({"type":"ERROR","reason":"conflicting or missing stored frame"})
                 return
         _remove_matching_outgoing(project,shot,revision)
-        _reply({"type":"RECEIVED","shot_id":shot,"revision":revision,"duplicate":true})
+        _reply({"type":"RECEIVED","project_id":project,"shot_id":shot,"revision":revision,"duplicate":true})
         return
     # Stage files under private names. A dropped connection leaves no accepted
     # result; a retry can safely finish without touching another shot's frames.
@@ -380,7 +406,7 @@ func _receive(message: Dictionary) -> void:
         return
     # The result and all images are durable before the outgoing instruction is removed.
     _remove_matching_outgoing(project,shot,revision)
-    _reply({"type":"RECEIVED","shot_id":shot,"revision":revision})
+    _reply({"type":"RECEIVED","project_id":project,"shot_id":shot,"revision":revision})
 
 func _valid_revision(value: Variant) -> bool:
     # Godot JSON parsing represents numeric JSON revisions as floating-point values.
@@ -395,8 +421,9 @@ func _write_bytes(path: String, bytes: PackedByteArray) -> bool:
     if f==null:return false
     f.store_buffer(bytes)
     f.flush()
+    var complete=f.get_error()==OK and f.get_length()==bytes.size()
     f.close()
-    return true
+    return complete
 
 func _rename_file(source: String, destination: String) -> bool:
     var dir=DirAccess.open(source.get_base_dir())

@@ -20,11 +20,18 @@ class DirectorBridgeClient private constructor(
     private val output = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
 
     companion object {
+        const val PROTOCOL_VERSION = 1
+        fun checkProtocol(pairing: JSONObject) {
+            require(pairing.opt("bridge_version") == PROTOCOL_VERSION) {
+                "Incompatible Director bridge version. Update both applications and pair again."
+            }
+        }
         const val PORT = 47651
         private const val MAX_CONTROL_REPLY_CHARS = 65_536
         private const val MAX_QUEUED_REPLY_CHARS = 1_048_576
         fun connect(pairingJson: String, timeoutMs: Int = 5_000): DirectorBridgeClient {
             val pairing = JSONObject(pairingJson)
+            checkProtocol(pairing)
             require(pairing.optString("transport") == "wifi_direct") { "Unsupported Director transport" }
             require(pairing.optInt("port") == PORT) { "Unexpected Director port" }
             val host = pairing.getString("host")
@@ -48,7 +55,7 @@ class DirectorBridgeClient private constructor(
         require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "ASSET_CHUNK")) {
             "Unsupported phone-originated Director message"
         }
-        val request = JSONObject().put("token", token).put("type", type)
+        val request = JSONObject().put("bridge_version", PROTOCOL_VERSION).put("token", token).put("type", type)
         if (payload != null) {
             if (type == "SHOT_COMPLETE") {
                 request.put("result", payload.getJSONObject("result"))
@@ -100,6 +107,9 @@ class DirectorBridgeClient private constructor(
      */
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject {
         require(result.optString("type") == "SHOT_COMPLETE") { "Invalid shot result type" }
+        require(result.opt("version") == 1 && (result.opt("clip_uri") as? String)?.isNotBlank() == true) {
+            "Missing clip or unsupported shot result version"
+        }
         val revision = result.opt("revision")
         val validRevision = revision is Number && revision.toDouble().isFinite() &&
             revision.toDouble() >= 1.0 && revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
@@ -109,7 +119,13 @@ class DirectorBridgeClient private constructor(
             "Invalid shot result identity"
         }
         require(images.length() in 1..8) { "Invalid ending-frame count" }
-        return exchange("SHOT_COMPLETE", JSONObject().put("result", result).put("images", images))
+        val reply = exchange("SHOT_COMPLETE", JSONObject().put("result", result).put("images", images))
+        if (reply.optString("type") == "ERROR") return reply
+        val acknowledged = reply.opt("revision")
+        require(reply.optString("type") == "RECEIVED" && reply.opt("project_id") == result.opt("project_id") &&
+            reply.opt("shot_id") == result.opt("shot_id") && acknowledged is Number &&
+            acknowledged.toDouble() == (revision as Number).toDouble()) { "Mismatched shot completion acknowledgement" }
+        return reply
     }
     /** Downloads only queued media, without importing or executing the shot. */
     fun downloadQueuedMedia(payload: JSONObject, directory: java.io.File): Map<String, java.io.File> =

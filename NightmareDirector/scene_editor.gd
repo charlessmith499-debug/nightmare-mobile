@@ -161,6 +161,7 @@ func _process(_delta):
 func _refresh_bridge_status() -> void:
     if bridge_status_label==null:return
     var lines=[]
+    if director_bridge.compatibility_error!="":lines.append(director_bridge.compatibility_error)
     var h3=director_bridge.phone_settings()
     if not h3.is_empty():
         var prefix="Phone H3" if director_bridge.is_control_live("H3_SETTINGS") else "Last phone H3"
@@ -237,7 +238,7 @@ func _wifi_direct_create_group() -> void:
 func _wifi_direct_retry_bridge() -> void:
     if not bridge_wanted or not wifi_direct_ready or director_bridge.server.is_listening():return
     if bridge_token.is_empty():bridge_token=Marshalls.raw_to_base64(Crypto.new().generate_random_bytes(24))
-    var error=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,wifi_direct_address)
+    var error=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,wifi_direct_address,EXCHANGE_PROCESSED)
     if error!=OK:
         _message("Wi-Fi Direct bridge retry failed: " + str(error))
     else:
@@ -247,7 +248,7 @@ func _wifi_direct_copy_pairing() -> void:
     if not wifi_direct_ready or not director_bridge.server.is_listening():
         _message("Start the Wi-Fi Direct group and shot bridge before copying pairing details")
         return
-    var pairing=JSON.stringify({"host":wifi_direct_address,"port":47651,"token":bridge_token,"transport":"wifi_direct"})
+    var pairing=JSON.stringify({"bridge_version":DirectorTCPBridge.PROTOCOL_VERSION,"host":wifi_direct_address,"port":47651,"token":bridge_token,"transport":"wifi_direct"})
     DisplayServer.clipboard_set(pairing)
     _message("Wi-Fi Direct pairing details copied. Share only with your trusted Nightmare Mobile device")
 
@@ -3325,9 +3326,10 @@ func _exchange_poll_incoming():
         # Only archive after durable manifest write; a duplicate is harmless.
         var archived=EXCHANGE_PROCESSED.path_join(filename)
         if FileAccess.file_exists(archived):
-            dir.remove(filename)
-        else:
-            dir.rename(filename,archived.get_file())
+            if FileAccess.get_file_as_bytes(archived)==FileAccess.get_file_as_bytes(path):dir.remove(filename)
+        elif DirAccess.rename_absolute(ProjectSettings.globalize_path(path),ProjectSettings.globalize_path(archived))!=OK:
+            _message("Shot saved. Receipt retained in inbox because archiving failed.")
+            return
         _message("Shot result received and saved: "+str(response.get("shot_id","")))
 
 ## Local-file shot exchange UI. Mobile transport is NOT connected in this checkpoint.

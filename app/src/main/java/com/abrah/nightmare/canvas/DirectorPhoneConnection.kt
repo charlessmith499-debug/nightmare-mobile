@@ -116,6 +116,12 @@ class DirectorPhoneConnection(
         openOnWorker(pending)
         return true
     }
+    /** Worker only. Submit a finished clip reference and its ending frames. */
+    fun submitShotResult(result: org.json.JSONObject, images: org.json.JSONArray): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return session.submitShotResult(result, images)
+    }
+
     fun pull(): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
         return session.pull()

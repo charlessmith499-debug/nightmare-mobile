@@ -13,7 +13,7 @@ func check(condition: bool, message: String) -> void:
 func _initialize() -> void:
     var editor=Editor.new()
     editor.project_id="director_test_"+Crypto.new().generate_random_bytes(8).hex_encode()
-    for folder in [editor.EXCHANGE_INCOMING.path_join("assets"),editor.EXCHANGE_OUTGOING,editor.EXCHANGE_ASSETS]:
+    for folder in [editor.EXCHANGE_PROCESSED,editor.EXCHANGE_INCOMING.path_join("assets"),editor.EXCHANGE_OUTGOING,editor.EXCHANGE_ASSETS]:
         check(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))==OK,"create exchange directory")
     var scene={"items":[]}
     editor.timeline.append_shot(scene,true)
@@ -49,6 +49,13 @@ func _initialize() -> void:
     if not result.is_empty():
         check(result.revision is int and result.revision==1,"normalize returned revision")
         check(FileAccess.file_exists(result.ending_frames[0]),"persist returned pose guide")
+    var receipt=editor.project_id+".json"
+    var inbox=editor.EXCHANGE_INCOMING.path_join(receipt)
+    editor.exchange_manifest.shots[0].status="generating"
+    check(editor._exchange_write_json(inbox,response),"write result receipt")
+    editor._exchange_poll_incoming()
+    check(editor.exchange_manifest.shots[0].status=="completed","consume accepted result")
+    check(not FileAccess.file_exists(inbox) and FileAccess.file_exists(editor.EXCHANGE_PROCESSED.path_join(receipt)),"archive consumed receipt outside inbox")
     response["revision"]=1.5
     check(editor._exchange_ingest_frames(response).is_empty(),"reject fractional result revision")
     editor.free()

@@ -113,6 +113,11 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             pendingMedia = null
             mediaMessage = ""
             mediaBusy = false
+            if (JSONObject(pairing.trim()).opt("bridge_version") != com.abrah.nightmare.canvas.DirectorBridgeClient.PROTOCOL_VERSION) {
+                disconnect()
+                message = "Incompatible Director bridge version. Update both apps and copy new pairing details."
+                return
+            }
             active.configurePairing(pairing.trim())
             active.connect(address.trim())
             message = "Waiting for Android Wi-Fi Direct connection."

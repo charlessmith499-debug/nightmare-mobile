@@ -25,6 +25,7 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     fun setPairing(pairingJson: String) {
         close()
         val json = JSONObject(pairingJson)
+        DirectorBridgeClient.checkProtocol(json)
         require(json.optString("transport") == "wifi_direct" &&
             json.optInt("port") == DirectorBridgeClient.PORT &&
             json.optString("host").isNotBlank() &&
@@ -95,6 +96,9 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         }
         return result
     }
+
+    fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject =
+        exchangeActive { it.submitShotResult(result, images) }
 
     fun pull(): JSONObject = exchangeActive { it.pull() }
 
