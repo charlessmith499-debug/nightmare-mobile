@@ -1,5 +1,6 @@
 extends SceneTree
 const Exchange=preload("res://shot_exchange.gd")
+const FacePose=preload("res://facial_pose.gd")
 # Headless application integration: real scene, real actor skeleton, persistence,
 # UI wiring, and safe non-Android bridge initialization. No APK or phone required.
 func _initialize() -> void:
@@ -27,7 +28,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers"]
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=true
@@ -118,6 +119,57 @@ func _run() -> void:
     editor._apply_joint_rotation()
     assert(restored_joint.rig.get_bone_pose_rotation(restored_joint.index).is_equal_approx(before_locked_rotation))
     editor._toggle_joint_lock()
+    # Real facial dialog transaction: edit only the selected actor, preserve
+    # their physical pose and report actual morph support (including none).
+    var face_before=editor._bone_snapshot(editor._find(actor_id))
+    editor._select(actor_id)
+    var face_button: Button
+    for button in editor.find_children("*","Button",true,false):
+        if button.text=="Facial expression":face_button=button
+    assert(face_button!=null)
+    face_button.pressed.emit()
+    var face_dialog: ConfirmationDialog
+    for dialog in editor.find_children("*","ConfirmationDialog",true,false):
+        if dialog.title.begins_with("Facial expression"):face_dialog=dialog
+    assert(face_dialog!=null)
+    var expression=face_dialog.find_child("FaceExpression",true,false)
+    var strength=face_dialog.find_child("FaceStrength",true,false)
+    var jaw=face_dialog.find_child("FaceJaw",true,false)
+    var tongue=face_dialog.find_child("FaceTongue",true,false)
+    assert(expression!=null and strength!=null and jaw!=null and tongue!=null)
+    expression.select(1)
+    expression.item_selected.emit(1)
+    strength.value=65
+    jaw.value=35
+    tongue.value=20
+    assert(not editor._find(actor_id).has("face")) # preview alone doesn't commit
+    face_dialog.confirmed.emit()
+    await process_frame
+    var applied_face=editor._find(actor_id).face.duplicate(true)
+    assert(applied_face.expression=="smile" and is_equal_approx(applied_face.strength,0.65))
+    assert(is_equal_approx(applied_face.jaw_open,0.35) and is_equal_approx(applied_face.tongue_out,0.2))
+    assert(editor._bone_snapshot(editor._find(actor_id))==face_before)
+    for actor in editor.items:
+        if actor.id!=actor_id:assert(not actor.has("face"))
+    print("ACTUAL_FACE_MORPH_CHANNELS ",FacePose.capabilities(editor._find(actor_id).node))
+    # Cancelling a second facial edit must preserve the previously saved state.
+    face_button.pressed.emit()
+    face_dialog=null
+    for dialog in editor.find_children("*","ConfirmationDialog",true,false):
+        if dialog.title.begins_with("Facial expression"):face_dialog=dialog
+    assert(face_dialog!=null)
+    face_dialog.find_child("FaceJaw",true,false).value=90
+    face_dialog.canceled.emit()
+    await process_frame
+    assert(editor._find(actor_id).face==applied_face)
+    var face_snapshot=editor.snapshot()
+    var invalid_face=face_snapshot.duplicate(true)
+    for row in invalid_face.items:
+        if row.id==actor_id:row.face.tongue_out=2
+    assert(not editor.restore_snapshot(invalid_face))
+    assert(editor._find(actor_id).face==applied_face)
+    assert(editor.restore_snapshot(face_snapshot))
+    assert(editor._find(actor_id).face==applied_face)
     # Scene switching must preserve each shot's stored boundary.
     var first=editor.snapshot()
     assert(editor.timeline.append_shot(first,true)==0)
@@ -130,6 +182,8 @@ func _run() -> void:
     editor.shot_index=0
     editor._load_boundary("start")
     assert(editor._find(actor_id).node.position.is_equal_approx(Vector3(2,0,0)))
+    assert(editor._find(actor_id).face==applied_face)
+    assert(editor.timeline.wire_dict().shots[0].action.contains("jaw open 35%"))
     var before=editor.snapshot()
     assert(editor.save_scene())
     var saved=editor._read_saved_project(editor.SAVE_FILE)

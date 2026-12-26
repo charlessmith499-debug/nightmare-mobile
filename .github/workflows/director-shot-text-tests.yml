@@ -7,6 +7,7 @@ on:
       - 'NightmareDirector/shot_text_parser.gd'
       - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
+      - 'NightmareDirector/facial_pose.gd'
       - 'NightmareDirector/project_bundle.gd'
       - 'NightmareDirector/shot_exchange.gd'
       - 'NightmareDirector/scene_editor.gd'
@@ -40,6 +41,8 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/multi_actor_timeline_test.gd
       - name: Run per-shot dialogue mapping, save and H3 export tests
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_dialogue_test.gd
+      - name: Run facial morph, actor-specific timed intent and H3 export regressions
+        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/facial_pose_test.gd
       - name: Run Director checkpoint persistence and recovery regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_exchange_recovery_test.gd
       - name: Run checkpoint correction and dependent-revision regressions

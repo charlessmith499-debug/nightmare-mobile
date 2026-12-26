@@ -1,6 +1,7 @@
 extends RefCounted
 const PART_FRAMES=56
 const FPS=24
+const FacePose=preload("res://facial_pose.gd")
 var shots: Array[Dictionary]=[]
 var original_pasted_text=""
 var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":"","detailed_description":"","overall_soundscape":"","non_diegetic_music":""}
@@ -8,7 +9,7 @@ var music=""
 var summary="One continuous sequence. Follow the numbered shots in order."
 var ambience="None unless specified in an individual shot."
 func append_shot(scene: Dictionary, new_scene=false) -> int:
-    if shots.size()>=1000:return -1
+    if shots.size()>=1000 or not FacePose.valid_scene(scene):return -1
     var start=scene.duplicate(true) if shots.is_empty() or new_scene else shots.back().end.duplicate(true)
     var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
     shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
@@ -16,7 +17,7 @@ func append_shot(scene: Dictionary, new_scene=false) -> int:
 func frame_count() -> int:
     return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
 func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
-    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous"):return false
+    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene):return false
     shots[i][side]=scene.duplicate(true)
     shots[i][side+"_guide"]=guide
     if side=="end" and i+1<shots.size() and shots[i+1].transition=="continuous":
@@ -24,7 +25,7 @@ func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
         shots[i+1].start_guide=guide
     return true
 func set_keyframe(i: int,frame: int,scene: Dictionary,guide="",note="") -> bool:
-    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1:return false
+    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene):return false
     var entry={"frame":frame,"scene":scene.duplicate(true),"guide":guide,"note":note}
     var keys=shots[i].keyframes
     for j in range(keys.size()):
@@ -45,13 +46,17 @@ func from_dict(data: Dictionary) -> bool:
     for s in data.shots:
         if not s is Dictionary:return false
         for k in ["start","end"]:
-            if not s.get(k) is Dictionary or not s[k].get("items") is Array:return false
+            if not FacePose.valid_scene(s.get(k)):return false
         for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
             if not s.get(k) is String:return false
         var copy=s.duplicate(true)
         # Portable H3 exports carry compiled dialogue in the legacy wire
         # field and the original editable text separately. Restore the latter
         # so reopening an export cannot duplicate mapped dialogue lines.
+        if copy.has("action_legacy"):
+            if not copy.action_legacy is String:return false
+            copy.action=copy.action_legacy
+            copy.erase("action_legacy")
         if copy.has("dialogue_legacy"):
             if not copy.dialogue_legacy is String:return false
             copy.dialogue=copy.dialogue_legacy
@@ -65,7 +70,7 @@ func from_dict(data: Dictionary) -> bool:
         if not replacement.is_empty() and copy.transition=="continuous" and replacement.back().end!=copy.start:return false
         var last=0
         for k in copy.keyframes:
-            if not k is Dictionary or not k.get("scene") is Dictionary or not k.scene.get("items") is Array or not k.get("guide") is String or not k.get("note") is String:return false
+            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
             var frame=int(k.get("frame",-1))
             if frame<=last or frame>=PART_FRAMES-1:return false
             last=frame
@@ -174,12 +179,58 @@ func dialogue_for_shot(index: int, actor_list: Variant=null) -> String:
         out.append("Additional dialogue text: "+shot.dialogue.strip_edges())
     return "\n".join(out)
 
-# Only the render/bridge representation compiles dialogue into the existing
-# phone-readable string. Editable save/load retains the original raw text.
+# Face intent is attached to the actual actor in each stored pose. Carry
+# changes (including a return to neutral) in guide-frame order and resolve
+# stable actor IDs to the same S-numbering as reference images and dialogue.
+func face_notes_for_shot(index: int, actor_list: Variant=null) -> String:
+    if index<0 or index>=shots.size():return ""
+    var shot=shots[index]
+    var states=[{"scene":shot.start,"at":"Opening pose"}]
+    for key in shot.keyframes:
+        states.append({"scene":key.scene,"at":"Director guide frame %d of 55" % int(key.frame)})
+    states.append({"scene":shot.end,"at":"Ending pose"})
+    var active={}
+    for state in states:
+        for item in state.scene.items:
+            if item.get("kind")=="actor" and not FacePose.packed(item.get("face",{})).is_empty():
+                active[item.id]=true
+    if active.is_empty():return ""
+    var labels={}
+    for actor in shot_speakers(index,actor_list):labels[actor.actor_id]=actor.code+" ("+actor.name+")"
+    var prior={}
+    var notes: Array[String]=[]
+    for state in states:
+        var present={}
+        for item in state.scene.items:
+            var id=item.get("id","")
+            if item.get("kind")!="actor" or not active.has(id):continue
+            present[id]=true
+            var pose=FacePose.expanded(item.get("face",{}))
+            if not prior.has(id) or prior[id]!=pose:
+                notes.append("%s: %s — %s." % [state.at,labels.get(id,id),FacePose.describe(pose)])
+            prior[id]=pose
+        # Reappearing subjects receive an explicit facial state again.
+        for id in prior.keys():
+            if not present.has(id):prior.erase(id)
+    return "\n".join(notes)
+
+func action_for_shot(index: int, actor_list: Variant=null) -> String:
+    if index<0 or index>=shots.size():return ""
+    var notes=face_notes_for_shot(index,actor_list)
+    if notes.is_empty():return shots[index].action
+    return (shots[index].action.strip_edges()+"\n\nFacial movement, in order:\n"+notes).strip_edges()
+
+# Only the render/bridge representation compiles dialogue and facial intent
+# into existing phone-readable strings. Editable save/load keeps raw text.
 func wire_dict() -> Dictionary:
     var wire=to_dict()
     var actor_list=null
     for i in range(wire.shots.size()):
+        var action=action_for_shot(i,actor_list)
+        if action!=wire.shots[i].action:
+            if actor_list==null:actor_list=characters()
+            wire.shots[i].action_legacy=wire.shots[i].action
+            wire.shots[i].action=action
         var lines=wire.shots[i].get("dialogue_lines",[])
         if lines is Array and not lines.is_empty():
             if actor_list==null:actor_list=characters()
@@ -199,7 +250,7 @@ func compile_prompt() -> String:
     out+="\nsummary:\n"+clean(summary)+"\n\nretention_analysis:\n"+(clean(str(prompt_sections.retention_analysis)) if not str(prompt_sections.retention_analysis).strip_edges().is_empty() else "Character references define identity and clothing. Pose guides define body position and object contact only, not appearance. Environment reference defines setting. Keep subjects distinct.")+"\n\ndetailed_description:\nComplete each numbered shot before starting the next. In continuous shots preserve prior ending positions, physical contacts, camera orientation and movement direction. Only change scene at explicitly marked scene cuts. Do not repeat completed actions.\n"
     for i in range(shots.size()):
         var shot=shots[i]
-        out+="\n[Shot %d]\n%s\n" % [i+1,clean(shot.action)]
+        out+="\n[Shot %d]\n%s\n" % [i+1,clean(action_for_shot(i,chars))]
         if shot.transition=="cut":out+="Begin the specified new scene with its own environment, object placement and camera.\n"
         for k in shot.keyframes:
             if not k.note.strip_edges().is_empty():out+="At local frame %d: %s\n" % [int(k.frame),clean(k.note)]

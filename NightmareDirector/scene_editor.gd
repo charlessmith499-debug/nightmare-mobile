@@ -6,6 +6,7 @@ const MAX_ITEMS = 32
 const SAVE_FILE = "user://director_project_v3.json"
 const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
+const FacePose = preload("res://facial_pose.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
 const H3PromptImport = preload("res://h3_prompt_import.gd")
@@ -478,6 +479,7 @@ func _create_ui():
     _button(identity_row,"Pose on object",_pose_on_object)
     _button(identity_row,"Reset pose",_reset_pose)
     _button(identity_row,"Pose from shot text",_pose_from_shot_text)
+    _button(identity_row,"Facial expression",_edit_actor_face)
     var joint_row=HFlowContainer.new()
     scene_controls.add_child(joint_row)
     joint_menu=OptionButton.new()
@@ -890,6 +892,7 @@ func duplicate_selected():
         new_item["locked_joints"]=q.get("locked_joints",{}).duplicate(true)
         new_item["subject"]=q.get("subject","")
         new_item["reference"]=q.get("reference","")
+        if q.has("face"):_set_actor_face(new_item,q.face)
     _select(id)
 
 func _place_render_camera_at_editor() -> void:
@@ -1043,11 +1046,12 @@ func snapshot() -> Dictionary:
         var p=i.node.position
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
             "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{})})
+        if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
     return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
 
 
 func restore_snapshot(data: Dictionary) -> bool:
-    if data.get("schema",0)!=1 or not data.get("items") is Array or data.items.size()>MAX_ITEMS:return false
+    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or data.items.size()>MAX_ITEMS:return false
     var ids={}
     for row in data.items:
         if not row is Dictionary:return false
@@ -1080,6 +1084,7 @@ func restore_snapshot(data: Dictionary) -> bool:
         q.node.rotation_degrees=Vector3(angles[0],angles[1],angles[2]);q.node.scale=Vector3.ONE*float(row.get("scale",1))
         q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{});q["locked_joints"]=row.get("locked_joints",{})
         _apply_bones(q,row.get("bones",{}))
+        if row.has("face"):_set_actor_face(q,row.face)
     next_id=max(next_id,int(data.get("next_id",next_id)))
     for i in items:
         if i.id.begins_with("item_") and i.id.substr(5).is_valid_int():
@@ -1657,6 +1662,86 @@ func _pose_from_shot_text() -> void:
         _message("Applied furniture pose and "+str(applied)+" limb directions. Refine and save the pose." if not support_type.is_empty() else "Applied "+str(applied)+" limb directions. Refine and save the pose.")
     else:
         _message("No supported limb instruction found; pose manually.")
+
+# Face metadata and morphs are independent of body pose, joint locks,
+# actor identity and camera. No geometry is fabricated for unsupported rigs.
+func _set_actor_face(item: Dictionary,value: Dictionary) -> bool:
+    if item.get("kind")!="actor" or not is_instance_valid(item.get("node")) or not FacePose.valid(value):return false
+    var state=FacePose.packed(value)
+    if state.is_empty():item.erase("face")
+    else:item.face=state
+    FacePose.apply(item.node,state)
+    return true
+
+func _edit_actor_face() -> void:
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":
+        _message("Select an actor to edit their facial expression.")
+        return
+    var actor_id: String=item.id
+    var actor_node: Node3D=item.node
+    var original=FacePose.expanded(item.get("face",{}))
+    var before_morphs=FacePose.capture_managed(actor_node)
+    var preview_channels=FacePose.capabilities(actor_node)
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Facial expression · "+str(item.label)
+    dialog.ok_button_text="Apply expression"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(320,240)
+    var notice=Label.new()
+    notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    notice.text="This rig supports no recognized facial morphs. The expression will be saved as timed H3 instructions, not a visible mannequin change." if preview_channels.is_empty() else "Recognized facial morph channels: "+", ".join(preview_channels)+". Other choices are saved as H3 instructions."
+    layout.add_child(notice)
+    var expressions=OptionButton.new()
+    expressions.name="FaceExpression"
+    for expression in FacePose.EXPRESSIONS:expressions.add_item(str(expression).capitalize())
+    expressions.select(FacePose.EXPRESSIONS.find(original.expression))
+    layout.add_child(expressions)
+    var strength=_spin(layout,"Expression intensity (%)",0,100,1)
+    strength.name="FaceStrength"
+    strength.value=original.strength*100 if original.expression!="neutral" else 100
+    var jaw=_spin(layout,"Jaw open (%)",0,100,1)
+    jaw.name="FaceJaw"
+    jaw.value=original.jaw_open*100
+    var tongue=_spin(layout,"Tongue extension (%)",0,100,1)
+    tongue.name="FaceTongue"
+    tongue.value=original.tongue_out*100
+    var draft=func():
+        return {"expression":FacePose.EXPRESSIONS[expressions.selected],"strength":strength.value/100.0,"jaw_open":jaw.value/100.0,"tongue_out":tongue.value/100.0}
+    var preview=func():
+        if is_instance_valid(actor_node):FacePose.apply(actor_node,draft.call())
+    # Preview only supported real morphs; item metadata is committed on Apply.
+    expressions.item_selected.connect(func(_i):preview.call())
+    strength.value_changed.connect(func(_v):preview.call())
+    jaw.value_changed.connect(func(_v):preview.call())
+    tongue.value_changed.connect(func(_v):preview.call())
+    var reset=_button(layout,"Neutral face",func():
+        expressions.select(0)
+        strength.value=100
+        jaw.value=0
+        tongue.value=0
+        preview.call()
+    )
+    reset.name="FaceReset"
+    var committed=[false]
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var current=_find(actor_id)
+        if current.is_empty() or current.node!=actor_node or not _set_actor_face(current,draft.call()):
+            _message("Actor changed; face edit was not applied.")
+            dialog.queue_free()
+            return
+        committed[0]=true
+        _message("Face saved. Capture the shot boundary or keyframe to include it in H3." if not preview_channels.is_empty() else "Facial instructions saved for H3; mannequin has no recognized facial morphs. Capture the shot pose.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.tree_exiting.connect(func():
+        if not committed[0]:FacePose.restore_managed(before_morphs)
+    )
+    dialog.popup_centered_ratio(0.85)
 
 func _reset_pose():
     var item=_find(selected_id)
