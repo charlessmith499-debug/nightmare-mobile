@@ -109,6 +109,7 @@ fun ShellDrawer(
     load: ShellLoad?,
     onSettings: () -> Unit,
     onAbout: () -> Unit,
+    onDirectorBridge: (() -> Unit)? = null,
 ) {
     BackHandler(enabled = open, onBack = onClose)
     // ⚠⚠ The canvas lets go of its text focus as the sidebar opens: a focused prompt's caret HANDLE
@@ -173,6 +174,7 @@ fun ShellDrawer(
                     DrawerRow(ModelsIcon, stringResource(R.string.nav_models), go(onModels))
                     DrawerRow(FlowsIcon, stringResource(R.string.nav_flows), go(onFlows))
                     DrawerRow(ResultsIcon, stringResource(R.string.nav_results), go(onResults))
+                    onDirectorBridge?.let { DrawerRow(FlowsIcon, "Nightmare Director", go(it)) }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     DrawerLabel(stringResource(R.string.drawer_current_flow))
                     StudioCard {

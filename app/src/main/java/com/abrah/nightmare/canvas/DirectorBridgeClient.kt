@@ -82,6 +82,9 @@ class DirectorBridgeClient private constructor(
         return exchange("H3_SETTINGS", JSONObject()
             .put("width", width).put("height", height).put("frames", frames).put("fps", fps))
     }
+    fun sendSettingsUnavailable(): JSONObject =
+        exchange("H3_SETTINGS", JSONObject().put("available", false))
+
     fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): JSONObject {
         require(projectId.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
             shotId.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&

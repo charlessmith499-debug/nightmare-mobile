@@ -147,6 +147,9 @@ func _refresh_bridge_status() -> void:
     if not h3.is_empty():
         var prefix="Phone H3" if director_bridge.is_control_live("H3_SETTINGS") else "Last phone H3"
         lines.append("%s: %sx%s, %s frames @ %s fps" % [prefix,str(h3.width),str(h3.height),str(h3.frames),str(h3.fps)])
+    elif director_bridge.phone_settings_unavailable():
+        var prefix="Phone H3" if director_bridge.is_control_live("H3_SETTINGS") else "Last phone H3"
+        lines.append(prefix+": no unique H3 sampling node selected")
     var render=director_bridge.matching_render_status(project_id,exchange_manifest)
     if not render.is_empty():
         var prefix="Phone report" if director_bridge.is_control_live("RENDER_STATUS",project_id) else "Last phone report"

@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.net.NetworkInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Opt-in Director connection owner for the phone application.
@@ -18,15 +20,29 @@ import android.os.Build
 class DirectorPhoneConnection(
     context: Context,
     onState: (String) -> Unit,
+    onPeers: (List<DirectorDiscoveredPeer>) -> Unit = {},
 ) : AutoCloseable {
     private val session = DirectorBridgeSession(onState)
     private val appContext = context.applicationContext
     private var receiverRegistered = false
-    private var closed = false
+    @Volatile private var closed = false
+    private val socketWorker = Executors.newSingleThreadExecutor()
+    private fun openOnWorker(pending: DirectorBridgeSession.PendingOwner?) {
+        if (pending == null || closed) return
+        try {
+            socketWorker.execute { session.openReservedOwner(pending) }
+        } catch (_: RejectedExecutionException) {
+            // close() has already revoked the reserved generation.
+        }
+    }
     private val connectionReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION")
         override fun onReceive(context: Context, intent: Intent) = synchronized(this@DirectorPhoneConnection) {
             if (closed || !receiverRegistered) return@synchronized
+            if (intent.action == WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION) {
+                peer.refreshPeers()
+                return@synchronized
+            }
             if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return@synchronized
             val networkInfo = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
@@ -41,17 +57,21 @@ class DirectorPhoneConnection(
         }
     }
     private val peer = DirectorWifiDirectPeer(
-        context,
-        onOwner = { host -> session.onGroupOwner(host) },
+        appContext,
+        onOwner = { host -> openOnWorker(session.reserveGroupOwner(host)) },
         onLost = { session.onGroupLost() },
-        onError = { onState("wifi_direct_error") },
+        onError = { if (!closed) onState("wifi_direct_error") },
+        onPeers = { if (!closed) onPeers(it) },
+        onConnecting = { if (!closed) onState("connecting_group") },
     )
 
     /** Call when opt-in pairing is activated; close() unregisters. */
     @Synchronized fun startBroadcastMonitoring() {
         check(!closed) { "Director connection already closed" }
         if (receiverRegistered) return
-        val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+        val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION).apply {
+            addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             appContext.registerReceiver(connectionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -63,6 +83,11 @@ class DirectorPhoneConnection(
 
     fun requiredPermission(): String = peer.requiredPermission()
     fun hasPermission(): Boolean = peer.hasPermission()
+    @Synchronized fun discoverPeers() {
+        check(!closed) { "Director connection already closed" }
+        startBroadcastMonitoring()
+        peer.discoverPeers()
+    }
     @Synchronized fun configurePairing(pairingJson: String) {
         check(!closed) { "Director connection already closed" }
         // Pairing changes invalidate pending Android callbacks as well as the TCP socket.
@@ -85,22 +110,31 @@ class DirectorPhoneConnection(
     @Synchronized fun refreshGroup() { if (!closed) peer.refresh() }
     /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
     @Synchronized fun groupDisconnected() { if (!closed) peer.disconnect() }
-    @Synchronized fun retryAuthenticatedSocket() {
-        if (!closed) session.retryConnection()
+    @Synchronized fun retryAuthenticatedSocket(): Boolean {
+        if (closed) return false
+        val pending = session.reserveRetry() ?: return false
+        openOnWorker(pending)
+        return true
     }
-    @Synchronized fun pull(): org.json.JSONObject {
+    fun pull(): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
         return session.pull()
     }
 
     /** Publish the actual current phone settings; does not launch a render. */
-    @Synchronized fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
+    fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
         return session.sendSettings(width, height, frames, fps)
     }
 
+    /** Clear the tablet's current settings when the graph has no unique H3 node. */
+    fun sendSettingsUnavailable(): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return session.sendSettingsUnavailable()
+    }
+
     /** Report only an explicitly identified shot revision. */
-    @Synchronized fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): org.json.JSONObject {
+    fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
         return session.sendRenderStatus(projectId, status, shotId, progress, revision)
     }
@@ -109,10 +143,14 @@ class DirectorPhoneConnection(
         if (closed) return
         closed = true
         if (receiverRegistered) {
-            appContext.unregisterReceiver(connectionReceiver)
+            runCatching { appContext.unregisterReceiver(connectionReceiver) }
             receiverRegistered = false
         }
-        peer.disconnect()
-        session.close()
+        try {
+            peer.disconnectFromDirector()
+        } finally {
+            session.close()
+            socketWorker.shutdownNow()
+        }
     }
 }

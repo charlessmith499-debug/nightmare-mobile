@@ -56,7 +56,7 @@ class DirectorBridgeClientTest {
                     val reader = socket.getInputStream().bufferedReader()
                     val writer = socket.getOutputStream().bufferedWriter()
                     val requests = mutableListOf<JSONObject>()
-                    for (reply in listOf("EMPTY", "ACK", "ACK")) {
+                    for (reply in listOf("EMPTY", "ACK", "ACK", "ACK")) {
                         val request = JSONObject(reader.readLine())
                         requests.add(request)
                         writer.write(JSONObject().put("type", reply).toString())
@@ -73,12 +73,13 @@ class DirectorBridgeClientTest {
                 assertEquals("EMPTY", session.pull().getString("type"))
                 assertEquals("ACK", session.sendSettings(640, 384, 37, 24.0).getString("type"))
                 assertEquals("ACK", session.sendRenderStatus("project1", "idle", "shot1", 0, 2).getString("type"))
+                assertEquals("ACK", session.sendSettingsUnavailable().getString("type"))
                 session.onGroupLost()
                 assertThrows(IllegalStateException::class.java) { session.sendSettings(640, 384, 37, 24.0) }
                 assertThrows(IllegalStateException::class.java) { session.sendRenderStatus("project1", "idle", "shot1", 0, 2) }
             }
             val requests = received.get(8, TimeUnit.SECONDS)
-            assertEquals(listOf("PULL", "H3_SETTINGS", "RENDER_STATUS"),
+            assertEquals(listOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "H3_SETTINGS"),
                 requests.map { it.getString("type") })
             requests.forEach { assertEquals("1234567890123456", it.getString("token")) }
             assertEquals(640, requests[1].getJSONObject("payload").getInt("width"))
@@ -87,6 +88,7 @@ class DirectorBridgeClientTest {
             assertEquals("shot1", status.getString("shot_id"))
             assertEquals(2, status.getInt("revision"))
             assertEquals(0, status.getInt("progress_percent"))
+            assertEquals(false, requests[3].getJSONObject("payload").getBoolean("available"))
         } finally {
             server.close()
             executor.shutdownNow()
@@ -696,6 +698,91 @@ class DirectorBridgeClientTest {
         session.retryConnection()
         assertThrows(IllegalStateException::class.java) { session.pull() }
         session.close()
+    }
+
+    @Test fun earlyConnectProbeCanWaitButGroupLossAndInvalidOwnerRevoke() {
+        val policy = DirectorWifiDirectBroadcastPolicy
+        val wait = DirectorWifiDirectBroadcastPolicy.GroupInfo.WAIT_FOR_GROUP
+        val revoke = DirectorWifiDirectBroadcastPolicy.GroupInfo.REVOKE
+        val connect = DirectorWifiDirectBroadcastPolicy.GroupInfo.CONNECT
+        assertEquals(wait, policy.groupInfo(false, false, false, true, false))
+        assertEquals(connect, policy.groupInfo(true, false, true, true, false))
+        assertEquals(connect, policy.groupInfo(true, false, true, false, false))
+        assertEquals(revoke, policy.groupInfo(false, false, false, true, true))
+        assertEquals(revoke, policy.groupInfo(false, false, false, false, false))
+        assertEquals(revoke, policy.groupInfo(true, true, true, true, false))
+        assertEquals(revoke, policy.groupInfo(true, false, false, true, false))
+    }
+
+    @Test fun queuedOwnerSocketReservationCannotReviveAfterGroupLoss() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 300
+        val states = mutableListOf<String>()
+        val session = DirectorBridgeSession { states.add(it) }
+        try {
+            session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+            val pending = session.reserveGroupOwner("127.0.0.1")!!
+            assertEquals(null, session.reserveGroupOwner("127.0.0.1"))
+            session.onGroupLost()
+            session.openReservedOwner(pending)
+            assertEquals("disconnected", states.last())
+            assertThrows(java.net.SocketTimeoutException::class.java) { server.accept() }
+            assertThrows(IllegalStateException::class.java) { session.pull() }
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test fun replacementPairingRevokesQueuedOwnerReservationEvenWhenMalformed() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 300
+        val session = DirectorBridgeSession {}
+        try {
+            session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+            val pending = session.reserveGroupOwner("127.0.0.1")!!
+            assertThrows(IllegalArgumentException::class.java) {
+                session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"short"}""")
+            }
+            session.openReservedOwner(pending)
+            assertEquals(null, session.reserveGroupOwner("127.0.0.1"))
+            assertThrows(java.net.SocketTimeoutException::class.java) { server.accept() }
+        } finally {
+            session.close()
+            server.close()
+        }
+    }
+
+    @Test fun groupLossClosesSocketWithoutWaitingForBlockedReply() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newFixedThreadPool(3)
+        val requestStarted = java.util.concurrent.CountDownLatch(1)
+        val session = DirectorBridgeSession {}
+        try {
+            val remote = executor.submit<Boolean> {
+                server.accept().use { sock ->
+                    sock.soTimeout = 4000
+                    val reader = sock.getInputStream().bufferedReader()
+                    val request = JSONObject(reader.readLine())
+                    requestStarted.countDown()
+                    // Deliberately never reply. Revocation must close the socket.
+                    request.getString("type") == "PULL" && reader.read() == -1
+                }
+            }
+            session.setPairing("""{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+            session.onGroupOwner("127.0.0.1")
+            val pull = executor.submit<Boolean> { runCatching { session.pull() }.isFailure }
+            assertEquals(true, requestStarted.await(3, TimeUnit.SECONDS))
+            executor.submit<Unit> { session.onGroupLost() }.get(2, TimeUnit.SECONDS)
+            assertEquals(true, remote.get(2, TimeUnit.SECONDS))
+            assertEquals(true, pull.get(2, TimeUnit.SECONDS))
+            assertThrows(IllegalStateException::class.java) { session.pull() }
+        } finally {
+            session.close()
+            server.close()
+            executor.shutdownNow()
+        }
     }
 
     @Test fun pairingPortMatchesTabletProtocol() {

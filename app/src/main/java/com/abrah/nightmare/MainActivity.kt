@@ -391,6 +391,29 @@ fun HarnessScreen(
     // ⭐ The sidebar (`ui/ShellDrawer.kt`) and its Save flow, which opens the canvas's own dialog.
     var drawerOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var saveRequest by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    // The opt-in bridge survives closing the panel and activity recreation.
+    val directorBridge: com.abrah.nightmare.ui.DirectorBridgeViewModel = viewModel(
+        viewModelStoreOwner = AppViewModels,
+        factory = androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(
+            androidx.compose.ui.platform.LocalContext.current.applicationContext as android.app.Application,
+        ),
+    )
+    var directorBridgeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val directorH3 = vm.canvas.workflow.graph.nodes.singleOrNull {
+        it.type == com.abrah.nightmare.npu.H3Node.name
+    }?.let { node ->
+        val (width, height) = com.abrah.nightmare.npu.H3Node.framesTo(node)
+        com.abrah.nightmare.ui.DirectorPhoneSettings(
+            width, height, com.abrah.nightmare.npu.H3Node.framesOf(node.params),
+            com.abrah.nightmare.npu.WanVideoNode.H3.fps.toDouble(),
+        )
+    }
+    LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
+        if (directorBridge.connected) directorBridge.publishSettings(directorH3)
+    }
+    if (directorBridgeOpen) {
+        com.abrah.nightmare.ui.DirectorBridgePanel(directorBridge, directorH3) { directorBridgeOpen = false }
+    }
     // ⭐ …and the "Save, then open" answer of the unsaved-flow dialog raises the same one.
     // ⚠ Against the last ask HANDLED, saved across recreation: `saveAsk` only grows and the
     // VM outlives a rotation, so `> 0` reopened the Save dialog on every config change.
@@ -848,6 +871,7 @@ fun HarnessScreen(
             load = vm.load?.let { shellLoadOf(it, vm.modelLabel) },
             onSettings = { vm.closeLibrary(); openLater { vm.setCanvasVisible(false) } },
             onAbout = { vm.setDeviceInfoVisible(true) },
+            onDirectorBridge = { openLater { directorBridgeOpen = true } },
         )
     }
     // ⭐⭐ Models / Flows / Results are SHEETS over the canvas again, like Settings (the user's call

@@ -4,90 +4,137 @@ import org.json.JSONObject
 import java.io.Closeable
 
 /**
- * Safe phone-side connection coordinator. The Android host owns permissions,
- * broadcasts, and the DirectorWifiDirectPeer lifecycle. This controller only
- * opens authenticated transport after the group-owner address is known.
+ * Wi-Fi Direct connection coordinator. Reserve the group-owner generation on
+ * the Android callback thread, then open the TCP socket on a worker. Group loss
+ * revokes that generation without waiting for blocking network I/O.
  * No rendering or shot execution is permitted here.
  */
 class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     private var client: DirectorBridgeClient? = null
     private var pairing: String? = null
     private var ownerAddress: String? = null
+    private var generation = 0L
+    private var connecting = false
+
+    internal class PendingOwner internal constructor(
+        internal val generation: Long,
+        internal val config: String,
+    )
 
     @Synchronized
     fun setPairing(pairingJson: String) {
+        close()
         val json = JSONObject(pairingJson)
         require(json.optString("transport") == "wifi_direct" &&
             json.optInt("port") == DirectorBridgeClient.PORT &&
+            json.optString("host").isNotBlank() &&
             json.optString("token").length >= 16)
-        close()
         pairing = pairingJson
-        ownerAddress = null
         onState("waiting_for_group")
     }
 
+    // Only the callback confirming the current Wi-Fi Direct owner can reserve
+    // a socket-open ticket. A queued worker cannot create its own reservation.
     @Synchronized
-    fun onGroupOwner(host: String) {
-        val config = pairing ?: return
-        ownerAddress = host
+    internal fun reserveGroupOwner(host: String): PendingOwner? {
+        val config = pairing ?: return null
         val expected = JSONObject(config).optString("host")
         if (host != expected) {
-            ownerAddress = null
             close()
             onState("owner_mismatch")
+            return null
+        }
+        ownerAddress = host
+        if (client != null || connecting) return null
+        connecting = true
+        return PendingOwner(++generation, config)
+    }
+
+    internal fun openReservedOwner(pending: PendingOwner) {
+        synchronized(this) {
+            if (pending.generation != generation || !connecting) return
+        }
+        // No lock around the socket connect; group loss/re-pair can revoke it.
+        val opened = try { DirectorBridgeClient.connect(pending.config) } catch (error: Exception) {
+            synchronized(this) {
+                if (pending.generation == generation && connecting) {
+                    connecting = false
+                    onState("disconnected")
+                }
+            }
             return
         }
-        // Repeated Wi-Fi Direct connection-info broadcasts must not reset a live TCP session.
-        if (client != null) return
-        try {
-            client = DirectorBridgeClient.connect(config)
+        synchronized(this) {
+            if (pending.generation != generation || !connecting || pairing != pending.config) {
+                opened.close()
+                return
+            }
+            connecting = false
+            client = opened
             onState("connected")
-        } catch (error: Exception) {
-            onState("disconnected")
         }
     }
 
-    // All exchanges share the same lock/socket. Telemetry is informational;
-    // neither method authorizes or starts H3 rendering.
+    // Synchronous entry point for non-Android callers and loopback tests.
+    fun onGroupOwner(host: String) {
+        reserveGroupOwner(host)?.let(::openReservedOwner)
+    }
+
     private fun exchangeActive(block: (DirectorBridgeClient) -> JSONObject): JSONObject {
-        val active = client ?: throw IllegalStateException("Director bridge disconnected")
-        return try { block(active) } catch (error: Exception) {
-            onGroupLost()
+        val active = synchronized(this) {
+            client ?: throw IllegalStateException("Director bridge disconnected")
+        }
+        val result = try { block(active) } catch (error: Exception) {
+            synchronized(this) {
+                if (client === active) onGroupLost()
+            }
             throw error
         }
+        synchronized(this) {
+            check(client === active) { "Director bridge connection was revoked" }
+        }
+        return result
     }
 
-    @Synchronized
     fun pull(): JSONObject = exchangeActive { it.pull() }
 
-    @Synchronized
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): JSONObject =
         exchangeActive { it.sendSettings(width, height, frames, fps) }
 
-    @Synchronized
+    fun sendSettingsUnavailable(): JSONObject =
+        exchangeActive { it.sendSettingsUnavailable() }
+
     fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): JSONObject =
         exchangeActive { it.sendRenderStatus(projectId, status, shotId, progress, revision) }
 
     @Synchronized
     fun onGroupLost() {
-        client?.close()
-        client = null
-        ownerAddress = null
+        revokeSocket()
         onState("disconnected")
     }
 
-    /** Retry only when the Android Wi-Fi Direct group is still confirmed. */
     @Synchronized
+    internal fun reserveRetry(): PendingOwner? {
+        val host = ownerAddress ?: return null
+        return reserveGroupOwner(host)
+    }
+
     fun retryConnection() {
-        val host = ownerAddress ?: return
-        if (client == null) onGroupOwner(host)
+        reserveRetry()?.let(::openReservedOwner)
+    }
+
+    private fun revokeSocket() {
+        generation++
+        connecting = false
+        val old = client
+        client = null
+        ownerAddress = null
+        runCatching { old?.close() }
     }
 
     @Synchronized
     override fun close() {
-        client?.close()
-        client = null
-        ownerAddress = null
+        revokeSocket()
         pairing = null
     }
 }

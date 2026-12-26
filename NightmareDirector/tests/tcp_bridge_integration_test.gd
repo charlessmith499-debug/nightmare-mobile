@@ -86,6 +86,14 @@ func _run() -> void:
     assert(bridge.matching_render_status("checkpoint_project",revised).is_empty())
     assert((await request(bridge,client,token,"H3_SETTINGS",{"width":640.5,"height":384,"frames":36,"fps":29.97})).get("type")=="ERROR")
     assert(bridge.phone_settings().width==640)
+    assert((await request(bridge,client,token,"H3_SETTINGS",{"available":"false"})).get("type")=="ERROR")
+    assert((await request(bridge,client,token,"H3_SETTINGS",{"available":false,"width":640})).get("type")=="ERROR")
+    assert(bridge.phone_settings().width==640)
+    assert((await request(bridge,client,token,"H3_SETTINGS",{"available":false})).get("type")=="ACK")
+    assert(bridge.phone_settings().is_empty() and bridge.phone_settings_unavailable())
+    assert(bridge.is_control_live("H3_SETTINGS"))
+    assert((await request(bridge,client,token,"H3_SETTINGS",{"width":640,"height":384,"frames":36,"fps":29.97})).get("type")=="ACK")
+    assert(not bridge.phone_settings_unavailable())
     # Receipt age is session-local, never restored from persisted JSON.
     bridge.control_reports["RENDER_STATUS:checkpoint_project"]=Time.get_ticks_msec()-Bridge.STATUS_FRESH_MS-1
     assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))

@@ -140,6 +140,10 @@ func phone_settings() -> Dictionary:
     var saved=control_state.get("H3_SETTINGS",{})
     return saved.duplicate(true) if _valid_h3_settings(saved) else {}
 
+func phone_settings_unavailable() -> bool:
+    var saved=control_state.get("H3_SETTINGS",{})
+    return saved is Dictionary and saved.size()==1 and saved.get("available") is bool and not saved.available
+
 func render_status_for(project: String) -> Dictionary:
     var reports=control_state.get("RENDER_STATUS_BY_PROJECT",{})
     var saved=reports.get(project,{}) if reports is Dictionary else {}
@@ -192,10 +196,13 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
         state.erase("RENDER_STATUS") # Unversioned legacy reports are not authoritative.
         state["RENDER_STATUS_BY_PROJECT"]=reports
     elif kind=="H3_SETTINGS":
-        if not _valid_h3_settings(payload):
+        if payload.size()==1 and payload.get("available") is bool and not payload.available:
+            state[kind]={"available":false}
+        elif not payload.has("available") and _valid_h3_settings(payload):
+            state[kind]={"width":int(payload.width),"height":int(payload.height),"frames":int(payload.frames),"fps":float(payload.fps)}
+        else:
             _reply({"type":"ERROR","reason":"invalid H3 settings"})
             return
-        state[kind]={"width":int(payload.width),"height":int(payload.height),"frames":int(payload.frames),"fps":float(payload.fps)}
     else:
         _reply({"type":"ERROR","reason":"unsupported control payload"})
         return
