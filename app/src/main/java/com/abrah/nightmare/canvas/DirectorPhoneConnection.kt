@@ -192,6 +192,37 @@ class DirectorPhoneConnection(
         return StagedQueuedShot(org.json.JSONObject(payload.toString()), media.toMap())
     }
 
+    /**
+     * Resume a previously leased shot without pulling a different queue entry.
+     * The same validated status receipt is required as for first-time staging.
+     */
+    fun resumeStagedQueuedShot(payload: org.json.JSONObject): StagedQueuedShot {
+        check(!closed) { "Director connection already closed" }
+        require(payload.optString("type") == "SHOT_READY" &&
+            payload.optJSONObject("shot") != null &&
+            payload.optJSONObject("references") != null) { "Invalid retained Director shot" }
+        val projectId = payload.optString("project_id")
+        val shotId = payload.optString("shot_id")
+        val safeId = Regex("[A-Za-z0-9_-]{1,128}")
+        require(safeId.matches(projectId) && safeId.matches(shotId)) {
+            "Invalid retained Director shot identity"
+        }
+        val revision = payload.opt("revision")
+        require(revision is Number && revision.toDouble().isFinite() &&
+            revision.toDouble() >= 1.0 && revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
+            revision.toDouble() == kotlin.math.floor(revision.toDouble())) {
+            "Invalid retained Director revision"
+        }
+        val media = session.downloadQueuedMedia(
+            payload, java.io.File(appContext.cacheDir, "director-media-v1")
+        )
+        val reply = session.sendRenderStatus(projectId, "media_ready", shotId, 0, revision.toInt())
+        require(reply.optString("type") == "ACK" && reply.optString("for") == "RENDER_STATUS") {
+            "Director did not acknowledge resumed media readiness"
+        }
+        return StagedQueuedShot(org.json.JSONObject(payload.toString()), media.toMap())
+    }
+
     /** Publish the actual current phone settings; does not launch a render. */
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
