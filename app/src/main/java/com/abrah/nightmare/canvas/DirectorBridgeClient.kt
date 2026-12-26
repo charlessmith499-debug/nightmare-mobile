@@ -114,8 +114,9 @@ class DirectorBridgeClient private constructor(
         val validRevision = revision is Number && revision.toDouble().isFinite() &&
             revision.toDouble() >= 1.0 && revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
             revision.toDouble() == kotlin.math.floor(revision.toDouble())
-        require(result.optString("project_id").isNotBlank() &&
-            result.optString("shot_id").isNotBlank() && validRevision) {
+        val safeId = Regex("[A-Za-z0-9_-]{1,128}")
+        require(safeId.matches(result.optString("project_id")) &&
+            safeId.matches(result.optString("shot_id")) && validRevision) {
             "Invalid shot result identity"
         }
         require(images.length() in 1..8) { "Invalid ending-frame count" }
