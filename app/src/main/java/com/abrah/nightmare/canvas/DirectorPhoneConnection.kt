@@ -180,6 +180,15 @@ class DirectorPhoneConnection(
         val media = session.downloadQueuedMedia(
             payload, java.io.File(appContext.cacheDir, "director-media-v1")
         )
+        // Publish a real, post-verification status to the tablet. This does
+        // not claim rendering has begun and cannot authorize H3 execution.
+        val acknowledgement = session.sendRenderStatus(
+            projectId, "media_ready", shotId, 0, revision.toInt()
+        )
+        require(acknowledgement.optString("type") == "ACK" &&
+            acknowledgement.optString("for") == "RENDER_STATUS") {
+            "Director did not acknowledge verified media readiness"
+        }
         return StagedQueuedShot(org.json.JSONObject(payload.toString()), media.toMap())
     }
 
