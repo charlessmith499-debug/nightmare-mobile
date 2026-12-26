@@ -83,9 +83,14 @@ internal object DirectorMediaTransfer {
         for (asset in assets) {
             val final = privateFile(root, "${asset.hash}.${asset.ext}")
             val part = privateFile(root, final.name + ".part")
-            if (final.exists()) {
-                require(final.isFile && final.length() == asset.bytes.toLong() && hash(final) == asset.hash) { "Corrupt completed media cache" }
-            } else {
+            // A previously completed cache entry can be damaged by interrupted
+            // storage writes or later disk corruption. Never return unverified
+            // bytes; discard the bad entry and retrieve the exact manifest hash.
+            if (final.exists() && (!final.isFile ||
+                    final.length() != asset.bytes.toLong() || hash(final) != asset.hash)) {
+                require(final.isFile && final.delete()) { "Cannot discard corrupt media cache" }
+            }
+            if (!final.exists()) {
                 // Resume only full chunk boundaries. A partial final chunk is redownloaded.
                 RandomAccessFile(part, "rw").use { file ->
                     val offset = if (file.length() <= asset.bytes) file.length() / CHUNK_BYTES * CHUNK_BYTES else 0L
