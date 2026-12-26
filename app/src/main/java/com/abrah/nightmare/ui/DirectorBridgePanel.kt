@@ -188,17 +188,18 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     if (queued == null) {
-                        val reply = active.pull()
-                        if (reply.optString("type") == "EMPTY") return@runCatching "No queued shot is available."
-                        require(reply.optString("type") == "QUEUED")
-                        val payload = reply.getJSONObject("payload")
-                        require(payload.optString("type") == "SHOT_READY") { "Not a queued shot" }
-                        queued = payload
+                        // The connection validates the queued shot identity and stages
+                        // its hash-verified media as a single explicit operation.
+                        val staged = active.pullAndStageQueuedShot()
+                            ?: return@runCatching "No queued shot is available."
+                        queued = staged.request
+                        "Verified ${staged.request.optString("shot_id")}: ${staged.media.values.toSet().size} media files received. Rendering remains disabled."
+                    } else {
+                        // Resume the same queued revision after a transport failure.
+                        val shot = checkNotNull(queued)
+                        val files = active.downloadQueuedMedia(shot)
+                        "Verified ${shot.optString("shot_id")}: ${files.values.toSet().size} media files received. Rendering remains disabled."
                     }
-                    val shot = checkNotNull(queued)
-                    val description = shot.optString("shot_id")
-                    val files = active.downloadQueuedMedia(shot)
-                    "Verified $description: ${files.values.toSet().size} media files received. Rendering remains disabled."
                 }
             }
             if (ticket == generation && mediaTicket == mediaEpoch && link === active) {
