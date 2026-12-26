@@ -97,6 +97,48 @@ func _run() -> void:
     # Receipt age is session-local, never restored from persisted JSON.
     bridge.control_reports["RENDER_STATUS:checkpoint_project"]=Time.get_ticks_msec()-Bridge.STATUS_FRESH_MS-1
     assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
+    # Stage real identity, pose-guide and prop bytes for one immutable shot.
+    var media=preload("res://director_media_transfer.gd")
+    var media_source="user://director_assets_v3/media_test_"+suffix+".png"
+    DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(media_source.get_base_dir()))
+    var media_img=Image.create_empty(256,256,false,Image.FORMAT_RGB8)
+    var media_raw=Crypto.new().generate_random_bytes(256*256*3)
+    media_img.set_data(256,256,false,Image.FORMAT_RGB8,media_raw)
+    assert(media_img.save_png(media_source)==OK)
+    var media_bytes=FileAccess.get_file_as_bytes(media_source)
+    assert(media_bytes.size()>media.CHUNK_BYTES*2)
+    DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outgoing))
+    var media_queued={"type":"SHOT_READY","project_id":"media_"+suffix,"shot_id":"shot_0001","revision":3,"references":{"characters":[{"reference":media_source}]},"shot":{"start":{"items":[]},"end":{"items":[]},"start_guide":media_source}}
+    media_queued.media_manifest=media.stage(media_queued,outgoing.path_join("media"))
+    assert(media.valid_manifest(media_queued.media_manifest))
+    assert(media_queued.media_manifest.assets.size()==1)
+    var media_asset=media_queued.media_manifest.assets[0]
+    var media_queue_path=outgoing.path_join("media_request.json")
+    var media_queue_file=FileAccess.open(media_queue_path,FileAccess.WRITE)
+    media_queue_file.store_string(JSON.stringify(media_queued))
+    media_queue_file.close()
+    assert((await request(bridge,client,token,"PULL",{})).get("payload",{}).get("media_manifest",{}).assets.size()==1)
+    # The snapshot, not the original path, is used after staging.
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(media_source))
+    assert(media.stage(media_queued,outgoing.path_join("media")).is_empty())
+    var chunk_request={"project_id":media_queued.project_id,"shot_id":media_queued.shot_id,"revision":3,"sha256":media_asset.sha256,"offset":0}
+    var downloaded=PackedByteArray()
+    for offset in range(0,media_bytes.size(),media.CHUNK_BYTES):
+        chunk_request.offset=offset
+        var part=await request(bridge,client,token,"ASSET_CHUNK",chunk_request)
+        assert(part.get("type")=="ASSET_CHUNK" and part.offset==offset and part.sha256==media_asset.sha256)
+        assert(part.eof==(offset+media.CHUNK_BYTES>=media_bytes.size()))
+        downloaded.append_array(Marshalls.base64_to_raw(part.base64))
+    assert(downloaded==media_bytes)
+    for change in [{"project_id":"other"},{"shot_id":"other"},{"revision":2},{"revision":3.5},{"sha256":"../secret"},{"sha256":"0".repeat(64)},{"offset":1},{"offset":-32768},{"offset":"0"}]:
+        var bad=chunk_request.duplicate(true)
+        bad.merge(change,true)
+        assert((await request(bridge,client,token,"ASSET_CHUNK",bad)).get("type")=="ERROR")
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(media_queue_path))
+    chunk_request.offset=0
+    assert((await request(bridge,client,token,"ASSET_CHUNK",chunk_request)).get("type")=="ERROR")
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(outgoing.path_join("media").path_join(media_asset.sha256+".png")))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(outgoing.path_join("media")))
     # A disconnected client with an incomplete SHOT_COMPLETE line must not commit a result.
     var partial=StreamPeerTCP.new()
     assert(partial.connect_to_host("127.0.0.1",Bridge.PORT)==OK)

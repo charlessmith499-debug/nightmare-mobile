@@ -45,7 +45,7 @@ class DirectorBridgeClient private constructor(
 
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
-        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE")) {
+        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "ASSET_CHUNK")) {
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("token", token).put("type", type)
@@ -70,7 +70,7 @@ class DirectorBridgeClient private constructor(
         }
         val line = replyBytes.toByteArray().toString(Charsets.UTF_8).trimEnd('\r')
         val reply = JSONObject(line)
-        require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED")) {
+        require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED", "ASSET_CHUNK")) {
             "Unexpected Director reply"
         }
         return reply
@@ -111,5 +111,9 @@ class DirectorBridgeClient private constructor(
         require(images.length() in 1..8) { "Invalid ending-frame count" }
         return exchange("SHOT_COMPLETE", JSONObject().put("result", result).put("images", images))
     }
+    /** Downloads only queued media, without importing or executing the shot. */
+    fun downloadQueuedMedia(payload: JSONObject, directory: java.io.File): Map<String, java.io.File> =
+        DirectorMediaTransfer.download(payload, directory) { exchange("ASSET_CHUNK", it) }
+
     override fun close() = socket.close()
 }

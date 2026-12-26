@@ -5,6 +5,8 @@ on:
     branches: [nightmare-director-wifidirect-build]
     paths:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeClient.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorMediaTransfer.kt'
+      - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectPeer.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectCallbackGate.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeSession.kt'
@@ -40,12 +42,12 @@ jobs:
           src=app/src/main/java/com/abrah/nightmare/canvas
           dest=tools/director-bridge-verification/src/main/java/com/abrah/nightmare/canvas
           mkdir -p "$dest"
-          for name in DirectorBridgeClient DirectorBridgeSession DirectorWifiDirectPeer DirectorWifiDirectCallbackGate DirectorWifiDirectBroadcastPolicy DirectorPhoneConnection; do
+          for name in DirectorBridgeClient DirectorMediaTransfer DirectorBridgeSession DirectorWifiDirectPeer DirectorWifiDirectCallbackGate DirectorWifiDirectBroadcastPolicy DirectorPhoneConnection; do
             cp "$src/$name.kt" "$dest/$name.kt"
           done
           test_dest=tools/director-bridge-verification/src/test/java/com/abrah/nightmare/canvas
           mkdir -p "$test_dest"
-          cp app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt "$test_dest/"
+          cp app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt "$test_dest/"
           # Compile and execute the real staged H3 wire encoder and archive
           # without loading the heavyweight on-device inference implementation.
           cp "$src/DirectorH3WireRequest.kt" "$src/DirectorShotArchive.kt" "$dest/"

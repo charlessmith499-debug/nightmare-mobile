@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import com.abrah.nightmare.canvas.DirectorDiscoveredPeer
 import com.abrah.nightmare.canvas.DirectorPhoneConnection
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +50,12 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         private set
     var settingsMessage by mutableStateOf("")
         private set
+    var mediaMessage by mutableStateOf("")
+        private set
+    var mediaBusy by mutableStateOf(false)
+        private set
+    private var pendingMedia: JSONObject? = null
+    private var mediaEpoch = 0L
     var connectionEpoch by mutableStateOf(0L)
         private set
     val connected: Boolean get() = state == "connected"
@@ -100,6 +109,10 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             // configurePairing invalidates the prior socket even on a malformed
             // replacement. No network connect happens until Android confirms
             // the selected group's owner address.
+            mediaEpoch++
+            pendingMedia = null
+            mediaMessage = ""
+            mediaBusy = false
             active.configurePairing(pairing.trim())
             active.connect(address.trim())
             message = "Waiting for Android Wi-Fi Direct connection."
@@ -120,6 +133,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 
     fun disconnect() {
         generation++
+        mediaEpoch++
         val old = link
         link = null
         runCatching { old?.close() }
@@ -127,6 +141,9 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         devices = emptyList()
         message = ""
         settingsMessage = ""
+        mediaMessage = ""
+        pendingMedia = null
+        mediaBusy = false
     }
 
     // The graph supplies only real current H3 settings. An ACK authenticates
@@ -147,6 +164,43 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             settingsMessage = if (!accepted) "Director did not acknowledge the settings."
             else if (settings == null) "Director acknowledged that no unique H3 node is selected."
             else "Director acknowledged current H3 settings."
+        }
+    }
+
+    // Explicit transport-only diagnostic while native guide rendering is blocked.
+    // Retain the exact pulled payload in memory on interruption, so a retry can
+    // resume its private content-addressed partial files without pulling anew.
+    fun receiveQueuedMedia() {
+        val active = link ?: return
+        if (!connected || mediaBusy) return
+        val ticket = generation
+        val mediaTicket = ++mediaEpoch
+        mediaBusy = true
+        mediaMessage = "Receiving queued shot media…"
+        val previous = pendingMedia
+        viewModelScope.launch {
+            var queued = previous
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (queued == null) {
+                        val reply = active.pull()
+                        if (reply.optString("type") == "EMPTY") return@runCatching "No queued shot is available."
+                        require(reply.optString("type") == "QUEUED")
+                        val payload = reply.getJSONObject("payload")
+                        require(payload.optString("type") == "SHOT_READY") { "Not a queued shot" }
+                        queued = payload
+                    }
+                    val shot = checkNotNull(queued)
+                    val description = shot.optString("shot_id")
+                    val files = active.downloadQueuedMedia(shot)
+                    "Verified $description: ${files.values.toSet().size} media files received. Rendering remains disabled."
+                }
+            }
+            if (ticket == generation && mediaTicket == mediaEpoch && link === active) {
+                pendingMedia = if (result.isSuccess) null else queued
+                mediaMessage = result.getOrElse { "Media transfer incomplete. Reconnect and retry this shot; no render started." }
+                mediaBusy = false
+            }
         }
     }
 
@@ -193,6 +247,12 @@ fun DirectorBridgePanel(
                     Text("Phone H3: ${settings.width} × ${settings.height}, ${settings.frames} frames @ ${settings.fps} fps")
                 } else Text("Open a flow with exactly one H3 node to share its settings.")
                 if (bridge.settingsMessage.isNotEmpty()) Text(bridge.settingsMessage)
+                if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
+                StudioOutlinedButton(
+                    onClick = bridge::receiveQueuedMedia,
+                    enabled = bridge.connected && !bridge.mediaBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Receive queued shot media") }
                 Text("On the tablet, start the Wi-Fi Direct bridge and copy its pairing details. Rendering remains disabled.")
                 OutlinedTextField(
                     value = pairing,

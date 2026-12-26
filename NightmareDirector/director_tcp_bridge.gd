@@ -2,6 +2,7 @@ extends RefCounted
 ## Transport over an Android Wi-Fi Direct group only. Pairing is managed by the native plugin.
 ## Messages: {"token":"...","type":"PULL"} -> QUEUED or EMPTY
 ## {"token":"...","type":"SHOT_COMPLETE","result":{...},"images":[{"name":"...png","base64":"..."}]} -> RECEIVED
+const Media=preload("res://director_media_transfer.gd")
 const PORT = 47651
 const MAX_MESSAGE = 64 * 1024 * 1024
 const MAX_IMAGE = 6 * 1024 * 1024
@@ -94,6 +95,8 @@ func poll() -> void:
             return
         elif message.get("type")=="PULL":
             _pull()
+        elif message.get("type")=="ASSET_CHUNK":
+            _asset_chunk(message.get("payload"))
         elif message.get("type")=="SHOT_COMPLETE":
             _receive(message)
         elif message.get("type")=="RENDER_STATUS":
@@ -264,6 +267,26 @@ func _pull() -> void:
         _reply(queued_reply)
         return
     _reply({"type":"EMPTY"})
+
+## Only an exact, still-queued shot revision may authorize a content hash.
+func _asset_chunk(request: Variant) -> void:
+    var error={"type":"ERROR","reason":"media unavailable or invalid request"}
+    if not request is Dictionary or not _ascii_token(request.get("project_id"),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128) or not _ascii_token(request.get("shot_id"),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128) or not _valid_revision(request.get("revision")) or not Media.sha_valid(request.get("sha256")):
+        _reply(error)
+        return
+    var dir=DirAccess.open(outgoing_dir)
+    if dir!=null:
+        for filename in dir.get_files():
+            if not filename.ends_with(".json"):continue
+            var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
+            if not queued is Dictionary or queued.get("type")!="SHOT_READY" or queued.get("project_id")!=request.project_id or queued.get("shot_id")!=request.shot_id or not _valid_revision(queued.get("revision")) or queued.revision!=request.revision:continue
+            var result=Media.chunk(queued.get("media_manifest"),request.sha256,request.get("offset"),outgoing_dir.path_join("media"))
+            if not result.is_empty():
+                result.merge({"type":"ASSET_CHUNK","project_id":request.project_id,"shot_id":request.shot_id,"revision":request.revision})
+                leases[filename]=Time.get_unix_time_from_system()
+                _reply(result)
+                return
+    _reply(error)
 
 ## A result is committed only after every frame is safely staged. Retries are
 ## idempotent; a conflicting retry cannot replace a previous shot or frame.

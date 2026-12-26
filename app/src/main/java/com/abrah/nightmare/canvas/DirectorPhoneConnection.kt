@@ -121,6 +121,12 @@ class DirectorPhoneConnection(
         return session.pull()
     }
 
+    /** Call from a worker. Only private, hash-verified media files are returned. */
+    fun downloadQueuedMedia(payload: org.json.JSONObject): Map<String, java.io.File> {
+        check(!closed) { "Director connection already closed" }
+        return session.downloadQueuedMedia(payload, java.io.File(appContext.cacheDir, "director-media-v1"))
+    }
+
     /** Publish the actual current phone settings; does not launch a render. */
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }

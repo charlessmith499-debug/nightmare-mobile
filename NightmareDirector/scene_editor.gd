@@ -122,6 +122,7 @@ var bottom_panel: PanelContainer
 var controls_expanded = false
 var selection_marker: MeshInstance3D
 var support_marker_preview: Node3D
+var actor_reference_thumbnails: Dictionary={}
 var loaded_assets: Dictionary = {}
 var stage: Node3D
 var mat_cache: Dictionary = {}
@@ -948,7 +949,9 @@ func _refresh_items():
     if not is_instance_valid(item_menu):return
     item_menu.clear()
     for e in items:
-        item_menu.add_item(e.label)
+        var thumb=_actor_reference_thumbnail(e.get("reference","")) if e.kind=="actor" else null
+        if thumb!=null:item_menu.add_icon_item(thumb,e.label)
+        else:item_menu.add_item(e.label)
         if e.id==selected_id:item_menu.select(item_menu.item_count-1)
     if is_instance_valid(support_menu):
         var previous=str(support_menu.get_item_metadata(support_menu.selected)) if support_menu.selected>=0 else ""
@@ -1521,10 +1524,29 @@ func _identity_edit_allowed(actor_id: String) -> bool:
             if speaker.actor_id==actor_id:return false
     return true
 
+# Use reference images in the existing actor picker, not as arbitrary UV
+# textures on the anatomical pose-guide mesh. The latter requires registration.
+func _actor_reference_thumbnail(path: String) -> Texture2D:
+    if path.is_empty():return null
+    if actor_reference_thumbnails.has(path):return actor_reference_thumbnails[path]
+    var file=FileAccess.open(path,FileAccess.READ)
+    if file==null or file.get_length()>33554432 or file.get_length()==0:return null
+    if path.get_extension().to_lower()=="png" and file.get_buffer(8)!=PackedByteArray([137,80,78,71,13,10,26,10]):return null
+    file.close()
+    var image=Image.load_from_file(path)
+    if image==null or image.is_empty():return null
+    var scale=40.0/maxi(image.get_width(),image.get_height())
+    image.resize(maxi(1,roundi(image.get_width()*scale)),maxi(1,roundi(image.get_height()*scale)),Image.INTERPOLATE_LANCZOS)
+    var texture=ImageTexture.create_from_image(image)
+    # Bound the UI cache; source media remain in the content-addressed store.
+    if actor_reference_thumbnails.size()>=64:actor_reference_thumbnails.clear()
+    actor_reference_thumbnails[path]=texture
+    return texture
+
 func _assign_actor_reference(actor_id: String,path: String) -> bool:
     var item=_find(actor_id)
     if item.is_empty() or item.kind!="actor" or not Appearance.valid_reference(path):return false
-    if not path.is_empty() and not FileAccess.file_exists(path):return false
+    if not path.is_empty() and _actor_reference_thumbnail(path)==null:return false
     if not _identity_edit_allowed(actor_id):
         _message("Identity is locked by a preserved render request. Use a new actor or project to avoid changing completed/active shots.")
         return false
@@ -1532,6 +1554,7 @@ func _assign_actor_reference(actor_id: String,path: String) -> bool:
     # immutable request, result, clip or revision history.
     timeline.set_actor_reference(actor_id,path)
     item.reference=path
+    _refresh_items()
     _message("Identity reference cleared for "+item.label if path.is_empty() else "Identity photo assigned to "+item.label+" across its editable shots.")
     return true
 
@@ -1756,6 +1779,7 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     if actor.is_empty() or actor.get("kind")!="actor" or prop.is_empty():return false
     var mode=ContactPose.support_mode(prop)
     if mode.is_empty():return false
+    if prop.preset=="Custom" and not _support_surface_matches(prop.node,prop.support_marker):return false
     var rig=_rig(actor)
     if rig==null:return false
     var root_bone=ContactPose.pelvis(rig)
@@ -1949,6 +1973,25 @@ func _support_marker_in_use(id: String) -> bool:
         if row.kind=="actor" and ContactPose.locked_support(row.get("support",{})) and row.support.id==id:return true
     return false
 
+# A bounds check alone admits holes, hollow interiors and markers on a
+# differently oriented face. Verify an actual triangle near the surface along
+# the authored normal, in the prop's unscaled local coordinates.
+func _support_surface_matches(root: Node3D, marker: Dictionary) -> bool:
+    var center=ContactPose.point(marker.surface)
+    var normal=Basis(ContactPose.rotation(marker.rotation)).y.normalized()
+    var from=center+normal*.035
+    var to=center-normal*.035
+    for node in root.find_children("*","MeshInstance3D",true,false):
+        if node.mesh==null:continue
+        var relative=root.global_transform.affine_inverse()*node.global_transform
+        var faces=node.mesh.get_faces()
+        for i in range(0,faces.size()-2,3):
+            var a=relative*faces[i];var b=relative*faces[i+1];var c=relative*faces[i+2]
+            var triangle_normal=(b-a).cross(c-a)
+            if triangle_normal.length_squared()<0.0000000001 or absf(triangle_normal.normalized().dot(normal))<.75:continue
+            if Geometry3D.segment_intersects_triangle(from,to,a,b,c)!=null:return true
+    return false
+
 func set_support_marker(prop_id: String, marker: Dictionary) -> bool:
     var prop=_find(prop_id)
     if prop.is_empty() or prop.kind!="prop" or prop.preset!="Custom" or prop.has("grip") or _support_marker_in_use(prop_id):return false
@@ -1956,10 +1999,7 @@ func set_support_marker(prop_id: String, marker: Dictionary) -> bool:
         prop.erase("support_marker")
     else:
         if not ContactPose.valid_support_marker(marker):return false
-        # Check an authored surface lies within the actual imported mesh's
-        # bounds (not proof of collision-free contact or a supporting triangle).
-        var bounds=_mesh_bounds(prop.node)
-        if not bounds.grow(.03).has_point(ContactPose.point(marker.surface)):return false
+        if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(marker.surface)) or not _support_surface_matches(prop.node,marker):return false
         prop.support_marker=marker.duplicate(true)
     _refresh_items()
     _refresh_support_marker_preview()
@@ -2027,7 +2067,7 @@ func _edit_support_marker() -> void:
     clearance.name="SupportClearance";clearance.value=existing.get("clearance",.10)
     var message=Label.new()
     message.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-    message.text="Position the marker on the real seat or mattress. Green points away from the surface; blue points forward. Adjust clearance and inspect the resulting pose. No automatic surface or collision detection."
+    message.text="Position the marker on the real seat or mattress. Green points away from the surface; blue points forward. Adjust clearance and inspect the resulting pose. The marker must align with an actual mesh surface. Collision simulation is not enabled."
     layout.add_child(message)
     dialog.add_child(layout)
     add_child(dialog)
@@ -2037,7 +2077,7 @@ func _edit_support_marker() -> void:
             var q=Basis.from_euler(Vector3(fields[3].value,fields[4].value,fields[5].value)*PI/180.0).get_rotation_quaternion().normalized()
             marker={"mode":"seated" if modes.selected==1 else "lying","surface":[fields[0].value,fields[1].value,fields[2].value],"rotation":[q.x,q.y,q.z,q.w],"clearance":clearance.value}
         if not set_support_marker(prop_id,marker):
-            message.text="Marker rejected. Keep the surface point within the imported model bounds and release existing contacts."
+            message.text="Marker rejected. Align the point and green normal with an actual mesh surface and release existing contacts."
             return
         _message("Support marker removed." if marker.is_empty() else "Support marker saved. Select an actor and Pose on object.")
         dialog.queue_free()
@@ -3526,6 +3566,11 @@ func _exchange_send_shot():
     if not ShotExchange.mark_generating(candidate,shot_index):
         _message("Previous continuous shot needs approval first")
         return
+    var media=preload("res://director_media_transfer.gd").stage(payload,EXCHANGE_OUTGOING.path_join("media"))
+    if media.is_empty():
+        _message("Media snapshot failed: missing, unsupported or oversized shot asset; no request sent")
+        return
+    payload.media_manifest=media
     if not _exchange_save_original(original_path,payload):
         _message("Could not preserve original shot request, or revision conflicts with saved instructions")
         return

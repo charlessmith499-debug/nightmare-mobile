@@ -64,6 +64,20 @@ func _run():
     editor._accept_picked_file("character",b,green,project,editor._find(b).node.get_instance_id())
     var ref_b: String=editor._find(b).reference
     assert(ref_b!=ref_a)
+    for i in range(editor.items.size()):
+        var item=editor.items[i]
+        if item.id in [a,b]:
+            assert(editor.item_menu.get_item_icon(i)!=null)
+            assert(editor.item_menu.get_item_icon(i).get_width()<=40)
+    assert(editor._actor_reference_thumbnail(ref_a)!=editor._actor_reference_thumbnail(ref_b))
+    var invalid_path=editor.ASSET_DIR.path_join("invalid_reference.png")
+    var invalid_file=FileAccess.open(invalid_path,FileAccess.WRITE)
+    invalid_file.store_string("not an image")
+    invalid_file.close()
+    assert(not editor._assign_actor_reference(a,invalid_path))
+    assert(editor._find(a).reference==ref_a)
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(invalid_path))
+
     editor._select(a)
     var before=editor.snapshot()
     editor._edit_wardrobe()

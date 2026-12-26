@@ -85,6 +85,14 @@ func _test_custom_support(editor,actor_id: String,other_id: String) -> void:
     invalid=marker.duplicate(true)
     invalid.rotation=[0,0,0,0]
     assert(not editor.set_support_marker(id,invalid))
+    # Bounds contain both markers, but neither defines an actual matching surface.
+    invalid=marker.duplicate(true)
+    invalid.surface=[.12,.40,-.2]
+    assert(not editor.set_support_marker(id,invalid))
+    invalid=marker.duplicate(true)
+    var sideways=Quaternion(Vector3.RIGHT,PI/2)
+    invalid.rotation=[sideways.x,sideways.y,sideways.z,sideways.w]
+    assert(not editor.set_support_marker(id,invalid))
     # Exercise the editor's dialog rather than just a helper.
     editor._select(id)
     editor._edit_support_marker()

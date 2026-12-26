@@ -80,7 +80,7 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         reserveGroupOwner(host)?.let(::openReservedOwner)
     }
 
-    private fun exchangeActive(block: (DirectorBridgeClient) -> JSONObject): JSONObject {
+    private fun <T> exchangeActive(block: (DirectorBridgeClient) -> T): T {
         val active = synchronized(this) {
             client ?: throw IllegalStateException("Director bridge disconnected")
         }
@@ -97,6 +97,9 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     }
 
     fun pull(): JSONObject = exchangeActive { it.pull() }
+
+    fun downloadQueuedMedia(payload: JSONObject, directory: java.io.File): Map<String, java.io.File> =
+        exchangeActive { it.downloadQueuedMedia(payload, directory) }
 
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): JSONObject =
         exchangeActive { it.sendSettings(width, height, frames, fps) }
