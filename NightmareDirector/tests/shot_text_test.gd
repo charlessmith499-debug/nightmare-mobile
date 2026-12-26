@@ -16,5 +16,8 @@ func _initialize():
     assert(loaded.from_dict(data))
     assert(loaded.original_pasted_text==raw)
     assert(Parser.parse("Single unnumbered action.").shots.size()==1)
+    for invalid in ["[Shot 2]", "Shot 1:\nShot 1:", "[Shot 1]\n[Shot 3]", "[Shot 0]", "[Shot 1]\nShot X:", "[Shot 1]\nTransition: uncut"]:
+        assert(Parser.parse(invalid).shots.is_empty())
+    assert(Parser.parse("Intro\nShot 1:\nWalk.\nShot 2:\nBegin the specified new scene.").shots[1].transition=="cut")
     print("SHOT_TEXT_TESTS_PASSED")
     quit(0)

@@ -32,7 +32,7 @@ func _run() -> void:
     var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera","Character wardrobe","Paste pose instruction"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
-        labels[button.text]=true
+        labels[button.text]=button
     for name in required:
         assert(labels.has(name))
     # Exercise the actual toolbar callback, not just the add_actor helper.
@@ -289,6 +289,24 @@ func _run() -> void:
     assert(mapped.dialogue=="Legacy dialogue note")
     assert(mapped.start==before_dialogue.start and mapped.end==before_dialogue.end and mapped.keyframes==before_dialogue.keyframes and mapped.camera==before_dialogue.camera)
     assert(editor.timeline.wire_dict().shots[0].dialogue.contains("First actor's words"))
+    editor.action_field.text="Fresh calendar action."
+    labels["H3 sections"].pressed.emit()
+    await process_frame
+    var sections=editor.get_child(-1)
+    assert(sections is AcceptDialog)
+    var details=sections.find_child("detailed_description",true,false)
+    assert(details.text.contains("Fresh calendar action.") and details.text.contains("[Shot 2]"))
+    var section_save=null
+    for button in sections.find_children("*","Button",true,false):
+        if button.text=="Save section changes":section_save=button
+    assert(section_save!=null)
+    details.text="[Shot 1]\nCamera: Tight frame"
+    section_save.pressed.emit()
+    assert(editor.camera_field.text=="Tight frame" and editor.action_field.text=="Fresh calendar action.")
+    assert(details.text.contains("[Shot 2]") and details.text.contains("Fresh calendar action."))
+    assert(mapped.dialogue_lines.size()==2 and mapped.start==before_dialogue.start)
+    sections.confirmed.emit()
+    await process_frame
     # The same compiled wire dialogue is used for immutable checkpoint requests.
     editor._exchange_prepare()
     assert(not editor.exchange_manifest.is_empty())

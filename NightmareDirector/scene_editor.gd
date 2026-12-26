@@ -2846,10 +2846,11 @@ func _h3_sections():
     var tabs=TabContainer.new()
     tabs.custom_minimum_size=Vector2(460,350)
     var editors={}
+    var baseline=H3PromptImport.editable_sections(timeline)
     for key in H3PromptImport.HEADERS:
         var editor=TextEdit.new()
         editor.name=key
-        editor.text=str(timeline.prompt_sections.get(key,""))
+        editor.text=baseline[key]
         editor.size_flags_horizontal=Control.SIZE_EXPAND_FILL
         tabs.add_child(editor)
         editors[key]=editor
@@ -2861,17 +2862,16 @@ func _h3_sections():
         var changed={}
         for key in H3PromptImport.HEADERS:
             var value=editors[key].text
-            if value!=str(timeline.prompt_sections.get(key,"")):
+            if value!=baseline[key]:
                 changed[key]=value
         if changed.is_empty():
             _message("No section changes.")
             return
-        var source=""
-        for key in H3PromptImport.HEADERS:
-            if changed.has(key):source+=key+":\n"+changed[key]+"\n\n"
-        var result=H3PromptImport.apply(timeline,source,snapshot())
+        var result=H3PromptImport.apply_sections(timeline,changed,snapshot())
         if result.ok:
             _refresh_shots()
+            baseline.merge(H3PromptImport.editable_sections(timeline),true)
+            for key in editors:editors[key].text=baseline[key]
             _message("Saved "+str(changed.size())+" H3 sections.")
         else:_message(result.error)
     )
@@ -2883,12 +2883,11 @@ func _h3_sections():
 func _paste_shot_text():
     _commit_fields()
     var dialog=ConfirmationDialog.new()
-    dialog.title="Paste and edit numbered shots"
-    dialog.ok_button_text="Import shots"
+    dialog.title="Append numbered shots"
+    dialog.ok_button_text="Append shots"
     var editor=TextEdit.new()
     editor.placeholder_text="[Shot 1]\\nAction...\\nCamera: ...\\n\\n[Shot 2]\\nAction..."
     editor.custom_minimum_size=Vector2(440,360)
-    editor.text=timeline.original_pasted_text
     dialog.add_child(editor)
     add_child(dialog)
     dialog.confirmed.connect(func():
@@ -2896,7 +2895,7 @@ func _paste_shot_text():
         var parsed=ShotTextParser.parse(source)
         var entries: Array=parsed.shots
         if entries.is_empty():
-            _message("No shot text to import.")
+            _message(parsed.get("error","No shot text to import."))
             dialog.queue_free()
             return
         if timeline.shots.size()+entries.size()>1000:
@@ -2906,6 +2905,10 @@ func _paste_shot_text():
         # Keep existing edited poses and shots. Append imported instructions.
         # Capture the current scene as a starting point; fine-tune each pose afterward.
         var state=snapshot()
+        if not timeline.valid_capture(state):
+            _message("Cannot append shots with an invalid scene.")
+            dialog.queue_free()
+            return
         for entry in entries:
             var new_scene=entry.transition=="cut"
             var index=timeline.append_shot(state,new_scene)

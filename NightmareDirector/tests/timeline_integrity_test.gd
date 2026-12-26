@@ -26,6 +26,11 @@ func _initialize() -> void:
     invalid.shots[1].transition="unknown"
     assert(not timeline.from_dict(invalid))
     assert(timeline.to_dict()==baseline)
+    for frame in [10.5,"10",null,INF,NAN]:
+        invalid=baseline.duplicate(true)
+        invalid.shots[1].keyframes[0].frame=frame
+        assert(not timeline.from_dict(invalid))
+        assert(timeline.to_dict()==baseline)
     var restored=Timeline.new()
     assert(restored.from_dict(baseline))
     assert(restored.to_dict()==baseline)

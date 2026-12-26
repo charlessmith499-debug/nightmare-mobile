@@ -25,8 +25,11 @@ static func valid_shot_camera(scene: Variant) -> bool:
     var fov=shot.get("fov")
     return (fov is int or fov is float) and is_finite(float(fov)) and float(fov)>=10.0 and float(fov)<=120.0
 
+func valid_capture(scene: Dictionary) -> bool:
+    return FacePose.valid_scene(scene) and ContactPose.valid_scene(scene) and Appearance.valid_scene(scene) and valid_shot_camera(scene)
+
 func append_shot(scene: Dictionary, new_scene=false) -> int:
-    if shots.size()>=1000 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not Appearance.valid_scene(scene) or not valid_shot_camera(scene):return -1
+    if shots.size()>=1000 or not valid_capture(scene):return -1
     var start=scene.duplicate(true) if shots.is_empty() or new_scene else shots.back().end.duplicate(true)
     var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
     shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
@@ -34,7 +37,7 @@ func append_shot(scene: Dictionary, new_scene=false) -> int:
 func frame_count() -> int:
     return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
 func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
-    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not Appearance.valid_scene(scene) or not valid_shot_camera(scene):return false
+    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not valid_capture(scene):return false
     shots[i][side]=scene.duplicate(true)
     shots[i][side+"_guide"]=guide
     if side=="end" and i+1<shots.size() and shots[i+1].transition=="continuous":
@@ -42,7 +45,7 @@ func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
         shots[i+1].start_guide=guide
     return true
 func set_keyframe(i: int,frame: int,scene: Dictionary,guide="",note="") -> bool:
-    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene) or not Appearance.valid_scene(scene) or not valid_shot_camera(scene):return false
+    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not valid_capture(scene):return false
     var entry={"frame":frame,"scene":scene.duplicate(true),"guide":guide,"note":note}
     var keys=shots[i].keyframes
     for j in range(keys.size()):
@@ -88,9 +91,11 @@ func from_dict(data: Dictionary) -> bool:
         var last=0
         for k in copy.keyframes:
             if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not Appearance.valid_scene(k.get("scene")) or not valid_shot_camera(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
-            var frame=int(k.get("frame",-1))
+            var frame=k.get("frame")
+            if not (frame is int or frame is float) or not is_finite(float(frame)) or frame!=floor(frame):return false
             if frame<=last or frame>=PART_FRAMES-1:return false
-            last=frame
+            k.frame=int(frame)
+            last=k.frame
         replacement.append(copy)
     shots=replacement
     original_pasted_text=str(data.get("original_pasted_text",""));

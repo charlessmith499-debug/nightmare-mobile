@@ -33,6 +33,8 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
             var n=stripped.substr(5,stripped.length()-6)
             marker=n.is_valid_int() and int(n)>0
             if marker:parsed_number=int(n)
+        if not marker and ((lower.begins_with("[shot ") and stripped.ends_with("]")) or (lower.begins_with("shot ") and stripped.ends_with(":"))):
+            return [{"number":0}]
         if marker:
             if not current.is_empty():output.append(current)
             shot_number=parsed_number
@@ -40,18 +42,22 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
             section="action"
             continue
         if current.is_empty():continue
-        if lower.begins_with("camera:"):
+        if lower.begins_with("action:"):
+            section="action";stripped=stripped.substr(7).strip_edges()
+        elif lower.begins_with("camera:"):
             section="camera";stripped=stripped.substr(7).strip_edges()
         elif lower.begins_with("dialogue:"):
             section="dialogue";stripped=stripped.substr(9).strip_edges()
         elif lower.begins_with("sound:"):
             section="sound";stripped=stripped.substr(6).strip_edges()
         elif lower.begins_with("transition:"):
+            if current.provided.transition:current.invalid_transition=true
             current.provided.transition=true
             var value=stripped.substr(11).strip_edges().to_lower()
             if value=="cut":current.transition="cut"
             elif value=="continuous":current.transition="continuous"
             else:current.invalid_transition=true
+            section="action"
             continue
         if not stripped.is_empty():
             current.provided[section]=true
@@ -59,19 +65,46 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
             current[section]+=stripped
     if not current.is_empty():output.append(current)
     return output
+static func numbering_error(entries: Array) -> String:
+    if entries.size()>1000:return "Too many numbered shots."
+    for i in range(entries.size()):
+        if entries[i].get("invalid_transition",false):return "Supply one transition per shot, cut or continuous."
+        if entries[i].number!=i+1:return "Shot numbers must be sequential starting at 1, without duplicates."
+    return ""
+
+# Show raw calendar fields, never compiled speaker, wardrobe or face notes.
+static func editable_sections(timeline) -> Dictionary:
+    var values=timeline.prompt_sections.duplicate()
+    values.summary=timeline.summary
+    values.overall_soundscape=timeline.ambience
+    values.non_diegetic_music=timeline.music
+    var lines=PackedStringArray()
+    for i in range(timeline.shots.size()):
+        var shot=timeline.shots[i]
+        lines.append("[Shot %d]" % (i+1))
+        if i>0:lines.append("Transition: "+shot.transition)
+        for field in ["action","camera","dialogue","sound"]:
+            for line in shot[field].split("\n",false):
+                lines.append(field.capitalize()+": "+line)
+    values.detailed_description="\n".join(lines)
+    return values
+
 static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
     var sections=split_sections(source)
+    var result=apply_sections(timeline,sections,scene)
+    if result.ok and sections.size()==HEADERS.size():timeline.original_pasted_text=source
+    return result
+
+static func apply_sections(timeline, sections: Dictionary, scene: Dictionary) -> Dictionary:
     if sections.is_empty():return {"ok":false,"error":"No recognized H3 section headers."}
     var new_shots: Array[Dictionary]=[]
     if sections.has("detailed_description"):
         new_shots=numbered_shots(sections.detailed_description)
-        if new_shots.size()>1000:return {"ok":false,"error":"Too many numbered shots."}
-        for i in range(new_shots.size()):
-            if new_shots[i].get("invalid_transition",false):
-                return {"ok":false,"error":"Shot transition must be cut or continuous."}
-            if int(new_shots[i].get("number",-1))!=i+1:
-                return {"ok":false,"error":"Shot numbers must be sequential starting at 1, without duplicates."}
+        var error=numbering_error(new_shots)
+        if error!="":return {"ok":false,"error":error}
         if new_shots.is_empty() and not sections.detailed_description.strip_edges().is_empty():return {"ok":false,"error":"Detailed description needs [Shot 1] markers."}
+        if new_shots.size()>timeline.shots.size() and not timeline.valid_capture(scene):
+            return {"ok":false,"error":"Cannot append shots with an invalid scene."}
     # Apply only explicitly supplied sections. Never wipe unrelated sections.
     for key in sections:timeline.prompt_sections[key]=sections[key]
     if sections.has("summary"):timeline.summary=sections.summary
@@ -95,5 +128,4 @@ static func apply(timeline, source: String, scene: Dictionary) -> Dictionary:
                     shot.start_guide=timeline.shots[i-1].end_guide
                 shot.transition=entry.transition
         # Existing later shots are deliberately retained.
-    if sections.size()==HEADERS.size():timeline.original_pasted_text=source
     return {"ok":true,"sections":sections.keys(),"shots":new_shots.size()}

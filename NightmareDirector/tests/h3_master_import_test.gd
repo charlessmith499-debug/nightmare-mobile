@@ -76,5 +76,42 @@ func _initialize():
     assert(Import.apply(retained,"detailed_description:\n[Shot 1]\nStep again.\n[Shot 2]\nSpin again.\nTransition: continuous",scene).ok)
     assert(retained.shots[1].transition=="continuous")
     assert(retained.shots[1].start==retained.shots[0].end)
+    var actor_scene={"items":[{"kind":"actor","id":"actor_a","subject":"Kim"}]}
+    var edits=Timeline.new()
+    assert(Import.apply(edits,raw,actor_scene).ok)
+    assert(edits.set_boundary(0,"start",actor_scene,"first.png"))
+    assert(edits.set_boundary(0,"end",actor_scene,"last.png"))
+    assert(edits.set_keyframe(0,15,actor_scene,"pose.png","Hold"))
+    assert(edits.set_dialogue_lines(0,[{"actor_id":"actor_a","text":"Wait."}]))
+    for field in ["action","camera","dialogue","sound"]:
+        var expected=edits.shots.duplicate(true)
+        expected[0][field]="Updated "+field
+        assert(Import.apply(edits,"detailed_description:\n[Shot 1]\n"+field+": Updated "+field,scene).ok)
+        assert(edits.shots==expected)
+    for key_name in Import.HEADERS:
+        if key_name=="detailed_description":continue
+        var expected=Import.editable_sections(edits)
+        var prior=edits.shots.duplicate(true)
+        expected[key_name]="New "+key_name
+        assert(Import.apply(edits,key_name+":\n"+expected[key_name],scene).ok)
+        assert(Import.editable_sections(edits)==expected and edits.shots==prior)
+    edits.shots[0].action="Camera: a prop label\nTurn."
+    var current=Import.editable_sections(edits)
+    assert(current.detailed_description.contains("Action: Camera: a prop label"))
+    assert(current.detailed_description.contains("[Shot 2]"))
+    var expected=edits.shots.duplicate(true)
+    expected[1].transition="cut"
+    assert(Import.apply_sections(edits,{"detailed_description":current.detailed_description.replace("Transition: continuous","Transition: cut")},scene).ok)
+    assert(edits.shots==expected)
+    var append="summary:\nRevised\ndetailed_description:\nShot 1:\nShot 2:\nShot 3:\nTransition: cut\nEnter."
+    var before=edits.to_dict()
+    assert(not Import.apply(edits,append,{"items":[],"shot_camera":"bad"}).ok)
+    assert(edits.to_dict()==before)
+    assert(Import.apply(edits,append,scene).ok)
+    assert(edits.shots.size()==3 and edits.shots[2].start==scene and edits.shots[2].action=="Enter.")
+    assert(edits.shots.slice(0,2)==expected)
+    assert(loaded.from_dict(JSON.parse_string(JSON.stringify(edits.to_dict()))))
+    assert(loaded.original_pasted_text==raw and loaded.shots==edits.shots)
+    assert(Import.editable_sections(loaded)==Import.editable_sections(edits))
     print("H3_MASTER_IMPORT_TESTS_PASSED")
     quit(0)
