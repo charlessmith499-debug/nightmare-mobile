@@ -207,7 +207,10 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             }
             if (ticket == generation && mediaTicket == mediaEpoch && link === active) {
                 pendingMedia = if (result.isSuccess) null else queued
-                mediaMessage = result.getOrElse { "Media transfer incomplete. Reconnect and retry this shot; no render started." }
+                mediaMessage = result.getOrElse {
+                    if (queued != null) "Media transfer or tablet acknowledgement incomplete. Retry the retained shot after reconnecting; no render started."
+                    else "Could not validate a queued shot. Reconnect before requesting another; no render started."
+                }
                 mediaBusy = false
             }
         }
