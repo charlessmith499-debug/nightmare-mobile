@@ -115,6 +115,36 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun unsafeShotCompletionIdsAreRejectedWithoutWritingToSocket() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        try {
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use { client ->
+                server.accept().use { remote ->
+                    remote.soTimeout = 250
+                    val images = org.json.JSONArray().put(JSONObject()
+                        .put("name", "end.png").put("base64", "aGVsbG8="))
+                    for (invalidId in listOf("../other", "shot/other", "shot\\nother", "", "a".repeat(129))) {
+                        val result = JSONObject().put("type", "SHOT_COMPLETE")
+                            .put("version", 1).put("clip_uri", "phone://clip")
+                            .put("project_id", "project1").put("shot_id", invalidId)
+                            .put("revision", 1)
+                        assertThrows(IllegalArgumentException::class.java) {
+                            client.submitShotResult(result, images)
+                        }
+                    }
+                    assertThrows(java.net.SocketTimeoutException::class.java) {
+                        remote.getInputStream().read()
+                    }
+                }
+            }
+        } finally {
+            server.close()
+        }
+    }
+
     @Test fun authenticatedShotResultUsesTopLevelFieldsAndRejectsStaleResult() {
         val server = ServerSocket(DirectorBridgeClient.PORT, 1,
             java.net.InetAddress.getByName("127.0.0.1"))
