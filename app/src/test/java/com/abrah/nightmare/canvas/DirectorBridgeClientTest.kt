@@ -135,6 +135,15 @@ class DirectorBridgeClientTest {
                             client.submitShotResult(result, images)
                         }
                     }
+                    for (invalidId in listOf("../project", "project/other", "project\\nother", "", "p".repeat(129))) {
+                        val result = JSONObject().put("type", "SHOT_COMPLETE")
+                            .put("version", 1).put("clip_uri", "phone://clip")
+                            .put("project_id", invalidId).put("shot_id", "shot1")
+                            .put("revision", 1)
+                        assertThrows(IllegalArgumentException::class.java) {
+                            client.submitShotResult(result, images)
+                        }
+                    }
                     assertThrows(java.net.SocketTimeoutException::class.java) {
                         remote.getInputStream().read()
                     }
