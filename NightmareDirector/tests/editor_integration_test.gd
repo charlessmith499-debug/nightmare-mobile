@@ -5,6 +5,17 @@ const Exchange=preload("res://shot_exchange.gd")
 func _initialize() -> void:
     call_deferred("_run")
 
+func _assert_mannequin_material(item: Dictionary) -> void:
+    var meshes=0
+    for mesh_node in item.node.find_children("*","MeshInstance3D",true,false):
+        if mesh_node.mesh==null:continue
+        meshes+=1
+        assert(mesh_node.material_override is StandardMaterial3D)
+        assert(mesh_node.material_override.albedo_color.is_equal_approx(Color("#687D89")))
+        assert(mesh_node.material_overlay is ShaderMaterial)
+        assert(mesh_node.material_overlay.shader.code.contains("wireframe"))
+    assert(meshes>0)
+
 func _run() -> void:
     var packed=load("res://main.tscn")
     assert(packed is PackedScene)
@@ -32,6 +43,7 @@ func _run() -> void:
     assert(toolbar_actor.kind=="actor")
     assert(toolbar_actor.preset=="slim_man")
     assert(editor._rig(toolbar_actor)!=null)
+    _assert_mannequin_material(toolbar_actor)
     editor.remove_selected()
     assert(editor.items.size()==toolbar_count)
     var bed_id=editor.add_prop("Bed",Vector3(1,0,0))
@@ -58,6 +70,7 @@ func _run() -> void:
     var item=editor._find(actor_id)
     var rig=editor._rig(item)
     assert(rig!=null and rig.get_bone_count()>0)
+    _assert_mannequin_material(item)
     var bone=0
     var name=rig.get_bone_name(bone)
     var pose=Quaternion(Vector3(0,1,0),0.12)
@@ -187,6 +200,21 @@ func _run() -> void:
     editor._exchange_prepare()
     assert(not editor.exchange_manifest.is_empty())
     var checkpoint=editor.exchange_manifest.duplicate(true)
+    # Cached telemetry is only a last report; another project or old revision
+    # must never display as this project's live shot progress.
+    var report={"project_id":editor.project_id,"shot_id":checkpoint.shots[0].shot_id,"revision":checkpoint.shots[0].revision,"status":"rendering","progress_percent":23}
+    editor.director_bridge.control_state={"RENDER_STATUS_BY_PROJECT":{"wrong_project":{"project_id":"wrong_project","shot_id":"shot_1","revision":1,"status":"rendering","progress_percent":89}}}
+    editor._refresh_bridge_status()
+    assert(not editor.bridge_status_label.text.contains("89%"))
+    editor.director_bridge.control_state.RENDER_STATUS_BY_PROJECT[editor.project_id]=report
+    editor._refresh_bridge_status()
+    assert(editor.bridge_status_label.text.contains("Last phone report"))
+    assert(editor.bridge_status_label.text.contains("23%"))
+    report.revision+=1
+    editor._refresh_bridge_status()
+    assert(not editor.bridge_status_label.text.contains("23%"))
+    assert(editor.bridge_status_label.text.contains("does not match"))
+    editor.director_bridge.control_state={}
     for shot_i in range(checkpoint.shots.size()):
         var record=checkpoint.shots[shot_i]
         var request=Exchange.shot_ready(checkpoint,editor.timeline.wire_dict(),shot_i,{})

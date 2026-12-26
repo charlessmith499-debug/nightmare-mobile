@@ -3,11 +3,25 @@ extends SceneTree
 const Bridge=preload("res://director_tcp_bridge.gd")
 func _initialize() -> void:
     call_deferred("_run")
+func request(bridge, client: StreamPeerTCP, token: String, kind: String, payload: Dictionary) -> Dictionary:
+    client.put_data((JSON.stringify({"token":token,"type":kind,"payload":payload})+"\n").to_utf8_buffer())
+    var response=""
+    for i in range(120):
+        client.poll()
+        bridge.poll()
+        if client.get_available_bytes()>0:
+            response+=client.get_utf8_string(client.get_available_bytes())
+            if response.contains("\n"):break
+        await process_frame
+    var parsed=JSON.parse_string(response.strip_edges())
+    return parsed if parsed is Dictionary else {}
+
 func _run() -> void:
     var bridge=Bridge.new()
     var token="director-test-token-123456789"
-    var incoming="user://bridge_test_in"
-    var outgoing="user://bridge_test_out"
+    var suffix=Crypto.new().generate_random_bytes(8).hex_encode()
+    var incoming="user://bridge_test_in_"+suffix
+    var outgoing="user://bridge_test_out_"+suffix
     assert(bridge.start(token,incoming,outgoing,"not-an-ip")==ERR_INVALID_PARAMETER)
     assert(not bridge.server.is_listening())
     assert(bridge.start(token,incoming,outgoing,"127.0.0.1")==OK)
@@ -44,6 +58,37 @@ func _run() -> void:
         quit(1)
         return
     assert(bridge.control_state.has("H3_SETTINGS"))
+    assert(bridge.phone_settings().fps==29.97)
+    assert(bridge.is_control_live("H3_SETTINGS"))
+    var status={"project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"status":"rendering","progress_percent":17}
+    var manifest={"project_id":"checkpoint_project","shots":[{"shot_id":"checkpoint_shot","revision":2}]}
+    assert((await request(bridge,client,token,"RENDER_STATUS",status)).get("type")=="ACK")
+    assert(bridge.matching_render_status("checkpoint_project",manifest).progress_percent==17)
+    assert(bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
+    # Incomplete, wrong types, and stale revisions cannot displace the accepted report.
+    for change in [{"revision":0},{"revision":"2"},{"revision":1.5},{"revision":1},{"progress_percent":101},{"progress_percent":-1},{"progress_percent":17.5},{"progress_percent":"17"},{"project_id":12},{"shot_id":"../bad"},{"status":"bad status"}]:
+        var invalid=status.duplicate(true)
+        invalid.merge(change,true)
+        assert((await request(bridge,client,token,"RENDER_STATUS",invalid)).get("type")=="ERROR")
+        assert(bridge.render_status_for("checkpoint_project").progress_percent==17)
+    var legacy=status.duplicate(true)
+    legacy.erase("revision")
+    assert((await request(bridge,client,token,"RENDER_STATUS",legacy)).get("type")=="ERROR")
+    var other=status.duplicate(true)
+    other.project_id="other_project"
+    other.progress_percent=84
+    assert((await request(bridge,client,token,"RENDER_STATUS",other)).get("type")=="ACK")
+    assert(bridge.render_status_for("checkpoint_project").progress_percent==17)
+    assert(bridge.render_status_for("other_project").progress_percent==84)
+    assert(bridge.matching_render_status("other_project",manifest).is_empty())
+    var revised=manifest.duplicate(true)
+    revised.shots[0].revision=3
+    assert(bridge.matching_render_status("checkpoint_project",revised).is_empty())
+    assert((await request(bridge,client,token,"H3_SETTINGS",{"width":640.5,"height":384,"frames":36,"fps":29.97})).get("type")=="ERROR")
+    assert(bridge.phone_settings().width==640)
+    # Receipt age is session-local, never restored from persisted JSON.
+    bridge.control_reports["RENDER_STATUS:checkpoint_project"]=Time.get_ticks_msec()-Bridge.STATUS_FRESH_MS-1
+    assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
     # A disconnected client with an incomplete SHOT_COMPLETE line must not commit a result.
     var partial=StreamPeerTCP.new()
     assert(partial.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
@@ -75,6 +120,8 @@ func _run() -> void:
         if bridge.peer==null:break
         await process_frame
     assert(bridge.peer==null)
+    assert(not bridge.is_control_live("H3_SETTINGS"))
+    assert(not bridge.is_control_live("RENDER_STATUS","other_project"))
     assert(bridge.buffer.is_empty())
     var in_dir=DirAccess.open(incoming)
     assert(in_dir!=null)
@@ -136,6 +183,10 @@ func _run() -> void:
     assert(bridge.start(token,incoming,outgoing,"127.0.0.1")==OK)
     assert(FileAccess.file_exists(committed))
     assert(FileAccess.get_file_as_bytes(asset)==png)
+    assert(bridge.phone_settings().width==640)
+    assert(bridge.matching_render_status("checkpoint_project",manifest).progress_percent==17)
+    assert(not bridge.is_control_live("H3_SETTINGS"))
+    assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
     var restarted=StreamPeerTCP.new()
     assert(restarted.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
     for i in range(100):
@@ -143,6 +194,9 @@ func _run() -> void:
         bridge.poll()
         if restarted.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
         await process_frame
+    assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
+    assert((await self.request(bridge,restarted,token,"RENDER_STATUS",status)).get("type")=="ACK")
+    assert(bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
     restarted.put_data((JSON.stringify(request)+"\n").to_utf8_buffer())
     response=""
     for i in range(120):

@@ -93,6 +93,18 @@ class DirectorPhoneConnection(
         return session.pull()
     }
 
+    /** Publish the actual current phone settings; does not launch a render. */
+    @Synchronized fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return session.sendSettings(width, height, frames, fps)
+    }
+
+    /** Report only an explicitly identified shot revision. */
+    @Synchronized fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return session.sendRenderStatus(projectId, status, shotId, progress, revision)
+    }
+
     @Synchronized override fun close() {
         if (closed) return
         closed = true

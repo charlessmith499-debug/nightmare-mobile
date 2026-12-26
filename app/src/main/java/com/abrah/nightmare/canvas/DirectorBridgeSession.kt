@@ -47,14 +47,26 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         }
     }
 
-    @Synchronized
-    fun pull(): JSONObject {
+    // All exchanges share the same lock/socket. Telemetry is informational;
+    // neither method authorizes or starts H3 rendering.
+    private fun exchangeActive(block: (DirectorBridgeClient) -> JSONObject): JSONObject {
         val active = client ?: throw IllegalStateException("Director bridge disconnected")
-        return try { active.pull() } catch (error: Exception) {
+        return try { block(active) } catch (error: Exception) {
             onGroupLost()
             throw error
         }
     }
+
+    @Synchronized
+    fun pull(): JSONObject = exchangeActive { it.pull() }
+
+    @Synchronized
+    fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): JSONObject =
+        exchangeActive { it.sendSettings(width, height, frames, fps) }
+
+    @Synchronized
+    fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): JSONObject =
+        exchangeActive { it.sendRenderStatus(projectId, status, shotId, progress, revision) }
 
     @Synchronized
     fun onGroupLost() {

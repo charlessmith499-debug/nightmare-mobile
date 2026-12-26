@@ -142,14 +142,17 @@ func _process(_delta):
 
 func _refresh_bridge_status() -> void:
     if bridge_status_label==null:return
-    var state=director_bridge.control_state
     var lines=[]
-    var h3=state.get("H3_SETTINGS",{})
-    if h3 is Dictionary and not h3.is_empty():
-        lines.append("Phone H3: %sx%s, %s frames @ %s fps" % [str(h3.get("width","?")),str(h3.get("height","?")),str(h3.get("frames","?")),str(h3.get("fps","?"))])
-    var render=state.get("RENDER_STATUS",{})
-    if render is Dictionary and not render.is_empty():
-        lines.append("Phone: %s | Shot %s | %s%%" % [str(render.get("status","unknown")),str(render.get("shot_id","—")),str(render.get("progress_percent","?"))])
+    var h3=director_bridge.phone_settings()
+    if not h3.is_empty():
+        var prefix="Phone H3" if director_bridge.is_control_live("H3_SETTINGS") else "Last phone H3"
+        lines.append("%s: %sx%s, %s frames @ %s fps" % [prefix,str(h3.width),str(h3.height),str(h3.frames),str(h3.fps)])
+    var render=director_bridge.matching_render_status(project_id,exchange_manifest)
+    if not render.is_empty():
+        var prefix="Phone report" if director_bridge.is_control_live("RENDER_STATUS",project_id) else "Last phone report"
+        lines.append("%s: %s | Shot %s r%d | %d%%" % [prefix,render.status,render.shot_id,int(render.revision),int(render.progress_percent)])
+    elif not director_bridge.render_status_for(project_id).is_empty():
+        lines.append("Phone status: report does not match this project's current shot revision")
     if lines.is_empty():lines.append("Phone status: awaiting Wi-Fi Direct updates")
     var snapshot="\n".join(lines)
     if snapshot!=bridge_status_snapshot:
@@ -642,16 +645,20 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
-# Draw the imported human meshes as actual topology wireframes, not solid gray capsules.
-# Keep the GLB Skeleton3D and mesh skinning intact for pose editing.
+# Draw the actual imported anatomy as a slate-gray solid with a silver-blue
+# topology overlay. Only materials change; GLB geometry, skeleton and skinning stay intact.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     var shader=Shader.new()
     shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled, depth_draw_never; void fragment() { ALBEDO = vec3(0.84, 0.91, 0.96); ALPHA = 0.85; }"
-    var material=ShaderMaterial.new()
-    material.shader=shader
+    var wire_material=ShaderMaterial.new()
+    wire_material.shader=shader
+    var body_material=StandardMaterial3D.new()
+    body_material.albedo_color=Color("#687D89")
+    body_material.roughness=0.82
     for mesh_node in actor.find_children("*","MeshInstance3D",true,false):
         if mesh_node.mesh!=null:
-            mesh_node.material_overlay=material
+            mesh_node.material_override=body_material
+            mesh_node.material_overlay=wire_material
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()

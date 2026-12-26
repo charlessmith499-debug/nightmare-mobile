@@ -67,20 +67,49 @@ class DirectorBridgeClientTest {
                 }
             }
             val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
-            DirectorBridgeClient.connect(pairing).use { client ->
-                assertEquals("EMPTY", client.pull().getString("type"))
-                assertEquals("ACK", client.sendSettings(640, 384, 37, 24.0).getString("type"))
-                assertEquals("ACK", client.sendRenderStatus("project1", "idle", "shot1", 0).getString("type"))
+            DirectorBridgeSession {}.use { session ->
+                session.setPairing(pairing)
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("EMPTY", session.pull().getString("type"))
+                assertEquals("ACK", session.sendSettings(640, 384, 37, 24.0).getString("type"))
+                assertEquals("ACK", session.sendRenderStatus("project1", "idle", "shot1", 0, 2).getString("type"))
+                session.onGroupLost()
+                assertThrows(IllegalStateException::class.java) { session.sendSettings(640, 384, 37, 24.0) }
+                assertThrows(IllegalStateException::class.java) { session.sendRenderStatus("project1", "idle", "shot1", 0, 2) }
             }
             val requests = received.get(8, TimeUnit.SECONDS)
             assertEquals(listOf("PULL", "H3_SETTINGS", "RENDER_STATUS"),
                 requests.map { it.getString("type") })
             requests.forEach { assertEquals("1234567890123456", it.getString("token")) }
             assertEquals(640, requests[1].getJSONObject("payload").getInt("width"))
-            assertEquals("project1", requests[2].getJSONObject("payload").getString("project_id"))
+            val status = requests[2].getJSONObject("payload")
+            assertEquals("project1", status.getString("project_id"))
+            assertEquals("shot1", status.getString("shot_id"))
+            assertEquals(2, status.getInt("revision"))
+            assertEquals(0, status.getInt("progress_percent"))
         } finally {
             server.close()
             executor.shutdownNow()
+        }
+    }
+
+    @Test fun malformedRenderTelemetryIsRejectedBeforeWireWrite() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        try {
+            val pairing = """{"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use { client ->
+                server.accept().use { remote ->
+                    remote.soTimeout = 250
+                    assertThrows(IllegalArgumentException::class.java) { client.sendRenderStatus("project1", "rendering", "shot1", 50, 0) }
+                    assertThrows(IllegalArgumentException::class.java) { client.sendRenderStatus("project1", "rendering", "../shot1", 50, 1) }
+                    assertThrows(IllegalArgumentException::class.java) { client.sendRenderStatus("project1", "rendering\\n", "shot1", 50, 1) }
+                    assertThrows(IllegalArgumentException::class.java) { client.sendRenderStatus("project1", "rendering", "shot1", 101, 1) }
+                    assertThrows(java.net.SocketTimeoutException::class.java) { remote.getInputStream().read() }
+                }
+            }
+        } finally {
+            server.close()
         }
     }
 

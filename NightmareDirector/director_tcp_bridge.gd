@@ -20,6 +20,7 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
     if server.is_listening():stop()
     # A new connection session must not inherit outstanding shot leases.
     leases.clear()
+    control_reports.clear()
     secret=token
     incoming_dir=incoming
     outgoing_dir=outgoing
@@ -47,12 +48,14 @@ func stop() -> void:
     server.stop()
     buffer.clear()
     leases.clear()
+    control_reports.clear()
     secret=""
 
 func poll() -> void:
     if not server.is_listening():return
     if peer == null and server.is_connection_available():
         peer=server.take_connection()
+        control_reports.clear()
         buffer.clear()
     if peer == null:return
     peer.poll()
@@ -109,6 +112,53 @@ func _reply(payload: Dictionary) -> void:
 ## This is additive to the legacy shot protocol; no phone command is assumed.
 const MAX_CONTROL_BYTES = 32 * 1024
 var control_state: Dictionary = {}
+const MAX_STATUS_PROJECTS = 32
+const STATUS_FRESH_MS = 30000
+# Monotonic receipt times belong to this socket only; never persisted.
+var control_reports: Dictionary = {}
+
+func _ascii_token(value: Variant, alphabet: String, limit: int) -> bool:
+    if not value is String or value.is_empty() or value.length()>limit:return false
+    for ch in value:
+        if not alphabet.contains(ch):return false
+    return true
+
+func _valid_render_status(payload: Variant) -> bool:
+    if not payload is Dictionary:return false
+    var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+    var progress=payload.get("progress_percent")
+    return _ascii_token(payload.get("project_id"),alphabet,128) and _ascii_token(payload.get("shot_id"),alphabet,128) and _ascii_token(payload.get("status"),"abcdefghijklmnopqrstuvwxyz_",40) and _valid_revision(payload.get("revision")) and (progress is int or progress is float) and is_finite(float(progress)) and float(progress)>=0 and float(progress)<=100 and float(progress)==floor(float(progress))
+
+func _valid_h3_settings(payload: Variant) -> bool:
+    if not payload is Dictionary:return false
+    for key in ["width","height","frames"]:
+        if not _valid_revision(payload.get(key)):return false
+    var fps=payload.get("fps")
+    return (fps is int or fps is float) and is_finite(float(fps)) and float(fps)>0.0
+
+func phone_settings() -> Dictionary:
+    var saved=control_state.get("H3_SETTINGS",{})
+    return saved.duplicate(true) if _valid_h3_settings(saved) else {}
+
+func render_status_for(project: String) -> Dictionary:
+    var reports=control_state.get("RENDER_STATUS_BY_PROJECT",{})
+    var saved=reports.get(project,{}) if reports is Dictionary else {}
+    return saved.duplicate(true) if _valid_render_status(saved) and saved.project_id==project else {}
+
+func matching_render_status(project: String, manifest: Dictionary) -> Dictionary:
+    if manifest.get("project_id")!=project:return {}
+    var report=render_status_for(project)
+    if report.is_empty():return {}
+    for record in manifest.get("shots",[]):
+        if record is Dictionary and record.get("shot_id")==report.shot_id and record.get("revision")==report.revision:
+            return report
+    return {}
+
+func is_control_live(kind: String, project: String="") -> bool:
+    if peer==null or peer.get_status()!=StreamPeerTCP.STATUS_CONNECTED:return false
+    var key=kind+":"+project
+    if not control_reports.has(key):return false
+    return kind=="H3_SETTINGS" or Time.get_ticks_msec()-int(control_reports[key])<=STATUS_FRESH_MS
 
 func _receive_control_state(message: Dictionary, kind: String) -> void:
     var payload=message.get("payload")
@@ -119,27 +169,44 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
     if raw.size()>MAX_CONTROL_BYTES:
         _reply({"type":"ERROR","reason":"control payload too large"})
         return
-    var project=str(payload.get("project_id",""))
-    if kind=="RENDER_STATUS" and not _safe_id(project):
-        _reply({"type":"ERROR","reason":"invalid project identity"})
-        return
-    if kind=="H3_SETTINGS":
-        var width=payload.get("width",0)
-        var height=payload.get("height",0)
-        var frames=payload.get("frames",0)
-        var fps=payload.get("fps",0)
-        # Phone frame rates can be fractional (e.g. 29.97 fps).
-        if (not (width is int or width is float) or not (height is int or height is float) or not (frames is int or frames is float) or not (fps is int or fps is float) or not is_finite(float(width)) or not is_finite(float(height)) or not is_finite(float(frames)) or not is_finite(float(fps)) or float(width)<1 or float(height)<1 or float(frames)<1 or float(fps)<=0.0 or float(width)!=floor(float(width)) or float(height)!=floor(float(height)) or float(frames)!=floor(float(frames))):
+    var state=control_state.duplicate(true)
+    var project=""
+    var evicted=""
+    if kind=="RENDER_STATUS":
+        if not _valid_render_status(payload):
+            _reply({"type":"ERROR","reason":"invalid render status identity, revision or progress"})
+            return
+        project=payload.project_id
+        var previous=render_status_for(project)
+        if not previous.is_empty() and previous.shot_id==payload.shot_id and previous.revision>payload.revision:
+            _reply({"type":"ERROR","reason":"stale render status revision"})
+            return
+        var reports=state.get("RENDER_STATUS_BY_PROJECT",{})
+        if not reports is Dictionary:reports={}
+        # Store only bounded, validated fields; telemetry cannot commit a shot.
+        reports.erase(project)
+        if reports.size()>=MAX_STATUS_PROJECTS:
+            evicted=reports.keys().front()
+            reports.erase(evicted)
+        reports[project]={"project_id":project,"shot_id":payload.shot_id,"revision":int(payload.revision),"status":payload.status,"progress_percent":int(payload.progress_percent)}
+        state.erase("RENDER_STATUS") # Unversioned legacy reports are not authoritative.
+        state["RENDER_STATUS_BY_PROJECT"]=reports
+    elif kind=="H3_SETTINGS":
+        if not _valid_h3_settings(payload):
             _reply({"type":"ERROR","reason":"invalid H3 settings"})
             return
-    var state=control_state.duplicate(true)
-    state[kind]=payload.duplicate(true)
+        state[kind]={"width":int(payload.width),"height":int(payload.height),"frames":int(payload.frames),"fps":float(payload.fps)}
+    else:
+        _reply({"type":"ERROR","reason":"unsupported control payload"})
+        return
     var destination=incoming_dir.path_join("bridge_control_state.json")
     var temp=destination+".part"
     if not _write_bytes(temp,JSON.stringify(state).to_utf8_buffer()) or not _rename_file(temp,destination):
         _reply({"type":"ERROR","reason":"control state persistence failed"})
         return
     control_state=state
+    if not evicted.is_empty():control_reports.erase("RENDER_STATUS:"+evicted)
+    control_reports[kind+":"+project]=Time.get_ticks_msec()
     _reply({"type":"ACK","for":kind})
 
 func _pull() -> void:

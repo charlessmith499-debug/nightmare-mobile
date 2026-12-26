@@ -82,11 +82,14 @@ class DirectorBridgeClient private constructor(
         return exchange("H3_SETTINGS", JSONObject()
             .put("width", width).put("height", height).put("frames", frames).put("fps", fps))
     }
-    fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int): JSONObject {
-        require(projectId.isNotBlank() && progress in 0..100)
+    fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): JSONObject {
+        require(projectId.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
+            shotId.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
+            status.matches(Regex("[a-z_]{1,40}")) &&
+            progress in 0..100 && revision > 0) { "Invalid render status" }
         return exchange("RENDER_STATUS", JSONObject()
             .put("project_id", projectId).put("status", status)
-            .put("shot_id", shotId).put("progress_percent", progress))
+            .put("shot_id", shotId).put("progress_percent", progress).put("revision", revision))
     }
     /**
      * Transfers only an already-produced result. This API cannot launch a render.
