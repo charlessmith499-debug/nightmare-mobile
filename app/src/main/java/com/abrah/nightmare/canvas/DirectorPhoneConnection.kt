@@ -144,7 +144,7 @@ class DirectorPhoneConnection(
         val media: Map<String, java.io.File>,
     )
 
-    fun pullAndStageQueuedShot(): StagedQueuedShot? {
+    fun pullAndStageQueuedShot(onValidatedQueue: (org.json.JSONObject) -> Unit = {}): StagedQueuedShot? {
         check(!closed) { "Director connection already closed" }
         val reply = session.pull()
         when (reply.optString("type")) {
@@ -175,6 +175,9 @@ class DirectorPhoneConnection(
             revision.toDouble() == kotlin.math.floor(revision.toDouble())) {
             "Invalid queued Director shot identity"
         }
+        // Retain the validated queue identity before any network transfer. A
+        // disconnect mid-chunk must not force a new PULL and lose the lease.
+        onValidatedQueue(org.json.JSONObject(payload.toString()))
         // The download routine validates each declared hash and byte count before
         // returning. No H3 execution is reachable through this operation.
         val media = session.downloadQueuedMedia(
