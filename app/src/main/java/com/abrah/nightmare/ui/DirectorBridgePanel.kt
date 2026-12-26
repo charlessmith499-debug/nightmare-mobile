@@ -197,6 +197,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                     } else {
                         // Resume the same queued revision after a transport failure.
                         val shot = checkNotNull(queued)
+                        require(shot.optString("type") == "SHOT_READY") { "Invalid retained queue entry" }
                         val files = active.downloadQueuedMedia(shot)
                         "Verified ${shot.optString("shot_id")}: ${files.values.toSet().size} media files received. Rendering remains disabled."
                     }
