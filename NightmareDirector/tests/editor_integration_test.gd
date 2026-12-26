@@ -16,7 +16,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint"]
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=true
@@ -143,12 +143,53 @@ func _run() -> void:
     # is revised, while the old original and previously completed clip remain.
     editor.shot_index=0
     editor._refresh_shots()
+    # Map two actors through the real dialog, preserving the scene and raw text.
+    var before_dialogue=editor.timeline.shots[0].duplicate(true)
+    var speaker_options=editor.timeline.shot_speakers(0)
+    assert(speaker_options.size()>=2)
+    editor.dialogue_field.text="Legacy dialogue note"
+    var map_button: Button
+    for button in editor.find_children("*","Button",true,false):
+        if button.text=="Map dialogue speakers":map_button=button
+    assert(map_button!=null)
+    map_button.pressed.emit()
+    var map_dialog: ConfirmationDialog
+    for dialog in editor.find_children("*","ConfirmationDialog",true,false):
+        if dialog.title.begins_with("Dialogue speakers"):map_dialog=dialog
+    assert(map_dialog!=null)
+    var speaker_menu=map_dialog.find_child("DialogueSpeaker",true,false)
+    var dialogue_words=map_dialog.find_child("DialogueWords",true,false)
+    var dialogue_rows=map_dialog.find_child("DialogueLines",true,false)
+    assert(speaker_menu!=null and dialogue_words!=null and dialogue_rows!=null)
+    var add_line: Button
+    var move_up: Button
+    for button in map_dialog.find_children("*","Button",true,false):
+        if button.text=="Add line":add_line=button
+        if button.text=="Move up":move_up=button
+    assert(add_line!=null and move_up!=null)
+    speaker_menu.select(1)
+    dialogue_words.text="Second actor's words"
+    add_line.pressed.emit()
+    speaker_menu.select(0)
+    dialogue_words.text="First actor's words"
+    add_line.pressed.emit()
+    move_up.pressed.emit()
+    assert(dialogue_rows.item_count==2)
+    map_dialog.confirmed.emit()
+    await process_frame
+    var mapped=editor.timeline.shots[0]
+    assert(mapped.dialogue_lines[0].actor_id==speaker_options[0].actor_id)
+    assert(mapped.dialogue_lines[1].actor_id==speaker_options[1].actor_id)
+    assert(mapped.dialogue=="Legacy dialogue note")
+    assert(mapped.start==before_dialogue.start and mapped.end==before_dialogue.end and mapped.keyframes==before_dialogue.keyframes and mapped.camera==before_dialogue.camera)
+    assert(editor.timeline.wire_dict().shots[0].dialogue.contains("First actor's words"))
+    # The same compiled wire dialogue is used for immutable checkpoint requests.
     editor._exchange_prepare()
     assert(not editor.exchange_manifest.is_empty())
     var checkpoint=editor.exchange_manifest.duplicate(true)
     for shot_i in range(checkpoint.shots.size()):
         var record=checkpoint.shots[shot_i]
-        var request=Exchange.shot_ready(checkpoint,editor.timeline.to_dict(),shot_i,{})
+        var request=Exchange.shot_ready(checkpoint,editor.timeline.wire_dict(),shot_i,{})
         assert(editor._exchange_save_original(editor._exchange_original_request_path(record),request))
         assert(Exchange.mark_generating(checkpoint,shot_i))
         var response={"type":"SHOT_COMPLETE","version":1,"project_id":editor.project_id,"shot_id":record.shot_id,"revision":record.revision,"clip_uri":"phone://"+record.shot_id,"ending_frames":["user://"+record.shot_id+".png"]}

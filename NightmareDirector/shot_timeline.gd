@@ -49,6 +49,16 @@ func from_dict(data: Dictionary) -> bool:
         for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
             if not s.get(k) is String:return false
         var copy=s.duplicate(true)
+        # Portable H3 exports carry compiled dialogue in the legacy wire
+        # field and the original editable text separately. Restore the latter
+        # so reopening an export cannot duplicate mapped dialogue lines.
+        if copy.has("dialogue_legacy"):
+            if not copy.dialogue_legacy is String:return false
+            copy.dialogue=copy.dialogue_legacy
+            copy.erase("dialogue_legacy")
+        if copy.has("dialogue_lines"):
+            if not _dialogue_shape_valid(copy.dialogue_lines):return false
+            if copy.dialogue_lines.is_empty():copy.erase("dialogue_lines")
         copy["transition"]=copy.get("transition","continuous")
         copy["keyframes"]=copy.get("keyframes",[])
         if copy.transition not in ["continuous","cut"] or not copy.keyframes is Array:return false
@@ -86,6 +96,97 @@ func characters() -> Array[Dictionary]:
                     for field in ["subject","reference"]:
                         if previous.get(field,"")=="" and item.get(field,"")!="":previous[field]=item[field]
     return out
+# Dialogue is an independent shot property. Stable actor IDs, not names or
+# positions in the viewport, identify the speaker; names may be duplicated.
+func _dialogue_shape_valid(lines: Variant) -> bool:
+    if not lines is Array or lines.size()>32:return false
+    for line in lines:
+        if not line is Dictionary:return false
+        if not line.get("actor_id") is String or line.actor_id.strip_edges().is_empty():return false
+        if not line.get("text") is String or line.text.strip_edges().is_empty() or line.text.length()>2048:return false
+    return true
+
+func shot_speakers(index: int, actor_list: Variant=null) -> Array[Dictionary]:
+    var out: Array[Dictionary]=[]
+    if index<0 or index>=shots.size():return out
+    var shot=shots[index]
+    var states=[shot.start,shot.end]
+    for k in shot.keyframes:states.append(k.scene)
+    var present={}
+    for state in states:
+        for item in state.items:
+            if item is Dictionary and item.get("kind")=="actor":
+                present[str(item.get("id",""))]=true
+    var actors=characters() if actor_list==null else actor_list
+    for i in range(actors.size()):
+        var actor=actors[i]
+        var id=str(actor.get("id",""))
+        if id.is_empty() or not present.has(id):continue
+        var name=str(actor.get("subject","")).strip_edges()
+        if name.is_empty():name=str(actor.get("label","")).strip_edges()
+        if name.is_empty():name="Actor "+str(i+1)
+        out.append({"actor_id":id,"code":"S"+str(i+1),"name":name,
+            "label":"S%d · %s" % [i+1,name]})
+    return out
+
+func set_dialogue_lines(index: int, lines: Array) -> bool:
+    if index<0 or index>=shots.size() or not _dialogue_shape_valid(lines):return false
+    var available={}
+    for speaker in shot_speakers(index):available[speaker.actor_id]=true
+    var clean_lines=[]
+    for line in lines:
+        if not available.has(line.actor_id):return false
+        clean_lines.append({"actor_id":line.actor_id,"text":line.text.strip_edges()})
+    # Keep old projects/wire requests byte-equivalent when no mapping is used.
+    if clean_lines.is_empty():shots[index].erase("dialogue_lines")
+    else:shots[index].dialogue_lines=clean_lines
+    return true
+
+func dialogue_issues() -> Array[Dictionary]:
+    var errors: Array[Dictionary]=[]
+    var actor_list=characters()
+    for i in range(shots.size()):
+        var lines=shots[i].get("dialogue_lines",[])
+        if not _dialogue_shape_valid(lines):
+            errors.append({"shot":i+1,"reason":"invalid mapped dialogue"})
+            continue
+        if lines.is_empty():continue
+        var available={}
+        for speaker in shot_speakers(i,actor_list):available[speaker.actor_id]=true
+        for line in lines:
+            if not available.has(line.actor_id):
+                errors.append({"shot":i+1,"reason":"speaker not present in shot: "+line.actor_id})
+    return errors
+
+func dialogue_for_shot(index: int, actor_list: Variant=null) -> String:
+    if index<0 or index>=shots.size():return ""
+    var shot=shots[index]
+    var lines=shot.get("dialogue_lines",[])
+    if not _dialogue_shape_valid(lines) or lines.is_empty():return shot.dialogue
+    var labels={}
+    for speaker in shot_speakers(index,actor_list):labels[speaker.actor_id]=speaker
+    var out: Array[String]=[]
+    for line in lines:
+        var speaker=labels.get(line.actor_id,{})
+        var label="UNRESOLVED SPEAKER ("+line.actor_id+")" if speaker.is_empty() else speaker.code+" ("+speaker.name+")"
+        out.append(label+" says: "+line.text)
+    if not shot.dialogue.strip_edges().is_empty():
+        out.append("Additional dialogue text: "+shot.dialogue.strip_edges())
+    return "\n".join(out)
+
+# Only the render/bridge representation compiles dialogue into the existing
+# phone-readable string. Editable save/load retains the original raw text.
+func wire_dict() -> Dictionary:
+    var wire=to_dict()
+    var actor_list=null
+    for i in range(wire.shots.size()):
+        var lines=wire.shots[i].get("dialogue_lines",[])
+        if lines is Array and not lines.is_empty():
+            if actor_list==null:actor_list=characters()
+            wire.shots[i].dialogue_legacy=wire.shots[i].dialogue
+            wire.shots[i].dialogue=dialogue_for_shot(i,actor_list)
+    return wire
+
 func compile_prompt() -> String:
     var out="subject_definitions:\n"
     var chars=characters()
@@ -103,7 +204,8 @@ func compile_prompt() -> String:
         for k in shot.keyframes:
             if not k.note.strip_edges().is_empty():out+="At local frame %d: %s\n" % [int(k.frame),clean(k.note)]
         if not shot.camera.strip_edges().is_empty():out+="Camera: "+clean(shot.camera)+"\n"
-        if not shot.dialogue.strip_edges().is_empty():out+="Dialogue: "+clean(shot.dialogue)+"\n"
+        var dialogue=dialogue_for_shot(i,chars)
+        if not dialogue.strip_edges().is_empty():out+="Dialogue: "+clean(dialogue)+"\n"
         if not shot.sound.strip_edges().is_empty():out+="Sound: "+clean(shot.sound)+"\n"
     out+="\noverall_soundscape:\n"+clean(ambience)+"\n\nnon_diegetic_music:\n"
     out+="None." if music.strip_edges().is_empty() else clean(music)+" Keep one continuous soundtrack across all numbered shots; do not restart it."

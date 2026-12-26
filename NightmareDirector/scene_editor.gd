@@ -1721,7 +1721,8 @@ func _build_shot_ui():
     var details=HFlowContainer.new()
     shot_controls.add_child(details)
     camera_field=_line(details,"Camera movement")
-    dialogue_field=_line(details,"Dialogue (speaker and words)")
+    dialogue_field=_line(details,"Dialogue notes / pasted text")
+    _button(details,"Map dialogue speakers",_map_dialogue_speakers)
     sound_field=_line(details,"Shot-specific sound")
     music_field=_line(details,"Continuous music instructions")
     _button(details,"Soundtrack file",func(): _pick_file("soundtrack"))
@@ -1750,6 +1751,137 @@ func _line(parent: Container,hint: String) -> LineEdit:
     var f=LineEdit.new();f.placeholder_text=hint;f.custom_minimum_size=Vector2(190,44)
     parent.add_child(f)
     return f
+
+# Edit ordered dialogue independently of the scene pose/camera. The dropdown
+# is populated from actors actually present in this shot's stored snapshots.
+func _map_dialogue_speakers() -> void:
+    _commit_fields()
+    if shot_index<0 or shot_index>=timeline.shots.size():
+        _message("Select a shot to map dialogue")
+        return
+    var index=shot_index
+    var options=timeline.shot_speakers(index)
+    var draft=timeline.shots[index].get("dialogue_lines",[]).duplicate(true)
+    if options.is_empty() and draft.is_empty():
+        _message("Capture this shot's actor poses before mapping speakers")
+        return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Dialogue speakers · Shot "+str(index+1)
+    dialog.ok_button_text="Save dialogue"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(360,300)
+    var help=Label.new()
+    help.text="Choose the actor and enter their exact words. Lines play in list order. Existing pasted dialogue text stays separate."
+    help.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(help)
+    var speaker_menu=OptionButton.new()
+    speaker_menu.name="DialogueSpeaker"
+    var labels={}
+    for speaker in options:
+        speaker_menu.add_item(speaker.label)
+        speaker_menu.set_item_metadata(speaker_menu.item_count-1,speaker.actor_id)
+        labels[speaker.actor_id]=speaker.label
+    layout.add_child(speaker_menu)
+    var words=TextEdit.new()
+    words.name="DialogueWords"
+    words.placeholder_text="What this actor says"
+    words.custom_minimum_size=Vector2(0,80)
+    layout.add_child(words)
+    var rows=ItemList.new()
+    rows.name="DialogueLines"
+    rows.custom_minimum_size=Vector2(0,120)
+    rows.size_flags_vertical=Control.SIZE_EXPAND_FILL
+    layout.add_child(rows)
+    var error=Label.new()
+    error.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(error)
+    var refresh=func():
+        rows.clear()
+        for line in draft:
+            var label=str(labels.get(line.actor_id,"Missing actor: "+line.actor_id))
+            rows.add_item(label+": "+line.text.replace("\n"," "))
+    var load_line=func(selected: int):
+        if selected<0 or selected>=draft.size():return
+        var entry=draft[selected]
+        words.text=entry.text
+        speaker_menu.select(-1)
+        for j in range(speaker_menu.item_count):
+            if speaker_menu.get_item_metadata(j)==entry.actor_id:
+                speaker_menu.select(j)
+                break
+    rows.item_selected.connect(load_line)
+    var buttons=HFlowContainer.new()
+    layout.add_child(buttons)
+    _button(buttons,"Add line",func():
+        if speaker_menu.selected<0 or words.text.strip_edges().is_empty():
+            error.text="Choose a speaker and enter their words."
+            return
+        if draft.size()>=32 or words.text.length()>2048:
+            error.text="Maximum 32 lines per shot and 2,048 characters per line."
+            return
+        draft.append({"actor_id":str(speaker_menu.get_item_metadata(speaker_menu.selected)),"text":words.text.strip_edges()})
+        refresh.call()
+        rows.select(draft.size()-1)
+        error.text=""
+    )
+    _button(buttons,"Replace line",func():
+        var selected=rows.get_selected_items()
+        if selected.is_empty() or speaker_menu.selected<0 or words.text.strip_edges().is_empty() or words.text.length()>2048:
+            error.text="Select a saved line, choose a speaker, and enter valid words."
+            return
+        draft[selected[0]]={"actor_id":str(speaker_menu.get_item_metadata(speaker_menu.selected)),"text":words.text.strip_edges()}
+        refresh.call()
+        rows.select(selected[0])
+        error.text=""
+    )
+    _button(buttons,"Remove line",func():
+        var selected=rows.get_selected_items()
+        if selected.is_empty():return
+        draft.remove_at(selected[0])
+        refresh.call()
+        words.text=""
+        error.text=""
+    )
+    _button(buttons,"Move up",func():
+        var selected=rows.get_selected_items()
+        if selected.is_empty() or selected[0]<=0:return
+        var at=selected[0]
+        var item=draft[at]
+        draft[at]=draft[at-1]
+        draft[at-1]=item
+        refresh.call()
+        rows.select(at-1)
+    )
+    _button(buttons,"Move down",func():
+        var selected=rows.get_selected_items()
+        if selected.is_empty() or selected[0]>=draft.size()-1:return
+        var at=selected[0]
+        var item=draft[at]
+        draft[at]=draft[at+1]
+        draft[at+1]=item
+        refresh.call()
+        rows.select(at+1)
+    )
+    refresh.call()
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var pending=words.text.strip_edges()
+        if not pending.is_empty():
+            var selected=rows.get_selected_items()
+            var actor_id="" if speaker_menu.selected<0 else str(speaker_menu.get_item_metadata(speaker_menu.selected))
+            if selected.is_empty() or draft[selected[0]].actor_id!=actor_id or draft[selected[0]].text!=pending:
+                error.text="Add or replace the edited line before saving."
+                return
+        if not timeline.set_dialogue_lines(index,draft):
+            error.text="A speaker is no longer present in the shot. Replace or remove that line."
+            return
+        _message("Saved %d mapped dialogue line(s) for shot %d; poses and camera unchanged." % [draft.size(),index+1])
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(0.85)
 
 func _commit_fields():
     if not is_instance_valid(music_field):return
@@ -2388,13 +2520,14 @@ func _exchange_prepare():
         # the same number of shots but entirely different contents.
         # Preserve existing clips, but never silently associate them with
         # the current timeline unless every recorded original request matches.
-        var compatible=ShotExchange.dependencies_match(old,timeline.to_dict())
+        var wire=timeline.wire_dict()
+        var compatible=ShotExchange.dependencies_match(old,wire)
         for i in range(old.shots.size()):
             var record=old.shots[i]
             var source_path=_exchange_original_request_path(record)
             if FileAccess.file_exists(source_path):
                 var saved_request=JSON.parse_string(FileAccess.get_file_as_string(source_path))
-                if not saved_request is Dictionary or saved_request.get("project_id")!=old.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or not ShotExchange.same_wire_payload(saved_request.get("shot"),timeline.shots[i]):
+                if not saved_request is Dictionary or saved_request.get("project_id")!=old.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or not ShotExchange.same_wire_payload(saved_request.get("shot"),wire.shots[i]):
                     compatible=false
                     break
             elif record.status!="pending":
@@ -2430,7 +2563,8 @@ func _exchange_require_manifest() -> bool:
     if exchange_manifest.shots.size()!=timeline.shots.size():
         _message("Timeline/manifest mismatch; refusing unsafe transfer")
         return false
-    if not ShotExchange.dependencies_match(exchange_manifest,timeline.to_dict()):
+    var wire=timeline.wire_dict()
+    if not ShotExchange.dependencies_match(exchange_manifest,wire):
         _message("Shot transitions changed; revise the checkpoint before transfer")
         return false
     # A manifest loaded directly from disk must pass the same original-request
@@ -2440,7 +2574,7 @@ func _exchange_require_manifest() -> bool:
         var original_path=_exchange_original_request_path(record)
         if FileAccess.file_exists(original_path):
             var saved_request=JSON.parse_string(FileAccess.get_file_as_string(original_path))
-            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or not ShotExchange.same_wire_payload(saved_request.get("shot"),timeline.shots[i]):
+            if not saved_request is Dictionary or saved_request.get("project_id")!=exchange_manifest.project_id or saved_request.get("shot_id")!=record.shot_id or saved_request.get("revision")!=record.revision or not ShotExchange.same_wire_payload(saved_request.get("shot"),wire.shots[i]):
                 _message("Saved render request differs from current shot; restore the original or create a new revision")
                 return false
         elif record.status!="pending":
@@ -2469,7 +2603,7 @@ func _exchange_revision_plan(index: int) -> Dictionary:
     if exchange_manifest.is_empty() or exchange_manifest.get("project_id")!=project_id:
         _message("Prepare this project's exchange manifest before revising a checkpoint")
         return {}
-    var edited=timeline.to_dict()
+    var edited=timeline.wire_dict()
     var scope=ShotExchange.revision_scope(exchange_manifest,edited,index)
     if scope.is_empty():
         _message("Cannot revise: affected shot active, timeline changed size, or dependency conflict")
@@ -2592,7 +2726,11 @@ func _exchange_send_shot():
     if record.status!="pending":
         _message("Shot is not pending; revise or review it before resending")
         return
-    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.to_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
+    for issue in timeline.dialogue_issues():
+        if issue.shot==shot_index+1:
+            _message("Correct shot speaker mapping before transfer: "+issue.reason)
+            return
+    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.wire_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
     if payload.is_empty():return
     # Save the immutable request by shot and revision before any state change.
     # Do not overwrite an existing revision with different instructions.
