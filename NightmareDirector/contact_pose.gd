@@ -33,6 +33,24 @@ static func relative_rotation(parent: Basis,child: Basis) -> Array:
     var q=(parent.orthonormalized().inverse()*child.orthonormalized()).get_rotation_quaternion().normalized()
     return [q.x,q.y,q.z,q.w]
 
+# An authored surface frame in imported prop-local coordinates. +Y is
+# the surface normal, +Z the seated forward direction (lying follows it).
+# Clearance is the distance from the surface to the actor's pelvis.
+static func valid_support_marker(v: Variant) -> bool:
+    if not v is Dictionary:return false
+    return v.get("mode") in ["seated","lying"] and valid_point(v.get("surface")) and valid_rotation(v.get("rotation")) and _number(v.get("clearance"),2.0) and float(v.clearance)>=0.0 and valid_point(point_array(marker_anchor(v)))
+
+static func marker_anchor(marker: Dictionary) -> Vector3:
+    return point(marker.surface)+Basis(rotation(marker.rotation))*Vector3(0,float(marker.clearance),0)
+
+static func support_mode(prop: Dictionary) -> String:
+    if prop.get("kind")!="prop" or prop.has("grip"):return ""
+    if prop.get("preset")=="Custom":
+        var marker=prop.get("support_marker")
+        return marker.mode if valid_support_marker(marker) else ""
+    if prop.get("preset") in SUPPORTS:return "lying" if prop.preset=="Bed" else "seated"
+    return ""
+
 static func locked_support(v: Variant) -> bool:
     return v is Dictionary and v.get("locked") is bool and v.locked
 
@@ -42,6 +60,8 @@ static func valid_scene(scene: Variant) -> bool:
     for item in scene.items:
         if not item is Dictionary:return false
         if item.get("id") is String:rows[item.id]=item
+        if item.has("support_marker"):
+            if item.get("kind")!="prop" or item.get("preset")!="Custom" or not valid_support_marker(item.support_marker):return false
         var support=item.get("support",{})
         if not support is Dictionary:return false
         if support.has("locked") and not support.locked is bool:return false
@@ -61,8 +81,8 @@ static func valid_scene(scene: Variant) -> bool:
         var support=item.get("support",{})
         if locked_support(support):
             var prop=rows.get(support.id,{})
-            if prop.get("kind")!="prop" or prop.get("preset") not in SUPPORTS or prop.has("grip"):return false
-            if (support.mode=="lying")!=(prop.preset=="Bed"):return false
+            if support.mode!=support_mode(prop):return false
+            if prop.preset=="Custom" and point(support.anchor).distance_to(marker_anchor(prop.support_marker))>0.0001:return false
     return true
 
 # GLTF/Godot may sanitize Mixamo's colon into an underscore or remove it.

@@ -29,7 +29,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support"]
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=true

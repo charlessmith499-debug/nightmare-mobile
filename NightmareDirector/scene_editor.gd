@@ -108,6 +108,7 @@ var top_panel: PanelContainer
 var bottom_panel: PanelContainer
 var controls_expanded = false
 var selection_marker: MeshInstance3D
+var support_marker_preview: Node3D
 var loaded_assets: Dictionary = {}
 var stage: Node3D
 var mat_cache: Dictionary = {}
@@ -477,6 +478,7 @@ func _create_ui():
     support_menu=OptionButton.new()
     support_menu.custom_minimum_size=Vector2(140,44)
     identity_row.add_child(support_menu)
+    _button(identity_row,"Edit support marker",_edit_support_marker)
     _button(identity_row,"Pose on object",_pose_on_object)
     _button(identity_row,"Release support",_release_support)
     _button(identity_row,"Attach hand grip",_edit_grip)
@@ -833,13 +835,17 @@ func _find(id: String) -> Dictionary:
 func _refresh_items():
     if not is_instance_valid(item_menu):return
     item_menu.clear()
-    for e in items:item_menu.add_item(e.label)
+    for e in items:
+        item_menu.add_item(e.label)
+        if e.id==selected_id:item_menu.select(item_menu.item_count-1)
     if is_instance_valid(support_menu):
+        var previous=str(support_menu.get_item_metadata(support_menu.selected)) if support_menu.selected>=0 else ""
         support_menu.clear()
         for e in items:
-            if e.kind=="prop" and e.preset in ["Chair","Bed","Couch"]:
+            if not ContactPose.support_mode(e).is_empty():
                 support_menu.add_item(e.label)
                 support_menu.set_item_metadata(support_menu.item_count-1,e.id)
+                if e.id==previous:support_menu.select(support_menu.item_count-1)
 
 func _select(id: String):
     var q=_find(id)
@@ -862,6 +868,7 @@ func _select(id: String):
     else:selection_marker.visible=false
     updating=false
     _refresh_joint_menu()
+    _refresh_support_marker_preview()
 
 func _apply_fields():
     if updating:return
@@ -923,6 +930,9 @@ func duplicate_selected():
         new_item["subject"]=q.get("subject","")
         new_item["reference"]=q.get("reference","")
         if q.has("face"):_set_actor_face(new_item,q.face)
+    elif q.has("support_marker"):
+        new_item.support_marker=q.support_marker.duplicate(true)
+        _refresh_items()
     _select(id)
 
 func _place_render_camera_at_editor() -> void:
@@ -955,6 +965,7 @@ func _toggle_render_camera_preview() -> void:
     render_camera.current = render_preview
     camera.current = not render_preview
     render_camera_marker.visible = not render_preview
+    _refresh_support_marker_preview()
     _message("Shot camera preview" if render_preview else "Editor camera restored")
 
 func _update_camera():
@@ -1079,6 +1090,7 @@ func snapshot() -> Dictionary:
             "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{}).duplicate(true)})
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
+        if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
     return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
 
 
@@ -1118,6 +1130,8 @@ func restore_snapshot(data: Dictionary) -> bool:
         _apply_bones(q,row.get("bones",{}))
         if row.has("face"):_set_actor_face(q,row.face)
         if row.has("grip"):q.grip=row.grip.duplicate(true)
+        if row.has("support_marker"):q.support_marker=row.support_marker.duplicate(true)
+    _refresh_items()
     _sync_contacts()
     next_id=max(next_id,int(data.get("next_id",next_id)))
     for i in items:
@@ -1480,7 +1494,9 @@ func _aim_segment(rig: Skeleton3D, a: String, b: String, direction: Vector3):
 
 func pose_on_support(actor_id: String, prop_id: String) -> bool:
     var actor=_find(actor_id);var prop=_find(prop_id)
-    if actor.is_empty() or prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.SUPPORTS or prop.has("grip"):return false
+    if actor.is_empty() or actor.get("kind")!="actor" or prop.is_empty():return false
+    var mode=ContactPose.support_mode(prop)
+    if mode.is_empty():return false
     var rig=_rig(actor)
     if rig==null:return false
     var root_bone=ContactPose.pelvis(rig)
@@ -1495,7 +1511,7 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
             locked_poses[bone_name]=[rig.get_bone_pose_rotation(locked_index),rig.get_bone_pose_position(locked_index)]
     rig.reset_bone_poses()
     rig.force_update_all_bone_transforms()
-    var lying=prop.preset=="Bed"
+    var lying=mode=="lying"
     for side in ["Left","Right"]:
         _aim_segment(rig,"mixamorig:"+side+"Arm","mixamorig:"+side+"ForeArm",Vector3(0,-1,0))
         _aim_segment(rig,"mixamorig:"+side+"ForeArm","mixamorig:"+side+"Hand",Vector3(0,-1,0) if lying else Vector3(0,-.25,1))
@@ -1509,10 +1525,14 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
             rig.set_bone_pose_rotation(locked_index,locked_poses[bone_name][0])
             rig.set_bone_pose_position(locked_index,locked_poses[bone_name][1])
     rig.force_update_all_bone_transforms()
-    actor.node.rotation=prop.node.rotation
-    if lying:actor.node.rotate_object_local(Vector3.RIGHT,-PI/2.0)
+    var support_basis=prop.node.global_basis.orthonormalized()
     var height=.54 if lying else (.505 if prop.preset=="Chair" else .48)
     var local_anchor=Vector3(0,height+.10,.12 if lying else -.07)
+    if prop.preset=="Custom":
+        support_basis*=Basis(ContactPose.rotation(prop.support_marker.rotation))
+        local_anchor=ContactPose.marker_anchor(prop.support_marker)
+    if lying:support_basis*=Basis(Vector3.RIGHT,-PI/2.0)
+    actor.node.global_basis=support_basis.scaled(Vector3.ONE*actor.node.scale.x)
     var anchor=prop.node.to_global(local_anchor)
     rig.force_update_all_bone_transforms()
     var pelvis=rig.to_global(rig.get_bone_global_pose(root_bone).origin)
@@ -1549,6 +1569,7 @@ func _sync_contacts() -> void:
     var selected=_find(selected_id)
     if not selected.is_empty() and is_instance_valid(selection_marker):
         selection_marker.position=selected.node.position+Vector3(0,.012,0)
+    _refresh_support_marker_preview()
 
 func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Array) -> bool:
     var actor=_find(actor_id)
@@ -1561,6 +1582,7 @@ func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Arra
         if item.get("support",{}).get("id","")==prop_id:return false
     if prop.has("grip") and prop.grip.actor_id!=actor_id:return false
     prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis)}
+    _refresh_items()
     _sync_contacts()
     return true
 
@@ -1578,6 +1600,7 @@ func _release_grip() -> void:
         _message("Select the held prop to release its grip.")
         return
     prop.erase("grip")
+    _refresh_items()
     _message("Grip released. Prop stays in place.")
 
 func _edit_grip() -> void:
@@ -1638,8 +1661,110 @@ func _edit_grip() -> void:
     dialog.canceled.connect(dialog.queue_free)
     dialog.popup_centered_ratio(.85)
 
+# Custom furniture cannot be assumed from GLB bounds alone. Require an
+# explicit local surface frame. Reject mutation while the contact is locked.
+func _support_marker_in_use(id: String) -> bool:
+    for row in items:
+        if row.kind=="actor" and ContactPose.locked_support(row.get("support",{})) and row.support.id==id:return true
+    return false
+
+func set_support_marker(prop_id: String, marker: Dictionary) -> bool:
+    var prop=_find(prop_id)
+    if prop.is_empty() or prop.kind!="prop" or prop.preset!="Custom" or prop.has("grip") or _support_marker_in_use(prop_id):return false
+    if marker.is_empty():
+        prop.erase("support_marker")
+    else:
+        if not ContactPose.valid_support_marker(marker):return false
+        # Check an authored surface lies within the actual imported mesh's
+        # bounds (not proof of collision-free contact or a supporting triangle).
+        var bounds=_mesh_bounds(prop.node)
+        if not bounds.grow(.03).has_point(ContactPose.point(marker.surface)):return false
+        prop.support_marker=marker.duplicate(true)
+    _refresh_items()
+    _refresh_support_marker_preview()
+    return true
+
+func _refresh_support_marker_preview() -> void:
+    if not is_instance_valid(stage):return
+    if not is_instance_valid(support_marker_preview):
+        support_marker_preview=Node3D.new()
+        support_marker_preview.name="SupportSurfaceMarker"
+        stage.add_child(support_marker_preview)
+        # A surface center, green surface normal and blue forward axis.
+        var center=MeshInstance3D.new()
+        var dot=SphereMesh.new()
+        dot.radius=.045;dot.height=.09
+        center.mesh=dot
+        center.material_override=material(Color("#f3c65f"))
+        support_marker_preview.add_child(center)
+        box(support_marker_preview,Vector3(.025,.25,.025),Vector3(0,.125,0),Color("#74dd9c"))
+        box(support_marker_preview,Vector3(.025,.025,.30),Vector3(0,0,.15),Color("#86c5ed"))
+    var prop=_find(selected_id)
+    support_marker_preview.visible=not render_preview and prop.get("kind")=="prop" and ContactPose.valid_support_marker(prop.get("support_marker"))
+    if not support_marker_preview.visible:return
+    var marker=prop.support_marker
+    support_marker_preview.global_transform=Transform3D(prop.node.global_basis.orthonormalized()*Basis(ContactPose.rotation(marker.rotation)),prop.node.to_global(ContactPose.point(marker.surface)))
+
+func _edit_support_marker() -> void:
+    var prop=_find(selected_id)
+    if prop.is_empty() or prop.kind!="prop" or prop.preset!="Custom":
+        _message("Select an imported GLB furniture object.")
+        return
+    if prop.has("grip") or _support_marker_in_use(prop.id):
+        _message("Release the active support or hand grip before editing its marker.")
+        return
+    var prop_id: String=prop.id
+    var bounds=_mesh_bounds(prop.node)
+    var existing=prop.get("support_marker",{})
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Imported furniture support"
+    dialog.ok_button_text="Apply marker"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(310,360)
+    var modes=OptionButton.new()
+    modes.name="SupportMode"
+    for label in ["No support marker","Sitting surface","Lying surface"]:modes.add_item(label)
+    modes.select(2 if existing.get("mode")=="lying" else 1)
+    layout.add_child(modes)
+    var fields=[]
+    var suggested=Vector3(bounds.get_center().x,bounds.end.y,bounds.get_center().z)
+    var surface=ContactPose.point(existing.surface) if not existing.is_empty() else suggested
+    var angles=Basis(ContactPose.rotation(existing.rotation)).get_euler()*180.0/PI if not existing.is_empty() else Vector3.ZERO
+    var surface_row=HFlowContainer.new()
+    layout.add_child(surface_row)
+    for i in range(3):
+        var field=_spin(surface_row,["Surface X","Surface height","Surface depth"][i],-100,100,.01)
+        field.name=["SupportX","SupportY","SupportZ"][i];field.value=surface[i];fields.append(field)
+    var rotation_row=HFlowContainer.new()
+    layout.add_child(rotation_row)
+    for i in range(3):
+        var field=_spin(rotation_row,["Surface pitch","Surface yaw","Surface roll"][i],-180,180,1)
+        field.name=["SupportPitch","SupportYaw","SupportRoll"][i];field.value=angles[i];fields.append(field)
+    var clearance=_spin(layout,"Pelvis clearance",0,2,.01)
+    clearance.name="SupportClearance";clearance.value=existing.get("clearance",.10)
+    var message=Label.new()
+    message.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    message.text="Position the marker on the real seat or mattress. Green points away from the surface; blue points forward. Adjust clearance and inspect the resulting pose. No automatic surface or collision detection."
+    layout.add_child(message)
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var marker={}
+        if modes.selected>0:
+            var q=Basis.from_euler(Vector3(fields[3].value,fields[4].value,fields[5].value)*PI/180.0).get_rotation_quaternion().normalized()
+            marker={"mode":"seated" if modes.selected==1 else "lying","surface":[fields[0].value,fields[1].value,fields[2].value],"rotation":[q.x,q.y,q.z,q.w],"clearance":clearance.value}
+        if not set_support_marker(prop_id,marker):
+            message.text="Marker rejected. Keep the surface point within the imported model bounds and release existing contacts."
+            return
+        _message("Support marker removed." if marker.is_empty() else "Support marker saved. Select an actor and Pose on object.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.85)
+
 func _pose_on_object():
-    if support_menu.selected<0:_message("Add a chair, bed, or couch first.");return
+    if support_menu.selected<0:_message("Add furniture or define an imported object support marker first.");return
     if pose_on_support(selected_id,str(support_menu.get_item_metadata(support_menu.selected))):_message("Support contact locked. Release to move independently.")
     else:_message("Select an actor, then choose its support object.")
 
@@ -2217,10 +2342,12 @@ func _capture_guide() -> String:
     if DisplayServer.get_name()!="headless":
         var selection_was_visible=selection_marker.visible
         var camera_marker_was_visible=render_camera_marker.visible
+        var support_marker_was_visible=is_instance_valid(support_marker_preview) and support_marker_preview.visible
         var editor_was_current=camera.current
         ui_layer.hide()
         selection_marker.hide()
         render_camera_marker.hide()
+        if is_instance_valid(support_marker_preview):support_marker_preview.hide()
         render_camera.current=true
         camera.current=false
         await RenderingServer.frame_post_draw
@@ -2230,6 +2357,7 @@ func _capture_guide() -> String:
         ui_layer.show()
         selection_marker.visible=selection_was_visible
         render_camera_marker.visible=camera_marker_was_visible
+        if is_instance_valid(support_marker_preview):support_marker_preview.visible=support_marker_was_visible
         if img!=null and not img.is_empty():
             guide=_store_asset(img.save_png_to_buffer(),"png")
     capturing=false
