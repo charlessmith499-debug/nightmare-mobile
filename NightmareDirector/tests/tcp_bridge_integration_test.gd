@@ -121,6 +121,16 @@ func _run() -> void:
     media_queue_file.store_string(JSON.stringify(media_queued))
     media_queue_file.close()
     assert((await request(bridge,client,token,"PULL",{})).get("payload",{}).get("media_manifest",{}).assets.size()==1)
+    # A verified-media status is accepted only for this exact queued revision.
+    var ready={"project_id":media_queued.project_id,"shot_id":media_queued.shot_id,"revision":3,"status":"media_ready","progress_percent":0}
+    assert((await request(bridge,client,token,"RENDER_STATUS",ready)).get("type")=="ACK")
+    assert(bridge.render_status_for(media_queued.project_id).status=="media_ready")
+    for change in [{"shot_id":"other"},{"revision":2},{"revision":4},{"project_id":"other_project"}]:
+        var wrong=ready.duplicate(true)
+        wrong.merge(change,true)
+        assert((await request(bridge,client,token,"RENDER_STATUS",wrong)).get("type")=="ERROR")
+    assert(bridge.render_status_for(media_queued.project_id).revision==3)
+
     # The snapshot, not the original path, is used after staging.
     DirAccess.remove_absolute(ProjectSettings.globalize_path(media_source))
     assert(media.stage(media_queued,outgoing.path_join("media")).is_empty())
