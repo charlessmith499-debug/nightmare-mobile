@@ -190,8 +190,11 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                     if (queued == null) {
                         // The connection validates the queued shot identity and stages
                         // its hash-verified media as a single explicit operation.
-                        val staged = active.pullAndStageQueuedShot()
-                            ?: return@runCatching "No queued shot is available."
+                        val staged = active.pullAndStageQueuedShot { validated ->
+                            // Capture before downloading; retain this exact revision
+                            // when an authenticated chunk transfer is interrupted.
+                            queued = validated
+                        } ?: return@runCatching "No queued shot is available."
                         queued = staged.request
                         "Verified ${staged.request.optString("shot_id")}: ${staged.media.values.toSet().size} media files received. Rendering remains disabled."
                     } else {
