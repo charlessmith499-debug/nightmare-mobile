@@ -64,6 +64,9 @@ object DirectorH3WireRequest {
         }
         require(validDepth && bytes[26] == 0.toByte() && bytes[27] == 0.toByte() &&
             bytes[28].toInt() in 0..1) { "Invalid H3 PNG IHDR format" }
+        // Interlaced guides are not supported by the current native staging
+        // contract. Reject them instead of relying on decoder-dependent output.
+        require(bytes[28] == 0.toByte()) { "Interlaced H3 PNG guides are unsupported" }
         var offset = 8
         var idatBytes = 0L
         var seenIdat = false
