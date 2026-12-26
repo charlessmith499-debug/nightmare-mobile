@@ -2137,6 +2137,37 @@ func _paste_pose_instruction() -> void:
 
 # Kinematic one-foot stance. Keep an explicit planted-foot floor anchor,
 # reject unsupported or locked rigs without silently altering the pose.
+# Ground poses change leg joints only. Retain the actor's facing, upper-body
+# edits and horizontal pelvis position. Never detach a locked support here.
+func _ground_pose(item: Dictionary,kneel: bool) -> bool:
+    var rig=_rig(item)
+    if rig==null or ContactPose.locked_support(item.get("support",{})):return false
+    var joints={}
+    for side in ["Left","Right"]:
+        for part in ["UpLeg","Leg","Foot","ToeBase"]:
+            var index=ContactPose.bone(rig,side+part)
+            if index<0 or item.get("locked_joints",{}).has(rig.get_bone_name(index)):return false
+            joints[side+part]=index
+    var saved=_bone_snapshot(item)
+    var original: Transform3D=item.node.global_transform
+    item.node.rotation=Vector3(0,item.node.rotation.y,0)
+    var floor_points=[]
+    for side in ["Left","Right"]:
+        _aim_segment(rig,side+"UpLeg",side+"Leg",Vector3.DOWN)
+        _aim_segment(rig,side+"Leg",side+"Foot",Vector3(0,.05,-1) if kneel else Vector3.DOWN)
+        _aim_segment(rig,side+"Foot",side+"ToeBase",Vector3(0,-.2,-1) if kneel else Vector3(0,-.35,1))
+        for part in ["Leg","Foot","ToeBase"] if kneel else ["Foot","ToeBase"]:
+            floor_points.append(rig.to_global(rig.get_bone_global_pose(joints[side+part]).origin).y)
+    var lowest=floor_points.min()
+    if not is_finite(lowest) or (kneel and floor_points.max()-lowest>.12):
+        _apply_bones(item,saved)
+        item.node.global_transform=original
+        return false
+    item.node.global_position.y+=(.055 if kneel else .025)-lowest
+    _sync_contacts()
+    _refresh_joint_controls()
+    return true
+
 func _pose_on_one_foot(item: Dictionary,requested_side: String) -> bool:
     var rig=_rig(item)
     if rig==null or ContactPose.locked_support(item.get("support",{})):return false
@@ -2208,6 +2239,16 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
     var instruction: String=scoped.text.to_lower()
     if instruction.strip_edges().is_empty():
         _message("No unambiguous instruction for the selected actor; nothing changed.")
+        return
+    var ground=RegEx.new()
+    ground.compile("\\b(kneel(?:s|ing)?(?: down)?|stand(?:s|ing)? up|rise(?:s)? to (?:her|his|their) feet)\\s*$")
+    var match_pose=ground.search(instruction)
+    if match_pose!=null:
+        var kneel=match_pose.get_string(1).begins_with("kneel")
+        if not _ground_pose(item,kneel):
+            _message("Ground pose unavailable. Check the leg rig and release furniture or joint locks first.")
+            return
+        _message(("Kneeling" if kneel else "Standing")+" pose applied. Refine manually. Other instructions were not applied.")
         return
     var stance=PoseText.planted_foot(instruction)
     if not stance.is_empty():

@@ -89,7 +89,17 @@ func _run():
     woman.locked_joints={knee:true}
     assert(not editor._pose_on_one_foot(woman,"left"))
     assert(editor._bone_snapshot(woman)==arms_before and woman.node.global_transform==previous)
+    assert(not editor._ground_pose(woman,true))
+    assert(editor._bone_snapshot(woman)==arms_before and woman.node.global_transform==previous)
     woman.erase("locked_joints")
+    editor._apply_pose_instruction(woman,"Candy kneels down")
+    for side in ["Left","Right"]:
+        var knee_position=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,side+"Leg")).origin)
+        var ankle=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,side+"Foot")).origin)
+        assert(absf(knee_position.y-.055)<.003 and ankle.z<knee_position.z-.35)
+    editor._apply_pose_instruction(woman,"Candy stands up")
+    assert(absf(_foot_height(editor,woman,"left")-.025)<.002)
+    assert(editor._bone_snapshot(man)==man_before)
     # Exercise the separate paste dialog without requiring a timeline shot.
     editor._paste_pose_instruction()
     var dialog: ConfirmationDialog
@@ -108,6 +118,7 @@ func _run():
     var bed=editor.add_prop("Bed")
     assert(editor.pose_on_support(woman.id,bed))
     assert(not editor._pose_on_one_foot(woman,"left"))
+    assert(not editor._ground_pose(woman,true))
     assert(editor._find(woman.id).support.id==bed)
     print("DIRECTOR_POSE_INSTRUCTION_REGRESSIONS_PASSED")
     quit(0)

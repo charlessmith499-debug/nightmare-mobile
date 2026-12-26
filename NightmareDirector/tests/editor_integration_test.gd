@@ -53,6 +53,8 @@ func _run() -> void:
         quit(1)
         return
     print("ACTUAL_ONE_FOOT_STANCE_SLIM_MAN_PASSED")
+    assert(editor._ground_pose(toolbar_actor,true))
+    assert(editor._ground_pose(toolbar_actor,false))
     editor._apply_bones(toolbar_actor,male_pose)
     toolbar_actor.node.global_transform=male_transform
     print("ACTUAL_FACE_MORPH_CHANNELS_SLIM_MAN ",FacePose.capabilities(toolbar_actor.node))

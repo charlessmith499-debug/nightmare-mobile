@@ -5,6 +5,8 @@ on:
     branches: [nightmare-director-wifidirect-build]
     paths:
       - 'NightmareDirector/shot_text_parser.gd'
+      - 'NightmareDirector/director_media_transfer.gd'
+      - 'NightmareDirector/choreography_plan.gd'
       - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/facial_pose.gd'
@@ -33,6 +35,11 @@ jobs:
           chmod +x Godot_v4.4.1-stable_linux.x86_64
       - name: Import scripts and resources
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --editor --import
+      - name: Run limb aiming and choreography regressions
+        run: |
+          for suite in limb_aim choreography_plan choreography_timeline; do
+            timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script "res://tests/${suite}_test.gd"
+          done
       - name: Run H3 master prompt tests
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/h3_master_import_test.gd
       - name: Run H3 ZIP export roundtrip test

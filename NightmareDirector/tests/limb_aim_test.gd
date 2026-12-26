@@ -4,8 +4,12 @@ extends SceneTree
 const Editor=preload("res://scene_editor.gd")
 
 func _initialize() -> void:
+    call_deferred("_run")
+
+func _run() -> void:
     var editor=Editor.new()
     var rig=Skeleton3D.new()
+    root.add_child(rig)
     rig.add_bone("upperarm01.L")
     rig.add_bone("lowerarm01.L")
     rig.set_bone_parent(1,0)
