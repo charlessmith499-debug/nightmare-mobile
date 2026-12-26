@@ -1,0 +1,120 @@
+extends RefCounted
+# Kinematic contact locks. These are explicit editor markers, not a physics
+# or collision solver; real rig landmarks define the attachment.
+const HANDS=["left","right"]
+const HANDHELD=["Ball","Baseball bat","Spatula","Custom"]
+const SUPPORTS=["Chair","Bed","Couch"]
+
+static func _number(v: Variant,limit: float) -> bool:
+    return (v is int or v is float) and is_finite(float(v)) and absf(float(v))<=limit
+
+static func valid_point(v: Variant) -> bool:
+    if not v is Array or v.size()!=3:return false
+    for x in v:
+        if not _number(x,100.0):return false
+    return true
+
+static func valid_rotation(v: Variant) -> bool:
+    if not v is Array or v.size()!=4:return false
+    for x in v:
+        if not _number(x,1.001):return false
+    return absf(Quaternion(v[0],v[1],v[2],v[3]).length_squared()-1.0)<0.001
+
+static func point(v: Array) -> Vector3:
+    return Vector3(v[0],v[1],v[2])
+
+static func point_array(v: Vector3) -> Array:
+    return [v.x,v.y,v.z]
+
+static func rotation(v: Array) -> Quaternion:
+    return Quaternion(v[0],v[1],v[2],v[3]).normalized()
+
+static func relative_rotation(parent: Basis,child: Basis) -> Array:
+    var q=(parent.orthonormalized().inverse()*child.orthonormalized()).get_rotation_quaternion().normalized()
+    return [q.x,q.y,q.z,q.w]
+
+static func locked_support(v: Variant) -> bool:
+    return v is Dictionary and v.get("locked") is bool and v.locked
+
+static func valid_scene(scene: Variant) -> bool:
+    if not scene is Dictionary or not scene.get("items") is Array:return false
+    var rows={}
+    for item in scene.items:
+        if not item is Dictionary:return false
+        if item.get("id") is String:rows[item.id]=item
+        var support=item.get("support",{})
+        if not support is Dictionary:return false
+        if support.has("locked") and not support.locked is bool:return false
+        if locked_support(support):
+            if item.get("kind")!="actor" or not support.get("id") is String or support.get("mode") not in ["lying","seated"] or not valid_point(support.get("anchor")) or not valid_rotation(support.get("rotation")):return false
+        if item.has("grip"):
+            var g=item.grip
+            if item.get("kind")!="prop" or item.get("preset") not in HANDHELD or not g is Dictionary or not g.get("actor_id") is String or g.get("hand") not in HANDS or not valid_point(g.get("anchor")) or not valid_rotation(g.get("rotation")):return false
+    var hands={}
+    for item in scene.items:
+        if item.has("grip"):
+            var g=item.grip
+            if rows.get(g.actor_id,{}).get("kind")!="actor":return false
+            var key=g.actor_id+"|"+g.hand
+            if hands.has(key):return false
+            hands[key]=true
+        var support=item.get("support",{})
+        if locked_support(support):
+            var prop=rows.get(support.id,{})
+            if prop.get("kind")!="prop" or prop.get("preset") not in SUPPORTS or prop.has("grip"):return false
+            if (support.mode=="lying")!=(prop.preset=="Bed"):return false
+    return true
+
+# GLTF/Godot may sanitize Mixamo's colon into an underscore or remove it.
+# Prefer exact names, then one unambiguous normalized match.
+static func _canonical(name: String) -> String:
+    var n=name.to_lower().replace(":","").replace("_","").replace("-","").replace(".","").replace(" ","")
+    return n.trim_prefix("mixamorig")
+
+static func bone(rig: Skeleton3D,name: String) -> int:
+    if rig==null:return -1
+    var exact=rig.find_bone(name)
+    if exact>=0:return exact
+    var key=_canonical(name)
+    var match_index=-1
+    for i in range(rig.get_bone_count()):
+        if _canonical(rig.get_bone_name(i))==key:
+            if match_index>=0:return -1
+            match_index=i
+    return match_index
+
+static func pelvis(rig: Skeleton3D) -> int:
+    for name in ["mixamorig:Hips","pelvis","root"]:
+        var i=bone(rig,name)
+        if i>=0:return i
+    for i in range(rig.get_bone_count()):
+        if rig.get_bone_parent(i)<0:return i
+    return -1
+
+static func hand_marker(rig: Skeleton3D,side: String) -> Dictionary:
+    if side not in HANDS or rig==null:return {}
+    var cap=side.capitalize()
+    var index=bone(rig,cap+"Hand")
+    if index<0:index=bone(rig,"hand_l" if side=="left" else "hand_r")
+    if index<0:return {}
+    rig.force_update_all_bone_transforms()
+    var hand=rig.global_transform*rig.get_bone_global_pose(index)
+    var center=Vector3.ZERO
+    var count=0
+    for finger in ["Index","Middle","Ring","Pinky"]:
+        var i=bone(rig,cap+"Hand"+finger+"1")
+        if i>=0:
+            center+=rig.to_global(rig.get_bone_global_pose(i).origin)
+            count+=1
+    var origin=hand.origin if count==0 else hand.origin.lerp(center/float(count),0.55)
+    return {"transform":Transform3D(hand.basis.orthonormalized(),origin),"palm":count>0,"bone":rig.get_bone_name(index)}
+
+static func anchored(marker: Transform3D,offset: Array,anchor: Array,size: float) -> Transform3D:
+    var basis=(marker.basis.orthonormalized()*Basis(rotation(offset))).scaled(Vector3.ONE*size)
+    return Transform3D(basis,marker.origin-basis*point(anchor))
+
+static func default_grip(preset: String,bounds: AABB) -> Vector3:
+    match preset:
+        "Ball":return Vector3(0,.15,0)
+        "Baseball bat","Spatula":return Vector3(0,.10,0)
+        _:return bounds.get_center()

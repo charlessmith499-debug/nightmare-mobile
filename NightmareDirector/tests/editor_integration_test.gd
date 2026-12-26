@@ -1,6 +1,7 @@
 extends SceneTree
 const Exchange=preload("res://shot_exchange.gd")
 const FacePose=preload("res://facial_pose.gd")
+const ContactPose=preload("res://contact_pose.gd")
 # Headless application integration: real scene, real actor skeleton, persistence,
 # UI wiring, and safe non-Android bridge initialization. No APK or phone required.
 func _initialize() -> void:
@@ -28,7 +29,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression"]
+    var required=["New","Open","Recover","Save","Save as","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=true
@@ -45,6 +46,10 @@ func _run() -> void:
     assert(toolbar_actor.preset=="slim_man")
     assert(editor._rig(toolbar_actor)!=null)
     _assert_mannequin_material(toolbar_actor)
+    print("ACTUAL_FACE_MORPH_CHANNELS_SLIM_MAN ",FacePose.capabilities(toolbar_actor.node))
+    for side in ["left","right"]:
+        var marker=ContactPose.hand_marker(editor._rig(toolbar_actor),side)
+        print("ACTUAL_HAND_RIG_SLIM_MAN ",side," available=",not marker.is_empty()," palm=",marker.get("palm",false))
     editor.remove_selected()
     assert(editor.items.size()==toolbar_count)
     var bed_id=editor.add_prop("Bed",Vector3(1,0,0))
@@ -56,6 +61,12 @@ func _run() -> void:
     var supported=editor._find(bed_actor)
     assert(supported.support.id==bed_id)
     assert(supported.support.mode=="lying")
+    assert(supported.support.locked)
+    var support_origin=supported.node.global_position
+    editor.move_item(bed_id,Vector3(1.5,0,0.5))
+    assert(not supported.node.global_position.is_equal_approx(support_origin))
+    var support_rig=editor._rig(supported)
+    assert(editor._find(bed_id).node.to_global(ContactPose.point(supported.support.anchor)).distance_to(support_rig.to_global(support_rig.get_bone_global_pose(ContactPose.pelvis(support_rig)).origin))<0.001)
     var supported_snapshot=editor.snapshot()
     assert(editor.restore_snapshot(supported_snapshot))
     assert(editor._find(bed_actor).support.id==bed_id)
@@ -72,6 +83,16 @@ func _run() -> void:
     var rig=editor._rig(item)
     assert(rig!=null and rig.get_bone_count()>0)
     _assert_mannequin_material(item)
+    for side in ["left","right"]:
+        var marker=ContactPose.hand_marker(rig,side)
+        print("ACTUAL_HAND_RIG_SLIM_WOMAN ",side," available=",not marker.is_empty()," palm=",marker.get("palm",false))
+        if not marker.is_empty():
+            var grip_id=editor.add_prop("Spatula",Vector3(1,0,1))
+            assert(editor.attach_hand_grip(actor_id,grip_id,side,[0,0.1,0]))
+            var held=editor._find(grip_id)
+            assert(held.node.to_global(ContactPose.point(held.grip.anchor)).distance_to(marker.transform.origin)<0.001)
+            editor._select(grip_id)
+            editor.remove_selected()
     var bone=0
     var name=rig.get_bone_name(bone)
     var pose=Quaternion(Vector3(0,1,0),0.12)

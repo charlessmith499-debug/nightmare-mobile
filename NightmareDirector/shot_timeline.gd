@@ -2,6 +2,7 @@ extends RefCounted
 const PART_FRAMES=56
 const FPS=24
 const FacePose=preload("res://facial_pose.gd")
+const ContactPose=preload("res://contact_pose.gd")
 var shots: Array[Dictionary]=[]
 var original_pasted_text=""
 var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":"","detailed_description":"","overall_soundscape":"","non_diegetic_music":""}
@@ -9,7 +10,7 @@ var music=""
 var summary="One continuous sequence. Follow the numbered shots in order."
 var ambience="None unless specified in an individual shot."
 func append_shot(scene: Dictionary, new_scene=false) -> int:
-    if shots.size()>=1000 or not FacePose.valid_scene(scene):return -1
+    if shots.size()>=1000 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene):return -1
     var start=scene.duplicate(true) if shots.is_empty() or new_scene else shots.back().end.duplicate(true)
     var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
     shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
@@ -17,7 +18,7 @@ func append_shot(scene: Dictionary, new_scene=false) -> int:
 func frame_count() -> int:
     return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
 func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
-    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene):return false
+    if i<0 or i>=shots.size() or not side in ["start","end"] or (side=="start" and i>0 and shots[i].transition=="continuous") or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene):return false
     shots[i][side]=scene.duplicate(true)
     shots[i][side+"_guide"]=guide
     if side=="end" and i+1<shots.size() and shots[i+1].transition=="continuous":
@@ -25,7 +26,7 @@ func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
         shots[i+1].start_guide=guide
     return true
 func set_keyframe(i: int,frame: int,scene: Dictionary,guide="",note="") -> bool:
-    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene):return false
+    if i<0 or i>=shots.size() or frame<=0 or frame>=PART_FRAMES-1 or not FacePose.valid_scene(scene) or not ContactPose.valid_scene(scene):return false
     var entry={"frame":frame,"scene":scene.duplicate(true),"guide":guide,"note":note}
     var keys=shots[i].keyframes
     for j in range(keys.size()):
@@ -46,7 +47,7 @@ func from_dict(data: Dictionary) -> bool:
     for s in data.shots:
         if not s is Dictionary:return false
         for k in ["start","end"]:
-            if not FacePose.valid_scene(s.get(k)):return false
+            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)):return false
         for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
             if not s.get(k) is String:return false
         var copy=s.duplicate(true)
@@ -70,7 +71,7 @@ func from_dict(data: Dictionary) -> bool:
         if not replacement.is_empty() and copy.transition=="continuous" and replacement.back().end!=copy.start:return false
         var last=0
         for k in copy.keyframes:
-            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
+            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
             var frame=int(k.get("frame",-1))
             if frame<=last or frame>=PART_FRAMES-1:return false
             last=frame
@@ -214,11 +215,55 @@ func face_notes_for_shot(index: int, actor_list: Variant=null) -> String:
             if not present.has(id):prior.erase(id)
     return "\n".join(notes)
 
-func action_for_shot(index: int, actor_list: Variant=null) -> String:
+# Convert stored locks to explicit actor/prop instructions without modifying
+# editable action text. Legacy unlocked support metadata stays unchanged.
+func contact_notes_for_shot(index: int,actor_list: Variant=null) -> String:
     if index<0 or index>=shots.size():return ""
-    var notes=face_notes_for_shot(index,actor_list)
-    if notes.is_empty():return shots[index].action
-    return (shots[index].action.strip_edges()+"\n\nFacial movement, in order:\n"+notes).strip_edges()
+    var shot=shots[index]
+    var states=[{"scene":shot.start,"at":"Opening pose"}]
+    for key in shot.keyframes:states.append({"scene":key.scene,"at":"Director guide frame %d of 55" % int(key.frame)})
+    states.append({"scene":shot.end,"at":"Ending pose"})
+    var active=false
+    for state in states:
+        for item in state.scene.items:
+            if item.has("grip") or ContactPose.locked_support(item.get("support",{})):active=true
+    if not active:return ""
+    var labels={}
+    for actor in shot_speakers(index,actor_list):labels[actor.actor_id]=actor.code+" ("+actor.name+")"
+    var prior={}
+    var notes: Array[String]=[]
+    for state in states:
+        var props={}
+        for item in state.scene.items:
+            if item.get("kind")=="prop":props[item.id]=str(item.get("label",item.get("preset","object")))
+        var current={}
+        for item in state.scene.items:
+            if item.get("kind")=="prop" and item.has("grip"):
+                var g=item.grip
+                var actor=str(labels.get(g.actor_id,g.actor_id))
+                var prop=str(props.get(item.id,item.id))
+                current["grip:"+item.id]={"id":[g.actor_id,g.hand],"hold":actor+" holds "+prop+" in the "+g.hand+" hand; maintain hand-to-prop contact","release":actor+" releases "+prop+" from the "+g.hand+" hand"}
+            elif item.get("kind")=="actor" and ContactPose.locked_support(item.get("support",{})):
+                var support=item.support
+                var actor=str(labels.get(item.id,item.id))
+                var prop=str(props.get(support.id,support.id))
+                current["support:"+item.id]={"id":[support.id,support.mode],"hold":actor+(" lies on " if support.mode=="lying" else " sits on ")+prop+"; retain pelvis contact with the support","release":actor+" leaves contact with "+prop}
+        for k in prior:
+            if not current.has(k) or current[k].id!=prior[k].id:notes.append("%s: %s." % [state.at,prior[k].release])
+        for k in current:
+            if not prior.has(k) or current[k].id!=prior[k].id:notes.append("%s: %s." % [state.at,current[k].hold])
+        prior=current
+    return "\n".join(notes)
+
+func action_for_shot(index: int,actor_list: Variant=null) -> String:
+    if index<0 or index>=shots.size():return ""
+    var face=face_notes_for_shot(index,actor_list)
+    var contact=contact_notes_for_shot(index,actor_list)
+    if face.is_empty() and contact.is_empty():return shots[index].action
+    var action=shots[index].action.strip_edges()
+    if not face.is_empty():action+="\n\nFacial movement, in order:\n"+face
+    if not contact.is_empty():action+="\n\nObject contact, in order:\n"+contact
+    return action.strip_edges()
 
 # Only the render/bridge representation compiles dialogue and facial intent
 # into existing phone-readable strings. Editable save/load keeps raw text.

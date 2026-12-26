@@ -1,0 +1,149 @@
+extends SceneTree
+const Contact=preload("res://contact_pose.gd")
+const Timeline=preload("res://shot_timeline.gd")
+const Exchange=preload("res://shot_exchange.gd")
+
+func _initialize():
+    call_deferred("_run")
+
+func _bone(rig: Skeleton3D,name: String,parent: int,at: Vector3) -> int:
+    rig.add_bone(name)
+    var i=rig.get_bone_count()-1
+    if parent>=0:rig.set_bone_parent(i,parent)
+    rig.set_bone_rest(i,Transform3D(Basis.IDENTITY,at))
+    rig.set_bone_pose_position(i,at)
+    return i
+
+func _fixture() -> PackedScene:
+    var actor=Node3D.new()
+    var rig=Skeleton3D.new()
+    actor.add_child(rig)
+    rig.owner=actor
+    var hips=_bone(rig,"mixamorig_Hips",-1,Vector3(0,.95,0))
+    for side in ["Left","Right"]:
+        var sign_value=-1.0 if side=="Left" else 1.0
+        var prefix="mixamorig_"+side
+        var arm=_bone(rig,prefix+"Arm",hips,Vector3(sign_value*.2,.35,0))
+        var fore=_bone(rig,prefix+"ForeArm",arm,Vector3(sign_value*.3,0,0))
+        var hand=_bone(rig,prefix+"Hand",fore,Vector3(sign_value*.25,0,0))
+        _bone(rig,prefix+"HandMiddle1",hand,Vector3(sign_value*.09,0,0))
+        _bone(rig,prefix+"HandIndex1",hand,Vector3(sign_value*.09,.02,0))
+        var leg=_bone(rig,prefix+"UpLeg",hips,Vector3(sign_value*.1,0,0))
+        var knee=_bone(rig,prefix+"Leg",leg,Vector3(0,-.4,0))
+        var foot=_bone(rig,prefix+"Foot",knee,Vector3(0,-.4,0))
+        _bone(rig,prefix+"ToeBase",foot,Vector3(0,0,.1))
+    var mesh=MeshInstance3D.new()
+    mesh.mesh=BoxMesh.new()
+    actor.add_child(mesh)
+    mesh.owner=actor
+    var scene=PackedScene.new()
+    assert(scene.pack(actor)==OK)
+    actor.free()
+    return scene
+
+func _check_support(editor,id: String) -> void:
+    var actor=editor._find(id)
+    var prop=editor._find(actor.support.id)
+    var rig=editor._rig(actor)
+    assert(prop.node.to_global(Contact.point(actor.support.anchor)).distance_to(rig.to_global(rig.get_bone_global_pose(Contact.pelvis(rig)).origin))<0.001)
+
+func _check_grip(editor,id: String) -> void:
+    var prop=editor._find(id)
+    var marker=Contact.hand_marker(editor._rig(editor._find(prop.grip.actor_id)),prop.grip.hand)
+    assert(marker.palm)
+    assert(prop.node.to_global(Contact.point(prop.grip.anchor)).distance_to(marker.transform.origin)<0.001)
+
+func _run():
+    var editor=load("res://main.tscn").instantiate()
+    var fixture=_fixture()
+    editor.loaded_assets={"slim_man":fixture,"slim_woman":fixture}
+    root.add_child(editor)
+    await process_frame
+    var actor_id: String=editor.items[0].id
+    var other_id: String=editor.items[1].id
+    var rig=editor._rig(editor._find(actor_id))
+    assert(Contact.bone(rig,"mixamorig:RightHand")==rig.find_bone("mixamorig_RightHand"))
+    var bed: String=editor.add_prop("Bed",Vector3(1,0,1))
+    var prop: String=editor.add_prop("Spatula",Vector3(0,0,2))
+    var other: String=editor.add_prop("Ball",Vector3(0,0,3))
+    assert(editor.pose_on_support(actor_id,bed))
+    assert(editor._find(actor_id).support.locked)
+    _check_support(editor,actor_id)
+    var before=editor._find(actor_id).node.global_position
+    editor.move_item(bed,Vector3(2,0,2))
+    assert(not editor._find(actor_id).node.global_position.is_equal_approx(before))
+    _check_support(editor,actor_id)
+    editor._select(bed)
+    editor.rotation_boxes[1].value=40
+    editor.scale_box.value=1.25
+    _check_support(editor,actor_id)
+    assert(not editor.attach_hand_grip(actor_id,bed,"left",[0,0,0]))
+    assert(not editor.attach_hand_grip(actor_id,prop,"right",[0,INF,0]))
+    assert(editor.attach_hand_grip(actor_id,prop,"right",[0,.1,0]))
+    _check_grip(editor,prop)
+    assert(not editor.attach_hand_grip(other_id,prop,"left",[0,.1,0]))
+    assert(not editor.attach_hand_grip(actor_id,other,"right",[0,.15,0]))
+    assert(editor.attach_hand_grip(actor_id,other,"left",[0,.15,0]))
+    _check_grip(editor,other)
+    var pinned=editor._find(prop).node.global_position
+    editor.move_item(prop,Vector3(4,0,0))
+    assert(editor._find(prop).node.global_position.is_equal_approx(pinned))
+    editor.move_item(bed,Vector3(3,0,1))
+    _check_support(editor,actor_id)
+    _check_grip(editor,prop)
+    _check_grip(editor,other)
+    editor._select(actor_id)
+    var fore=rig.find_bone("mixamorig_RightForeArm")
+    for i in range(editor.joint_menu.item_count):
+        if editor.joint_menu.get_item_text(i)=="mixamorig_RightForeArm":
+            editor.joint_menu.select(i)
+            break
+    editor._refresh_joint_controls()
+    assert(editor._selected_joint().index==fore)
+    var hand_before=editor._find(prop).node.global_position
+    editor.joint_rotation[2].value=45
+    editor._apply_joint_rotation()
+    assert(not editor._find(prop).node.global_position.is_equal_approx(hand_before))
+    _check_grip(editor,prop)
+    editor._select(prop)
+    editor.rotation_boxes[0].value=60
+    editor.scale_box.value=1.4
+    _check_grip(editor,prop)
+    var saved=editor.snapshot()
+    assert(Contact.valid_scene(saved))
+    var invalid=saved.duplicate(true)
+    for row in invalid.items:
+        if row.id==other:row.grip.hand="right"
+    assert(not editor.restore_snapshot(invalid))
+    _check_grip(editor,prop)
+    assert(editor.restore_snapshot(saved))
+    _check_support(editor,actor_id)
+    _check_grip(editor,prop)
+    _check_grip(editor,other)
+    var timeline=Timeline.new()
+    assert(timeline.append_shot(editor.snapshot(),true)==0)
+    timeline.shots[0].action="Rehearse scene"
+    editor._select(actor_id)
+    editor._release_support()
+    editor.move_item(actor_id,Vector3(0,0,0))
+    _check_grip(editor,prop)
+    editor._select(prop)
+    editor._release_grip()
+    var released=editor._find(prop).node.global_position
+    editor.move_item(actor_id,Vector3(1,0,0))
+    assert(editor._find(prop).node.global_position.is_equal_approx(released))
+    _check_grip(editor,other)
+    assert(timeline.set_boundary(0,"end",editor.snapshot()))
+    var wire=timeline.wire_dict()
+    var action: String=wire.shots[0].action
+    assert(action.contains("right hand; maintain hand-to-prop contact") and action.contains("lies on Bed") and action.contains("releases Spatula") and action.contains("leaves contact with Bed"))
+    assert(wire.shots[0].action_legacy=="Rehearse scene")
+    var restored=Timeline.new()
+    assert(restored.from_dict(JSON.parse_string(JSON.stringify(wire))))
+    assert(restored.action_for_shot(0)==action)
+    assert(Exchange.shot_ready(Exchange.new_manifest("contact_test",wire),wire,0,{}).shot.action==action)
+    editor._select(actor_id)
+    editor.remove_selected()
+    assert(not editor._find(other).has("grip"))
+    print("DIRECTOR_CONTACT_LOCK_REGRESSIONS_PASSED")
+    quit(0)

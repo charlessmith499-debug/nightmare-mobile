@@ -1,12 +1,13 @@
 extends Node3D
 ## Isolated scene editor prototype. Keeps independent actors/props in an editable scene graph.
 const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
-const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Floor lamp","Bed","Couch"]
+const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch"]
 const MAX_ITEMS = 32
 const SAVE_FILE = "user://director_project_v3.json"
 const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const FacePose = preload("res://facial_pose.gd")
+const ContactPose = preload("res://contact_pose.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
 const H3PromptImport = preload("res://h3_prompt_import.gd")
@@ -477,6 +478,9 @@ func _create_ui():
     support_menu.custom_minimum_size=Vector2(140,44)
     identity_row.add_child(support_menu)
     _button(identity_row,"Pose on object",_pose_on_object)
+    _button(identity_row,"Release support",_release_support)
+    _button(identity_row,"Attach hand grip",_edit_grip)
+    _button(identity_row,"Release hand grip",_release_grip)
     _button(identity_row,"Reset pose",_reset_pose)
     _button(identity_row,"Pose from shot text",_pose_from_shot_text)
     _button(identity_row,"Facial expression",_edit_actor_face)
@@ -786,6 +790,10 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "") 
                 cylinder(root,.11,high,low,Vector3(0,.055+.11*i,0),wood)
             cylinder(root,.025,.035,.035,Vector3(0,.013,0),metal)
             size=Vector3(.15,.80,.15);center=Vector3(0,.4,0)
+        "Spatula":
+            cylinder(root,.24,.018,.022,Vector3(0,.12,0),wood)
+            box(root,Vector3(.078,.12,.014),Vector3(0,.295,0),metal)
+            size=Vector3(.09,.37,.055);center=Vector3(0,.185,0)
         "Floor lamp":
             cylinder(root,.04,.16,.18,Vector3(0,.02,0),metal)
             cylinder(root,1.28,.027,.027,Vector3(0,.66,0),metal)
@@ -859,19 +867,41 @@ func _apply_fields():
     if updating:return
     var q=_find(selected_id)
     if q.is_empty():return
-    q.node.position=Vector3(positions[0].value,positions[1].value,positions[2].value)
+    var support=q.get("support",{})
+    if not q.has("grip") and not ContactPose.locked_support(support):
+        q.node.position=Vector3(positions[0].value,positions[1].value,positions[2].value)
     q.node.rotation_degrees=Vector3(rotation_boxes[0].value,rotation_boxes[1].value,rotation_boxes[2].value)
     q.node.scale=Vector3.ONE*scale_box.value
-    selection_marker.position=q.node.position+Vector3(0,.012,0)
+    if q.has("grip"):
+        var actor=_find(q.grip.actor_id)
+        if not actor.is_empty():
+            var marker=ContactPose.hand_marker(_rig(actor),q.grip.hand)
+            if not marker.is_empty():q.grip.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
+    elif ContactPose.locked_support(support):
+        var prop=_find(support.id)
+        if not prop.is_empty():support.rotation=ContactPose.relative_rotation(prop.node.global_basis,q.node.global_basis)
+    _sync_contacts()
+    updating=true
+    positions[0].value=q.node.position.x
+    positions[1].value=q.node.position.y
+    positions[2].value=q.node.position.z
+    updating=false
 
 func move_item(id: String,pos: Vector3):
     var e=_find(id)
     if e.is_empty():return
+    if e.has("grip") or ContactPose.locked_support(e.get("support",{})):
+        _message("Contact locked. Release it before moving independently.")
+        return
     e.node.position=pos
+    _sync_contacts()
     if selected_id==id:_select(id)
 
 func remove_selected():
     if selected_id.is_empty():return
+    for item in items:
+        if item.get("support",{}).get("id","")==selected_id:item.erase("support")
+        if item.get("grip",{}).get("actor_id","")==selected_id:item.erase("grip")
     for i in range(items.size()):
         if items[i].id==selected_id:
             items[i].node.queue_free();items.remove_at(i);break
@@ -1024,6 +1054,7 @@ func _unhandled_input(event):
             var change=Quaternion(Vector3.UP,-delta.x*0.008)*Quaternion(Vector3.RIGHT,-delta.y*0.008)
             joint.rig.set_bone_pose_rotation(joint.index,(joint_drag_original*change).normalized())
             joint.rig.force_update_all_bone_transforms()
+            _sync_contacts()
             _refresh_joint_controls()
         elif dragging_render_camera:
             var camera_ground=_ground_at(event.position,render_camera.position.y)
@@ -1045,13 +1076,14 @@ func snapshot() -> Dictionary:
     for i in items:
         var p=i.node.position
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
-            "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{})})
+            "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{}).duplicate(true)})
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
+        if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
     return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
 
 
 func restore_snapshot(data: Dictionary) -> bool:
-    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or data.items.size()>MAX_ITEMS:return false
+    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or data.items.size()>MAX_ITEMS:return false
     var ids={}
     for row in data.items:
         if not row is Dictionary:return false
@@ -1082,9 +1114,11 @@ func restore_snapshot(data: Dictionary) -> bool:
         var q=_find(id)
         var angles=row.get("rotation",[0,row.get("rotation_y",0),0])
         q.node.rotation_degrees=Vector3(angles[0],angles[1],angles[2]);q.node.scale=Vector3.ONE*float(row.get("scale",1))
-        q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{});q["locked_joints"]=row.get("locked_joints",{})
+        q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{}).duplicate(true);q["locked_joints"]=row.get("locked_joints",{})
         _apply_bones(q,row.get("bones",{}))
         if row.has("face"):_set_actor_face(q,row.face)
+        if row.has("grip"):q.grip=row.grip.duplicate(true)
+    _sync_contacts()
     next_id=max(next_id,int(data.get("next_id",next_id)))
     for i in items:
         if i.id.begins_with("item_") and i.id.substr(5).is_valid_int():
@@ -1387,6 +1421,7 @@ func _apply_joint_rotation() -> void:
     var angles=Vector3(deg_to_rad(joint_rotation[0].value),deg_to_rad(joint_rotation[1].value),deg_to_rad(joint_rotation[2].value))
     joint.rig.set_bone_pose_rotation(joint.index,Basis.from_euler(angles).get_rotation_quaternion())
     joint.rig.force_update_all_bone_transforms()
+    _sync_contacts()
 
 func _toggle_joint_lock() -> void:
     var joint=_selected_joint()
@@ -1424,7 +1459,7 @@ func _apply_bones(item: Dictionary, data: Dictionary):
     rig.force_update_all_bone_transforms()
 
 func _aim_segment(rig: Skeleton3D, a: String, b: String, direction: Vector3):
-    var i=rig.find_bone(a);var j=rig.find_bone(b)
+    var i=ContactPose.bone(rig,a);var j=ContactPose.bone(rig,b)
     if i<0 or j<0:return
     rig.force_update_all_bone_transforms()
     var old=rig.get_bone_global_pose(i)
@@ -1445,21 +1480,10 @@ func _aim_segment(rig: Skeleton3D, a: String, b: String, direction: Vector3):
 
 func pose_on_support(actor_id: String, prop_id: String) -> bool:
     var actor=_find(actor_id);var prop=_find(prop_id)
-    if actor.is_empty() or prop.is_empty() or prop.preset not in ["Chair","Bed","Couch"]:return false
+    if actor.is_empty() or prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.SUPPORTS or prop.has("grip"):return false
     var rig=_rig(actor)
     if rig==null:return false
-    # Imported GLB skeletons do not necessarily name their pelvis/root
-    # bone "root". Prefer a pelvis/hips landmark for furniture contact,
-    # then fall back to the first top-level skeleton bone.
-    var root_bone=-1
-    for candidate_name in ["mixamorig:Hips","pelvis","Pelvis","hips","Hips","root","Root"]:
-        root_bone=rig.find_bone(candidate_name)
-        if root_bone>=0:break
-    if root_bone<0:
-        for bone_index in range(rig.get_bone_count()):
-            if rig.get_bone_parent(bone_index)<0:
-                root_bone=bone_index
-                break
+    var root_bone=ContactPose.pelvis(rig)
     if root_bone<0:
         _message("Cannot pose actor: skeleton has no usable bones.")
         return false
@@ -1493,13 +1517,130 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     rig.force_update_all_bone_transforms()
     var pelvis=rig.to_global(rig.get_bone_global_pose(root_bone).origin)
     actor.node.global_position+=anchor-pelvis
-    actor["support"]={"id":prop.id,"mode":"lying" if lying else "seated","anchor":[local_anchor.x,local_anchor.y,local_anchor.z]}
+    actor["support"]={"id":prop.id,"mode":"lying" if lying else "seated","anchor":ContactPose.point_array(local_anchor),"locked":true,"rotation":ContactPose.relative_rotation(prop.node.global_basis,actor.node.global_basis)}
+    _sync_contacts()
     _select(actor_id)
     return true
 
+# Sync support locks before hand grips so a seated actor can also hold a prop.
+func _sync_contacts() -> void:
+    for actor in items:
+        var support=actor.get("support",{})
+        if actor.kind!="actor" or not ContactPose.locked_support(support):continue
+        var prop=_find(support.id)
+        var rig=_rig(actor)
+        if prop.is_empty() or rig==null:continue
+        var pelvis=ContactPose.pelvis(rig)
+        if pelvis<0:continue
+        var basis=(prop.node.global_basis.orthonormalized()*Basis(ContactPose.rotation(support.rotation))).scaled(Vector3.ONE*actor.node.scale.x)
+        if not actor.node.global_basis.is_equal_approx(basis):actor.node.global_basis=basis
+        rig.force_update_all_bone_transforms()
+        var delta=prop.node.to_global(ContactPose.point(support.anchor))-rig.to_global(rig.get_bone_global_pose(pelvis).origin)
+        if delta.length_squared()>0.0000000001:actor.node.global_position+=delta
+    for prop in items:
+        if prop.kind!="prop" or not prop.has("grip"):continue
+        var grip=prop.grip
+        var actor=_find(grip.actor_id)
+        if actor.is_empty():continue
+        var hand=ContactPose.hand_marker(_rig(actor),grip.hand)
+        if hand.is_empty():continue
+        var target=ContactPose.anchored(hand.transform,grip.rotation,grip.anchor,prop.node.scale.x)
+        if not prop.node.global_transform.is_equal_approx(target):prop.node.global_transform=target
+    var selected=_find(selected_id)
+    if not selected.is_empty() and is_instance_valid(selection_marker):
+        selection_marker.position=selected.node.position+Vector3(0,.012,0)
+
+func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Array) -> bool:
+    var actor=_find(actor_id)
+    var prop=_find(prop_id)
+    if actor.is_empty() or prop.is_empty() or actor.kind!="actor" or prop.kind!="prop" or prop.preset not in ContactPose.HANDHELD or not ContactPose.valid_point(anchor):return false
+    var hand=ContactPose.hand_marker(_rig(actor),side)
+    if hand.is_empty():return false
+    for item in items:
+        if item.id!=prop_id and item.has("grip") and item.grip.actor_id==actor_id and item.grip.hand==side:return false
+        if item.get("support",{}).get("id","")==prop_id:return false
+    if prop.has("grip") and prop.grip.actor_id!=actor_id:return false
+    prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis)}
+    _sync_contacts()
+    return true
+
+func _release_support() -> void:
+    var actor=_find(selected_id)
+    if actor.is_empty() or actor.kind!="actor" or actor.get("support",{}).is_empty():
+        _message("Select an actor with a support contact.")
+        return
+    actor.erase("support")
+    _message("Support released. Actor stays in place.")
+
+func _release_grip() -> void:
+    var prop=_find(selected_id)
+    if prop.is_empty() or not prop.has("grip"):
+        _message("Select the held prop to release its grip.")
+        return
+    prop.erase("grip")
+    _message("Grip released. Prop stays in place.")
+
+func _edit_grip() -> void:
+    var actor=_find(selected_id)
+    if actor.is_empty() or actor.kind!="actor":
+        _message("Select the actor who will hold a prop.")
+        return
+    var actor_id: String=actor.id
+    var choices=[]
+    for item in items:
+        if item.kind=="prop" and item.preset in ContactPose.HANDHELD and (not item.has("grip") or item.grip.actor_id==actor_id):choices.append(item)
+    if choices.is_empty():
+        _message("Add a ball, bat, spatula or imported GLB first.")
+        return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Attach hand grip"
+    dialog.ok_button_text="Lock contact"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(300,240)
+    var objects=OptionButton.new()
+    objects.name="GripProp"
+    for item in choices:objects.add_item(item.label)
+    layout.add_child(objects)
+    var hand=OptionButton.new()
+    hand.name="GripHand"
+    hand.add_item("Left hand")
+    hand.add_item("Right hand")
+    hand.select(1)
+    layout.add_child(hand)
+    var fields=[]
+    for label in ["Prop-local marker X","Prop-local marker Y","Prop-local marker Z"]:
+        fields.append(_spin(layout,label,-100,100,.01))
+    var refresh=func(index: int):
+        var prop=choices[index]
+        var anchor=ContactPose.point(prop.grip.anchor) if prop.has("grip") else ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
+        if prop.has("grip"):hand.select(ContactPose.HANDS.find(prop.grip.hand))
+        fields[0].value=anchor.x
+        fields[1].value=anchor.y
+        fields[2].value=anchor.z
+    objects.item_selected.connect(refresh)
+    refresh.call(0)
+    var message=Label.new()
+    message.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    message.text="Set a contact marker on the prop's handle. Select the prop to release it."
+    layout.add_child(message)
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        var side=ContactPose.HANDS[hand.selected]
+        if not attach_hand_grip(actor_id,choices[objects.selected].id,side,[fields[0].value,fields[1].value,fields[2].value]):
+            message.text="Could not lock grip. Check hand rig and existing contacts."
+            return
+        var marker=ContactPose.hand_marker(_rig(_find(actor_id)),side)
+        _message("Palm contact locked." if marker.palm else "Wrist contact locked; finger landmarks unavailable.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.85)
+
 func _pose_on_object():
     if support_menu.selected<0:_message("Add a chair, bed, or couch first.");return
-    if pose_on_support(selected_id,str(support_menu.get_item_metadata(support_menu.selected))):_message("Support pose applied. Fine-tune placement as needed.")
+    if pose_on_support(selected_id,str(support_menu.get_item_metadata(support_menu.selected))):_message("Support contact locked. Release to move independently.")
     else:_message("Select an actor, then choose its support object.")
 
 func _pose_from_shot_text() -> void:
@@ -1536,7 +1677,7 @@ func _pose_from_shot_text() -> void:
     var required_bones=["mixamorig:LeftArm","mixamorig:LeftForeArm","mixamorig:RightArm","mixamorig:RightForeArm","mixamorig:LeftUpLeg","mixamorig:LeftLeg","mixamorig:RightUpLeg","mixamorig:RightLeg"]
     var missing_bones=[]
     for required_name in required_bones:
-        if rig.find_bone(required_name)<0:
+        if ContactPose.bone(rig,required_name)<0:
             missing_bones.append(required_name)
     if not missing_bones.is_empty():
         _message("Cannot apply text pose: mannequin rig is missing "+", ".join(missing_bones)+".")
@@ -1581,8 +1722,9 @@ func _pose_from_shot_text() -> void:
         var label=str(limb.name)
         var bone_name=str(limb.upper)
         var child_name=str(limb.lower)
-        if rig.find_bone(bone_name)<0 or rig.find_bone(child_name)<0:continue
-        if item.get("locked_joints",{}).has(bone_name):continue
+        var upper=ContactPose.bone(rig,bone_name)
+        if upper<0 or ContactPose.bone(rig,child_name)<0:continue
+        if item.get("locked_joints",{}).has(rig.get_bone_name(upper)):continue
         var direction=Vector3.ZERO
         var limb_type="arm" if label.ends_with("arm") else "leg"
         var plural=limb_type+"s"
@@ -1617,7 +1759,8 @@ func _pose_from_shot_text() -> void:
     for bend in bends:
         var label=str(bend.label)
         var bone_name=str(bend.bone)
-        if item.get("locked_joints",{}).has(bone_name):continue
+        var index=ContactPose.bone(rig,bone_name)
+        if index<0 or item.get("locked_joints",{}).has(rig.get_bone_name(index)):continue
         var bend_requested=false
         for phrase in ["bend "+label,"flex "+label,label+" bent",label+" flexed",label+" is bent",label+" is flexed"]:
             if instruction.contains(phrase):bend_requested=true
@@ -1628,8 +1771,6 @@ func _pose_from_shot_text() -> void:
         for phrase in ["bend both "+plural,"flex both "+plural,"both "+plural+" bent","both "+plural+" flexed","bend "+plural,"flex "+plural,plural+" bent",plural+" flexed"]:
             if instruction.contains(phrase):bend_requested=true
         if not bend_requested:continue
-        var index=rig.find_bone(bone_name)
-        if index<0:continue
         # Use an explicitly requested bend angle when present, rather than
         # always imposing a fixed 60-degree bend. Limit to anatomical range.
         var bend_degrees=60.0
@@ -1658,6 +1799,7 @@ func _pose_from_shot_text() -> void:
         applied+=1
     if applied>0 or not support_type.is_empty():
         rig.force_update_all_bone_transforms()
+        _sync_contacts()
         _refresh_joint_controls()
         _message("Applied furniture pose and "+str(applied)+" limb directions. Refine and save the pose." if not support_type.is_empty() else "Applied "+str(applied)+" limb directions. Refine and save the pose.")
     else:
@@ -1762,6 +1904,7 @@ func _reset_pose():
     rig.force_update_all_bone_transforms()
     _refresh_joint_controls()
     item.node.rotation=Vector3.ZERO;item.node.position.y=0
+    _sync_contacts()
     _select(selected_id)
 
 func _show_panel(shots: bool):
