@@ -106,6 +106,46 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun settingsErrorDoesNotMasqueradeAsSuccessfulDelivery() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val handled = executor.submit<Int> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    repeat(3) { index ->
+                        reader.readLine()
+                        val response = if (index == 0) JSONObject().put("type", "ERROR")
+                            else JSONObject().put("type", "ACK")
+                                .put("for", if (index == 1) "RENDER_STATUS" else "H3_SETTINGS")
+                        writer.write(response.toString())
+                        writer.newLine()
+                        writer.flush()
+                    }
+                    3
+                }
+            }
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use { client ->
+                assertThrows(IllegalArgumentException::class.java) {
+                    client.sendSettings(640, 384, 37, 24.0)
+                }
+                assertThrows(IllegalArgumentException::class.java) {
+                    client.sendSettingsUnavailable()
+                }
+                assertEquals("ACK", client.sendSettings(640, 384, 37, 24.0).getString("type"))
+            }
+            assertEquals(3, handled.get(8, TimeUnit.SECONDS))
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun rejectsWrongRevisionStatusAcknowledgements() {
         val server = ServerSocket(DirectorBridgeClient.PORT, 1,
             java.net.InetAddress.getByName("127.0.0.1"))
