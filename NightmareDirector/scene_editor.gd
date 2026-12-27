@@ -2561,6 +2561,8 @@ func _build_shot_ui():
     shot_menu.custom_minimum_size=Vector2(150,44)
     row.add_child(shot_menu)
     shot_menu.item_selected.connect(_switch_shot)
+    _button(row,"Move earlier",func():_move_selected_shot(-1))
+    _button(row,"Move later",func():_move_selected_shot(1))
     _button(row,"New shot",func():_new_shot(false))
     _button(row,"New scene shot",func():_new_shot(true))
     _button(row,"Load start",func(): _load_boundary("start"))
@@ -2802,6 +2804,50 @@ func _refresh_shots():
         shot_index=-1;action_field.text="";camera_field.text="";dialogue_field.text="";sound_field.text=""
     music_field.text=timeline.music
     _refresh_keys()
+
+func _move_selected_shot(delta: int) -> void:
+    if capturing or guide_batch_active or not spin_preview_base.is_empty():
+        _message("Finish guide capture or cancel the pose preview before moving shots.")
+        return
+    var destination=shot_index+delta
+    if shot_index<0 or destination<0 or destination>=timeline.shots.size():
+        _message("Select a shot with a neighbour in that direction.")
+        return
+    _commit_fields()
+    var ordered=timeline.plan_move(shot_index,destination)
+    if ordered.is_empty():
+        _message("Move would break a continuous pose or guide. Set the affected transitions to cut in H3 sections first.")
+        return
+    var saved=ShotExchange.load_manifest(_project_manifest_path())
+    if not exchange_manifest.is_empty() and not ShotExchange.same_wire_payload(saved,exchange_manifest):
+        _message("Checkpoint changed. Reload the project before moving shots.")
+        return
+    if saved.is_empty() and (FileAccess.file_exists(_project_manifest_path()) or FileAccess.file_exists(_project_manifest_path()+".bak")):
+        _message("Recover the damaged checkpoint before moving shots.")
+        return
+    # Queued identities are positional. Reorder only unpublished slots and
+    # protect downstream continuous shots that would inherit a different clip.
+    var manifest=saved if not saved.is_empty() else ShotExchange.new_manifest(project_id,{"shots":timeline.shots})
+    if manifest.project_id!=project_id or not ShotExchange.dependencies_match(manifest,{"shots":timeline.shots}) or not ShotExchange.dependencies_match(manifest,{"shots":ordered}):
+        _message("Move conflicts with saved shot dependencies. Preserve the existing scene cuts.")
+        return
+    var affected: Array[int]=[]
+    var first=mini(shot_index,destination)
+    var last=maxi(shot_index,destination)
+    while last+1<ordered.size() and ordered[last+1].transition=="continuous":last+=1
+    for i in range(first,last+1):
+        var record=manifest.shots[i]
+        if record.status!="pending" or record.revision!=1 or FileAccess.file_exists(_exchange_original_request_path(record)):
+            _message("Only undispatched shots without saved revisions can move.")
+            return
+        affected.append(i)
+    if not _exchange_revision_queue_clear(manifest,affected):
+        _message("A transfer still references these shots. Wait for it to finish.")
+        return
+    if not timeline.move_shot(shot_index,destination):return
+    shot_index=destination
+    _refresh_shots()
+    _message("Moved the selected shot to position %d. Captures preserved." % (destination+1))
 
 func _switch_shot(index: int):
     if guide_batch_active:return

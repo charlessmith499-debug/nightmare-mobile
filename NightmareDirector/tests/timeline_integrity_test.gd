@@ -34,5 +34,42 @@ func _initialize() -> void:
     var restored=Timeline.new()
     assert(restored.from_dict(baseline))
     assert(restored.to_dict()==baseline)
+    # Invalid indices and discontinuities must never erase an opening pose.
+    for pair in [[0,-1],[1,2],[0,0],[0,1]]:
+        assert(not timeline.move_shot(pair[0],pair[1]))
+        assert(timeline.to_dict()==baseline)
+    var other={"items":[{"id":"actor_2","kind":"actor","subject":"Other"}]}
+    assert(timeline.append_shot(other,true)==2)
+    timeline.shots[2].action="S2 enters."
+    timeline.shots[2].start_guide="opening.png"
+    timeline.shots[2].end_guide="closing.png"
+    timeline.shots[2].camera="Wide"
+    timeline.shots[2].sound="Birds"
+    timeline.original_pasted_text="Original text"
+    assert(timeline.set_dialogue_lines(2,[{"actor_id":"actor_2","text":"Hello."}]))
+    assert(timeline.set_keyframe(2,20,other,"wave.png","Wave"))
+    var intact=timeline.shots.duplicate(true)
+    assert(not timeline.move_shot(2,1))
+    assert(timeline.shots==intact)
+    assert(timeline.move_shot(2,0))
+    intact[2].transition="continuous"
+    intact[0].transition="cut"
+    assert(timeline.shots==[intact[2],intact[0],intact[1]])
+    assert(timeline.original_pasted_text=="Original text")
+    assert(timeline.dialogue_for_shot(0).begins_with("S2 (Other)"))
+    assert(restored.from_dict(JSON.parse_string(JSON.stringify(timeline.wire_dict()))))
+    assert(restored.characters()[1].id=="actor_2")
+    assert(restored.dialogue_for_shot(0)==timeline.dialogue_for_shot(0))
+    var bad_order=restored.to_dict()
+    bad_order.actor_order=["actor_2","actor_2"]
+    assert(not restored.from_dict(bad_order))
+    assert(restored.characters()[1].id=="actor_2")
+    # Equal poses alone cannot justify overwriting a different visual guide.
+    var guides=Timeline.new()
+    for i in range(3):
+        assert(guides.append_shot(_scene(0))==i)
+        assert(guides.set_boundary(i,"end",_scene(0),"guide%d.png" % i))
+    var before_move=guides.to_dict()
+    assert(not guides.move_shot(1,2) and guides.to_dict()==before_move)
     print("TIMELINE_INTEGRITY_TESTS_PASSED")
     quit(0)

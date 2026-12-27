@@ -5,6 +5,7 @@ const FacePose=preload("res://facial_pose.gd")
 const ContactPose=preload("res://contact_pose.gd")
 const Appearance=preload("res://actor_appearance.gd")
 var shots: Array[Dictionary]=[]
+var actor_order: Array[String]=[]
 var original_pasted_text=""
 var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":"","detailed_description":"","overall_soundscape":"","non_diegetic_music":""}
 var music=""
@@ -34,6 +35,40 @@ func append_shot(scene: Dictionary, new_scene=false) -> int:
     var guide="" if shots.is_empty() or new_scene else shots.back().end_guide
     shots.append({"start":start,"end":start.duplicate(true),"action":"","camera":"","dialogue":"","sound":"","start_guide":guide,"end_guide":"","transition":"cut" if new_scene and not shots.is_empty() else "continuous","keyframes":[]})
     return shots.size()-1
+# A shot owns its poses, text, timed keys and guides. A move may never repair
+# continuity by replacing any of them with a new neighbour's ending pose.
+func plan_move(source: int,destination: int) -> Array[Dictionary]:
+    if source<0 or source>=shots.size() or destination<0 or destination>=shots.size() or source==destination:return []
+    var ordered: Array[Dictionary]=shots.duplicate()
+    var moved=ordered.pop_at(source)
+    ordered.insert(destination,moved)
+    if source==0 or destination==0:
+        # A continuation cannot become an independent project opening
+        # without an explicit scene cut from the user.
+        if ordered[0].transition!="cut":return []
+        # The original opening was independent, even if its implicit first
+        # transition was continuous. Keep it independent away from slot zero.
+        var old_start=destination if source==0 else 1
+        ordered[old_start]=ordered[old_start].duplicate()
+        ordered[old_start].transition="cut"
+        ordered[0]=ordered[0].duplicate()
+        ordered[0].transition="continuous"
+    for i in range(maxi(1,mini(source,destination)),mini(shots.size(),maxi(source,destination)+2)):
+        if ordered[i].transition!="continuous":continue
+        if ordered[i].start!=ordered[i-1].end or ordered[i].start_guide!=ordered[i-1].end_guide:return []
+    return ordered
+
+func move_shot(source: int,destination: int) -> bool:
+    var ordered=plan_move(source,destination)
+    if ordered.is_empty():return false
+    # Numbered actor references in raw prompts cannot be renumbered when
+    # the order in which actors first appear changes.
+    var ids: Array[String]=[]
+    for actor in characters():ids.append(actor.id)
+    actor_order=ids
+    shots=ordered
+    return true
+
 func frame_count() -> int:
     return 0 if shots.is_empty() else 1+shots.size()*(PART_FRAMES-1)
 func set_boundary(i: int, side: String, scene: Dictionary, guide="") -> bool:
@@ -59,7 +94,9 @@ func get_keyframe(i: int,frame: int) -> Dictionary:
         if int(k.frame)==frame:return k
     return {}
 func to_dict() -> Dictionary:
-    return {"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"prompt_sections":prompt_sections.duplicate(true),"summary":summary,"ambience":ambience}
+    var saved={"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"prompt_sections":prompt_sections.duplicate(true),"summary":summary,"ambience":ambience}
+    if not actor_order.is_empty():saved.actor_order=actor_order.duplicate()
+    return saved
 func from_dict(data: Dictionary) -> bool:
     if data.get("schema")!=1 or not data.get("shots") is Array or data.shots.size()>1000:return false
     var replacement: Array[Dictionary]=[]
@@ -97,6 +134,14 @@ func from_dict(data: Dictionary) -> bool:
             k.frame=int(frame)
             last=k.frame
         replacement.append(copy)
+    var ids: Array[String]=[]
+    var seen={}
+    if not data.get("actor_order",[]) is Array:return false
+    for id in data.get("actor_order",[]):
+        if not id is String or id.is_empty() or seen.has(id):return false
+        seen[id]=true
+        ids.append(id)
+    actor_order=ids
     shots=replacement
     original_pasted_text=str(data.get("original_pasted_text",""));
     var saved_sections=data.get("prompt_sections",{})
@@ -122,7 +167,15 @@ func characters() -> Array[Dictionary]:
                     var previous=out[seen[item.id]]
                     for field in ["subject","reference"]:
                         if previous.get(field,"")=="" and item.get(field,"")!="":previous[field]=item[field]
-    return out
+    if actor_order.is_empty():return out
+    var ordered: Array[Dictionary]=[]
+    for id in actor_order:
+        if seen.has(id):
+            ordered.append(out[seen[id]])
+            seen.erase(id)
+    for actor in out:
+        if seen.has(actor.id):ordered.append(actor)
+    return ordered
 # Identity is stable by actor ID, independent of pose, display name and
 # wardrobe. Legacy conflicts remain editable but block H3 export/transfer.
 func identity_issues() -> Array[Dictionary]:

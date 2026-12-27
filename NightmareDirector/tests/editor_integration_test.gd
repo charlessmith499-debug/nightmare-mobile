@@ -309,10 +309,34 @@ func _run() -> void:
     assert(mapped.dialogue_lines.size()==2 and mapped.start==before_dialogue.start)
     sections.confirmed.emit()
     await process_frame
+    # A calendar move keeps the edited shot selected and preserves active text,
+    # physical captures, mapped actor identity and later shots.
+    editor.action_field.text="Edited before move."
+    var check_second=editor.timeline.shots[1].duplicate(true)
+    labels["Move later"].pressed.emit()
+    assert(editor.shot_index==1 and editor.shot_menu.selected==1)
+    assert(editor.action_field.text=="Edited before move.")
+    assert(editor.timeline.shots[1].dialogue_lines==mapped.dialogue_lines)
+    assert(editor.timeline.shots[1].start==mapped.start)
+    labels["Move earlier"].pressed.emit()
+    assert(editor.shot_index==0 and editor.timeline.shots[1]==check_second)
     # The same compiled wire dialogue is used for immutable checkpoint requests.
     editor._exchange_prepare()
     assert(not editor.exchange_manifest.is_empty())
     var checkpoint=editor.exchange_manifest.duplicate(true)
+    var pending_order=editor.timeline.to_dict()
+    var generating=checkpoint.duplicate(true)
+    assert(Exchange.mark_generating(generating,0))
+    assert(Exchange.save_manifest(generating,editor._project_manifest_path()))
+    # The in-memory checkpoint is stale. Then load the active revision and
+    # verify it remains protected even before its queue entry appears.
+    labels["Move later"].pressed.emit()
+    assert(editor.shot_index==0 and editor.timeline.to_dict()==pending_order)
+    editor.exchange_manifest=generating
+    labels["Move later"].pressed.emit()
+    assert(editor.shot_index==0 and editor.timeline.to_dict()==pending_order)
+    assert(Exchange.save_manifest(checkpoint,editor._project_manifest_path()))
+    editor.exchange_manifest=checkpoint.duplicate(true)
     # Cached telemetry is only a last report; another project or old revision
     # must never display as this project's live shot progress.
     var report={"project_id":editor.project_id,"shot_id":checkpoint.shots[0].shot_id,"revision":checkpoint.shots[0].revision,"status":"rendering","progress_percent":23}
@@ -338,6 +362,10 @@ func _run() -> void:
         assert(Exchange.approve_shot(checkpoint,shot_i))
     assert(Exchange.save_manifest(checkpoint,editor._project_manifest_path()))
     editor.exchange_manifest=checkpoint
+    var frozen=editor.timeline.to_dict()
+    labels["Move later"].pressed.emit()
+    assert(editor.shot_index==0 and editor.timeline.to_dict()==frozen)
+    assert(editor.exchange_manifest==checkpoint)
     editor.action_field.text="Corrected shot action"
     editor._commit_fields()
     var revision_plan=editor._exchange_revision_plan(0)
