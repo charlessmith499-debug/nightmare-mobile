@@ -437,14 +437,11 @@ fun HarnessScreen(
                                 }
                             }.getOrNull()
                         }
-                        if (queued?.optString("type") == "QUEUED" && !vm.busy) {
-                            val payload = queued.getJSONObject("payload")
-                            if (payload.optString("type") == "SHOT_READY") {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    lease.save(payload)
-                                }
+                        if (!vm.busy) {
+                            val accepted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.abrah.nightmare.canvas.DirectorQueuePreflight.accept(queued, lease)
                             }
-                            vm.runDirectorQueue(connection, queued)
+                            if (accepted != null) vm.runDirectorQueue(connection, accepted)
                         }
                     }
                     kotlinx.coroutines.delay(1500)
