@@ -34,11 +34,13 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                                httplib::Response &res) {
     const int abi = pipeline->activeVideoAbi();
     const bool h3 = abi != 0 && pipeline->isH3();
-    // The active /video handler still rejects all Director fields. Do not
-    // advertise staged engine ABI support as usable endpoint functionality.
+    // Capabilities are tied to the exact native ABI compiled into this
+    // backend, not merely an arbitrary version number reported by a library.
+    // Production ABI 111 continues to advertise no Director execution.
+    const bool director_native = DIT_ENGINE_ABI_VERSION == 113 && abi == 113 && h3;
     res.set_content(nlohmann::json{
         {"version", 1}, {"engine_abi", abi}, {"h3", h3},
-        {"timed_guides", false}, {"director_identities", false}}.dump(),
+        {"timed_guides", director_native}, {"director_identities", director_native}}.dump(),
         "application/json");
   });
   svr.Post("/pause", [](const httplib::Request &request, httplib::Response &res) {
@@ -55,15 +57,19 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                 httplib::Response &res) {
     try {
       auto json = nlohmann::json::parse(request.body);
-      // ABI 112 is not installed in the currently deployed engine. Reject the
-      // entire Director request before any generation or output-file creation.
-      // Explicitly recognize all Director wire fields so none can be ignored.
-      if (rejectDirectorGuideRequest({json.contains("timed_guides"),
-                                      json.contains("end_image"),
-                                      json.contains("director_shots"),
-                                      json.contains("director_identities")})) {
+      // The ABI 113 endpoint accepts the staged combined H3 identity and
+      // timed-pose request only when the native engine matches exactly.
+      // Production ABI 111 remains fail-closed before file creation.
+      const bool director_fields = json.contains("timed_guides") ||
+          json.contains("end_image") || json.contains("director_identities");
+      const bool director_native = DIT_ENGINE_ABI_VERSION == 113 &&
+          pipeline->activeVideoAbi() == 113 && pipeline->isH3();
+      if (json.contains("director_shots") ||
+          (director_fields && !director_native) ||
+          (director_fields && (!json.contains("image") ||
+              !json.contains("end_image") || !json.contains("timed_guides")))) {
         throw std::invalid_argument(
-            "Director timed guides require ABI 112 engine and endpoint support");
+            "Director H3 requires matching ABI 113 and complete pose guides");
       }
       auto req = std::make_shared<VideoRequest>();
       req->prompt = json.value("prompt", std::string());
