@@ -1,9 +1,10 @@
-name: H3 ABI 112 upstream patch application (no build)
+name: H3 ABI 112 upstream native integration (no APK)
 on:
   workflow_dispatch:
   push:
     branches: [nightmare-director-wifidirect-build]
     paths:
+      - 'backend/tests/director_engine_abi112_test.cpp'
       - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
       - '.github/workflows/h3-abi112-upstream-apply.yml'
       - 'backend-patches/dit/108-h3-timed-guides-sd-dependency.patch'
@@ -18,7 +19,7 @@ jobs:
       - name: Clone exact engine release source
         run: |
           git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
-          git -C local-dream rev-parse HEAD
+          test "$(git -C local-dream rev-parse HEAD)" = "18be9aa6e8365d6efb9601acf7c13f7147214aa7"
       - name: Apply engine ABI lineage in order and verify ABI 112
         shell: bash
         run: |
@@ -106,10 +107,23 @@ jobs:
           git -C "$vendor" apply "$dep_patch"
           grep -q 'add_keyframe(image, sd_vid_gen_params->h3_timed_guide_frames' "$vendor/src/pipeline/video.cpp"
           src="$engine/app/src/main/cpp"
-          c++ -std=c++17 -fsyntax-only -Wno-unused-parameter \
+          c++ -std=c++17 -c -fPIC -o /tmp/DirectorEngine.o -Wno-unused-parameter \
             -I "$src/include" -I "$vendor" -I "$vendor/include" \
             "$src/dit/DitEngine.cpp"
-          echo "Patched DitEngine.cpp syntax compilation passed; no library or APK produced"
+          echo "Patched DitEngine.cpp host object compilation passed; no library or APK produced"
+
+      - name: Exercise upstream engine_generate_video against the instrumented SD boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp"
+          vendor="$src/3rdparty/stable-diffusion.cpp"
+          c++ -std=c++17 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            -I "$src/include" -I "$src/dit" -I "$vendor" -I "$vendor/include" \
+            "$GITHUB_WORKSPACE/nightmare/backend/tests/director_engine_abi112_test.cpp" \
+            -o /tmp/director_engine_abi112_test
+          /tmp/director_engine_abi112_test
+          echo "PASS ABI 112 wrapper frames, progress, cancellation, and reset"
 
       - name: Verify H3 timed-guide conditioning regression contracts
         shell: bash
@@ -143,11 +157,11 @@ jobs:
           set -euo pipefail
           vendor="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp"
           git -C "$vendor" submodule update --init --recursive --depth 1
-          c++ -std=c++17 -fsyntax-only -Wno-unused-parameter -DGGML_MAX_NAME=160 \
+          c++ -std=c++17 -c -fPIC -o /tmp/DirectorVideo.o -Wno-unused-parameter -DGGML_MAX_NAME=160 \
             -I "$vendor/include" -I "$vendor/src" -I "$vendor/thirdparty" \
             -I "$vendor/ggml/include" -I "$vendor/ggml/src" \
             "$vendor/src/pipeline/video.cpp"
-          echo "Patched MiniMax-H3 video pipeline syntax compilation passed"
+          echo "Patched MiniMax-H3 video pipeline host object compilation passed"
 
       - name: Execute H3 ABI 112 dependency interface smoke test
         shell: bash
@@ -288,12 +302,12 @@ jobs:
               "conditional index propagation": "latents.keyframe_indices.size()" in pipeline and "latents.keyframe_indices);" in pipeline,
               "unconditional latent propagation": "embeds.uncond.c_ref_images       = latents.ref_latents;" in pipeline,
               "reference branch isolation": "if (has_references)" in pipeline and "else if (guide_count)" in pipeline,
-              "interior temporal interpolation": "fraction * (video_duration - FRAME_RESCALE)" in model,
+              "interior temporal interpolation": "video_duration - FRAME_RESCALE" in model,
           }
           for name, passed in checks.items():
               print(("PASS " if passed else "FAIL ") + name)
           assert all(checks.values())
-          assert "native_offset / total_offset" in model
+          assert "static_cast<float>(frame) * FRAME_RESCALE" in model
           print("H3 interior temporal interpolation present; full inference remains disabled")
           PY
 
@@ -319,8 +333,9 @@ jobs:
           float video_span(int64_t k) { const int spans[5]={1,4,4,4,4}; return (5.f/3.f)*spans[k%5]; }
           float position(int64_t latent_t, int32_t pixel_frame) {
               int64_t text_len=10;
-              float video_duration=20.f;
-              constexpr float FRAME_RESCALE=1.f;
+              constexpr float FRAME_RESCALE=5.f/3.f;
+              float video_duration=0.f;
+              for (int i=0; i<latent_t; ++i) video_duration+=video_span(i);
               std::vector<int32_t> values={pixel_frame};
               const auto& keyframe_indices=values;
               size_t index=0;
@@ -329,7 +344,7 @@ jobs:
           }
           int main() {
               assert(position(5,0)==10.f);
-              assert(position(5,16)==29.f);
+              assert(std::abs(position(5,16)-(10.f+16*5.f/3.f))<.0001f);
               assert(position(5,4)>position(5,0));
               assert(position(5,8)>position(5,4));
               assert(position(5,12)>position(5,8));
@@ -337,6 +352,15 @@ jobs:
               assert(position(5,-1)==position(5,0));
               assert(position(5,17)==position(5,16));
               assert(std::isfinite(position(1,0)));
+              // H3 encodes five initial frames in two latents and then
+              // seventeen additional frames per five latents.
+              for (int frames : {22,39,56,73,90,107,124,243}) {
+                  int n=2+5*((frames-5)/17);
+                  for (int f=0; f<frames; ++f) {
+                      assert(std::abs(position(n,f)-(10.f+f*5.f/3.f))<.001f);
+                      if (f>0) assert(position(n,f)>position(n,f-1));
+                  }
+              }
           }
           """
           Path("/tmp/h3_rope_regression.cpp").write_text(code)
@@ -358,7 +382,7 @@ jobs:
           assert "static const int spans[5] = {1, 4, 4, 4, 4};" in model
           assert "cursor += video_span(t);" in model
           assert "video_duration += video_span(t);" in model
-          assert "native_offset / total_offset" in model
+          assert "static_cast<float>(frame) * FRAME_RESCALE" in model
           assert "if (reference_blocks.empty())" in model
           assert "if (has_references)" in pipeline
           assert "else if (guide_count)" in pipeline
@@ -367,7 +391,7 @@ jobs:
           assert "embeds.cond.c_ref_images       = latents.ref_latents;" in pipeline
           assert "embeds.uncond.c_ref_images       = latents.ref_latents;" in pipeline
           print("PASS H3 keyframe propagation, nonuniform latent spans, and reference-branch separation")
-          print("Native-span weighted interpolation is present; full H3 inference remains unverified")
+          print("Pixel-frame RoPE mapping is present. Full H3 inference remains unverified.")
           PY
 
       - name: Execute H3 multi-guide endpoint and reference isolation regressions
@@ -389,7 +413,7 @@ jobs:
           assert 'frame <= previous_guide_frame' in pipeline
           assert 'frame >= request->frames - 1' in pipeline
           assert 'guide_count < 0 || guide_count > 2' in pipeline
-          assert 'native_offset / total_offset' in model
+          assert 'static_cast<float>(frame) * FRAME_RESCALE' in model
           code = r"""
           #include <cassert>
           #include <cstdint>
@@ -523,7 +547,7 @@ jobs:
               'conditioning temporal position replicated per token': 'append_position(keyframe_t, h, w);' in cond,
               'conditioning sequence kind': 'SequenceKind::CONDITION_VIDEO' in cond,
               'conditioning sequence segment count': 'row + count' in cond and 'row += count;' in cond,
-              'native temporal mapping': 'native_offset / total_offset' in cond,
+              'native temporal mapping': 'static_cast<float>(frame) * FRAME_RESCALE' in cond,
               'reference blocks separate from timed conditioning': 'if (reference_blocks.empty())' in layout,
               'tensor shape backed position ids': 'latents.keyframe_indices.size()' in pipeline and 'latents.keyframe_indices);' in pipeline,
           }
@@ -596,6 +620,19 @@ jobs:
               using V=sd::Tensor<float>;
               using I=sd::Tensor<int32_t>;
               std::vector<V> guides={V({4,4,1}),V({4,4,1}),V({4,4,1}),V({4,4,1})};
+              // Exercise actual H3 lengths, including a guide on either
+              // side of the VAE group boundary and the very last pixel frame.
+              for (int frames : {22,39,56,73,90,107,124,243}) {
+                  int latents=2+5*((frames-5)/17);
+                  std::vector<int32_t> indices={0,16,17,frames-1};
+                  auto native=Harness::build_layout(2,latents,4,4,2,guides,{},I({4},indices),{},I{},.5f,.5f);
+                  for (int i=0;i<4;++i) {
+                      const auto& seg=native.sequence_segments.at(i+1);
+                      float expected=2.f+indices[i]*5.f/3.f;
+                      for (int64_t j=seg.start; j<seg.end; ++j)
+                          assert(std::abs(native.positions.at(j*3)-expected)<.001f);
+                  }
+              }
               auto layout=Harness::build_layout(2,5,4,4,2,guides,{},I({4},{0,4,12,16}),{},I{},.5f,.5f);
               assert(layout.sequence_segments.size()==7);
               for(int i=0;i<4;++i) {

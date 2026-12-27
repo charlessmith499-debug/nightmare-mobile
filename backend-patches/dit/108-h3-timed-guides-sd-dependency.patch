@@ -1,10 +1,11 @@
 diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 --- a/include/stable-diffusion.h
 +++ b/include/stable-diffusion.h
-@@ -413,4 +413,7 @@ typedef struct {
+@@ -413,4 +413,8 @@ typedef struct {
      int clip_skip;
      sd_image_t init_image;
      sd_image_t end_image;
++    bool h3_director_guides;
 +    const sd_image_t* h3_timed_guide_images;
 +    const int32_t* h3_timed_guide_frames;
 +    int h3_timed_guide_count;
@@ -12,7 +13,21 @@ diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
 diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -438,4 +438,29 @@
+@@ -426,2 +426,13 @@
+         ImageGenerationLatents latents;
++        // Ordinary video requests retain their existing model-specific paths.
++        // An H3 Director request cannot fall through to a different model.
++        if (sd_vid_gen_params->h3_director_guides || sd_vid_gen_params->h3_timed_guide_count) {
++            if (!sd_version_is_minimax_h3(sd->version) ||
++                request->frames != sd_vid_gen_params->video_frames ||
++                !sd_vid_gen_params->init_image.data || !sd_vid_gen_params->end_image.data) {
++                LOG_ERROR("unsupported MiniMax-H3 Director conditioning request");
++                return std::nullopt;
++            }
++        }
++
+         int64_t prepare_start_ms = ggml_time_ms();
+@@ -438,4 +449,29 @@
          }
  
          if (sd_version_is_minimax_h3(sd->version)) {
@@ -42,7 +57,7 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 +                previous_guide_frame = frame;
 +            }
              if (sd_vid_gen_params->ref_images_count < 0 || sd_vid_gen_params->ref_videos_count < 0 ||
-@@ -675,5 +698,19 @@
+@@ -675,5 +711,19 @@
 -            if (!has_references &&
 -                (!add_keyframe(start_image, 0, "start") ||
 -                 !add_keyframe(end_image, request->frames - 1, "end"))) {
@@ -68,31 +83,18 @@ diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
 diff --git a/src/model/diffusion/minimax_h3.hpp b/src/model/diffusion/minimax_h3.hpp
 --- a/src/model/diffusion/minimax_h3.hpp
 +++ b/src/model/diffusion/minimax_h3.hpp
-@@ -841,6 +841,24 @@
+@@ -841,6 +841,11 @@
                  int64_t count         = condition.shape()[2] *
                                  static_cast<int64_t>(axes.first.size() * axes.second.size());
 -                bool is_first    = keyframe_indices.empty() || keyframe_indices[static_cast<int64_t>(index)] == 0;
 -                float keyframe_t = is_first ? static_cast<float>(text_len)
 -                                            : static_cast<float>(text_len) + video_duration - FRAME_RESCALE;
 +                // ABI 112: preserve interior pixel-frame timing in H3 temporal RoPE.
-+                // The VAE uses one initial frame followed by four-frame groups.
++                // H3 spans repeat 1,4,4,4,4. A pixel frame advances one
++                // FRAME_RESCALE unit, regardless of its latent group.
 +                const int64_t frame = keyframe_indices.empty()
 +                    ? 0 : static_cast<int64_t>(keyframe_indices[static_cast<int64_t>(index)]);
-+                const float latent_frame = std::clamp(static_cast<float>(frame) / 4.f,
-+                                                      0.f, static_cast<float>(latent_t - 1));
-+                const int64_t whole = static_cast<int64_t>(latent_frame);
-+                float native_offset = 0.f;
-+                for (int64_t k = 0; k < whole; ++k) {
-+                    native_offset += video_span(k);
-+                }
-+                if (whole < latent_t - 1) {
-+                    native_offset += (latent_frame - static_cast<float>(whole)) * video_span(whole);
-+                }
-+                float total_offset = 0.f;
-+                for (int64_t k = 0; k < latent_t - 1; ++k) {
-+                    total_offset += video_span(k);
-+                }
-+                const float fraction = total_offset > 0.f ? native_offset / total_offset : 0.f;
-+                float keyframe_t = static_cast<float>(text_len) +
-+                                   fraction * (video_duration - FRAME_RESCALE);
++                const float last = std::max(0.f, video_duration - FRAME_RESCALE);
++                const float keyframe_t = static_cast<float>(text_len) +
++                    std::clamp(static_cast<float>(frame) * FRAME_RESCALE, 0.f, last);
                  for (int64_t t = 0; t < condition.shape()[2]; ++t) {

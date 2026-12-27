@@ -1,7 +1,7 @@
 diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
 --- a/dit/DitEngine.cpp
 +++ b/dit/DitEngine.cpp
-@@ -427,4 +427,47 @@ bool engine_generate_video(dit_ctx *ctx, const dit_video_params *params,
+@@ -427,4 +427,48 @@ bool engine_generate_video(dit_ctx *ctx, const dit_video_params *params,
      gen.init_image.data = const_cast<uint8_t *>(params->start_image_rgb);
    }
  
@@ -10,24 +10,24 @@ diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
 +  // until the synchronous generate_video call returns.
 +  std::vector<sd_image_t> timed_images;
 +  if (params->end_image_rgb || params->timed_guide_count) {
-+    const size_t pixels = static_cast<size_t>(params->width) * params->height;
 +    if (!params->start_image_rgb || params->start_width != params->width ||
 +        params->start_height != params->height || params->width <= 0 ||
-+        params->height <= 0 || pixels > SIZE_MAX / 3 ||
-+        (params->end_image_rgb && (params->end_width != params->width ||
-+                                   params->end_height != params->height)) ||
++        params->height <= 0 || static_cast<size_t>(params->width) >
++            SIZE_MAX / 3 / static_cast<size_t>(params->height) ||
++        !params->end_image_rgb || params->frames < 5 || params->frames % 17 != 5 ||
++        params->ref_image_rgb || params->control_rgb || params->control_count ||
++        params->fps != 24 ||
++        params->end_width != params->width || params->end_height != params->height ||
 +        params->timed_guide_count < 0 || params->timed_guide_count > 2 ||
 +        (params->timed_guide_count && (!params->timed_guide_rgb ||
 +                                       !params->timed_guide_frames))) {
 +      ctx->last_error = "invalid H3 timed-guide ABI 112 request";
 +      return false;
 +    }
-+    if (params->end_image_rgb) {
-+      gen.end_image.width = static_cast<uint32_t>(params->width);
-+      gen.end_image.height = static_cast<uint32_t>(params->height);
-+      gen.end_image.channel = 3;
-+      gen.end_image.data = const_cast<uint8_t *>(params->end_image_rgb);
-+    }
++    gen.end_image.width = static_cast<uint32_t>(params->width);
++    gen.end_image.height = static_cast<uint32_t>(params->height);
++    gen.end_image.channel = 3;
++    gen.end_image.data = const_cast<uint8_t *>(params->end_image_rgb);
 +    int previous = 0;
 +    for (int i = 0; i < params->timed_guide_count; ++i) {
 +      const int frame = params->timed_guide_frames[i];
@@ -43,12 +43,18 @@ diff --git a/dit/DitEngine.cpp b/dit/DitEngine.cpp
 +      guide.data = const_cast<uint8_t *>(params->timed_guide_rgb[i]);
 +      timed_images.push_back(guide);
 +    }
++    gen.h3_director_guides = true;
 +    gen.h3_timed_guide_images = timed_images.data();
 +    gen.h3_timed_guide_frames = params->timed_guide_frames;
 +    gen.h3_timed_guide_count = params->timed_guide_count;
 +  }
 +
    std::vector<sd_lora_t> loras;
+@@ -523,3 +567,3 @@
+-  if (!ok || frame_count < 1 || !frames) {
++  if (cancelled || !ok || frame_count < 1 || !frames) {
+     ctx->last_error = cancelled ? "cancelled" : "generate_video failed";
+     if (frames) free_sd_images(frames, std::max(0, frame_count));
 diff --git a/include/DitEngine.h b/include/DitEngine.h
 --- a/include/DitEngine.h
 +++ b/include/DitEngine.h
