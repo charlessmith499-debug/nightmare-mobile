@@ -584,6 +584,9 @@ object WanVideoNode : NodeType {
                 driving == null && inputs.keys == setOf("prompt"))
             val required = if (director.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
             require(spec == required)
+            check(com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(android)) {
+                "Activate the paired ABI 113 engine and matching APK backend before Director rendering"
+            }
             val status = com.abrah.nightmare.Backend.probe("/director/capabilities")
             com.abrah.nightmare.canvas.DirectorH3WireRequest.requireExecution(status.code, status.body)
         }
