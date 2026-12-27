@@ -65,7 +65,7 @@ internal object DirectorAbi113Bundle {
             val backup = File(rollback, name)
             if (!backup.exists()) continue
             val target = File(runtime, name)
-            val temporary = File(runtime, "$" + "{name}.interrupted")
+            val temporary = File(runtime, name + ".interrupted")
             temporary.delete()
             if (target.exists() && !target.renameTo(temporary)) {
                 restored = false
