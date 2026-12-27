@@ -8,6 +8,9 @@ import org.json.JSONObject
  * Assembly is terminal and is never written into the shot lease journal.
  */
 internal object DirectorQueuePreflight {
+    /** An acknowledged shot must not hold the generation owner through idle polling. */
+    fun releaseOwnerOnEmpty(completedShot: Boolean): Boolean = completedShot
+
     fun shouldPoll(connected: Boolean, busy: Boolean, paused: Boolean): Boolean =
         connected && !busy && !paused
 
