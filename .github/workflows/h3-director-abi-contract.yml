@@ -61,7 +61,10 @@ jobs:
           assert guard < reject < request < decoder
           assert 'json.contains("director_shots")' in endpoint[guard:reject]
           gate = Path('backend/src/DirectorGuideGate.hpp').read_text()
-          assert 'fields.timed_guides || fields.end_image || fields.director_shots' in gate
+          assert 'return directorGuideFieldMask(fields) != 0;' in gate
+          for field in ('fields.timed_guides', 'fields.end_image',
+                        'fields.director_shots', 'fields.director_identities'):
+              assert field in gate, field
           assert 'throw std::invalid_argument(' in endpoint[guard:reject]
           # ABI 111 must compile out all writes to ABI 112-only struct fields.
           gated = pipe.index('#if DIT_ENGINE_ABI_VERSION >= 112')
