@@ -11,6 +11,8 @@ struct DirectorGuideFields {
 };
 
 inline bool rejectDirectorGuideRequest(const DirectorGuideFields &fields) {
+  // Presence, not truthiness, is the admission boundary: even an empty
+  // timed_guides array or null end_image must never fall through to ordinary H3.
   return fields.timed_guides || fields.end_image || fields.director_shots ||
          fields.director_identities;
 }
