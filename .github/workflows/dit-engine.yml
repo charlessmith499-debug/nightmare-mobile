@@ -86,7 +86,7 @@ jobs:
       # Shallow: this is a build input, not something we develop here.
       - name: Clone local-dream (engine wrapper + build script)
         run: |
-          git clone --depth 1 ${{ inputs.local_dream_ref && format('--branch {0}', inputs.local_dream_ref) || '' }} \
+          git clone --depth 1 --branch ${{ inputs.local_dream_ref || 'v3.0.0-alpha.4' }} \
             https://github.com/xororz/local-dream.git local-dream
           cd local-dream
           echo "local-dream $(git rev-parse HEAD)"
@@ -112,7 +112,7 @@ jobs:
           echo "SDCPP_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "GGML_SHA=$(git -C ggml rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Install NDK ${{ inputs.ndk_version || '29.0.14206865' }}
+      - name: Install NDK for engine
         run: |
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDK" --licenses >/dev/null 2>&1 || true
@@ -235,7 +235,7 @@ jobs:
           echo "PATCH_APPLIED=${{ inputs.patch }}" >> "$GITHUB_ENV"
 
       - name: Integrate native Director ABI 113 engine and H3 inference conditioning
-        if: inputs.director_abi113
+        if: inputs.director_abi113 || github.event_name == 'push'
         shell: bash
         run: |
           set -euo pipefail
