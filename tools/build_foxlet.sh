@@ -36,6 +36,36 @@ else
     exit 1
 fi
 
+# The pinned upstream revision configures Maven publishing and Dokka even
+# when only assembling a local AAR. Those optional publishing plugins are not
+# required by Nightmare Mobile and may be unavailable on CI mirrors.
+# Strip only publishing/documentation configuration from the disposable clone;
+# keep the actual Foxlet Android source, NDK build, and version pin intact.
+python3 - "$SRC" <<'PY'
+import pathlib,sys
+root=pathlib.Path(sys.argv[1])
+for path in (root/'build.gradle.kts',root/'foxlet/build.gradle.kts'):
+    data=path.read_text()
+    data='\\n'.join(line for line in data.split('\\n') if
+        'id("com.vanniktech.maven.publish")' not in line and
+        'id("org.jetbrains.dokka")' not in line)
+    for start in ('dokka {','mavenPublishing {','publishing {'):
+        while True:
+            pos=data.find('\\n'+start)
+            if pos<0: break
+            pos+=1
+            brace=data.index('{',pos)
+            depth=1
+            end=brace+1
+            while depth and end<len(data):
+                if data[end]=='{': depth+=1
+                elif data[end]=='}': depth-=1
+                end+=1
+            if depth: raise SystemExit('Unbalanced Foxlet optional plugin block')
+            data=data[:pos]+data[end:]
+    path.write_text(data)
+PY
+
 # ⚠ Forward slashes: a backslash path in local.properties is read as escapes.
 if [ ! -f "$SRC/local.properties" ]; then
     sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:-}/Android/Sdk}}"
