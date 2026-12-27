@@ -8,6 +8,10 @@ import org.json.JSONObject
  * Assembly is terminal and is never written into the shot lease journal.
  */
 internal object DirectorQueuePreflight {
+    /** A durable lease supersedes a potentially stale preflight envelope. */
+    fun initialEnvelope(hasDurableLease: Boolean, queued: JSONObject?): JSONObject? =
+        if (hasDurableLease) null else queued
+
     fun shouldPoll(connected: Boolean, busy: Boolean, paused: Boolean): Boolean =
         connected && !busy && !paused
 
