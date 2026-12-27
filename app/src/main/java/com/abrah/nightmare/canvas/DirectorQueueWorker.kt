@@ -135,7 +135,7 @@ internal object DirectorQueueWorker {
                     }
                     peer = restored ?: throw lost
                     peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
-                    continue
+                    peer.downloadQueuedMedia(request, cache)
                 }
                 bestEffortStatus("media_ready", 0)
                 val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
