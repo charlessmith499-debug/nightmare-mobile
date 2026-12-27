@@ -1,0 +1,71 @@
+name: Director ABI 113 paired phone runtime (no APK)
+on:
+  workflow_dispatch:
+    inputs:
+      engine_run:
+        description: Successful native ABI 113 engine run
+        required: true
+        default: '52165218312'
+      backend_run:
+        description: Successful ABI 113 phone backend run
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pair:
+    if: github.ref == 'refs/heads/nightmare-director-wifidirect-build'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned native engine and phone backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          BACKEND_RUN: ${{ inputs.backend_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p staging/engine staging/backend
+          gh run download "$ENGINE_RUN" -R "$GITHUB_REPOSITORY" -n dit-engine-abi113 -D staging/engine
+          gh run download "$BACKEND_RUN" -R "$GITHUB_REPOSITORY" -n libstable_diffusion_core-director-abi113 -D staging/backend
+      - name: Verify complete matching native payload and produce installation manifest
+        env:
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          BACKEND_RUN: ${{ inputs.backend_run }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,struct,zipfile
+          root=pathlib.Path('staging')
+          engine=root/'engine'
+          backend=root/'backend'/'libstable_diffusion_core.so'
+          bundle=engine/'dit-engine-abi113.zip'
+          files=[backend,bundle,engine/'libdit_engine.so',engine/'libggml-htp-v79.so',engine/'libggml-htp-v81.so']
+          for f in files:
+              if not f.is_file() or f.stat().st_size<1024:
+                  raise SystemExit(f'Missing or truncated ABI 113 payload: {f}')
+          def elf_arm64(f):
+              with f.open('rb') as inp: header=inp.read(20)
+              if header[:5]!=b'\\x7fELF\\x02' or struct.unpack('<H',header[18:20])[0]!=183:
+                  raise SystemExit(f'Not an arm64 ELF: {f}')
+          for f in (backend,engine/'libdit_engine.so'): elf_arm64(f)
+          with zipfile.ZipFile(bundle) as z:
+              names=z.namelist()
+              if names!=['libdit_engine.so']:
+                  raise SystemExit(f'Unexpected engine archive entries: {names}')
+              if hashlib.sha256(z.read(names[0])).digest()!=hashlib.sha256((engine/'libdit_engine.so').read_bytes()).digest():
+                  raise SystemExit('Engine archive differs from compiled native library')
+          def record(f):
+              return {'name':f.name,'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()}
+          manifest={'schema':1,'native_abi':113,'engine_run':os.environ['ENGINE_RUN'],
+                    'backend_run':os.environ['BACKEND_RUN'],'architecture':'arm64-v8a',
+                    'files':[record(f) for f in files]}
+          (root/'director-abi113-manifest.json').write_text(json.dumps(manifest,indent=2)+'\\n')
+          print(json.dumps(manifest,indent=2))
+          PY
+      - name: Upload development-only paired runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-abi113-paired-runtime
+          path: staging/
+          if-no-files-found: error
