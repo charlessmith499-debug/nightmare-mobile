@@ -6,11 +6,13 @@ int main() {
     assert(!directorTimedGuidesAvailable(abi, false));
     assert(!directorTimedGuidesAvailable(abi, true));
   }
+  assert(directorGuideFieldMask({false, false, false}) == 0u);
   assert(!rejectDirectorGuideRequest({false, false, false}));
   for (int mask = 1; mask < 16; ++mask) {
-    assert(rejectDirectorGuideRequest({
-      (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0
-    }));
+    DirectorGuideFields fields{(mask & 1) != 0, (mask & 2) != 0,
+                               (mask & 4) != 0, (mask & 8) != 0};
+    assert(directorGuideFieldMask(fields) == static_cast<unsigned>(mask));
+    assert(rejectDirectorGuideRequest(fields));
   }
   return 0;
 }
