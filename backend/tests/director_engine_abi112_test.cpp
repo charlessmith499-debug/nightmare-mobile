@@ -172,5 +172,10 @@ int main() {
   p.end_image_rgb = nullptr;
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
+  p.end_image_rgb = pixels[3];
+  p.ref_image_rgb = pixels[0];
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+  p.ref_image_rgb = nullptr;
 #endif
 }
