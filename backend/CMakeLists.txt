@@ -227,6 +227,14 @@ set_target_properties(${PROJECT_NAME}
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/${OUTPUT_SUFFIX}"
 )
 
+option(NM_DIRECTOR_ABI113 "Compile phone backend for Director H3 ABI 113" OFF)
+if(NM_DIRECTOR_ABI113)
+    message(STATUS "Director backend: native H3 ABI 113 identity and timed-pose rendering")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE DIT_ENGINE_ABI_VERSION=113)
+else()
+    message(STATUS "Ordinary video backend: ABI 111")
+endif()
+
 target_compile_definitions(${PROJECT_NAME}
     PRIVATE
     XTENSOR_USE_XSIMD
