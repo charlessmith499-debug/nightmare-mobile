@@ -9977,9 +9977,16 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 // PROJECT_COMPLETE is already acknowledged before this point.
                 // Keep the private, checksum-verified film for retry even if
                 // the user's Gallery provider or video player is unavailable.
+                // MediaStore I/O runs off the main thread; playback launch
+                // must return to the foreground UI thread.
                 val uri = withContext(Dispatchers.IO) {
-                    com.abrah.nightmare.canvas.DirectorFilmPlayback.publishAndPlay(
+                    com.abrah.nightmare.canvas.DirectorFilmPlayback.publish(
                         getApplication<Application>(), result
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    com.abrah.nightmare.canvas.DirectorFilmPlayback.play(
+                        getApplication<Application>(), uri
                     )
                 }
                 say("Director completed project: ${result.name}; saved video: $uri")
