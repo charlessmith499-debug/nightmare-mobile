@@ -37,6 +37,10 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     private var pendingRole: String? = null
     @UsedByGodot
     fun pick_android_file(role: String) {
+        if (pendingRole != null || pendingExport != null) {
+            emitSignal("operation_error", "Finish or cancel the active Android file picker first")
+            return
+        }
         pendingRole = role
         val mime = when (role) {
             "soundtrack" -> "audio/*"
@@ -66,6 +70,10 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     }
     @UsedByGodot
     fun save_android_file(path: String, filename: String) {
+        if (pendingRole != null || pendingExport != null) {
+            emitSignal("operation_error", "Finish or cancel the active Android file picker first")
+            return
+        }
         val source = File(path)
         if (!source.isFile) {
             emitSignal("operation_error", "Export file missing")
