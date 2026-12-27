@@ -9973,7 +9973,17 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 it.type == com.abrah.nightmare.npu.H3Node.name
             } ?: throw IllegalStateException("Select a workflow with exactly one H3 node")
             val result = ops.runDirectorQueue(connection, h3, initialQueue = initialQueue)
-            if (result != null) say("Director completed project: ${result.name}")
+            if (result != null) {
+                // PROJECT_COMPLETE is already acknowledged before this point.
+                // Keep the private, checksum-verified film for retry even if
+                // the user's Gallery provider or video player is unavailable.
+                val uri = withContext(Dispatchers.IO) {
+                    com.abrah.nightmare.canvas.DirectorFilmPlayback.publishAndPlay(
+                        getApplication<Application>(), result
+                    )
+                }
+                say("Director completed project: ${result.name}; saved video: $uri")
+            }
             else say("Director shot committed; waiting for next tablet queue item")
         }
 
