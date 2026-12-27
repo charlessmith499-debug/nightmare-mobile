@@ -2604,7 +2604,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         h3: Node,
         negative: String = "",
         initialQueue: org.json.JSONObject? = null,
-    ): java.io.File {
+    ): java.io.File? {
         require(h3.type == com.abrah.nightmare.npu.H3Node.name)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             BackendIdle.begin()
