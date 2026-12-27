@@ -279,3 +279,12 @@ afterEvaluate {
         base.configure { finalizedBy(isolated) }
     }
 }
+
+// The importer-only job runs plain JVM archive/JSON tests. Keep the full
+// test compile classpath, but avoid downloading the native Robolectric bundle
+// for this one runtime configuration. Normal Android tests still need it.
+if (project.hasProperty("directorImporterOnly")) {
+    configurations.matching { it.name == "debugUnitTestRuntimeClasspath" }.configureEach {
+        exclude(group = "org.robolectric", module = "nativeruntime-dist-compat")
+    }
+}
