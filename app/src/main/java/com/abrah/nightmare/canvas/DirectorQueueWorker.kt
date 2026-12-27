@@ -48,6 +48,9 @@ internal object DirectorQueueWorker {
         peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
         val job = currentCoroutineContext()
         var project: String? = null
+        // Preserve the active tablet lease across socket replacement. A reconnect
+        // must retransmit the same revision, never pull and skip an unacked clip.
+        var pendingShot: JSONObject? = null
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
@@ -55,7 +58,8 @@ internal object DirectorQueueWorker {
             // Re-pulling the same revision lets recoverOutput() resend its bytes.
             val reply = try {
                 check(connection.workerClient() === peer)
-                peer.pull()
+                pendingShot?.let { JSONObject().put("type", "QUEUED").put("payload", it) }
+                    ?: peer.pull()
             } catch (lost: IOException) {
                 if (!connection.retryAuthenticatedSocket()) throw lost
                 var restored: DirectorBridgeClient? = null
@@ -83,6 +87,7 @@ internal object DirectorQueueWorker {
                 return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
             }
             require(request.opt("type") == "SHOT_READY" && request.opt("require_clip") == true)
+            pendingShot = JSONObject(request.toString())
             fun status(state: String, percent: Int) {
                 val ack = peer.sendRenderStatus(projectId, state, request.getString("shot_id"),
                     percent, request.getInt("revision"))
@@ -142,7 +147,6 @@ internal object DirectorQueueWorker {
                 } finally { png.delete() }
             }
             job.ensureActive()
-            check(connection.workerClient() === peer)
             // Validate the retained artifact again before transmitting any
             // bytes. A damaged checkpoint must never be acknowledged as a
             // completed render, even when it was valid when first saved.
