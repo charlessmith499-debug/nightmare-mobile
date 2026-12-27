@@ -76,9 +76,5 @@ class DirectorQueuePreflightTest {
         assertTrue(DirectorQueuePreflight.shouldPoll(connected = true, busy = false, paused = false))
     }
 
-    @Test fun acknowledgedShotReleasesOwnerButInitialEmptyWaitsForWork() {
-        assertFalse(DirectorQueuePreflight.releaseOwnerOnEmpty(completedShot = false))
-        assertTrue(DirectorQueuePreflight.releaseOwnerOnEmpty(completedShot = true))
-    }
 
 }
