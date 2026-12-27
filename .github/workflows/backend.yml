@@ -58,6 +58,8 @@ jobs:
           key: cargo-${{ hashFiles('backend/deps.lock') }}
 
       - name: Build
+        env:
+          NM_DIRECTOR_ABI113: ${{ github.ref == 'refs/heads/nightmare-director-wifidirect-build' && '1' || '0' }}
         run: bash backend/build.sh --no-stage
 
       - name: Compile Android endpoint with staged Director headers on the development branch
@@ -84,6 +86,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: libstable_diffusion_core
+          name: libstable_diffusion_core-${{ github.ref == 'refs/heads/nightmare-director-wifidirect-build' && 'director-abi113' || 'ordinary-abi111' }}
           path: backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so
           if-no-files-found: error
