@@ -91,6 +91,9 @@ class DirectorMediaTransferTest {
                 }
             }
             reject { it.getJSONObject("receipt").put("clip_uri", "") }
+            reject { it.getJSONObject("receipt").put("project_id", "different") }
+            reject { it.getJSONObject("receipt").put("shot_id", "shot_0002") }
+            reject { it.getJSONObject("receipt").put("revision", 2) }
             reject { it.getJSONObject("receipt").put("ending_frames", JSONArray().put("../end.png")) }
             reject { it.getJSONObject("receipt").put("ending_frames", JSONArray().put("bad.jpg")) }
             reject { it.getJSONArray("hashes").put(0, "not-a-sha256") }
