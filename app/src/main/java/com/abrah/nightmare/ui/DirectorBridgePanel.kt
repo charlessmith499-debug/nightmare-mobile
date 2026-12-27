@@ -65,6 +65,12 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         private set
     val connected: Boolean get() = state == "connected"
 
+    /** The rendering owner may borrow only the currently authenticated session. */
+    fun activeRenderConnection(): DirectorPhoneConnection {
+        check(connected) { "Director tablet is not authenticated and connected" }
+        return requireNotNull(link) { "Director bridge is unavailable" }
+    }
+
     private fun onMain(ticket: Long, action: () -> Unit) {
         // Always enqueue state changes so a worker's connected event cannot
         // jump ahead of a later group-loss notification on the main thread.
@@ -315,6 +321,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 fun DirectorBridgePanel(
     bridge: DirectorBridgeViewModel,
     settings: DirectorPhoneSettings?,
+    onStartRendering: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     // Pairing credentials remain only in this dialog and the active session.
@@ -367,7 +374,12 @@ fun DirectorBridgePanel(
                     enabled = bridge.connected && !bridge.mediaBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Receive queued shot media") }
-                Text("On the tablet, start the Wi-Fi Direct bridge and copy its pairing details. Rendering remains disabled.")
+                StudioButton(
+                    onClick = onStartRendering,
+                    enabled = bridge.connected && settings != null && !bridge.mediaBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Render entire Director shot calendar automatically") }
+                Text("Rendering requires the verified paired ABI 113 engine and matching live backend capabilities. Stop from the normal phone Run controls.")
                 OutlinedTextField(
                     value = pairing,
                     onValueChange = { pairing = it },
