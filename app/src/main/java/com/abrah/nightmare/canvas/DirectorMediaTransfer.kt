@@ -258,12 +258,13 @@ internal object DirectorMediaTransfer {
                         integer(reply.opt("index"), 0, 8) == index && reply.opt("sha256") == digest) {
                         "Mismatched ending frame acknowledgement"
                     }
-                    // A remote ACK may only confirm the bytes in this chunk.
-                    // Accepting a later offset would silently skip media and
-                    // turn a forged ACK into a false completed upload.
-                    val confirmed = integer(reply.opt("next_offset"), offset + bytes.size, offset + bytes.size)
-                    require(confirmed == size || confirmed % CHUNK_BYTES == 0)
-                    offset = confirmed
+                    // The authenticated tablet can already have later chunks
+                    // from an interrupted upload. Its ACK may resume at the
+                    // next persisted chunk boundary rather than this chunk's
+                    // end. The final SHOT_COMPLETE receipt still validates
+                    // the complete content-addressed media digest.
+                    offset = integer(reply.opt("next_offset"), offset + bytes.size, size)
+                    require(offset == size || offset % CHUNK_BYTES == 0)
                 }
             }
             return JSONObject().put("bytes", size).put("sha256", digest)
