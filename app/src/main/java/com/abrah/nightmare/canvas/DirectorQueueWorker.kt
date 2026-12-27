@@ -42,6 +42,9 @@ internal object DirectorQueueWorker {
         val cache = File(android.cacheDir, "director-media-v1")
         val (w,h) = H3Node.framesTo(node)
         val settings = DirectorH3WireRequest.Settings(w, h, H3Node.framesOf(node.params), WanVideoNode.H3.fps)
+        // The tablet must know the actual selected phone engine settings before
+        // leasing any shot. A rejected/missing ACK is not a successful sync.
+        peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
         val job = currentCoroutineContext()
         var project: String? = null
         while (true) {
