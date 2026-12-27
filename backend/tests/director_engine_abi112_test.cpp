@@ -177,5 +177,12 @@ int main() {
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
   p.ref_image_rgb = nullptr;
+  // A cancelled actor-guided shot must not deliver a completed video frame.
+  cancel_requested = true;
+  const int delivered_before_cancel = delivered;
+  assert(!run(ctx, p));
+  assert(ctx.last_error == "cancelled");
+  assert(delivered == delivered_before_cancel);
+  cancel_requested = false;
 #endif
 }
