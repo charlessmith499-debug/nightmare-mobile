@@ -94,7 +94,7 @@ internal object DirectorAssembly {
                     var n = 0
                     var last = -1L
                     while (ex.sampleTime >= 0) {
-                        check(!cancelled()) { "Assembly cancelled" }
+                        if (cancelled()) throw kotlinx.coroutines.CancellationException("Director assembly cancelled")
                         val pts = if (frame == null) start + ex.sampleTime - first
                             else (frame + n) * 1_000_000L / fps
                         if (pts >= end) break
@@ -123,7 +123,7 @@ internal object DirectorAssembly {
                 if (music != null) copy(music, checkNotNull(audioTrack), 0, total)
                 muxer.stop()
             } finally { muxer.release() }
-            check(!cancelled())
+            if (cancelled()) throw kotlinx.coroutines.CancellationException("Director assembly cancelled")
             check(countFrames(checkNotNull(track(temp, "video/")), fps) == spans.sumOf { it.frames })
             if (sound != null) check(track(temp, "audio/") != null)
             checksum.outputStream().use {
