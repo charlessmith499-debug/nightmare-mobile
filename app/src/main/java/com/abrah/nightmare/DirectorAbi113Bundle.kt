@@ -59,6 +59,9 @@ internal object DirectorAbi113Bundle {
         val runtime = BackendProcess.runtimeDir(context)
         val rollback = File(runtime, ".director-abi113-rollback")
         if (!rollback.exists()) return true
+        // A successful activation removes its backup directory only after
+        // publishing the marker. Never treat an orphaned directory as proof
+        // of a completed installation.
         File(runtime, ".director-abi113-active").delete()
         var restored = true
         for (name in listOf("libdit_engine.so", "libggml-htp-v79.so", "libggml-htp-v81.so")) {
@@ -66,7 +69,12 @@ internal object DirectorAbi113Bundle {
             if (!backup.exists()) continue
             val target = File(runtime, name)
             val temporary = File(runtime, name + ".interrupted")
-            temporary.delete()
+            // A prior recovery attempt may have left the displaced file.
+            // Do not destroy it unless the original backup is still present.
+            if (temporary.exists() && !temporary.delete()) {
+                restored = false
+                continue
+            }
             if (target.exists() && !target.renameTo(temporary)) {
                 restored = false
                 continue
