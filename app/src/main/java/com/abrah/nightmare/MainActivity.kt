@@ -414,9 +414,6 @@ fun HarnessScreen(
     var directorAutoPaused by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(false)
     }
-    LaunchedEffect(directorBridge.connectionEpoch) {
-        directorAutoPaused = false
-    }
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
         if (directorBridge.connected) {
             val settingsAccepted = directorBridge.publishSettings(directorH3)
@@ -469,8 +466,9 @@ fun HarnessScreen(
         com.abrah.nightmare.ui.DirectorBridgePanel(
             directorBridge, directorH3,
             onStartRendering = {
+                // Resume the authenticated idle monitor. Do not acquire the
+                // generation owner while the tablet queue is empty.
                 directorAutoPaused = false
-                vm.runDirectorQueue(directorBridge.activeRenderConnection())
             },
             onStopRendering = {
                 directorAutoPaused = true
