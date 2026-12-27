@@ -110,6 +110,8 @@ func poll() -> void:
             _pull()
         elif message.get("type")=="ASSET_CHUNK":
             _asset_chunk(message.get("payload"))
+        elif message.get("type")=="FRAME_CHUNK":
+            _reply(_return_chunk(message.get("payload")))
         elif message.get("type")=="SHOT_COMPLETE":
             _receive(message)
         elif message.get("type")=="RENDER_STATUS":
@@ -317,6 +319,64 @@ func _asset_chunk(request: Variant) -> void:
                 return
     _reply(error)
 
+# A fixed slot per queued frame bounds interrupted uploads. Neither filenames
+# nor cache paths come from the sender. Replayed chunks must match disk bytes.
+func _frame_slot(project: String,shot: String,revision: int,index: int) -> String:
+    return incoming_dir.path_join("uploads").path_join(JSON.stringify([project,shot,revision,index]).sha256_text()+".part")
+
+func _clip_path(project: String,shot: String,revision: int) -> String:
+    return incoming_dir.get_base_dir().path_join("assets").path_join(project).path_join(shot).path_join("r%d" % revision).path_join("clip.mp4")
+
+func _return_chunk(payload: Variant) -> Dictionary:
+    var error={"type":"ERROR","reason":"invalid or stale ending frame chunk"}
+    if not payload is Dictionary:return error
+    for key in ["project_id","shot_id"]:
+        if not _ascii_token(payload.get(key),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128):return error
+    if not _valid_revision(payload.get("revision")) or not Media.integer(payload.get("index"),0,MAX_FRAMES) or not Media.integer(payload.get("bytes"),1,Media.MAX_ASSET_BYTES if payload.index==MAX_FRAMES else MAX_IMAGE) or not Media.sha_valid(payload.get("sha256")):return error
+    var size=int(payload.bytes)
+    if not Media.integer(payload.get("offset"),0,size-1) or int(payload.offset)%Media.CHUNK_BYTES!=0:return error
+    var offset=int(payload.offset)
+    var count=mini(size-offset,Media.CHUNK_BYTES)
+    if not payload.get("base64") is String or payload.base64.length()!=ceili(count/3.0)*4:return error
+    var data=Marshalls.base64_to_raw(payload.base64)
+    if data.size()!=count:return error
+    var project=payload.project_id
+    var shot=payload.shot_id
+    var revision=int(payload.revision)
+    var index=int(payload.index)
+    var path=_frame_slot(project,shot,revision,index)
+    var next_offset=size
+    var receipt=_receipt(project,shot,revision)
+    if FileAccess.file_exists(receipt):
+        # An acknowledgement can be lost after the queue entry is removed.
+        # Compare only against this exact revision's committed frame.
+        var saved=JSON.parse_string(FileAccess.get_file_as_string(receipt))
+        if not saved is Dictionary or saved.get("project_id")!=project or saved.get("shot_id")!=shot or saved.get("revision")!=revision or not saved.get("ending_frames") is Array or (index!=MAX_FRAMES and index>=saved.ending_frames.size()):return error
+        path=_clip_path(project,shot,revision) if index==MAX_FRAMES else incoming_dir.path_join("assets/%s_%s_r%d_%03d.png" % [project,shot,revision,index])
+        if not FileAccess.file_exists(path) or FileAccess.get_sha256(path)!=payload.sha256:return error
+    else:
+        if not _result_matches_outgoing(project,shot,revision):return error
+        if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path.get_base_dir()))!=OK:return error
+        var file=FileAccess.open(path,FileAccess.READ_WRITE if FileAccess.file_exists(path) else FileAccess.WRITE_READ)
+        if file==null or offset>file.get_length():return error
+        file.seek(offset)
+        if offset<file.get_length():
+            if file.get_length()<offset+count:
+                if file.resize(offset)!=OK:return error
+            elif file.get_buffer(count)!=data:return error
+        if file.get_length()==offset:
+            file.seek(offset)
+            file.store_buffer(data)
+            file.flush()
+            if file.get_error()!=OK or file.get_length()!=offset+count:return error
+        var length=file.get_length()
+        file.close()
+        next_offset=length if length==size else length-length%Media.CHUNK_BYTES
+        if length>size or (length==size and FileAccess.get_sha256(path)!=payload.sha256):
+            DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+            return error
+    return {"type":"ACK","for":"FRAME_CHUNK","project_id":project,"shot_id":shot,"revision":revision,"index":index,"sha256":payload.sha256,"next_offset":next_offset}
+
 ## A result is committed only after every frame is safely staged. Retries are
 ## idempotent; a conflicting retry cannot replace a previous shot or frame.
 func _receive(message: Dictionary) -> void:
@@ -347,7 +407,7 @@ func _receive(message: Dictionary) -> void:
     var unique_names={}
     for i in range(images.size()):
         var entry=images[i]
-        if not entry is Dictionary or not entry.get("name") is String or not entry.get("base64") is String:
+        if not entry is Dictionary or not entry.get("name") is String:
             _reply({"type":"ERROR","reason":"invalid image"})
             return
         var name: String=entry.name
@@ -355,10 +415,23 @@ func _receive(message: Dictionary) -> void:
             _reply({"type":"ERROR","reason":"invalid or duplicate frame filename"})
             return
         unique_names[name]=true
-        if entry.base64.length()>MAX_IMAGE*2:
-            _reply({"type":"ERROR","reason":"image too large"})
-            return
-        var bytes=Marshalls.base64_to_raw(entry.base64)
+        var bytes=PackedByteArray()
+        if entry.has("sha256"):
+            if entry.has("base64") or name.get_extension()!="png" or not Media.sha_valid(entry.sha256) or not Media.integer(entry.get("bytes"),1,MAX_IMAGE):
+                _reply({"type":"ERROR","reason":"invalid frame descriptor"})
+                return
+            var path=_frame_slot(project,shot,revision,i)
+            if FileAccess.file_exists(destination):
+                path=incoming_dir.path_join("assets/%s_%s_r%d_%03d.png" % [project,shot,revision,i])
+            if not FileAccess.file_exists(path) or FileAccess.get_sha256(path)!=entry.sha256:
+                _reply({"type":"ERROR","reason":"incomplete frame or hash mismatch"})
+                return
+            bytes=FileAccess.get_file_as_bytes(path)
+            if bytes.size()!=entry.bytes:
+                _reply({"type":"ERROR","reason":"frame size mismatch"})
+                return
+        elif entry.get("base64") is String and entry.base64.length()<=MAX_IMAGE*2:
+            bytes=Marshalls.base64_to_raw(entry.base64)
         if bytes.is_empty() or bytes.size()>MAX_IMAGE:
             _reply({"type":"ERROR","reason":"invalid image data"})
             return
@@ -366,11 +439,36 @@ func _receive(message: Dictionary) -> void:
         var ext=name.get_extension().to_lower()
         var err=img.load_png_from_buffer(bytes) if ext=="png" else img.load_jpg_from_buffer(bytes) if ext in ["jpg","jpeg"] else img.load_webp_from_buffer(bytes)
         if err!=OK:
+            if entry.has("sha256") and not FileAccess.file_exists(destination):
+                DirAccess.remove_absolute(ProjectSettings.globalize_path(_frame_slot(project,shot,revision,i)))
             _reply({"type":"ERROR","reason":"image decode failed"})
             return
         var stored="%s_%s_r%d_%03d.%s" % [project,shot,revision,i,ext]
         staged.append({"name":stored,"bytes":bytes})
     var updated=result.duplicate(true)
+    # Never persist a phone-supplied filesystem path as a verified tablet file.
+    if result.has("clip_path") or result.has("clip_sha256"):
+        _reply({"type":"ERROR","reason":"unexpected local clip fields"})
+        return
+    if result.has("clip_media"):
+        var clip=result.clip_media
+        if not clip is Dictionary or not Media.integer(clip.get("bytes"),12,Media.MAX_ASSET_BYTES) or not Media.sha_valid(clip.get("sha256")) or not _ascii_token(project,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128) or not _ascii_token(shot,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128):
+            _reply({"type":"ERROR","reason":"invalid clip descriptor"})
+            return
+        var target_clip=_clip_path(project,shot,revision)
+        var pending_clip=_frame_slot(project,shot,revision,MAX_FRAMES)
+        var source_clip=target_clip if FileAccess.file_exists(target_clip) else pending_clip
+        var stream=FileAccess.open(source_clip,FileAccess.READ)
+        if stream==null or stream.get_length()!=clip.bytes or stream.get_buffer(8).slice(4).get_string_from_ascii()!="ftyp" or FileAccess.get_sha256(source_clip)!=clip.sha256:
+            _reply({"type":"ERROR","reason":"missing, invalid or corrupt MP4"})
+            return
+        stream.close()
+        if source_clip!=target_clip:
+            if FileAccess.file_exists(destination) or DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(target_clip.get_base_dir()))!=OK or DirAccess.rename_absolute(ProjectSettings.globalize_path(source_clip),ProjectSettings.globalize_path(target_clip))!=OK:
+                _reply({"type":"ERROR","reason":"clip staging failed"})
+                return
+        updated.clip_path=target_clip
+        updated.clip_sha256=clip.sha256
     var stored_names=[]
     for entry in staged:stored_names.append(entry.name)
     updated["ending_frames"]=stored_names
@@ -411,6 +509,9 @@ func _receive(message: Dictionary) -> void:
     if not _write_bytes(temp_result,JSON.stringify(updated).to_utf8_buffer()) or not _rename_file(temp_result,destination):
         _reply({"type":"ERROR","reason":"result commit failed"})
         return
+    for i in range(MAX_FRAMES+1):
+        var slot=_frame_slot(project,shot,revision,i)
+        if FileAccess.file_exists(slot):DirAccess.remove_absolute(ProjectSettings.globalize_path(slot))
     # The result and all images are durable before the outgoing instruction is removed.
     _remove_matching_outgoing(project,shot,revision)
     _reply({"type":"RECEIVED","project_id":project,"shot_id":shot,"revision":revision})

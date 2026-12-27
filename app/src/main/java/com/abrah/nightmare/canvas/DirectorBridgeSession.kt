@@ -97,6 +97,9 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         return result
     }
 
+    fun submitRenderedShot(result: org.json.JSONObject, frames: List<java.io.File>, clip: java.io.File): org.json.JSONObject =
+        exchangeActive { it.submitRenderedShot(result, frames, clip) }
+
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject =
         exchangeActive { it.submitShotResult(result, images) }
 

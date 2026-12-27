@@ -52,7 +52,7 @@ class DirectorBridgeClient private constructor(
 
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
-        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "ASSET_CHUNK")) {
+        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "ASSET_CHUNK", "FRAME_CHUNK")) {
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("bridge_version", PROTOCOL_VERSION).put("token", token).put("type", type)
@@ -105,6 +105,13 @@ class DirectorBridgeClient private constructor(
      * Transfers only an already-produced result. This API cannot launch a render.
      * Images must be supplied as authenticated base64 frames matching ending_frames.
      */
+    @Synchronized
+    fun submitRenderedShot(result: org.json.JSONObject, frames: List<java.io.File>, clip: java.io.File): org.json.JSONObject {
+        val receipt = JSONObject(result.toString())
+        val descriptors = DirectorMediaTransfer.sendFrames(receipt, frames, clip) { exchange("FRAME_CHUNK", it) }
+        return submitShotResult(receipt, descriptors)
+    }
+
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject {
         require(result.optString("type") == "SHOT_COMPLETE") { "Invalid shot result type" }
         require(result.opt("version") == 1 && (result.opt("clip_uri") as? String)?.isNotBlank() == true) {

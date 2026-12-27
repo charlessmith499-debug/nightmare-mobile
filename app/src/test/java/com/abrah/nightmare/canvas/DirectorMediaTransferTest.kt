@@ -74,4 +74,76 @@ class DirectorMediaTransferTest {
             }
         } finally { directory.deleteRecursively() }
     }
+
+    @Test(timeout = 60000) fun liveGodotRoundTripWithInterruptedFrameAndDuplicateReceipt() {
+        val binary = System.getenv("DIRECTOR_GODOT")
+        org.junit.Assume.assumeTrue(binary != null)
+        val directory = java.nio.file.Files.createTempDirectory("director-roundtrip").toFile()
+        val clip = File(System.getenv("DIRECTOR_CLIP"))
+        val process = ProcessBuilder(binary, "--headless", "--path", System.getenv("DIRECTOR_PROJECT"),
+            "--script", "res://tests/phone_loopback.gd").redirectErrorStream(true).apply {
+            environment()["XDG_DATA_HOME"] = directory.absolutePath
+        }.start()
+        try {
+            val reader = process.inputStream.bufferedReader()
+            while (true) {
+                val line = reader.readLine() ?: error("Godot did not start")
+                if (line.contains("SCRIPT ERROR")) error(line)
+                if (line.contains("DIRECTOR_LOOPBACK_READY")) break
+            }
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"loopback-fixture-123"}"""
+            val result = JSONObject().put("type","SHOT_COMPLETE").put("version",1).put("project_id","p")
+                .put("shot_id","shot_0001").put("revision",2).put("clip_uri","phone://clip")
+                .put("ending_frames", JSONArray().put("end.png"))
+            val frames = DirectorBridgeClient.connect(pairing).use { client ->
+                val shot = client.pull().getJSONObject("payload")
+                val media = client.downloadQueuedMedia(shot, directory)
+                val files = media.values.toList()
+                val prepared = DirectorH3WireRequest.prepareLive(shot, media,
+                    DirectorH3WireRequest.Settings(256,256,73,24), "/tmp/fixture.nmv1")
+                val wire = prepared.wire
+                assertTrue(wire.getString("prompt").contains("Loopback staging"))
+                assertTrue(wire.getString("prompt").contains("Track left"))
+                assertEquals(73,wire.getInt("frames"))
+                val guide = wire.getJSONArray("timed_guides").getJSONObject(0)
+                assertEquals(35,guide.getInt("frame"))
+                assertArrayEquals(files.single().readBytes(),Base64.getDecoder().decode(guide.getString("image")))
+                assertTrue(files.single().length() > 3 * DirectorMediaTransfer.CHUNK_BYTES)
+                assertThrows(java.io.EOFException::class.java) {
+                    DirectorMediaTransfer.sendFrames(result, files, clip) { chunk ->
+                        if (chunk.getInt("offset") >= 65536) throw java.io.EOFException()
+                        val bad = JSONObject(chunk.toString()).put("revision",1)
+                        assertEquals("ERROR",client.exchange("FRAME_CHUNK",bad).getString("type"))
+                        client.exchange("FRAME_CHUNK",chunk)
+                    }
+                }
+                files
+            }
+            DirectorBridgeClient.connect(pairing).use { client ->
+                val offsets = mutableListOf<Int>()
+                val descriptors = DirectorMediaTransfer.sendFrames(result, frames, clip) {
+                    offsets.add(it.getInt("offset"))
+                    client.exchange("FRAME_CHUNK", it)
+                }
+                assertEquals(listOf(0,65536), offsets.take(2))
+                val wrong = JSONArray(descriptors.toString())
+                wrong.getJSONObject(0).put("bytes",1)
+                assertEquals("ERROR",client.submitShotResult(result, wrong).getString("type"))
+                wrong.getJSONObject(0).put("sha256","0".repeat(64))
+                assertEquals("ERROR",client.submitShotResult(result, wrong).getString("type"))
+                val badClip = JSONObject(result.toString())
+                badClip.getJSONObject("clip_media").put("sha256","0".repeat(64))
+                assertEquals("ERROR",client.submitShotResult(badClip,descriptors).getString("type"))
+                assertEquals("RECEIVED",client.submitShotResult(result, descriptors).getString("type"))
+                assertTrue(client.submitRenderedShot(result,frames,clip).getBoolean("duplicate"))
+                assertEquals("EMPTY",client.pull().getString("type"))
+                val stored = directory.walk().single { it.name == "p_shot_0001_r2_000.png" }
+                assertArrayEquals(frames.single().readBytes(),stored.readBytes())
+                assertArrayEquals(clip.readBytes(),directory.walk().single { it.name=="clip.mp4" }.readBytes())
+            }
+        } finally {
+            process.destroyForcibly().waitFor()
+            directory.deleteRecursively()
+        }
+    }
 }

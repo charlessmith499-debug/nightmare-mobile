@@ -4,6 +4,10 @@ on:
   push:
     branches: [nightmare-director-wifidirect-build]
     paths:
+      - 'NightmareDirector/director_tcp_bridge.gd'
+      - 'NightmareDirector/shot_exchange.gd'
+      - 'NightmareDirector/director_media_transfer.gd'
+      - 'NightmareDirector/tests/phone_loopback.gd'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeClient.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorMediaTransfer.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt'
@@ -60,5 +64,19 @@ jobs:
               val LENGTHS: List<Int> = (1..7).map { 17 * it + 5 } + 243
           }
           EOF
-      - name: Compile and run Android JVM unit tests only
+      - name: Prepare pinned Godot and a short non-inference MP4 fixture
+        run: |
+          curl -fsSL -o /tmp/godot.zip https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
+          unzip -q /tmp/godot.zip -d /tmp
+          chmod +x /tmp/Godot_v4.4.1-stable_linux.x86_64
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=256x256:rate=24 -t 2 -c:v mpeg4 -q:v 2 /tmp/fixture.mp4
+      - name: Compile and run Android JVM and live Godot loopback tests
+        env:
+          DIRECTOR_GODOT: /tmp/Godot_v4.4.1-stable_linux.x86_64
+          DIRECTOR_CLIP: /tmp/fixture.mp4
+          DIRECTOR_PROJECT: ${{ github.workspace }}/NightmareDirector
         run: bash ./gradlew -p tools/director-bridge-verification testDebugUnitTest --no-daemon --stacktrace

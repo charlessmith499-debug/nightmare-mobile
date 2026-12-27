@@ -42,6 +42,54 @@ internal object DirectorMediaTransfer {
         return file
     }
 
+    /** Slots 0..7 hold ending PNGs. Slot 8 holds the phone-produced MP4. */
+    fun sendFrames(result: JSONObject, frames: List<File>, clip: File, request: (JSONObject) -> JSONObject): org.json.JSONArray {
+        val project = result.get("project_id")
+        val shot = result.get("shot_id")
+        require(project is String && id.matches(project) && shot is String && id.matches(shot))
+        val revision = integer(result.opt("revision"), 1, Int.MAX_VALUE)
+        require(result.opt("type") == "SHOT_COMPLETE" && result.opt("version") == 1 &&
+            (result.opt("clip_uri") as? String)?.isNotBlank() == true)
+        val names = result.getJSONArray("ending_frames")
+        require(frames.size in 1..8 && names.length() == frames.size)
+        val unique = mutableSetOf<String>()
+        val descriptors = org.json.JSONArray()
+        fun upload(index: Int, frame: File): JSONObject {
+            val limit = if (index == 8) MAX_ASSET_BYTES else 6 * 1024 * 1024
+            require(frame.isFile && frame.length() in 1L..limit.toLong())
+            val size = frame.length().toInt()
+            val digest = hash(frame)
+            val identity = JSONObject().put("project_id", project).put("shot_id", shot).put("revision", revision)
+                .put("index", index).put("bytes", size).put("sha256", digest)
+            RandomAccessFile(frame, "r").use { file ->
+                var offset = 0
+                while (offset < size) {
+                    file.seek(offset.toLong())
+                    val bytes = ByteArray(minOf(CHUNK_BYTES, size - offset))
+                    file.readFully(bytes)
+                    val reply = request(JSONObject(identity.toString()).put("offset", offset)
+                        .put("base64", Base64.getEncoder().encodeToString(bytes)))
+                    require(reply.opt("type") == "ACK" && reply.opt("for") == "FRAME_CHUNK" &&
+                        reply.opt("project_id") == project && reply.opt("shot_id") == shot &&
+                        integer(reply.opt("revision"), 1, Int.MAX_VALUE) == revision &&
+                        integer(reply.opt("index"), 0, 8) == index && reply.opt("sha256") == digest) {
+                        "Mismatched ending frame acknowledgement"
+                    }
+                    offset = integer(reply.opt("next_offset"), offset + bytes.size, size)
+                    require(offset == size || offset % CHUNK_BYTES == 0)
+                }
+            }
+            return JSONObject().put("bytes", size).put("sha256", digest)
+        }
+        frames.forEachIndexed { index, frame ->
+            val name = names.get(index)
+            require(name is String && name.endsWith(".png") && id.matches(name.dropLast(4)) && unique.add(name))
+            descriptors.put(upload(index, frame).put("name", name))
+        }
+        result.put("clip_media", upload(8, clip))
+        return descriptors
+    }
+
     @Synchronized
     fun download(payload: JSONObject, directory: File, request: (JSONObject) -> JSONObject): Map<String, File> {
         require(payload.optString("type") == "SHOT_READY")

@@ -15,6 +15,7 @@ on:
       - 'NightmareDirector/contact_pose.gd'
       - 'NightmareDirector/project_bundle.gd'
       - 'NightmareDirector/shot_exchange.gd'
+      - 'NightmareDirector/shot_scheduler.gd'
       - 'NightmareDirector/scene_editor.gd'
       - 'NightmareDirector/director_tcp_bridge.gd'
       - 'NightmareDirector/tests/**'
@@ -64,6 +65,8 @@ jobs:
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_camera_test.gd
       - name: Run Director checkpoint persistence and recovery regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_exchange_recovery_test.gd
+      - name: Run sequential scheduler and blocked-native tests
+        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_scheduler_test.gd
       - name: Run checkpoint correction and dependent-revision regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_revision_test.gd
       - name: Run real editor wire queue and result-ingestion regressions

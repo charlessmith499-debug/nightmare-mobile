@@ -117,6 +117,11 @@ class DirectorPhoneConnection(
         return true
     }
     /** Worker only. Submit a finished clip reference and its ending frames. */
+    fun submitRenderedShot(result: org.json.JSONObject, frames: List<java.io.File>, clip: java.io.File): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return session.submitRenderedShot(result, frames, clip)
+    }
+
     fun submitShotResult(result: org.json.JSONObject, images: org.json.JSONArray): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
         return session.submitShotResult(result, images)
@@ -142,7 +147,10 @@ class DirectorPhoneConnection(
     data class StagedQueuedShot(
         val request: org.json.JSONObject,
         val media: Map<String, java.io.File>,
-    )
+    ) {
+        fun prepareH3(settings: DirectorH3WireRequest.Settings, outputPath: String) =
+            DirectorH3WireRequest.prepareLive(request, media, settings, outputPath)
+    }
 
     fun pullAndStageQueuedShot(onValidatedQueue: (org.json.JSONObject) -> Unit = {}): StagedQueuedShot? {
         check(!closed) { "Director connection already closed" }
