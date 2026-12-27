@@ -169,7 +169,7 @@ object DirectorH3WireRequest {
             require(current.isEmpty() || current == reference) { "Mismatched Director character photo" }
             if (reference.isEmpty()) continue
             require(photos.length() < 4) { "Director supports at most four identity photos per shot" }
-            photos.put(JSONObject().put("subject", i + 1).put("image", png(local(reference), null)))
+            photos.put(JSONObject().put("subject", i + 1).put("image", identityPhoto(local(reference))))
             bindings += "S${i+1} uses <Picture ${photos.length()}> for identity."
         }
         require(known.containsAll(presentActors.keys)) { "Actor missing from Director roster" }
@@ -203,6 +203,33 @@ object DirectorH3WireRequest {
         val wire = encode(native.copy(shotIndex = index + 1, prompt = prompt), settings, outputPath)
         if (photos.length() != 0) wire.put("director_identities", photos)
         return PreparedLiveShot(project, id, revision, snapshot, verified.toMap(), wire)
+    }
+
+    // Identity photos originate from Samsung Gallery and may be JPEG or WebP,
+    // unlike the PNG-only pose guides. Match the native stb_image decoder's
+    // accepted formats without silently dropping an actor's identity.
+    private fun identityPhoto(file: File): String {
+        require(file.isFile && file.length() in 32L..16_000_000L) {
+            "Invalid Director identity photo"
+        }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+        require(bounds.outWidth in 32..2048 && bounds.outHeight in 32..2048 &&
+            bounds.outMimeType in setOf("image/png", "image/jpeg", "image/webp")) {
+            "Unsupported Director identity photo format or dimensions"
+        }
+        // Decode on the phone as well: header-only probing does not establish
+        // that the Gallery image is a complete, usable identity reference.
+        val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+            ?: throw IllegalArgumentException("Corrupt Director identity photo")
+        try {
+            require(bitmap.width == bounds.outWidth && bitmap.height == bounds.outHeight) {
+                "Director identity photo changed during decoding"
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        return Base64.getEncoder().encodeToString(file.readBytes())
     }
 
     private fun png(file: File, settings: Settings?): String {
