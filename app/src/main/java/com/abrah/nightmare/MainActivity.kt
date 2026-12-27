@@ -409,6 +409,14 @@ fun HarnessScreen(
         )
     }
     val directorAndroidContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    // Stop pauses automatic pickup on this connection. The durable lease is
+    // retained; reconnecting or explicitly pressing Render resumes it.
+    var directorAutoPaused by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    LaunchedEffect(directorBridge.connectionEpoch) {
+        directorAutoPaused = false
+    }
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
         if (directorBridge.connected) {
             val settingsAccepted = directorBridge.publishSettings(directorH3)
@@ -424,7 +432,7 @@ fun HarnessScreen(
                     java.io.File(directorAndroidContext.noBackupFilesDir, "director-pending-v1.json")
                 )
                 while (directorBridge.connected) {
-                    if (!vm.busy) {
+                    if (!vm.busy && !directorAutoPaused) {
                         val pending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             lease.load()
                         }
@@ -453,9 +461,13 @@ fun HarnessScreen(
         com.abrah.nightmare.ui.DirectorBridgePanel(
             directorBridge, directorH3,
             onStartRendering = {
+                directorAutoPaused = false
                 vm.runDirectorQueue(directorBridge.activeRenderConnection())
             },
-            onStopRendering = { vm.cancelRun() },
+            onStopRendering = {
+                directorAutoPaused = true
+                vm.cancelRun()
+            },
             rendering = vm.busy,
             onDismiss = { directorBridgeOpen = false },
         )
