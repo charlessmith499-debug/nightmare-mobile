@@ -103,23 +103,52 @@ internal object DirectorAbi113Bundle {
                 file.setReadable(true, false)
                 file.setExecutable(true, false)
             }
-            // Keep the previous ordinary engine for an explicit rollback.
-            val engine = File(runtime, "libdit_engine.so")
-            val spare = File(runtime, "libdit_engine.so.abi111-spare")
-            if (engine.exists() && !spare.exists()) {
-                if (!engine.renameTo(spare)) throw IOException("Cannot preserve ordinary DiT engine")
-            }
-            for (name in required) {
-                val source = File(staging, name)
-                if (!source.renameTo(File(runtime, name))) {
-                    throw IOException("Cannot activate Director ABI 113 $name")
+            // A multi-file install is not a single rename. Back up all three
+            // destinations before swapping any of them; on failure restore
+            // every original and leave the activation marker absent.
+            val rollback = File(runtime, ".director-abi113-rollback")
+            rollback.deleteRecursively()
+            check(rollback.mkdirs())
+            val marker = File(runtime, ".director-abi113-active")
+            marker.delete()
+            val moved = mutableListOf<String>()
+            try {
+                for (name in required) {
+                    val original = File(runtime, name)
+                    if (original.exists() && !original.renameTo(File(rollback, name))) {
+                        throw IOException("Cannot preserve existing runtime $name")
+                    }
+                    moved.add(name)
                 }
+                for (name in required) {
+                    if (!File(staging, name).renameTo(File(runtime, name))) {
+                        throw IOException("Cannot activate Director ABI 113 $name")
+                    }
+                }
+                // Preserve the ordinary engine for explicit ABI 111 rollback.
+                val ordinary = File(rollback, "libdit_engine.so")
+                val spare = File(runtime, "libdit_engine.so.abi111-spare")
+                if (ordinary.exists() && !spare.exists()) {
+                    if (!ordinary.copyTo(spare).isFile) throw IOException("Cannot preserve ABI 111 engine")
+                }
+                marker.writeText(manifest.getString("engine_run") + ":" +
+                    manifest.getString("backend_run"))
+                BackendProcess.forgetRuntime()
+                return true
+            } catch (failure: Exception) {
+                marker.delete()
+                for (name in required) File(runtime, name).delete()
+                for (name in moved) {
+                    val old = File(rollback, name)
+                    if (old.exists() && !old.renameTo(File(runtime, name))) {
+                        failure.addSuppressed(IOException("Failed restoring $name"))
+                    }
+                }
+                BackendProcess.forgetRuntime()
+                throw failure
+            } finally {
+                rollback.deleteRecursively()
             }
-            File(runtime, ".director-abi113-active").writeText(
-                manifest.getString("engine_run") + ":" + manifest.getString("backend_run")
-            )
-            BackendProcess.forgetRuntime()
-            return true
         } finally {
             staging.deleteRecursively()
         }
