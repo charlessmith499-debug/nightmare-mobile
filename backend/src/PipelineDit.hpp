@@ -346,7 +346,9 @@ class PipelineDit : public Pipeline {
         !req.timed_guide_frames.empty()) {
 #if DIT_ENGINE_ABI_VERSION >= 112
       const size_t expected = static_cast<size_t>(req.width) * req.height * 3;
-      if (!isH3() || req.start_rgb.size() != expected ||
+      if (!isH3() || req.width <= 0 || req.height <= 0 ||
+          req.frames < 2 || req.fps <= 0 ||
+          req.start_rgb.size() != expected ||
           req.end_rgb.size() != expected ||
           req.timed_guide_rgb.size() != req.timed_guide_frames.size() ||
           req.timed_guide_rgb.size() > 2 || !req.ref_rgb.empty() ||
