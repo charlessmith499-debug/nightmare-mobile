@@ -62,9 +62,19 @@ internal object DirectorAssembly {
         val final = File(root, "film-$key.mp4")
         val checksum = File(root, "film-$key.sha256")
         if (final.exists()) {
-            require(checksum.isFile && checksum.readText() == DirectorMediaTransfer.hash(final)) {
-                "Damaged Director film"
+            // The final MP4 may have been atomically renamed just before a
+            // process crash, leaving its sidecar unwritten. Recover the sidecar
+            // from the verified finalized media rather than rerendering shots.
+            val actual = DirectorMediaTransfer.hash(final)
+            if (!checksum.isFile) {
+                val recovered = File(root, "film-$key.sha256.tmp")
+                recovered.outputStream().use { out ->
+                    out.write(actual.toByteArray(Charsets.US_ASCII))
+                    out.fd.sync()
+                }
+                check(recovered.renameTo(checksum)) { "Cannot recover film checksum" }
             }
+            require(checksum.readText().trim() == actual) { "Damaged Director film" }
             return final
         }
         val videos = parts.map { requireNotNull(track(it.file, "video/")) }
@@ -118,7 +128,9 @@ internal object DirectorAssembly {
                 muxer.start()
                 spans.forEachIndexed { i, span ->
                     check(copy(videos[i], videoTrack, span.startUs, span.endUs, span.first) == span.frames)
-                    audio[i]?.let { copy(it, checkNotNull(audioTrack), span.startUs, span.endUs) }
+                    if (music == null) audio[i]?.let {
+                        copy(it, checkNotNull(audioTrack), span.startUs, span.endUs)
+                    }
                 }
                 if (music != null) copy(music, checkNotNull(audioTrack), 0, total)
                 muxer.stop()
@@ -126,11 +138,16 @@ internal object DirectorAssembly {
             if (cancelled()) throw java.util.concurrent.CancellationException("Director assembly cancelled")
             check(countFrames(checkNotNull(track(temp, "video/")), fps) == spans.sumOf { it.frames })
             if (sound != null) check(track(temp, "audio/") != null)
-            checksum.outputStream().use {
-                it.write(DirectorMediaTransfer.hash(temp).toByteArray())
-                it.fd.sync()
-            }
+            // Publish the complete movie first. If interrupted before the
+            // checksum is durable, the next attempt repairs the sidecar.
+            val digest = DirectorMediaTransfer.hash(temp)
             check(!final.exists() && temp.renameTo(final))
+            val sidecar = File(root, "film-$key.sha256.tmp")
+            sidecar.outputStream().use { out ->
+                out.write(digest.toByteArray(Charsets.US_ASCII))
+                out.fd.sync()
+            }
+            check(sidecar.renameTo(checksum)) { "Cannot publish film checksum" }
             return final
         } finally { temp.delete() }
     }
