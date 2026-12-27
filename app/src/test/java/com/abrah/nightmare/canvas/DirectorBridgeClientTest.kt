@@ -59,7 +59,15 @@ class DirectorBridgeClientTest {
                     for (reply in listOf("EMPTY", "ACK", "ACK", "ACK")) {
                         val request = JSONObject(reader.readLine())
                         requests.add(request)
-                        writer.write(JSONObject().put("type", reply).toString())
+                        val response = JSONObject().put("type", reply)
+                        if (request.getString("type") == "RENDER_STATUS") {
+                            val payload = request.getJSONObject("payload")
+                            response.put("for", "RENDER_STATUS")
+                                .put("project_id", payload.getString("project_id"))
+                                .put("shot_id", payload.getString("shot_id"))
+                                .put("revision", payload.getInt("revision"))
+                        }
+                        writer.write(response.toString())
                         writer.newLine()
                         writer.flush()
                     }
