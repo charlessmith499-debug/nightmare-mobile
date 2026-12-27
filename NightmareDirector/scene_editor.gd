@@ -647,9 +647,13 @@ func _fit_ui():
         var screen=DisplayServer.screen_get_size()
         if screen.x>0 and screen.y>0:
             safe=Rect2(Vector2(pixel_safe.position.x*size.x/screen.x,pixel_safe.position.y*size.y/screen.y),Vector2(pixel_safe.size.x*size.x/screen.x,pixel_safe.size.y*size.y/screen.y))
+    # Portrait must not be forced into two 150px rails that cover the
+    # entire viewport on smaller tablets. Reserve at least 38% of the safe
+    # screen for unobstructed 3D manipulation in either orientation.
     var margin=8.0
-    var rail_width=minf(230.0,maxf(150.0,(safe.size.x-200.0)*0.5))
-    var rail_height=maxf(120.0,safe.size.y-2.0*margin)
+    var usable_width=maxf(1.0,safe.size.x-4.0*margin)
+    var rail_width=minf(230.0,usable_width*0.29)
+    var rail_height=maxf(1.0,safe.size.y-2.0*margin)
     top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
     top_panel.position=safe.position+Vector2(margin,margin)
     top_panel.size=Vector2(rail_width,rail_height)
@@ -667,9 +671,9 @@ func _fit_ui():
             child.custom_minimum_size=Vector2.ZERO
             child.visible=controls_expanded
     if is_instance_valid(render_preview_panel):
-        var gap=maxf(80.0,safe.size.x-2.0*rail_width-4.0*margin)
+        var gap=maxf(1.0,safe.size.x-2.0*rail_width-4.0*margin)
         var preview_width=minf(340.0,gap)
-        var preview_height=minf(240.0,maxf(120.0,safe.size.y*.34))
+        var preview_height=minf(240.0,maxf(1.0,safe.size.y*.34))
         render_preview_panel.position=safe.position+Vector2((safe.size.x-preview_width)*.5,safe.size.y-preview_height-margin)
         render_preview_panel.size=Vector2(preview_width,preview_height)
         if not capturing:_refresh_render_viewport_size()
