@@ -84,13 +84,24 @@ class DirectorBridgeClient private constructor(
     }
 
     fun pull(): JSONObject = exchange("PULL")
+    private fun settingsAcknowledgement(reply: JSONObject): JSONObject {
+        require(reply.opt("type") == "ACK" && reply.opt("for") == "H3_SETTINGS") {
+            "Director did not acknowledge phone H3 settings"
+        }
+        return reply
+    }
+
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): JSONObject {
-        require(width > 0 && height > 0 && frames > 0 && fps.isFinite() && fps > 0)
-        return exchange("H3_SETTINGS", JSONObject()
-            .put("width", width).put("height", height).put("frames", frames).put("fps", fps))
+        require(width in 256..4096 && height in 256..4096 &&
+            width % 32 == 0 && height % 32 == 0 &&
+            frames in 1..1000 && fps.isFinite() && fps > 0 && fps <= 240.0) {
+            "Invalid H3 settings for Director bridge"
+        }
+        return settingsAcknowledgement(exchange("H3_SETTINGS", JSONObject()
+            .put("width", width).put("height", height).put("frames", frames).put("fps", fps)))
     }
     fun sendSettingsUnavailable(): JSONObject =
-        exchange("H3_SETTINGS", JSONObject().put("available", false))
+        settingsAcknowledgement(exchange("H3_SETTINGS", JSONObject().put("available", false)))
 
     fun sendRenderStatus(projectId: String, status: String, shotId: String, progress: Int, revision: Int): JSONObject {
         require(projectId.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
