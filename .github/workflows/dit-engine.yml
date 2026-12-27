@@ -20,6 +20,10 @@
 name: dit-engine
 
 on:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - '.github/workflows/dit-engine.yml'
   workflow_dispatch:
     inputs:
       hexagon_tag:
@@ -108,16 +112,16 @@ jobs:
           echo "SDCPP_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "GGML_SHA=$(git -C ggml rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Install NDK ${{ inputs.ndk_version }}
+      - name: Install NDK ${{ inputs.ndk_version || '29.0.14206865' }}
         run: |
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDK" --licenses >/dev/null 2>&1 || true
           # r29 has lived on the canary channel; try stable first so a released
           # build is preferred, then widen rather than fail on channel alone.
-          "$SDK" "ndk;${{ inputs.ndk_version }}" || "$SDK" --channel=3 "ndk;${{ inputs.ndk_version }}"
-          NDK="$ANDROID_HOME/ndk/${{ inputs.ndk_version }}"
+          "$SDK" "ndk;${{ inputs.ndk_version || '29.0.14206865' }}" || "$SDK" --channel=3 "ndk;${{ inputs.ndk_version || '29.0.14206865' }}"
+          NDK="$ANDROID_HOME/ndk/${{ inputs.ndk_version || '29.0.14206865' }}"
           if [ ! -d "$NDK" ]; then
-            echo "::error::NDK ${{ inputs.ndk_version }} did not install"; ls "$ANDROID_HOME/ndk" || true; exit 1
+            echo "::error::NDK ${{ inputs.ndk_version || '29.0.14206865' }} did not install"; ls "$ANDROID_HOME/ndk" || true; exit 1
           fi
           echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
 
@@ -128,7 +132,7 @@ jobs:
       - name: Extract the Hexagon SDK
         run: |
           set -euo pipefail
-          docker create --name hexsdk ghcr.io/snapdragon-toolchain/arm64-android:${{ inputs.hexagon_tag }}
+          docker create --name hexsdk ghcr.io/snapdragon-toolchain/arm64-android:${{ inputs.hexagon_tag || 'v0.7' }}
           DEST="$RUNNER_TEMP/hexsdk"
           mkdir -p "$DEST"
           # NOT plain `docker cp DIR DEST`. That replays the image's own modes as
@@ -177,7 +181,7 @@ jobs:
       # not. `git diff --quiet` returns non-zero when the tree changed, so an
       # unchanged tree is the error.
       - name: Apply patch
-        if: inputs.patch != '' || inputs.director_abi113
+        if: inputs.patch != '' || inputs.director_abi113 || github.event_name == 'push'
         run: |
           set -euo pipefail
           SDCPP=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
@@ -194,7 +198,7 @@ jobs:
           # 35600769616 a byte-identical rebuild reported as a success.
           # Director builds always use the complete pinned ABI 111 production
           # lineage, not an operator-supplied partial patch selection.
-          if [ "${{ inputs.director_abi113 }}" = "true" ]; then
+          if [ "${{ inputs.director_abi113 || github.event_name == 'push' }}" = "true" ]; then
             test -z "${{ inputs.patch }}" || { echo "::error::Do not override the Director production patch series"; exit 1; }
             mapfile -t patches < <(grep '^backend-patches/dit/' nightmare/backend-patches/dit/series)
           else
@@ -236,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/nightmare-director-wifidirect-build"
-          test "${{ inputs.local_dream_ref }}" = "v3.0.0-alpha.4"
+          test "${{ inputs.local_dream_ref || 'v3.0.0-alpha.4' }}" = "v3.0.0-alpha.4"
           test -z "${{ inputs.sdcpp_ref }}"
           src="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp"
           vendor="$src/3rdparty/stable-diffusion.cpp"
