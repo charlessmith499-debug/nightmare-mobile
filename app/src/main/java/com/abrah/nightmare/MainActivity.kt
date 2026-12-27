@@ -412,7 +412,14 @@ fun HarnessScreen(
         if (directorBridge.connected) directorBridge.publishSettings(directorH3)
     }
     if (directorBridgeOpen) {
-        com.abrah.nightmare.ui.DirectorBridgePanel(directorBridge, directorH3) { directorBridgeOpen = false }
+        com.abrah.nightmare.ui.DirectorBridgePanel(
+            directorBridge, directorH3,
+            onStartRendering = {
+                vm.runDirectorQueue(directorBridge.activeRenderConnection())
+                directorBridgeOpen = false
+            },
+            onDismiss = { directorBridgeOpen = false },
+        )
     }
     // ⭐ …and the "Save, then open" answer of the unsaved-flow dialog raises the same one.
     // ⚠ Against the last ask HANDLED, saved across recreation: `saveAsk` only grows and the
