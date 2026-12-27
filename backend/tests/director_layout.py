@@ -87,6 +87,36 @@ int main() {
     assert(ref.sequence_segments[1].kind==SequenceKind::CONDITION_VIDEO);
     assert(ref.sequence_segments[1].index==0);
     assert(ref.positions.size()==static_cast<size_t>(ref.video_segment.end)*3);
+    // ABI 113: verify all supported identity counts, with identity references
+    // preceding the four timed pose guides. Every pose must retain its
+    // absolute pixel-frame timestamp relative to the target video origin.
+    for (int identity_count=1; identity_count<=4; ++identity_count) {
+        std::vector<V> input;
+        std::vector<MiniMaxH3ReferenceBlock> identity_refs;
+        for (int n=0; n<identity_count; ++n) {
+            input.push_back(V({4+n,4,1}));
+            identity_refs.push_back({MiniMaxH3ReferenceKind::IMAGE,n,-1});
+        }
+        input.insert(input.end(), guides.begin(), guides.end());
+        auto result=Harness::build_layout(2,5,4,4,2,input,{},
+                                         I({4},{0,4,12,16}),identity_refs,I{},.5f,.5f);
+        assert(result.sequence_segments.size()==static_cast<size_t>(identity_count+7));
+        const float origin=result.positions.at(result.video_segment.start*3);
+        assert(result.positions.at(result.audio_segment.start*3)==origin);
+        for (int n=0; n<identity_count; ++n) {
+            const auto& seg=result.sequence_segments.at(1+n);
+            assert(seg.kind==SequenceKind::CONDITION_VIDEO && seg.index==n);
+            assert(result.positions.at(seg.start*3)<origin);
+        }
+        const int frame_numbers[]={0,4,12,16};
+        for (int n=0; n<4; ++n) {
+            const auto& seg=result.sequence_segments.at(1+identity_count+n);
+            assert(seg.kind==SequenceKind::CONDITION_VIDEO &&
+                   seg.index==identity_count+n);
+            assert(std::abs(result.positions.at(seg.start*3) -
+                   (origin+frame_numbers[n]*5.f/3.f))<.001f);
+        }
+    }
     // Different spatial dimensions and temporal depths exercise real token accounting.
     auto mixed=Harness::build_layout(3,1,6,4,1,{V({6,4,2}),V({4,6,1})},{},I({2},{0,0}),{},I{},.25f,.75f);
     assert(mixed.sequence_segments.size()==5);
