@@ -414,7 +414,16 @@ fun HarnessScreen(
             // After process death the durable phone lease must be replayed,
             // never silently replaced by a new PULL. Only a fresh authenticated
             // socket may restart the normal generation owner.
-            if (directorH3 != null && directorBridge.hasInterruptedRender()) {
+            // An authenticated tablet connection is the opt-in for the phone
+            // to service the Director shot calendar. The worker polls for
+            // tablet leases and renders them sequentially; no phone-side
+            // approval is required for each shot. Fail closed until the exact
+            // paired ABI 113 runtime has been activated.
+            if (directorH3 != null && !vm.busy &&
+                com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(
+                    applicationContext
+                )
+            ) {
                 vm.runDirectorQueue(directorBridge.activeRenderConnection())
             }
         }
