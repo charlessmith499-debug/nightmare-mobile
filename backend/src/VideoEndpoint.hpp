@@ -34,9 +34,11 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                                httplib::Response &res) {
     const int abi = pipeline->activeVideoAbi();
     const bool h3 = abi != 0 && pipeline->isH3();
+    // The active /video handler still rejects all Director fields. Do not
+    // advertise staged engine ABI support as usable endpoint functionality.
     res.set_content(nlohmann::json{
         {"version", 1}, {"engine_abi", abi}, {"h3", h3},
-        {"timed_guides", directorTimedGuidesAvailable(abi, h3)}}.dump(),
+        {"timed_guides", false}, {"director_identities", false}}.dump(),
         "application/json");
   });
   svr.Post("/pause", [](const httplib::Request &request, httplib::Response &res) {
