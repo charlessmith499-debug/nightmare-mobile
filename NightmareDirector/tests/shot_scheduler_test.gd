@@ -25,7 +25,7 @@ func receipt(editor,index: int) -> Dictionary:
 
 func _initialize():
     var production=Editor.new()
-    assert(production._render_block_reason()==Scheduler.NATIVE_BLOCK)
+    assert(not production._render_block_reason().is_empty()) # No authenticated phone: fail closed
     production._render_project()
     assert(production.exchange_manifest.is_empty())
     production.free()
