@@ -60,6 +60,9 @@ class DirectorBridgeClientTest {
                         val request = JSONObject(reader.readLine())
                         requests.add(request)
                         val response = JSONObject().put("type", reply)
+                        if (request.getString("type") == "H3_SETTINGS") {
+                            response.put("for", "H3_SETTINGS")
+                        }
                         if (request.getString("type") == "RENDER_STATUS") {
                             val payload = request.getJSONObject("payload")
                             response.put("for", "RENDER_STATUS")
