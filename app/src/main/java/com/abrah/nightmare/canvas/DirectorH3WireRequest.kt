@@ -212,6 +212,15 @@ object DirectorH3WireRequest {
         require(file.isFile && file.length() in 32L..16_000_000L) {
             "Invalid Director identity photo"
         }
+        // PNG guides and PNG actor photos are already validated by the
+        // dependency-free PNG parser. Keep this path usable by Android JVM
+        // tests and avoid an unnecessary full-resolution Bitmap allocation.
+        file.inputStream().use { stream ->
+            val signature = ByteArray(8)
+            if (stream.read(signature) == 8 && signature.contentEquals(byteArrayOf(
+                    0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
+                ))) return png(file, null)
+        }
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
         require(bounds.outWidth in 32..2048 && bounds.outHeight in 32..2048 &&
