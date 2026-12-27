@@ -432,7 +432,9 @@ fun HarnessScreen(
                     java.io.File(directorAndroidContext.noBackupFilesDir, "director-pending-v1.json")
                 )
                 while (directorBridge.connected) {
-                    if (!vm.busy && !directorAutoPaused) {
+                    if (com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
+                        directorBridge.connected, vm.busy, directorAutoPaused
+                    )) {
                         val pending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             lease.load()
                         }
