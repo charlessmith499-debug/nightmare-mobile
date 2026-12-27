@@ -83,6 +83,34 @@ internal object DirectorAbi113Bundle {
         return restored
     }
 
+    /** Validate every installed native library against the paired manifest.
+     * A marker alone is not proof that an interrupted or damaged runtime is usable.
+     */
+    fun activeRuntimeVerified(context: Context): Boolean = runCatching {
+        val runtime = BackendProcess.runtimeDir(context)
+        val candidate = File(context.noBackupFilesDir, "director-abi113-candidates/verified")
+        val manifest = JSONObject(File(candidate, "director-abi113-manifest.json").readText())
+        if (manifest.getInt("native_abi") != ABI ||
+            !matchingApkBackend(context) ||
+            File(runtime, ".director-abi113-rollback").exists()) return@runCatching false
+        val marker = File(runtime, ".director-abi113-active")
+        if (!marker.isFile || marker.readText() !=
+            manifest.getString("engine_run") + ":" + manifest.getString("backend_run")) {
+            return@runCatching false
+        }
+        val entries = manifest.getJSONArray("files")
+        for (name in listOf("libdit_engine.so", "libggml-htp-v79.so", "libggml-htp-v81.so")) {
+            val record = (0 until entries.length()).map { entries.getJSONObject(it) }
+                .single { it.getString("name") == name }
+            val installed = File(runtime, name)
+            if (!installed.isFile || installed.length() != record.getLong("bytes") ||
+                !sha(installed).equals(record.getString("sha256"), true)) {
+                return@runCatching false
+            }
+        }
+        true
+    }.getOrDefault(false)
+
     /** A candidate is usable only with the exact backend executable installed
      * by the APK. This prevents ABI 113 engine / ABI 111 backend mixing.
      * No downloaded ELF is ever executed from writable storage.
