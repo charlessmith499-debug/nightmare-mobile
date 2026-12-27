@@ -50,6 +50,28 @@ internal object DirectorAbi113Bundle {
         }
     }
 
+    /** A candidate is usable only with the exact backend executable installed
+     * by the APK. This prevents ABI 113 engine / ABI 111 backend mixing.
+     * No downloaded ELF is ever executed from writable storage.
+     */
+    fun matchingApkBackend(context: Context): Boolean {
+        val candidate = File(context.noBackupFilesDir, "director-abi113-candidates/verified")
+        val manifest = runCatching {
+            JSONObject(File(candidate, "director-abi113-manifest.json").readText())
+        }.getOrNull() ?: return false
+        if (manifest.optInt("native_abi") != ABI) return false
+        val records = manifest.optJSONArray("files") ?: return false
+        var record: JSONObject? = null
+        for (i in 0 until records.length()) {
+            val item = records.optJSONObject(i) ?: return false
+            if (item.optString("name") == BackendProcess.EXECUTABLE) record = item
+        }
+        val entry = record ?: return false
+        val installed = File(context.applicationInfo.nativeLibraryDir, BackendProcess.EXECUTABLE)
+        return installed.isFile && installed.length() == entry.optLong("bytes") &&
+            runCatching { sha(installed).equals(entry.getString("sha256"), true) }.getOrDefault(false)
+    }
+
     /**
      * Source is an extracted CI pairing artifact directory. All files must be
      * direct children; manifest names cannot escape the source directory.
