@@ -1,5 +1,8 @@
 name: Director ABI 113 paired phone runtime (no APK)
 on:
+  workflow_run:
+    workflows: [backend]
+    types: [completed]
   workflow_dispatch:
     inputs:
       engine_run:
@@ -14,15 +17,15 @@ permissions:
   actions: read
 jobs:
   pair:
-    if: github.ref == 'refs/heads/nightmare-director-wifidirect-build'
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightmare-director-wifidirect-build') || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'nightmare-director-wifidirect-build' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Download pinned native engine and phone backend
         env:
           GH_TOKEN: ${{ github.token }}
-          ENGINE_RUN: ${{ inputs.engine_run }}
-          BACKEND_RUN: ${{ inputs.backend_run }}
+          ENGINE_RUN: ${{ inputs.engine_run || '52165218312' }}
+          BACKEND_RUN: ${{ inputs.backend_run || github.event.workflow_run.id }}
         run: |
           set -euo pipefail
           mkdir -p staging/engine staging/backend
@@ -31,7 +34,7 @@ jobs:
       - name: Verify complete matching native payload and produce installation manifest
         env:
           ENGINE_RUN: ${{ inputs.engine_run }}
-          BACKEND_RUN: ${{ inputs.backend_run }}
+          BACKEND_RUN: ${{ inputs.backend_run || github.event.workflow_run.id }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
