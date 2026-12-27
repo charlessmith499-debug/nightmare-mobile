@@ -141,6 +141,27 @@ class DirectorMediaTransferTest {
         } finally { directory.deleteRecursively() }
     }
 
+    @Test fun damagedCompletedMediaCacheIsDownloadedAgain() {
+        val directory = java.nio.file.Files.createTempDirectory("director-media-repair").toFile()
+        try {
+            val original = DirectorMediaTransfer.download(payload(), directory, ::reply).getValue(source)
+            assertArrayEquals(bytes, original.readBytes())
+            val corrupted = original.readBytes()
+            corrupted[0] = (corrupted[0].toInt() xor 1).toByte()
+            original.writeBytes(corrupted)
+            var requests = 0
+            val repaired = DirectorMediaTransfer.download(payload(), directory) {
+                requests++
+                reply(it)
+            }.getValue(source)
+            assertTrue("Corrupt cache must trigger a fresh download", requests > 0)
+            assertArrayEquals(bytes, repaired.readBytes())
+            assertEquals(hash, DirectorMediaTransfer.hash(repaired))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun rejectsCorruptWrongRevisionAndUnsafeManifest() {
         val directory = java.nio.file.Files.createTempDirectory("director-media-invalid").toFile()
         try {
