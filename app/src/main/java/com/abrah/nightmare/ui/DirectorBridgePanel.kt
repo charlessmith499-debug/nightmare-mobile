@@ -1,6 +1,8 @@
 package com.abrah.nightmare.ui
 
 import android.app.Application
+import android.net.Uri
+import com.abrah.nightmare.DirectorAbi113Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -94,6 +96,27 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun permissionDenied() { message = "Nearby devices permission is required for Wi-Fi Direct." }
+
+    var nativeBundleMessage by mutableStateOf("")
+        private set
+
+    fun importPairedNativeBundle(uri: Uri) {
+        nativeBundleMessage = "Verifying paired ABI 113 runtime…"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    DirectorAbi113Bundle.importArtifactZip(getApplication<Application>(), uri)
+                    DirectorAbi113Bundle.matchingApkBackend(getApplication<Application>())
+                }
+            }
+            nativeBundleMessage = result.fold(
+                onSuccess = { matches -> if (matches)
+                    "ABI 113 bundle verified and staged. Matching APK backend present; activation requires stopped backend."
+                else "ABI 113 bundle verified and staged. This phone APK does not contain the matching native backend; activation blocked." },
+                onFailure = { "ABI 113 import rejected: ${it.message.orEmpty().take(160)}" },
+            )
+        }
+    }
 
     fun discover() {
         try {
@@ -262,6 +285,9 @@ fun DirectorBridgePanel(
     // Pairing credentials remain only in this dialog and the active session.
     var pairing by remember { mutableStateOf("") }
     var deviceAddress by remember { mutableStateOf("") }
+    val nativeBundlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) bridge.importPairedNativeBundle(uri)
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) bridge.discover() else bridge.permissionDenied()
     }
@@ -291,6 +317,11 @@ fun DirectorBridgePanel(
                 } else Text("Open a flow with exactly one H3 node to share its settings.")
                 if (bridge.settingsMessage.isNotEmpty()) Text(bridge.settingsMessage)
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
+                if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
+                StudioOutlinedButton(
+                    onClick = { nativeBundlePicker.launch(arrayOf("application/zip", "application/octet-stream")) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Import verified ABI 113 runtime ZIP") }
                 StudioOutlinedButton(
                     onClick = { bridge.receiveQueuedMedia(settings) },
                     enabled = bridge.connected && !bridge.mediaBusy,
