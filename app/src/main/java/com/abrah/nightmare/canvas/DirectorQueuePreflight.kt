@@ -8,6 +8,9 @@ import org.json.JSONObject
  * Assembly is terminal and is never written into the shot lease journal.
  */
 internal object DirectorQueuePreflight {
+    fun shouldPoll(connected: Boolean, busy: Boolean, paused: Boolean): Boolean =
+        connected && !busy && !paused
+
     fun accept(envelope: JSONObject?, lease: DirectorPendingLease): JSONObject? {
         if (envelope == null || envelope.optString("type") == "EMPTY") return null
         require(envelope.optString("type") == "QUEUED") {
