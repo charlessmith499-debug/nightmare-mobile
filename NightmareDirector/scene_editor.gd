@@ -607,6 +607,11 @@ func _render_viewport_spec() -> Dictionary:
     var viewport_size=get_viewport().get_visible_rect().size
     var source=Vector2(maxf(2,viewport_size.x),maxf(2,viewport_size.y))
     var title="Shot preview · editor aspect"
+    # Preserve a visible warning for a malformed phone settings report.
+    # phone_settings() intentionally filters invalid dimensions to {}.
+    var reported=director_bridge.control_state.get("H3_SETTINGS",{})
+    if reported is Dictionary and not reported.is_empty() and phone.is_empty() and not director_bridge.phone_settings_unavailable():
+        title="Shot preview · editor aspect (invalid phone aspect)"
     if not phone.is_empty():
         var ratio=float(phone.width)/float(phone.height)
         # A corrupted or impractically extreme report cannot cause unsafe
