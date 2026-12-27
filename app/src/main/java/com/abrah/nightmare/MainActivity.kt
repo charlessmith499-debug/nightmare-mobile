@@ -411,7 +411,7 @@ fun HarnessScreen(
     val directorAndroidContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
         if (directorBridge.connected) {
-            directorBridge.publishSettings(directorH3)
+            val settingsAccepted = directorBridge.publishSettings(directorH3)
             // After process death the durable phone lease must be replayed,
             // never silently replaced by a new PULL. Only a fresh authenticated
             // socket may restart the normal generation owner.
@@ -420,7 +420,7 @@ fun HarnessScreen(
             // tablet leases and renders them sequentially; no phone-side
             // approval is required for each shot. Fail closed until the exact
             // paired ABI 113 runtime has been activated.
-            if (directorH3 != null && !vm.busy &&
+            if (settingsAccepted && directorH3 != null && !vm.busy &&
                 com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(
                     directorAndroidContext
                 )
