@@ -50,6 +50,39 @@ internal object DirectorAbi113Bundle {
         }
     }
 
+    /**
+     * Recover an interrupted multi-library activation before starting a new
+     * one. Never discard an existing rollback directory without restoring it.
+     */
+    @Synchronized
+    fun recoverInterruptedActivation(context: Context): Boolean {
+        val runtime = BackendProcess.runtimeDir(context)
+        val rollback = File(runtime, ".director-abi113-rollback")
+        if (!rollback.exists()) return true
+        File(runtime, ".director-abi113-active").delete()
+        var restored = true
+        for (name in listOf("libdit_engine.so", "libggml-htp-v79.so", "libggml-htp-v81.so")) {
+            val backup = File(rollback, name)
+            if (!backup.exists()) continue
+            val target = File(runtime, name)
+            val temporary = File(runtime, "$" + "{name}.interrupted")
+            temporary.delete()
+            if (target.exists() && !target.renameTo(temporary)) {
+                restored = false
+                continue
+            }
+            if (backup.renameTo(target)) {
+                temporary.delete()
+            } else {
+                if (temporary.exists()) temporary.renameTo(target)
+                restored = false
+            }
+        }
+        if (restored && rollback.listFiles().orEmpty().isEmpty()) rollback.deleteRecursively()
+        BackendProcess.forgetRuntime()
+        return restored
+    }
+
     /** A candidate is usable only with the exact backend executable installed
      * by the APK. This prevents ABI 113 engine / ABI 111 backend mixing.
      * No downloaded ELF is ever executed from writable storage.
@@ -81,6 +114,7 @@ internal object DirectorAbi113Bundle {
     @Synchronized
     fun activateEngine(context: Context, backendStopped: Boolean): Boolean {
         if (!backendStopped || !matchingApkBackend(context)) return false
+        if (!recoverInterruptedActivation(context)) return false
         val candidate = File(context.noBackupFilesDir, "director-abi113-candidates/verified")
         val manifest = JSONObject(File(candidate, "director-abi113-manifest.json").readText())
         val records = manifest.getJSONArray("files")
@@ -107,7 +141,7 @@ internal object DirectorAbi113Bundle {
             // destinations before swapping any of them; on failure restore
             // every original and leave the activation marker absent.
             val rollback = File(runtime, ".director-abi113-rollback")
-            rollback.deleteRecursively()
+            require(!rollback.exists()) { "Unrecovered Director runtime backup" }
             check(rollback.mkdirs())
             val marker = File(runtime, ".director-abi113-active")
             marker.delete()
