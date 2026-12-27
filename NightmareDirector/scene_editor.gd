@@ -3992,9 +3992,17 @@ func _render_project() -> void:
         _message(reason)
         return
     _commit_fields()
-    if timeline.shots.is_empty() or not timeline.guide_readiness_report().ready or not timeline.dialogue_issues().is_empty():
-        _message("Check shot guides and dialogue assignments before rendering.")
+    if capturing or guide_batch_active:return
+    if timeline.shots.is_empty() or not timeline.dialogue_issues().is_empty():
+        _message("Create shots and check dialogue assignments before rendering.")
         return
+    # Pasted shot calendars and newly created scenes can have saved poses
+    # without guide images. Prepare them automatically on Render.
+    if not timeline.guide_readiness_report().ready:
+        await _render_missing_pose_guides()
+        if not timeline.guide_readiness_report().ready:
+            _message("Could not prepare all shot guides. Check saved poses.")
+            return
     if not save_scene():return
     exchange_manifest={}
     _exchange_prepare()
