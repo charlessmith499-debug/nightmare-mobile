@@ -144,8 +144,8 @@ static func expand_rotation_samples(plan: Dictionary, first_frame: int=1, last_f
     return {"phases":expanded,"lead_actor":plan.lead_actor,"follow_actor":plan.follow_actor,"handhold":plan.handhold}
 
 ## Split rotation phases into export-safe shot groups without discarding phases.
-## Each group reserves start/end guides; continuous follow-on shots inherit
-## their start guide, leaving up to three new guides (end plus intermediates).
+## One opening guide plus the authored phases. The final phase is the end
+## guide, so an inherited start still consumes exactly one slot.
 ## This is planning metadata only, not automatic H3 rendering.
 static func partition_for_guide_budget(plan: Dictionary, max_guides: int=4, motion_context: bool=false) -> Dictionary:
     if plan.has("error"):return plan
@@ -157,15 +157,14 @@ static func partition_for_guide_budget(plan: Dictionary, max_guides: int=4, moti
     while cursor<phases.size():
         var continuation=not groups.is_empty()
         var history=2 if motion_context and continuation else 0
-        var inherited_start=1 if continuation else 0
-        var capacity=max_guides-history-2+inherited_start
+        var capacity=max_guides-history-1
         if capacity<1:
             return {"error":"Motion context leaves no room for intermediate choreography guides."}
         var count=min(capacity,phases.size()-cursor)
         var chunk=[]
         for i in range(cursor,cursor+count):
             chunk.append(phases[i].duplicate(true))
-        var timed_guides=count+2-inherited_start
+        var timed_guides=count+1
         groups.append({"phases":chunk,"continuous":continuation,"timed_guides":timed_guides,"motion_history":history,"total_guides":timed_guides+history,"start_phase_index":cursor,"end_phase_index":cursor+count-1})
         cursor+=count
     return {"groups":groups,"total_phases":phases.size(),"max_guides":max_guides,"motion_context":motion_context}

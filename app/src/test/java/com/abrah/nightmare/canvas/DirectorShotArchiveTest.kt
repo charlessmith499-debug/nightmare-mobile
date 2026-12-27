@@ -213,6 +213,16 @@ class DirectorShotArchiveTest {
         }
     }
 
+    @Test fun noReportedAbiCanAuthorizeUnverifiedInference() {
+        for (abi in listOf(111,112,113,114,999)) {
+            val report = JSONObject().put("version",1).put("engine_abi",abi).put("h3",true)
+                .put("timed_guides",true).put("director_identities",true)
+            assertThrows(IllegalStateException::class.java) {
+                DirectorH3WireRequest.requireExecution(200,report.toString())
+            }
+        }
+    }
+
     @Test fun rejectsMoreThanFourConditionedGuides() {
         val dir = createTempDir(prefix = "director-budget-")
         try {
@@ -223,6 +233,14 @@ class DirectorShotArchiveTest {
             val shot = DirectorShotArchive.MaterializedShot(
                 1, "Motion", start, end, mids, "cut", "", "", ""
             )
+            val first = shot.copy(keyframes=emptyList())
+            val next = shot.copy(index=2, startGuide=end, transition="continuous")
+            assertThrows(IllegalArgumentException::class.java) { DirectorShotArchive.renderPlan(listOf(first,next)) }
+            val cut = first.copy(index=2, action="Director guide frame 27 of 55: grasp", keyframes=listOf(27 to end))
+            val plan = DirectorShotArchive.renderPlanForH3(listOf(first,cut),73)
+            assertEquals(73,plan[1].firstGlobalFrame)
+            assertEquals(145,plan[1].lastGlobalFrame)
+            assertTrue(plan[1].prompt.contains("Director guide frame 35 of 72: grasp"))
             try {
                 DirectorShotArchive.renderPlan(listOf(shot))
                 fail("Five conditioned guides must fail")
@@ -404,6 +422,7 @@ class DirectorShotArchiveTest {
             for (phrase in listOf("Dance", "[Shot 2]", "Turn", "Pan left", "S1 says hello", "Steps", "At local frame 60: Hold"))
                 assertTrue(prompt.contains(phrase))
             assertFalse(prompt.contains("Stale shot"))
+            assertTrue(prompt.contains("The target video lasts 5.17 seconds."))
             queued.put("depends_on","shot_0003")
             assertThrows(IllegalArgumentException::class.java) { prepare() }
             queued.put("depends_on","").put("previous_ending_frames",JSONArray())

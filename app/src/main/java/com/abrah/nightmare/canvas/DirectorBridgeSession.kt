@@ -81,6 +81,11 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         reserveGroupOwner(host)?.let(::openReservedOwner)
     }
 
+    // The worker must stay bound to this socket. A replacement pairing may
+    // never inherit the previous peer's in-flight result or telemetry.
+    @Synchronized internal fun workerClient(): DirectorBridgeClient =
+        checkNotNull(client) { "Director bridge disconnected" }
+
     private fun <T> exchangeActive(block: (DirectorBridgeClient) -> T): T {
         val active = synchronized(this) {
             client ?: throw IllegalStateException("Director bridge disconnected")
@@ -111,8 +116,9 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject =
         exchangeActive { it.submitShotResult(result, images) }
 
-    internal fun finishAssembly(envelope: JSONObject, assemble: (JSONObject, String) -> java.io.File): java.io.File =
+    internal fun finishAssembly(envelope: JSONObject, expected: DirectorBridgeClient, assemble: (JSONObject, String) -> java.io.File): java.io.File =
         exchangeActive { active ->
+            check(active === expected) { "Director socket changed" }
             require(envelope.get("type") == "QUEUED")
             val filename = envelope.getString("filename")
             require(Regex("PROJECT_ASSEMBLE_[a-f0-9]{64}[.]json").matches(filename))

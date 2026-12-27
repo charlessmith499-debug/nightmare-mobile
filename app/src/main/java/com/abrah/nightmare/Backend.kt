@@ -1039,7 +1039,13 @@ object Ops {
         /** ⭐ Backend 033: an NMV1 control video's PATH (too big for base64) and the reference picture. */
         controlVideo: String? = null,
         refPng: ByteArray? = null,
+        director: com.abrah.nightmare.canvas.DirectorH3WireRequest.PreparedLiveShot? = null,
     ): Result<Clip> {
+        if (director != null) {
+            require(startPng == null && controlVideo == null && refPng == null)
+            val status = Backend.probe("/director/capabilities")
+            com.abrah.nightmare.canvas.DirectorH3WireRequest.requireExecution(status.code, status.body)
+        }
         val body = JSONObject()
             .put("prompt", prompt)
             .put("negative_prompt", negative)
@@ -1060,6 +1066,18 @@ object Ops {
             .apply { if (vaeTileSize > 0) put("vae_tile_size", vaeTileSize) }
             .put("out", out)
             .apply {
+                // Keep the selected node's sampler, adapters and resource settings.
+                // Only the verified snapshot supplies Director image fields.
+                if (director != null) {
+                    val wire = director.wire
+                    require(wire.getInt("width") == width && wire.getInt("height") == height &&
+                        wire.getInt("frames") == frames && wire.getInt("fps") == fps)
+                    put("image", wire.getString("image"))
+                    put("end_image", wire.getString("end_image"))
+                    put("timed_guides", wire.getJSONArray("timed_guides"))
+                    if (wire.has("director_identities"))
+                        put("director_identities", wire.getJSONArray("director_identities"))
+                }
                 if (startPng != null) {
                     put("image", android.util.Base64.encodeToString(startPng, android.util.Base64.NO_WRAP))
                 }

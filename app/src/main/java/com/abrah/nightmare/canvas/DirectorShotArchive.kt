@@ -114,7 +114,14 @@ object DirectorShotArchive {
             require(frames.map { it.first } == frames.map { it.first }.sorted().distinct()) {
                 "Director keyframes collide at selected H3 duration"
             }
-            shot.copy(keyframes = frames)
+            // Only generated Director event prefixes carry the editor's 0..55 clock.
+            // Dialogue and quoted/user-authored frame numbers are left unchanged.
+            val timing = shot.keyframes.map { it.first }.zip(frames.map { it.first }).toMap()
+            val action = Regex("(?m)^Director guide frame ([0-9]+) of 55:").replace(shot.action) { event ->
+                val target = timing[event.groupValues[1].toIntOrNull()]
+                if (target == null) event.value else "Director guide frame $target of $last:"
+            }
+            shot.copy(keyframes = frames, action = action)
         }
         return renderPlan(mapped, selectedFrames)
     }
@@ -123,6 +130,7 @@ object DirectorShotArchive {
         require(framesPerShot in 2..10000) { "Invalid H3 frames per shot" }
         val lastFrame = framesPerShot - 1
         require(shots.isNotEmpty()) { "Director render plan has no shots" }
+        var cursor = 0
         return shots.mapIndexed { i, shot ->
             require(shot.index == i + 1) { "Director shots must be in order" }
             require(shot.transition == "cut" || shot.transition == "continuous") {
@@ -142,12 +150,9 @@ object DirectorShotArchive {
             require(guides.map { it.frame } == guides.map { it.frame }.sorted().distinct()) {
                 "Director timed guides must be strictly ordered"
             }
-            // ABI114 counts a continuous opening boundary as inherited,
-            // not as a newly conditioned image. Preserve its frame in the
-            // timeline while enforcing the actual per-shot conditioning budget.
-            val inherited = i > 0 && shot.transition == "continuous"
-            val conditionedGuides = guides.size - if (inherited) 1 else 0
-            require(conditionedGuides <= 4) {
+            // Inheritance changes the source of frame zero. The wrapper still
+            // consumes that picture in addition to the interior and end guides.
+            require(guides.size <= 4) {
                 "Director shot ${shot.index} exceeds H3 four-guide conditioning budget"
             }
             require(guides.all { it.image.isFile }) { "Director guide missing on disk" }
@@ -158,7 +163,11 @@ object DirectorShotArchive {
                 if (shot.dialogue.isNotBlank()) append("\nDialogue: ").append(shot.dialogue.trim())
                 if (shot.sound.isNotBlank()) append("\nSound: ").append(shot.sound.trim())
             }
-            RenderShot(shot.index, prompt, shot.transition, guides, i * lastFrame, (i + 1) * lastFrame)
+            val first = cursor
+            cursor = Math.addExact(first, lastFrame)
+            val rendered = RenderShot(shot.index, prompt, shot.transition, guides, first, cursor)
+            if (shots.getOrNull(i+1)?.transition == "cut") cursor = Math.addExact(cursor, 1)
+            rendered
         }
     }
 
@@ -315,12 +324,10 @@ object DirectorShotArchive {
                     guide(shot.optString("end_guide"), "shot ${i + 1} end"), keyframes,
                     transition, shot.optString("camera"), shot.optString("dialogue"), shot.optString("sound"))
             }
-            // Recompute the actual ABI114 limit rather than trusting the exporter's report.
-            // A continuous shot inherits its opening boundary from the prior shot.
+            // The legacy manifest name is retained for old ZIPs. Never trust
+            // its optimistic accounting for inherited start frames.
             shots.forEachIndexed { i, shot ->
-                val transition = shotArray.getJSONObject(i).optString("transition", "continuous")
-                val inherited = i > 0 && transition == "continuous"
-                val guideCount = shot.keyframes.size + if (inherited) 1 else 2
+                val guideCount = shot.keyframes.size + 2
                 require(guideCount <= 4) {
                     "Director shot ${i + 1} uses $guideCount guides; H3 supports at most 4"
                 }

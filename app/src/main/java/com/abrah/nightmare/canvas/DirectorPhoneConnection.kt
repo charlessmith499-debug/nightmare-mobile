@@ -116,13 +116,18 @@ class DirectorPhoneConnection(
         openOnWorker(pending)
         return true
     }
+    internal fun workerClient(): DirectorBridgeClient {
+        check(!closed)
+        return session.workerClient()
+    }
+
     private val outputs get() = java.io.File(appContext.noBackupFilesDir, "director-output-v1")
 
     /** Called by the phone worker only after a complete assembly request is pulled. */
     internal fun assembleProject(envelope: org.json.JSONObject, settings: DirectorH3WireRequest.Settings,
-                                 cancelled: () -> Boolean): java.io.File {
+                                 expected: DirectorBridgeClient, cancelled: () -> Boolean): java.io.File {
         check(!closed)
-        return session.finishAssembly(envelope) { request, key ->
+        return session.finishAssembly(envelope, expected) { request, key ->
             DirectorAssembly.assemble(outputs, java.io.File(appContext.cacheDir, "director-media-v1"),
                 request, key, settings.fps) { closed || cancelled() }
         }

@@ -67,7 +67,7 @@ func _initialize() -> void:
     assert(not groups.has("error"))
     var phases_seen=0
     for group in groups.groups:
-        assert(group.total_guides<=4)
+        assert(group.total_guides<=4 and group.timed_guides==group.phases.size()+1)
         assert(group.continuous==(phases_seen>0))
         assert(group.start_phase_index==phases_seen)
         phases_seen+=group.phases.size()
@@ -76,7 +76,7 @@ func _initialize() -> void:
     assert(not with_history.has("error"))
     phases_seen=0
     for group in with_history.groups:
-        assert(group.total_guides<=4)
+        assert(group.total_guides<=4 and group.timed_guides==group.phases.size()+1)
         phases_seen+=group.phases.size()
     assert(phases_seen==32)
     assert(Planner.partition_for_guide_budget(quarter,2,true).has("error"))

@@ -571,12 +571,22 @@ object WanVideoNode : NodeType {
     internal suspend fun runClip(
         ctx: NodeCtx, node: Node, inputs: Map<String, Value>,
         spec: com.abrah.nightmare.ModelSpec, driving: WanFun.Driving?,
+        director: com.abrah.nightmare.canvas.DirectorH3WireRequest.PreparedLiveShot? = null,
+        telemetry: (Ops.Progress) -> Unit = {},
     ): Map<String, Value> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val android = ctx.android
             ?: throw IllegalStateException(
                 "node \"${node.id}\": the video path needs a platform context and this executor has none"
             )
+        if (director != null) {
+            require(node.type == H3Node.name && ctx.host === com.abrah.nightmare.BackendHost &&
+                driving == null && inputs.keys == setOf("prompt"))
+            val required = if (director.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
+            require(spec == required)
+            val status = com.abrah.nightmare.Backend.probe("/director/capabilities")
+            com.abrah.nightmare.canvas.DirectorH3WireRequest.requireExecution(status.code, status.body)
+        }
         val wired = inputs["prompt"] as? Value.Prompt
             ?: throw IllegalArgumentException(
                 "node \"${node.id}\": nothing is wired into \"prompt\". " +
@@ -763,6 +773,9 @@ object WanVideoNode : NodeType {
         // ⭐⭐ Parts ([WanParts]): not Motion transfer (its own parts), not a one-frame still.
         val partCount = if (driving == null && frames > 1) WanParts.countOf(p) else 1
         // ⚠ A later part starts on the last frame of the one before: a first frame, which sd.cpp refuses beside a reference.
+        if (director != null) require(partCount == 1 && !smooth) {
+            "A Director shot requires one native clip at the negotiated frame rate"
+        }
         if (partCount > 1 && h3Ref != null) throw IllegalArgumentException(
             "node \"${node.id}\": a reference clip is one part. Set Parts to 1, or continue it from its last frame without the reference"
         )
@@ -786,6 +799,7 @@ object WanVideoNode : NodeType {
                 spec.id.takeIf { profileOf(node.type) != TURBO }?.let { "model=$it" },
                 vaeTile.takeIf { it > 0 }?.let { "vae_tile=$it" },
                 "smooth=2x".takeIf { smooth },
+                director?.let { "director=${it.projectId}/${it.shotId}/${it.revision}" },
                 // ⭐ Parts: their count, prompts and colour lock make different frames.
                 partCount.takeIf { it > 1 }?.let { "parts=$it/${partPrompts.joinToString("\u0001")}/lock=$keepColours" },
                 // ⚠⚠ The FRAMING too: `source.address()` is the unframed photo, so dragging the crop at
@@ -847,7 +861,14 @@ object WanVideoNode : NodeType {
         // ⭐ The battery's heat around the whole clip, every part ([com.abrah.nightmare.BatteryHeat]): a warning when it is
         // warm, and with Settings' pause on, the render waits between steps while it is hot.
         val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx, { Ops.pauseVideo(it) }) {
-        if ((motion == null || plan == null) && partCount > 1) runParts(
+        if (director != null) unwrap(
+            Ops.video(
+                prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,
+                seed = used, steps = prof.steps, sampleMethod = prof.sampler, sigmas = prof.sigmas, tilingArgs = "",
+                out = raw.absolutePath, loras = clipLoras, vaeTileSize = vaeTile, director = director,
+                onProgress = { pr -> ctx.onProgress(pr); telemetry(pr) },
+            ), raw,
+        ) else if ((motion == null || plan == null) && partCount > 1) runParts(
             ctx, node, spec, arch, partCount, partPrompts, keepColours, neg.text, used, w, h, clipFrames, fps, prof,
             startPng, clipLoras, vaeTile, dir, key, raw, ::unwrap,
         ) else if (motion == null || plan == null) unwrap(
@@ -986,6 +1007,15 @@ object WanVideoNode : NodeType {
             Ops.Clip(raw.absolutePath, total, w, h, fps, ms)
         }
         }
+        if (director != null) {
+            check(clip.path == raw.absolutePath && clip.frames == frames && clip.width == w &&
+                clip.height == h && clip.fps == fps && raw.length() == 20L + w.toLong() * h * frames * 3 &&
+                clip.audioPath == raw.absolutePath + ".pcm") { "Incomplete Director video or audio" }
+            RandomAccessFile(raw, "r").use { input ->
+                val bytes = ByteArray(20).also { input.readFully(it) }
+                check(bytes.contentEquals(nmvHeader(w, h, frames, fps))) { "Invalid Director NMV1 header" }
+            }
+        }
         ctx.say("${clip.frames} frames in ${"%.1f".format(clip.serverMs / 1000.0)} s. Encoding")
         // ⚠ Opened only now: ~25 MB on the NPU, beside a backend that has finished its clip.
         val session = try {
@@ -1013,10 +1043,11 @@ object WanVideoNode : NodeType {
             // ⭐ MiniMax H3's own soundtrack (backend 050's `<out>.pcm`), encoded to AAC beside the frames ([AudioMux.muxPcm]).
             // ⚠ Smooth motion doubles the frames at double the rate: the same length, so the sound stays in sync.
             clip.audioPath?.let { File(it) }?.let { pcm ->
-                AudioMux.muxPcm(out, pcm) {
+                val muxed = AudioMux.muxPcm(out, pcm) {
                     Log.i(TAG, it)
                     ctx.say(it.trim())
                 }
+                if (director != null) check(muxed) { "Director clip audio failed" }
                 pcm.delete()
             }
             val posterId = ctx.images.put(poster, id = VideoWriter.posterIdFor(out))

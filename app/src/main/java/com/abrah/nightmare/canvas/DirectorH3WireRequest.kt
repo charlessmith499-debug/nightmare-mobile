@@ -15,6 +15,24 @@ import java.util.zip.CRC32
  * stable-diffusion.cpp guide mapping have been verified together.
  */
 object DirectorH3WireRequest {
+    // This set is intentionally empty until deployment, inference and ordinary
+    // generation have all been verified on the exact engine/backend combination.
+    private val verifiedEngineAbis = emptySet<Int>()
+
+    internal fun requireVerifiedBuild() {
+        check(verifiedEngineAbis.isNotEmpty()) { "No verified Director engine is deployed" }
+    }
+
+    internal fun requireExecution(code: Int, body: String) {
+        check(code == 200 && body.length <= 4096) { "No Director runtime report" }
+        val report = JSONObject(body)
+        check(report.opt("version") == 1 && report.opt("h3") == true &&
+            report.opt("timed_guides") == true && report.opt("director_identities") == true &&
+            (report.opt("engine_abi") as? Int) in verifiedEngineAbis) {
+            "Director inference is disabled until native validation passes"
+        }
+    }
+
     /** Diagnostic only. Neither a reported ABI nor an endpoint response unlocks execution. */
     fun runtimeStatus(code: Int, body: String): String {
         val unavailable = "No compatible Director capability report."
@@ -172,6 +190,9 @@ object DirectorH3WireRequest {
             append("\n\nsummary:\n").append(section("summary"))
             append("\n\nretention_analysis:\n").append(section("retention_analysis"))
             append("\n\ndetailed_description:\n")
+            append("The target video lasts ").append(
+                String.format(java.util.Locale.ROOT, "%.2f", settings.frames.toDouble() / settings.fps)
+            ).append(" seconds.\n")
             append(native.prompt.replaceFirst("[Shot 1]", "[Shot ${index + 1}]"))
             notes.forEachIndexed { i, note ->
                 if (note.isNotBlank()) append("\nAt local frame ${native.interiorFrames[i]}: $note")

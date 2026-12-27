@@ -140,6 +140,9 @@ internal object DirectorMediaTransfer {
         return saved
     }
 
+    fun savedOutput(root: File, key: JSONObject): Output? =
+        if (slot(root, key).exists()) restore(root, key) else null
+
     fun restore(root: File, key: JSONObject): Output {
         val target = slot(root, key)
         val file = privateFile(target, "result.json")

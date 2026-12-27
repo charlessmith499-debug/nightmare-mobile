@@ -1,0 +1,112 @@
+package com.abrah.nightmare.canvas
+
+import android.graphics.Bitmap
+import com.abrah.nightmare.BackendHost
+import com.abrah.nightmare.ModelCatalog
+import com.abrah.nightmare.Node
+import com.abrah.nightmare.NodeCtx
+import com.abrah.nightmare.Value
+import com.abrah.nightmare.npu.FilmJoin
+import com.abrah.nightmare.npu.H3Node
+import com.abrah.nightmare.npu.WanVideoNode
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Runs only inside the phone's generation owner with its normal NodeCtx.
+ * Never launch a second backend from a connection callback. The owner must
+ * cancel the active SSE request on Stop, as for a manual video node.
+ */
+internal object DirectorQueueWorker {
+    private val exclusive = Mutex()
+
+    suspend fun run(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String): File =
+        exclusive.withLock {
+            DirectorH3WireRequest.requireVerifiedBuild()
+            require(ctx.host === BackendHost && node.type == H3Node.name)
+            withContext(Dispatchers.IO) { consume(connection, ctx, node, negative) }
+        }
+
+    private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String): File {
+        val android = requireNotNull(ctx.android)
+        val peer = connection.workerClient()
+        val outputs = File(android.noBackupFilesDir, "director-output-v1")
+        val cache = File(android.cacheDir, "director-media-v1")
+        val (w,h) = H3Node.framesTo(node)
+        val settings = DirectorH3WireRequest.Settings(w, h, H3Node.framesOf(node.params), WanVideoNode.H3.fps)
+        val job = currentCoroutineContext()
+        var project: String? = null
+        while (true) {
+            job.ensureActive()
+            check(connection.workerClient() === peer)
+            val reply = peer.pull()
+            if (reply.opt("type") == "EMPTY") {
+                delay(1500)
+                continue
+            }
+            check(reply.opt("type") == "QUEUED")
+            val request = reply.getJSONObject("payload")
+            val projectId = request.getString("project_id")
+            require(project == null || projectId == project) { "Director project changed during generation" }
+            project = projectId
+            if (request.opt("type") == "PROJECT_ASSEMBLE") {
+                return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
+            }
+            require(request.opt("type") == "SHOT_READY" && request.opt("require_clip") == true)
+            fun status(state: String, percent: Int) {
+                val ack = peer.sendRenderStatus(projectId, state, request.getString("shot_id"),
+                    percent, request.getInt("revision"))
+                check(ack.opt("type") == "ACK" && ack.opt("for") == "RENDER_STATUS")
+            }
+            status("receiving", 0)
+            val media = peer.downloadQueuedMedia(request, cache)
+            status("media_ready", 0)
+            val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
+                File(android.cacheDir, "director-preflight.nmv1").absolutePath)
+            val saved = DirectorMediaTransfer.savedOutput(outputs, request) ?: run {
+                val spec = if (shot.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
+                check(spec.installed(android)) { "Install the selected Director H3 model first" }
+                check(ctx.switchKey?.invoke(WanVideoNode.keyFor(node, spec)) == true) { "H3 model launch failed" }
+                job.ensureActive()
+                status("generating",0)
+                val prompt = Value.Prompt(shot.wire.getString("prompt"),negative)
+                val ports = WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot) { update ->
+                    if (update.total > 0) {
+                        // A lost status packet cannot invalidate an expensive render.
+                        // Save its files first and retry delivery on a fresh lease.
+                        runCatching { status("generating", (100L*update.step/update.total).toInt().coerceIn(0,99)) }
+                    }
+                }
+                job.ensureActive()
+                val video = ports.getValue("video") as Value.Video
+                val clip = File(video.path)
+                check(video.frames == settings.frames && video.w == w && video.h == h &&
+                    FilmJoin.frames(clip) == settings.frames && FilmJoin.fpsOf(clip) == settings.fps)
+                val frame = ports.getValue(WanVideoNode.LAST_FRAME) as Value.Image
+                val bitmap = checkNotNull(ctx.images.get(frame.id))
+                check(bitmap.width == w && bitmap.height == h)
+                val png = File.createTempFile("ending-", ".png", android.cacheDir)
+                try {
+                    png.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                    val receipt = JSONObject().put("type","SHOT_COMPLETE").put("version",1)
+                        .put("project_id",projectId).put("shot_id",shot.shotId).put("revision",shot.revision)
+                        .put("clip_uri","phone://$projectId/${shot.shotId}/r${shot.revision}")
+                        .put("ending_frames",JSONArray().put("end.png"))
+                    DirectorMediaTransfer.retain(outputs, receipt, listOf(png), clip)
+                } finally { png.delete() }
+            }
+            job.ensureActive()
+            check(connection.workerClient() === peer)
+            val receipt = peer.submitRenderedShot(saved.result, saved.frames, saved.clip)
+            check(receipt.opt("type") == "RECEIVED") { "Director rejected this render revision" }
+        }
+    }
+}

@@ -461,14 +461,15 @@ func compile_prompt() -> String:
     out+="None." if music.strip_edges().is_empty() else clean(music)+" Keep one continuous soundtrack across all numbered shots; do not restart it."
     return out
 
-## Rendering limit of ABI114, not an editing restriction. Continuous opening poses are inherited by H3.
+## Legacy archive field name. Only actual staged native slots determine readiness.
+## A continuous start is sourced from the prior clip but still occupies a slot.
 func abi114_report(motion_context=false) -> Dictionary:
     var rows=[]
     var overflow=[]
     for i in range(shots.size()):
         var shot=shots[i]
         var continuation=i>0 and shot.transition=="continuous"
-        var timed=shot.keyframes.size()+2-(1 if continuation else 0)
+        var timed=shot.keyframes.size()+2
         var history=2 if motion_context and continuation else 0
         var count=timed+history
         rows.append({"shot":i+1,"timed_guides":timed,"motion_history":history,"total":count})
@@ -537,7 +538,7 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
     var report=abi114_report(bool(partition.get("motion_context",false)))
     if not report.overflow_shots.is_empty():
         shots=backup
-        return {"error":"Choreography exceeds actual ABI114 guide limit."}
+        return {"error":"Choreography exceeds the four available H3 guide slots."}
     return {"added_shots":groups.size(),"total_phases":cursor,"warning":"Pose guides require rendering and physical-contact review."}
 
 ## Report missing pose-guide images before a planned shot is transferred to H3.
