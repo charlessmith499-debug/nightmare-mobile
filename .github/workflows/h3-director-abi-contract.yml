@@ -35,10 +35,10 @@ jobs:
           assert '#if DIT_ENGINE_ABI_VERSION >= 112' in pipe
           assert 'H3 timed guides require ABI 112' in pipe
           assert 'params.timed_guide_frames = req.timed_guide_frames.data()' in pipe
-          assert 'rejectDirectorGuideRequest({json.contains("timed_guides")' in endpoint
-          assert 'Director timed guides require ABI 112' in endpoint
-          assert '{"timed_guides", false}, {"director_identities", false}' in endpoint
-          assert endpoint.index('{"timed_guides", false}') < endpoint.index('svr.Post("/video"')
+          assert 'const bool director_native = DIT_ENGINE_ABI_VERSION == 113' in endpoint
+          assert 'pipeline->activeVideoAbi() == 113 && pipeline->isH3()' in endpoint
+          assert '{"timed_guides", director_native}, {"director_identities", director_native}' in endpoint
+          assert endpoint.index('{"timed_guides", director_native}') < endpoint.index('svr.Post("/video"')
           # The capabilities endpoint must never claim a staged ABI is usable
           # while /video continues to reject Director-specific requests.
           assert 'decode_h3_guide(guide["image"]' in endpoint
@@ -58,12 +58,14 @@ jobs:
               assert (old, new) == (int(m[2]), int(m[4])), (first, old, new)
           # Source-only fail-closed regression checks: rejection must precede
           # request construction, guide decoding, and output creation.
-          guard = endpoint.index('if (rejectDirectorGuideRequest({json.contains("timed_guides")')
-          reject = endpoint.index('Director timed guides require ABI 112 engine and endpoint support', guard)
+          guard = endpoint.index('if (json.contains("director_shots") ||')
+          reject = endpoint.index('Director H3 requires matching ABI 113 and complete pose guides', guard)
           request = endpoint.index('auto req = std::make_shared<VideoRequest>();')
           decoder = endpoint.index('auto decode_h3_guide =')
           assert guard < reject < request < decoder
           assert 'json.contains("director_shots")' in endpoint[guard:reject]
+          assert 'director_fields && !director_native' in endpoint[guard:reject]
+          assert '#define DIT_ENGINE_ABI_VERSION 111' in header
           gate = Path('backend/src/DirectorGuideGate.hpp').read_text()
           assert 'return directorGuideFieldMask(fields) != 0;' in gate
           for field in ('fields.timed_guides', 'fields.end_image',
