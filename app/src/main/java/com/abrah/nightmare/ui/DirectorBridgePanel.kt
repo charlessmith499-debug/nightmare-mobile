@@ -230,10 +230,10 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 
     // The graph supplies only real current H3 settings. An ACK authenticates
     // that message. Sending settings never pulls, creates, or executes a job.
-    suspend fun publishSettings(settings: DirectorPhoneSettings?) {
-        val active = link ?: return
+    suspend fun publishSettings(settings: DirectorPhoneSettings?): Boolean {
+        val active = link ?: return false
         val ticket = generation
-        if (!connected) return
+        if (!connected) return false
         settingsMessage = "Synchronizing current H3 sampling settings…"
         val accepted = withContext(Dispatchers.IO) {
             runCatching {
@@ -247,6 +247,9 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             else if (settings == null) "Director acknowledged that no unique H3 node is selected."
             else "Director acknowledged current H3 settings."
         }
+        // A stale ACK from a previous connection must never authorize
+        // automatic execution on a replacement authenticated socket.
+        return accepted && ticket == generation && connected && settings != null
     }
 
     // Explicit transport-only diagnostic while native guide rendering is blocked.
