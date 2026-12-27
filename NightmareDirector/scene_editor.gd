@@ -41,6 +41,7 @@ var wifi_direct_address = ""
 var wifi_direct_ready = false
 var wifi_direct_wanted = false
 var bridge_wanted = false
+var render_phone_ready = false
 var bridge_retry: Timer
 var exchange_manifest: Dictionary = {}
 var project_id: String = ""
@@ -159,6 +160,13 @@ func _ready():
 func _process(_delta):
     if not capturing:_update_tracking()
     director_bridge.poll()
+    # Authentication and H3 settings arrive asynchronously after the Wi-Fi
+    # Direct socket opens. A recovered running calendar must resume at that
+    # transition, not only when a project happens to be loaded.
+    var phone_ready = _render_block_reason().is_empty()
+    if phone_ready and not render_phone_ready and exchange_manifest.get("schedule")=="running":
+        call_deferred("_resume_loaded_schedule",project_id)
+    render_phone_ready = phone_ready
     _refresh_bridge_status()
     if render_preview and not capturing:_refresh_render_viewport_size()
 
