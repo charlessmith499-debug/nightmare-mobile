@@ -10,10 +10,12 @@ static func blocked(reason: String) -> Dictionary:
 static func verified_output(record: Dictionary) -> bool:
     if not record.has("clip_path"):return false
     if not FileAccess.file_exists(record.clip_path) or FileAccess.get_sha256(record.clip_path)!=record.clip_sha256:return false
+    var hashes=record.get("ending_sha256",[])
+    if not hashes is Array or hashes.is_empty() or hashes.size()!=record.ending_frames.size():return false
     for frame in record.ending_frames:
         if frame.get_base_dir()!=record.clip_path.get_base_dir() or frame.contains("..") or frame.contains("\\"):return false
         if not FileAccess.file_exists(frame) or Image.new().load(frame)!=OK:return false
-    return true
+    return Exchange.ending_hashes(record.ending_frames)==hashes
 
 # Return a candidate for atomic persistence, never mutate the live checkpoint.
 # Only the editor may dispatch, using its existing immutable request writer.

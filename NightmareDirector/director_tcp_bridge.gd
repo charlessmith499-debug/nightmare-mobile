@@ -489,7 +489,13 @@ func _receive(message: Dictionary) -> void:
         updated.clip_path=target_clip
         updated.clip_sha256=clip.sha256
     var stored_names=[]
-    for entry in staged:stored_names.append(entry.name)
+    updated.ending_sha256=[]
+    for entry in staged:
+        stored_names.append(entry.name)
+        var hash=HashingContext.new()
+        hash.start(HashingContext.HASH_SHA256)
+        hash.update(entry.bytes)
+        updated.ending_sha256.append(hash.finish().hex_encode())
     updated["ending_frames"]=stored_names
     var asset_dir=incoming_dir.path_join("assets")
     if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(asset_dir))!=OK:
@@ -497,6 +503,10 @@ func _receive(message: Dictionary) -> void:
         return
     if FileAccess.file_exists(destination):
         var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
+        # A receipt written before frame digests still has to match every
+        # original field and the stored bytes checked below.
+        if previous is Dictionary and not previous.has("ending_sha256"):
+            updated.erase("ending_sha256")
         if not previous is Dictionary or previous!=updated:
             _reply({"type":"ERROR","reason":"conflicting result already committed"})
             return

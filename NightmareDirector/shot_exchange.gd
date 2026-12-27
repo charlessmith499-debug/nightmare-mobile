@@ -38,6 +38,15 @@ static func valid_clip(record: Dictionary,project: Variant,shot: Variant) -> boo
     if not valid_revision(record.get("revision")):return false
     return path=="user://shot_exchange_queue/assets/%s/%s/r%d/clip.mp4" % [project,shot,int(record.revision)]
 
+static func ending_hashes(frames: Array) -> Array:
+    var hashes=[]
+    for path in frames:
+        if not path is String or not FileAccess.file_exists(path):return []
+        var digest=FileAccess.get_sha256(path)
+        if digest.length()!=64:return []
+        hashes.append(digest)
+    return hashes
+
 static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
     if not valid_clip(response,response.get("project_id"),response.get("shot_id")):return false
     if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=VERSION or response.get("project_id")!=manifest.get("project_id") or not valid_revision(response.get("revision")):return false
@@ -45,6 +54,7 @@ static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
         if record.shot_id!=response.get("shot_id"):continue
         if record.revision!=response.get("revision") or record.status not in ["generating","completed"]:return false
         if record.status=="completed":
+            if record.has("ending_sha256") and ending_hashes(record.ending_frames)!=record.ending_sha256:return false
             return record.get("clip_path")==response.get("clip_path") and record.get("clip_sha256")==response.get("clip_sha256") and record.clip_uri==response.get("clip_uri") and record.ending_frames==response.get("ending_frames")
         var uri=response.get("clip_uri","")
         var frames=response.get("ending_frames",[])
@@ -56,6 +66,9 @@ static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
         if manifest.get("schedule","idle") in ["running","paused"] and not response.has("clip_path"):return false
         if response.has("clip_path"):
             if not FileAccess.file_exists(response.clip_path) or FileAccess.get_sha256(response.clip_path)!=response.clip_sha256:return false
+            var hashes=ending_hashes(frames)
+            if hashes.is_empty() or response.get("ending_sha256",hashes)!=hashes:return false
+            record.ending_sha256=hashes
             record.clip_path=response.clip_path
             record.clip_sha256=response.clip_sha256
         record.clip_uri=uri
@@ -126,7 +139,7 @@ static func revise_shot(manifest: Dictionary, index: int, timeline: Dictionary={
         history.append({"revision":int(record.revision),"status":record.status,
             "clip_uri":record.clip_uri,"ending_frames":record.ending_frames.duplicate(true),
             "depends_on":record.depends_on,"result_revision":int(record.result_revision)})
-        for field in ["clip_path","clip_sha256"]:
+        for field in ["clip_path","clip_sha256","ending_sha256"]:
             if record.has(field):
                 history.back()[field]=record[field]
                 record.erase(field)
@@ -145,7 +158,11 @@ static func assemble_request(manifest: Dictionary) -> Dictionary:
     var clips=[]
     for record in manifest.get("shots",[]):
         if record.status!="approved" or record.clip_uri=="" or record.result_revision!=record.revision:return {}
-        clips.append({"shot_id":record.shot_id,"revision":record.revision,"clip_uri":record.clip_uri})
+        var clip={"shot_id":record.shot_id,"revision":record.revision,"clip_uri":record.clip_uri}
+        if record.has("clip_sha256"):
+            clip.sha256=record.clip_sha256
+            clip.transition="continuous" if record.depends_on!="" else "cut"
+        clips.append(clip)
     if clips.is_empty():return {}
     return {"type":"PROJECT_ASSEMBLE","version":VERSION,"project_id":manifest.project_id,"clips":clips,"soundtrack_uri":manifest.get("soundtrack_uri","")}
 
