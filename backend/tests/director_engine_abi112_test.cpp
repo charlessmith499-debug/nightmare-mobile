@@ -158,6 +158,14 @@ int main() {
   p.identity_count = 5;
   assert(!run(ctx,p));
   p.identity_count = 2;
+  p.identity_widths = nullptr;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+  p.identity_widths = dims;
+  p.identity_heights = nullptr;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+  p.identity_heights = dims;
   p.end_image_rgb = nullptr;
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
