@@ -88,7 +88,7 @@ internal object DirectorQueueWorker {
                 // Once a shot is acknowledged, release the generation owner.
                 // The authenticated idle monitor will pick up the next shot
                 // or final assembly without holding backend resources.
-                if (completedShot) return null
+                if (DirectorQueuePreflight.releaseOwnerOnEmpty(completedShot)) return null
                 delay(1500)
                 continue
             }
