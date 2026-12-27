@@ -447,6 +447,11 @@ object BackendProcess {
         // "Stub lib id mismatch: expected 2.50, detected 2.51", every NPU model dead (TG, SM8975, 1.6.209 and 211).
         val arch = DeviceProbe.caps().arch
         if (runtimeArch == arch) runtimeUnpacked?.let { return it }
+        // Recover a power-loss interruption before any runtime extraction or
+        // launch can observe a mixture of old and new native libraries.
+        check(DirectorAbi113Bundle.recoverInterruptedActivation(context)) {
+            "Director native runtime recovery failed; preserve rollback files"
+        }
         val dir = runtimeDir(context).apply { mkdirs() }
         // ⭐⭐ DOWNLOADED for this phone's NPU ([QnnPack], the user 2026-11-01): QAIRT 2.51's shared pair and the
         // device's arch trio, ~28 MB once, kept through updates. Until 1.6.272 the APK carried all six 2.50 trios
