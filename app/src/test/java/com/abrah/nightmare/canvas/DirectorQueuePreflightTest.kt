@@ -65,12 +65,14 @@ class DirectorQueuePreflightTest {
             }
         } finally { root.deleteRecursively() }
     }
-    @Test fun stopPausesAutomaticPollingUntilExplicitResumeOrReconnection() {
+    @Test fun stopPausesAutomaticPollingAcrossReconnectUntilExplicitResume() {
         assertTrue(DirectorQueuePreflight.shouldPoll(connected = true, busy = false, paused = false))
         assertFalse(DirectorQueuePreflight.shouldPoll(connected = true, busy = false, paused = true))
         assertFalse(DirectorQueuePreflight.shouldPoll(connected = true, busy = true, paused = false))
         assertFalse(DirectorQueuePreflight.shouldPoll(connected = false, busy = false, paused = false))
-        // A resumed authenticated connection clears the pause in the UI.
+        // Reconnection must not silently undo an explicit Stop.
+        assertFalse(DirectorQueuePreflight.shouldPoll(connected = true, busy = false, paused = true))
+        // Only explicit Render clears the pause.
         assertTrue(DirectorQueuePreflight.shouldPoll(connected = true, busy = false, paused = false))
     }
 
