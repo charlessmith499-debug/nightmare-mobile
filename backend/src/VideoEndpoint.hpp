@@ -30,6 +30,15 @@ static std::atomic<bool> g_video_paused{false};
 
 static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
                                   std::mutex &generation_mutex) {
+  svr.Get("/director/capabilities", [pipeline](const httplib::Request &,
+                                               httplib::Response &res) {
+    const int abi = pipeline->activeVideoAbi();
+    const bool h3 = abi != 0 && pipeline->isH3();
+    res.set_content(nlohmann::json{
+        {"version", 1}, {"engine_abi", abi}, {"h3", h3},
+        {"timed_guides", directorTimedGuidesAvailable(abi, h3)}}.dump(),
+        "application/json");
+  });
   svr.Post("/pause", [](const httplib::Request &request, httplib::Response &res) {
     try {
       const auto json = nlohmann::json::parse(request.body);

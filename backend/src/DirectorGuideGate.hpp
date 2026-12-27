@@ -13,4 +13,10 @@ inline bool rejectDirectorGuideRequest(const DirectorGuideFields &fields) {
   return fields.timed_guides || fields.end_image || fields.director_shots;
 }
 
+// Diagnostics must track the actual admission rule. ABI alone is insufficient.
+inline bool directorTimedGuidesAvailable(int active_abi, bool h3) {
+  return h3 && active_abi >= 112 &&
+         !rejectDirectorGuideRequest({true, true, false});
+}
+
 #endif

@@ -234,6 +234,10 @@ class PipelineDit : public Pipeline {
   bool supportsVideo() const { return kind_ == DIT_MODEL_WAN; }
   // nightmare (050): MiniMax-H3 (the launch with an audio VAE): frames on its 17k+5 grid, sides multiples of 32
   // (its VAE downsamples 16x, its DiT patches 2x2), and a soundtrack.
+  // Report only the ABI accepted by the loaded engine and initialized context.
+  int activeVideoAbi() const {
+    return ctx_ && api_ && api_->generate_video ? DIT_ENGINE_ABI_VERSION : 0;
+  }
   bool isH3() const { return !audio_vae_path_.empty(); }
 
   VideoResult generateVideo(const VideoRequest &req,
