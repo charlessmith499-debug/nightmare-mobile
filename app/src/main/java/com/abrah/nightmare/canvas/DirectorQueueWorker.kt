@@ -98,6 +98,17 @@ internal object DirectorQueueWorker {
                     "Director status acknowledgement does not match the active shot revision"
                 }
             }
+            // Telemetry is optional, but coroutine cancellation is not. A Stop
+            // request must interrupt the worker even if status delivery fails.
+            fun bestEffortStatus(state: String, percent: Int) {
+                try {
+                    status(state, percent)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    job.ensureActive()
+                }
+            }
             // A rendered output is immutable and keyed by project/shot/revision.
             // On retry, deliver its retained bytes directly: the tablet may
             // already have revoked asset downloads after committing a receipt.
@@ -106,9 +117,9 @@ internal object DirectorQueueWorker {
                 // Status is best-effort telemetry. The authenticated asset
                 // exchange and the final revision receipt, not progress ACKs,
                 // determine whether a leased shot may advance.
-                runCatching { status("receiving", 0) }
+                bestEffortStatus("receiving", 0)
                 val media = peer.downloadQueuedMedia(request, cache)
-                runCatching { status("media_ready", 0) }
+                bestEffortStatus("media_ready", 0)
                 val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
                     File(android.cacheDir, "director-preflight.nmv1").absolutePath)
                 val spec = if (shot.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
@@ -118,13 +129,13 @@ internal object DirectorQueueWorker {
                 // The render is already staged locally. A transient loss of
                 // telemetry must not discard the verified assets or prevent the
                 // expensive shot from completing; the receipt is authoritative.
-                runCatching { status("generating", 0) }
+                bestEffortStatus("generating", 0)
                 val prompt = Value.Prompt(shot.wire.getString("prompt"),negative)
                 val ports = WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot) { update ->
                     if (update.total > 0) {
                         // A lost status packet cannot invalidate an expensive render.
                         // Save its files first and retry delivery on a fresh lease.
-                        runCatching { status("generating", (100L*update.step/update.total).toInt().coerceIn(0,99)) }
+                        bestEffortStatus("generating", (100L*update.step/update.total).toInt().coerceIn(0,99))
                     }
                 }
                 job.ensureActive()
@@ -183,7 +194,7 @@ internal object DirectorQueueWorker {
             pendingShot = null
             // Completion is reported only after the tablet has committed the
             // exact shot revision. A telemetry failure must not rerender it.
-            runCatching { status("completed", 100) }
+            bestEffortStatus("completed", 100)
         }
     }
 }
