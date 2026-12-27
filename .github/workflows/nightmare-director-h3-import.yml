@@ -21,6 +21,8 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeSession.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectPeer.kt'
       - 'app/build.gradle.kts'
+      - 'tools/build_foxlet.sh'
+      - 'tools/foxlet-overrides.patch'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt'
       - '.github/workflows/nightmare-director-h3-import.yml'
 concurrency:
