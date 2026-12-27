@@ -180,6 +180,10 @@ int main() {
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
   p.ref_image_rgb = nullptr;
+  p.control_count = 1;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+  p.control_count = 0;
   // A cancelled actor-guided shot must not deliver a completed video frame.
   cancel_requested = true;
   const int delivered_before_cancel = delivered;
