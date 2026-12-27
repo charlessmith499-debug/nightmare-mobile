@@ -145,6 +145,9 @@ int main() {
   dims[1] = 4096;
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
+  dims[1] = 4097;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
   dims[1] = 32;
   p.identity_rgb = nullptr;
   assert(!run(ctx,p));
