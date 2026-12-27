@@ -71,6 +71,17 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         return requireNotNull(link) { "Director bridge is unavailable" }
     }
 
+    /**
+     * A process restart may discard the ViewModel, but never its durable shot
+     * lease. Resume only after a fresh authenticated Wi-Fi Direct connection:
+     * the pairing token itself is deliberately not persisted.
+     */
+    fun hasInterruptedRender(): Boolean = runCatching {
+        com.abrah.nightmare.canvas.DirectorPendingLease(
+            java.io.File(getApplication<Application>().noBackupFilesDir, "director-pending-v1.json")
+        ).load() != null
+    }.getOrDefault(false)
+
     private fun onMain(ticket: Long, action: () -> Unit) {
         // Always enqueue state changes so a worker's connected event cannot
         // jump ahead of a later group-loss notification on the main thread.
