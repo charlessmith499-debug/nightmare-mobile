@@ -13,6 +13,7 @@
 #                     was set up last, and headers from another version compile and then disagree.)
 #   NM_BUILD_DIR      build directory (default backend/build/android, about 1.5 GB)
 #   NM_JOBS           parallel compile jobs (default: all cores)
+#   NM_DIRECTOR_ABI113  1 builds a matching H3 Director ABI 113 phone backend; default 0 keeps ABI 111
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -78,7 +79,9 @@ BUILD="${NM_BUILD_DIR:-$HERE/build/android}"
 JOBS="${NM_JOBS:-$( (nproc || sysctl -n hw.ncpu || echo 4) 2>/dev/null | head -1)}"
 cd "$HERE"
 start=$(date +%s)
-cmake --preset android-release -B "$(native "$BUILD")" -DQNN_SDK_ROOT="$QNN_SDK_ROOT"
+DIRECTOR_ABI=OFF
+if [ "${NM_DIRECTOR_ABI113:-0}" = "1" ]; then DIRECTOR_ABI=ON; fi
+cmake --preset android-release -B "$(native "$BUILD")" -DQNN_SDK_ROOT="$QNN_SDK_ROOT" -DNM_DIRECTOR_ABI113="$DIRECTOR_ABI"
 cmake --build "$(native "$BUILD")" -j "$JOBS"
 echo "built in $(( $(date +%s) - start )) s"
 
