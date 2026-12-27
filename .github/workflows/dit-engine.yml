@@ -252,11 +252,11 @@ jobs:
           # stable-diffusion.cpp dependency is a separate Git repository.
           for patch in 107-h3-timed-guides-abi112.patch 108-h3-timed-guides-sd-dependency.patch 109-director-identities-abi113.patch 110-director-identities.sdcpp.patch; do
             case "$patch" in
-              *.sdcpp.patch|108-*) target="$vendor" ;;
-              *) target="$src" ;;
+              *.sdcpp.patch|108-*) target="$vendor"; prefix="" ;;
+              *) target="$GITHUB_WORKSPACE/local-dream"; prefix="--directory=app/src/main/cpp" ;;
             esac
-            git -C "$target" apply --check "$patches/$patch"
-            git -C "$target" apply "$patches/$patch"
+            git -C "$target" apply --check ${prefix:+"$prefix"} "$patches/$patch"
+            git -C "$target" apply ${prefix:+"$prefix"} "$patches/$patch"
           done
           grep -qx '#define DIT_ENGINE_ABI_VERSION 113' "$src/include/DitEngine.h"
           grep -Fq 'gen.h3_identity_count = params->identity_count' "$src/dit/DitEngine.cpp"
