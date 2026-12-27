@@ -80,9 +80,12 @@ internal object DirectorQueueWorker {
             // already have revoked asset downloads after committing a receipt.
             val retained = DirectorMediaTransfer.recoverOutput(outputs, request)
             val saved = retained ?: run {
-                status("receiving", 0)
+                // Status is best-effort telemetry. The authenticated asset
+                // exchange and the final revision receipt, not progress ACKs,
+                // determine whether a leased shot may advance.
+                runCatching { status("receiving", 0) }
                 val media = peer.downloadQueuedMedia(request, cache)
-                status("media_ready", 0)
+                runCatching { status("media_ready", 0) }
                 val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
                     File(android.cacheDir, "director-preflight.nmv1").absolutePath)
                 val spec = if (shot.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
