@@ -52,6 +52,7 @@ c++ -std=c++17 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$src/include" -I "$src/dit" -I "$vendor" -I "$vendor/include" \
     backend/tests/director_engine_abi112_test.cpp -o "$work/identities"
 "$work/identities"
+test -s "$work/identities"
 echo "PASS staged ABI 113 identity and timed guide layout, wrapper and vendor patches"
 compiler=${DIRECTOR_CXX:-c++}
 "$compiler" -std=c++17 -c -fPIC -I "$src/include" -I "$vendor" -I "$vendor/include" \
