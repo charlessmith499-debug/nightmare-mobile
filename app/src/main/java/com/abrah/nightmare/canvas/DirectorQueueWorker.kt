@@ -90,7 +90,13 @@ internal object DirectorQueueWorker {
             val projectId = request.getString("project_id")
             require(project == null || projectId == project) { "Director project changed during generation" }
             project = projectId
-            if (request.opt("type") == "PROJECT_ASSEMBLE") {
+            // Assembly is a terminal queue command, not a SHOT_READY lease.
+            // Do not send it through the shot validator or the worker will
+            // never return the final movie after the last clip.
+            if (request.optString("type") == "PROJECT_ASSEMBLE") {
+                check(pendingShot == null && lease.load() == null) {
+                    "Cannot assemble while a shot revision is still leased"
+                }
                 return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
             }
             require(request.opt("type") == "SHOT_READY" && request.opt("require_clip") == true)
