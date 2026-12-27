@@ -104,6 +104,34 @@ class DirectorMediaTransferTest {
         }
     }
 
+    @Test fun resultUploadRejectsAcknowledgmentThatSkipsUnsentChunks() {
+        val root = kotlin.io.path.createTempDirectory("director-upload-ack").toFile()
+        try {
+            val frame = File(root, "end.png").apply { writeBytes(bytes) }
+            val clip = File(root, "clip.mp4").apply { writeBytes(bytes) }
+            val receipt = JSONObject().put("type", "SHOT_COMPLETE").put("version", 1)
+                .put("project_id", "p").put("shot_id", "shot_0001").put("revision", 2)
+                .put("clip_uri", "phone://p/shot_0001/r2")
+                .put("ending_frames", JSONArray().put("end.png"))
+            var requests = 0
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorMediaTransfer.sendFrames(receipt, listOf(frame), clip) { chunk ->
+                    requests++
+                    JSONObject().put("type", "ACK").put("for", "FRAME_CHUNK")
+                        .put("project_id", chunk.getString("project_id"))
+                        .put("shot_id", chunk.getString("shot_id"))
+                        .put("revision", chunk.getInt("revision"))
+                        .put("index", chunk.getInt("index"))
+                        .put("sha256", chunk.getString("sha256"))
+                        .put("next_offset", bytes.size)
+                }
+            }
+            assertEquals("A skipped chunk must stop transmission immediately", 1, requests)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun payload(): JSONObject = JSONObject().put("type", "SHOT_READY").put("project_id", "p")
         .put("shot_id", "s").put("revision", 2).put("media_manifest", JSONObject().put("version", 1)
             .put("assets", JSONArray().put(JSONObject().put("sha256", hash).put("bytes", bytes.size)
