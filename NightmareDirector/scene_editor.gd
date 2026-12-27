@@ -3147,7 +3147,14 @@ func _capture_boundary(side: String):
 # dimensions for the H3 decoder, which rejects scaled preview images.
 func _guide_capture_size() -> Vector2i:
     var phone=director_bridge.phone_settings()
-    if phone.is_empty():return _render_viewport_spec().size
+    if phone.is_empty():
+        # Never export an editor-sized guide after receiving malformed phone
+        # dimensions. The preview may fall back safely, but the capture must
+        # fail closed rather than silently send incorrectly sized H3 pixels.
+        var reported=director_bridge.control_state.get("H3_SETTINGS",{})
+        if reported is Dictionary and not reported.is_empty() and not director_bridge.phone_settings_unavailable():
+            return Vector2i.ZERO
+        return _render_viewport_spec().size
     for key in ["width","height"]:
         var value=int(phone[key])
         if value<256 or value>4096 or value%32!=0:return Vector2i.ZERO
