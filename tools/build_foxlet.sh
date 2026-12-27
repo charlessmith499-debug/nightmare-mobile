@@ -46,12 +46,12 @@ import pathlib,sys
 root=pathlib.Path(sys.argv[1])
 for path in (root/'build.gradle.kts',root/'foxlet/build.gradle.kts'):
     data=path.read_text()
-    data='\\n'.join(line for line in data.split('\\n') if
+    data='\n'.join(line for line in data.split('\n') if
         'id("com.vanniktech.maven.publish")' not in line and
         'id("org.jetbrains.dokka")' not in line)
     for start in ('dokka {','mavenPublishing {','publishing {'):
         while True:
-            pos=data.find('\\n'+start)
+            pos=data.find('\n'+start)
             if pos<0: break
             pos+=1
             brace=data.index('{',pos)
