@@ -20,7 +20,7 @@ static func shot_ready(manifest: Dictionary, timeline: Dictionary, index: int, r
     sections.summary=timeline.get("summary",sections.get("summary",""))
     sections.overall_soundscape=timeline.get("ambience",sections.get("overall_soundscape",""))
     sections.non_diegetic_music=timeline.get("music",sections.get("non_diegetic_music",""))
-    return {"type":"SHOT_READY","prompt_sections":sections,"version":VERSION,"project_id":manifest.project_id,"shot_id":record.shot_id,"revision":record.revision,"index":index,"shot":shot.duplicate(true),"references":references.duplicate(true),"depends_on":record.depends_on,"previous_ending_frames":manifest.shots[index-1].ending_frames.duplicate(true) if record.depends_on!="" else []}
+    return {"type":"SHOT_READY","require_clip":manifest.get("schedule","idle")=="running","prompt_sections":sections,"version":VERSION,"project_id":manifest.project_id,"shot_id":record.shot_id,"revision":record.revision,"index":index,"shot":shot.duplicate(true),"references":references.duplicate(true),"depends_on":record.depends_on,"previous_ending_frames":manifest.shots[index-1].ending_frames.duplicate(true) if record.depends_on!="" else []}
 
 # Legacy receipts with only a clip URI remain viewable in manual exchange.
 # Automatic playback/continuation always requires independently verified bytes.

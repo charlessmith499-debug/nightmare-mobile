@@ -24,6 +24,7 @@ func _initialize():
     var wire=timeline.wire_dict()
     var manifest=Exchange.new_manifest("p",wire)
     manifest.shots[0].revision=2
+    manifest.schedule="running"
     var queued=Exchange.shot_ready(manifest,wire,0,{"characters":[]})
     queued.media_manifest=Media.stage(queued,outgoing.path_join("media"))
     assert(Media.valid_manifest(queued.media_manifest))

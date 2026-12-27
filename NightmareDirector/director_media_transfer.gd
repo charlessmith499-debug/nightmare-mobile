@@ -9,6 +9,43 @@ const EXTENSIONS=["png","jpg","jpeg","webp","glb","wav","mp3","ogg","m4a"]
 const ROOTS=["user://director_assets_v3/","user://shot_exchange_queue/assets/"]
 const HEX="0123456789abcdef"
 
+# Validate the non-fragmented MP4 layout emitted by MediaMuxer without
+# buffering a whole movie. A file-type signature alone is not a video.
+static func _boxes(stream: FileAccess, start: int, end: int, level: int, state: Dictionary) -> bool:
+    var pos=start
+    while pos<end:
+        if end-pos<8 or state.remaining<=0:return false
+        state.remaining-=1
+        stream.seek(pos)
+        var size=stream.get_32()
+        var kind=stream.get_buffer(4).get_string_from_ascii()
+        var header=8
+        if size==1:
+            if end-pos<16:return false
+            size=stream.get_64()
+            header=16
+        elif size==0:size=end-pos
+        if size<header or size>end-pos:return false
+        var body=pos+header
+        if level==0:
+            if pos==0 and kind!="ftyp":return false
+            if kind=="ftyp" and size-header<8:return false
+            if kind=="mdat" and size>header:state.media=true
+        if (level==0 and kind=="moov") or (level==1 and kind=="trak") or (level==2 and kind=="mdia"):
+            if not _boxes(stream,body,pos+size,level+1,state):return false
+        if level==3 and kind=="hdlr" and size-header>=12:
+            stream.seek(body+8)
+            if stream.get_buffer(4).get_string_from_ascii()=="vide":state.video=true
+        pos+=size
+    return pos==end
+
+static func valid_video(path: String, expected: int) -> bool:
+    var stream=FileAccess.open(path,FileAccess.READ)
+    if stream==null or stream.get_length()!=expected or expected>MAX_ASSET_BYTES:return false
+    stream.big_endian=true
+    var state={"video":false,"media":false,"remaining":4096}
+    return _boxes(stream,0,expected,0,state) and state.video and state.media
+
 static func integer(value: Variant, minimum: int, maximum: int) -> bool:
     return (value is int or value is float) and is_finite(float(value)) and float(value)==floor(float(value)) and value>=minimum and value<=maximum
 

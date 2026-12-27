@@ -131,6 +131,8 @@ class DirectorMediaTransferTest {
                 assertEquals("ERROR",client.submitShotResult(result, wrong).getString("type"))
                 wrong.getJSONObject(0).put("sha256","0".repeat(64))
                 assertEquals("ERROR",client.submitShotResult(result, wrong).getString("type"))
+                val noClip = JSONObject(result.toString()).apply { remove("clip_media") }
+                assertEquals("ERROR",client.submitShotResult(noClip, descriptors).getString("type"))
                 val badClip = JSONObject(result.toString())
                 badClip.getJSONObject("clip_media").put("sha256","0".repeat(64))
                 assertEquals("ERROR",client.submitShotResult(badClip,descriptors).getString("type"))

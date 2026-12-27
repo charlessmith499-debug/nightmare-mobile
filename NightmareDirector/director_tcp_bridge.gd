@@ -355,8 +355,16 @@ func _return_chunk(payload: Variant) -> Dictionary:
         path=_clip_path(project,shot,revision) if index==MAX_FRAMES else incoming_dir.path_join("assets/%s_%s_r%d_%03d.png" % [project,shot,revision,index])
         if not FileAccess.file_exists(path) or FileAccess.get_sha256(path)!=payload.sha256:return error
     else:
-        if not _result_matches_outgoing(project,shot,revision):return error
+        if _matching_outgoing(project,shot,revision,true).is_empty():return error
         if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path.get_base_dir()))!=OK:return error
+        # Bind an interrupted upload to one exact digest and length. An
+        # interrupted sidecar write must never authorize a stale prefix.
+        var meta=path+".meta"
+        var descriptor="%s:%d" % [payload.sha256,size]
+        if FileAccess.file_exists(path):
+            if not FileAccess.file_exists(meta) or FileAccess.get_file_as_string(meta)!=descriptor:return error
+        elif offset!=0 or not _write_bytes(meta,descriptor.to_utf8_buffer()):
+            return error
         var file=FileAccess.open(path,FileAccess.READ_WRITE if FileAccess.file_exists(path) else FileAccess.WRITE_READ)
         if file==null or offset>file.get_length():return error
         file.seek(offset)
@@ -396,9 +404,14 @@ func _receive(message: Dictionary) -> void:
         _reply({"type":"ERROR","reason":"invalid shot identity"})
         return
     var destination=_receipt(project,shot,revision)
-    if not FileAccess.file_exists(destination) and not _result_matches_outgoing(project,shot,revision):
-        _reply({"type":"ERROR","reason":"shot not queued or revision is stale"})
-        return
+    if not FileAccess.file_exists(destination):
+        var queued=_matching_outgoing(project,shot,revision)
+        if queued.is_empty():
+            _reply({"type":"ERROR","reason":"shot not queued or revision is stale"})
+            return
+        if queued.get("require_clip",false) and not result.has("clip_media"):
+            _reply({"type":"ERROR","reason":"scheduled shot requires verified clip bytes"})
+            return
     var frames=result.get("ending_frames",[])
     if not frames is Array or frames.size()!=images.size():
         _reply({"type":"ERROR","reason":"frame count mismatch"})
@@ -458,11 +471,17 @@ func _receive(message: Dictionary) -> void:
         var target_clip=_clip_path(project,shot,revision)
         var pending_clip=_frame_slot(project,shot,revision,MAX_FRAMES)
         var source_clip=target_clip if FileAccess.file_exists(target_clip) else pending_clip
-        var stream=FileAccess.open(source_clip,FileAccess.READ)
-        if stream==null or stream.get_length()!=clip.bytes or stream.get_buffer(8).slice(4).get_string_from_ascii()!="ftyp" or FileAccess.get_sha256(source_clip)!=clip.sha256:
-            _reply({"type":"ERROR","reason":"missing, invalid or corrupt MP4"})
+        if not FileAccess.file_exists(source_clip) or FileAccess.get_sha256(source_clip)!=clip.sha256:
+            _reply({"type":"ERROR","reason":"missing or corrupt MP4"})
             return
-        stream.close()
+        if not Media.valid_video(source_clip,int(clip.bytes)):
+            if source_clip==pending_clip:
+                var file=FileAccess.open(source_clip,FileAccess.READ)
+                if file!=null and file.get_length()==clip.bytes:
+                    file.close()
+                    DirAccess.remove_absolute(ProjectSettings.globalize_path(source_clip))
+            _reply({"type":"ERROR","reason":"invalid MP4 layout or length"})
+            return
         if source_clip!=target_clip:
             if FileAccess.file_exists(destination) or DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(target_clip.get_base_dir()))!=OK or DirAccess.rename_absolute(ProjectSettings.globalize_path(source_clip),ProjectSettings.globalize_path(target_clip))!=OK:
                 _reply({"type":"ERROR","reason":"clip staging failed"})
@@ -512,6 +531,7 @@ func _receive(message: Dictionary) -> void:
     for i in range(MAX_FRAMES+1):
         var slot=_frame_slot(project,shot,revision,i)
         if FileAccess.file_exists(slot):DirAccess.remove_absolute(ProjectSettings.globalize_path(slot))
+        if FileAccess.file_exists(slot+".meta"):DirAccess.remove_absolute(ProjectSettings.globalize_path(slot+".meta"))
     # The result and all images are durable before the outgoing instruction is removed.
     _remove_matching_outgoing(project,shot,revision)
     _reply({"type":"RECEIVED","project_id":project,"shot_id":shot,"revision":revision})
@@ -538,14 +558,18 @@ func _rename_file(source: String, destination: String) -> bool:
     return dir!=null and dir.rename(source.get_file(),destination.get_file())==OK
 
 func _result_matches_outgoing(project: String, shot: String, revision: int) -> bool:
+    return not _matching_outgoing(project,shot,revision).is_empty()
+
+func _matching_outgoing(project: String, shot: String, revision: int, renew: bool=false) -> Dictionary:
     var directory=DirAccess.open(outgoing_dir)
-    if directory==null:return false
+    if directory==null:return {}
     for filename in directory.get_files():
         if not filename.ends_with(".json"):continue
         var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
         if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and _valid_revision(queued.get("revision")) and int(queued.get("revision"))==revision:
-            return true
-    return false
+            if renew:leases[filename]=Time.get_unix_time_from_system()
+            return queued
+    return {}
 
 func _remove_matching_outgoing(project: String, shot: String, revision: int) -> void:
     var directory=DirAccess.open(outgoing_dir)

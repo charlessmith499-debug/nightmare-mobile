@@ -100,6 +100,16 @@ func _run() -> void:
     # Receipt age is session-local, never restored from persisted JSON.
     bridge.control_reports["RENDER_STATUS:checkpoint_project"]=Time.get_ticks_msec()-Bridge.STATUS_FRESH_MS-1
     assert(not bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
+    var truncated="user://truncated_"+suffix+".mp4"
+    var movie=FileAccess.open(truncated,FileAccess.WRITE)
+    movie.big_endian=true
+    movie.store_32(16)
+    movie.store_buffer("ftypisom0000".to_ascii_buffer())
+    movie.store_32(9999)
+    movie.store_buffer("mdat".to_ascii_buffer())
+    movie.close()
+    assert(not Bridge.Media.valid_video(truncated,24))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(truncated))
     # Stage real identity, pose-guide and prop bytes for one immutable shot.
     var media=preload("res://director_media_transfer.gd")
     var media_source="user://director_assets_v3/media_test_"+suffix+".png"
