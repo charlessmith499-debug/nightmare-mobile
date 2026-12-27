@@ -437,6 +437,7 @@ func _create_ui():
     var project_row = HFlowContainer.new()
     top.add_child(project_row)
     _button(project_row,"New",_new_project)
+    _button(project_row,"Quick start",_quick_start_prototype)
     _button(project_row,"Open",func(): _pick_file("project"))
     _button(project_row,"Recover",load_scene)
     _button(project_row,"Save",save_scene)
@@ -727,6 +728,22 @@ func _new_project() -> void:
     _select("")
     _refresh_shots()
     _message("New project created. Save to keep it.")
+
+# One-action prototype scene: two independently poseable actors, a physical
+# chair reference, and the first calendar shot. The artist can reposition
+# everything and set the end pose before sending it to the phone.
+func _quick_start_prototype() -> void:
+    if exchange_manifest.get("schedule","")=="running":
+        _message("Pause the active render before starting another project.")
+        return
+    _new_project()
+    var first=add_actor("slim_man",Vector3(-0.65,0,0))
+    add_actor("slim_woman",Vector3(0.65,0,0))
+    add_prop("Chair",Vector3(1.65,0,-0.4))
+    if not first.is_empty():_select(first)
+    _update_camera()
+    _new_shot(true)
+    _message("Prototype scene ready: pose both actors, Set end, then Render.")
 
 func _connect_bridge() -> void:
     bridge_wanted = true
