@@ -50,7 +50,10 @@ internal object DirectorQueueWorker {
         var project: String? = null
         // Preserve the active tablet lease across socket replacement. A reconnect
         // must retransmit the same revision, never pull and skip an unacked clip.
-        var pendingShot: JSONObject? = null
+        // The tablet owns the lease, but the phone must remember its exact
+        // revision across process death before consuming media or rendering.
+        val lease = DirectorPendingLease(File(android.noBackupFilesDir, "director-pending-v1.json"))
+        var pendingShot: JSONObject? = lease.load()
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
@@ -86,6 +89,9 @@ internal object DirectorQueueWorker {
                 return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
             }
             require(request.opt("type") == "SHOT_READY" && request.opt("require_clip") == true)
+            // Durable before the first media byte is requested. A restarted
+            // worker resumes this revision and cannot skip to the next shot.
+            lease.save(request)
             pendingShot = JSONObject(request.toString())
             fun status(state: String, percent: Int) {
                 val ack = peer.sendRenderStatus(projectId, state, request.getString("shot_id"),
@@ -209,6 +215,7 @@ internal object DirectorQueueWorker {
             }
             // The exact revision is committed by the tablet; only now may the
             // worker lease the next shot in the automatic sequence.
+            lease.clear(request)
             pendingShot = null
             // Completion is reported only after the tablet has committed the
             // exact shot revision. A telemetry failure must not rerender it.
