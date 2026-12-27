@@ -154,7 +154,7 @@ func _valid_h3_settings(payload: Variant) -> bool:
     for key in ["width","height","frames"]:
         if not _valid_revision(payload.get(key)):return false
     var fps=payload.get("fps")
-    return (fps is int or fps is float) and is_finite(float(fps)) and float(fps)>0.0
+    return int(payload.width)>=256 and int(payload.width)<=4096 and int(payload.width)%32==0 and int(payload.height)>=256 and int(payload.height)<=4096 and int(payload.height)%32==0 and int(payload.frames)<=1000 and (fps is int or fps is float) and is_finite(float(fps)) and float(fps)>0.0 and float(fps)<=240.0
 
 func phone_settings() -> Dictionary:
     var saved=control_state.get("H3_SETTINGS",{})
