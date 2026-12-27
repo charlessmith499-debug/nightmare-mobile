@@ -29,6 +29,19 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun pairingRejectsDnsAndInvalidIpv4BeforeOpeningSocket() {
+        for (host in listOf("example.com", "localhost", "127.0.0.999",
+            "127.0.0", "127.0.0.1.evil", "127.0.0.-1")) {
+            val pairing = JSONObject().put("bridge_version", 1)
+                .put("transport", "wifi_direct").put("host", host)
+                .put("port", DirectorBridgeClient.PORT)
+                .put("token", "1234567890123456")
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorBridgeClient.connect(pairing.toString())
+            }
+        }
+    }
+
     @Test fun sessionRejectsUnpairedOwnerAndDoesNotReconnectAfterLoss() {
         val states = mutableListOf<String>()
         val session = DirectorBridgeSession { states.add(it) }
