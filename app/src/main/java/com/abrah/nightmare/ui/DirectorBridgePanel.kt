@@ -333,6 +333,8 @@ fun DirectorBridgePanel(
     bridge: DirectorBridgeViewModel,
     settings: DirectorPhoneSettings?,
     onStartRendering: () -> Unit,
+    onStopRendering: () -> Unit,
+    rendering: Boolean,
     onDismiss: () -> Unit,
 ) {
     // Pairing credentials remain only in this dialog and the active session.
@@ -387,9 +389,14 @@ fun DirectorBridgePanel(
                 ) { Text("Receive queued shot media") }
                 StudioButton(
                     onClick = onStartRendering,
-                    enabled = bridge.connected && settings != null && !bridge.mediaBusy,
+                    enabled = bridge.connected && settings != null && !bridge.mediaBusy && !rendering,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Render entire Director shot calendar automatically") }
+                StudioOutlinedButton(
+                    onClick = onStopRendering,
+                    enabled = rendering,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Stop Director rendering (preserve shot checkpoint)") }
                 Text("Rendering requires the verified paired ABI 113 engine and matching live backend capabilities. Stop from the normal phone Run controls.")
                 OutlinedTextField(
                     value = pairing,
