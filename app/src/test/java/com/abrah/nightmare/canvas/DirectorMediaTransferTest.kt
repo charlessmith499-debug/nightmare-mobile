@@ -104,8 +104,8 @@ class DirectorMediaTransferTest {
         }
     }
 
-    @Test fun resultUploadRejectsAcknowledgmentThatSkipsUnsentChunks() {
-        val root = kotlin.io.path.createTempDirectory("director-upload-ack").toFile()
+    @Test fun resultUploadResumesAtPreviouslyPersistedRemoteChunkBoundary() {
+        val root = kotlin.io.path.createTempDirectory("director-upload-resume").toFile()
         try {
             val frame = File(root, "end.png").apply { writeBytes(bytes) }
             val clip = File(root, "clip.mp4").apply { writeBytes(bytes) }
@@ -113,20 +113,21 @@ class DirectorMediaTransferTest {
                 .put("project_id", "p").put("shot_id", "shot_0001").put("revision", 2)
                 .put("clip_uri", "phone://p/shot_0001/r2")
                 .put("ending_frames", JSONArray().put("end.png"))
-            var requests = 0
-            assertThrows(IllegalArgumentException::class.java) {
-                DirectorMediaTransfer.sendFrames(receipt, listOf(frame), clip) { chunk ->
-                    requests++
-                    JSONObject().put("type", "ACK").put("for", "FRAME_CHUNK")
-                        .put("project_id", chunk.getString("project_id"))
-                        .put("shot_id", chunk.getString("shot_id"))
-                        .put("revision", chunk.getInt("revision"))
-                        .put("index", chunk.getInt("index"))
-                        .put("sha256", chunk.getString("sha256"))
-                        .put("next_offset", bytes.size)
-                }
+            val offsets = mutableMapOf<Int, MutableList<Int>>()
+            DirectorMediaTransfer.sendFrames(receipt, listOf(frame), clip) { chunk ->
+                val index = chunk.getInt("index")
+                val offset = chunk.getInt("offset")
+                offsets.getOrPut(index) { mutableListOf() }.add(offset)
+                val length = Base64.getDecoder().decode(chunk.getString("base64")).size
+                JSONObject().put("type", "ACK").put("for", "FRAME_CHUNK")
+                    .put("project_id", chunk.getString("project_id"))
+                    .put("shot_id", chunk.getString("shot_id"))
+                    .put("revision", chunk.getInt("revision"))
+                    .put("index", index).put("sha256", chunk.getString("sha256"))
+                    .put("next_offset", if (offset == 0) 65536 else offset + length)
             }
-            assertEquals("A skipped chunk must stop transmission immediately", 1, requests)
+            assertEquals(listOf(0, 65536), offsets[0])
+            assertEquals(listOf(0, 65536), offsets[8])
         } finally {
             root.deleteRecursively()
         }
