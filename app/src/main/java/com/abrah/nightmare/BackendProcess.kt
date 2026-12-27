@@ -467,7 +467,13 @@ object BackendProcess {
         // hands them to the DSP by bare name; nothing on the CPU loads them.
         // ⚠ Absent from assets is not an error: a build staged without the
         // engine simply cannot run a DiT model, and says so at launch.
+        // A verified ABI 113 Director candidate must retain its matching
+        // Hexagon skels across normal runtime preparation. Otherwise APK
+        // asset extraction silently replaces them with ordinary ABI 111 skels.
+        val directorActive = File(dir, ".director-abi113-active").isFile &&
+            DirectorAbi113Bundle.matchingApkBackend(context)
         for (n in context.assets.list(DIT_ASSETS).orEmpty()) {
+            if (directorActive && (n == "libggml-htp-v79.so" || n == "libggml-htp-v81.so")) continue
             val dst = File(dir, n)
             val tmp = File(dir, "$n.tmp")
             context.assets.open("$DIT_ASSETS/$n").use { input ->
