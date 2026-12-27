@@ -118,7 +118,25 @@ internal object DirectorQueueWorker {
                 // exchange and the final revision receipt, not progress ACKs,
                 // determine whether a leased shot may advance.
                 bestEffortStatus("receiving", 0)
-                val media = peer.downloadQueuedMedia(request, cache)
+                val media = try {
+                    peer.downloadQueuedMedia(request, cache)
+                } catch (lost: IOException) {
+                    // The lease is still owned by the tablet and pendingShot
+                    // remains pinned to this exact revision. Keep verified
+                    // partial media in the content-addressed cache; reconnect
+                    // and resume rather than pulling a different shot.
+                    if (!connection.retryAuthenticatedSocket()) throw lost
+                    var restored: DirectorBridgeClient? = null
+                    for (attempt in 0 until 30) {
+                        job.ensureActive()
+                        restored = runCatching { connection.workerClient() }.getOrNull()
+                        if (restored != null) break
+                        delay(500)
+                    }
+                    peer = restored ?: throw lost
+                    peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+                    continue
+                }
                 bestEffortStatus("media_ready", 0)
                 val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
                     File(android.cacheDir, "director-preflight.nmv1").absolutePath)
