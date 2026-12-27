@@ -2,12 +2,14 @@ package com.abrah.nightmare.canvas
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.ContentUris
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Publish only a verified, finalized Director MP4. Keep the durable private
@@ -43,6 +45,37 @@ internal object DirectorFilmPlayback {
         val collection = if (Build.VERSION.SDK_INT >= 29)
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        // A completed assembly can be retried after an interrupted UI launch.
+        // Reuse only an existing *byte-identical* published film; a matching
+        // display name or file size alone is not sufficient.
+        val publishedName = "Nightmare-Director-" + film.name
+        val existing = resolver.query(
+            collection,
+            arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.SIZE),
+            "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+            arrayOf(publishedName),
+            null
+        )
+        existing?.use { cursor ->
+            val digest = checksum.readText().trim()
+            while (cursor.moveToNext()) {
+                if (cursor.getLong(1) != film.length()) continue
+                val candidate = ContentUris.withAppendedId(collection, cursor.getLong(0))
+                val actual = runCatching {
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    resolver.openInputStream(candidate)?.use { stream ->
+                        val bytes = ByteArray(65536)
+                        while (true) {
+                            val count = stream.read(bytes)
+                            if (count < 0) break
+                            hash.update(bytes, 0, count)
+                        }
+                        hash.digest().joinToString("") { "%02x".format(it) }
+                    }
+                }.getOrNull()
+                if (actual == digest) return candidate
+            }
+        }
         val uri = requireNotNull(resolver.insert(collection, values)) {
             "Unable to create Director film in MediaStore"
         }
