@@ -47,6 +47,8 @@ internal object DirectorAbi113Bundle {
                 header[4] != 2.toByte() || // ELFCLASS64
                 header[5] != 1.toByte() || // ELFDATA2LSB: Android ARM64 is little-endian
                 header[6] != 1.toByte() || // EV_CURRENT
+                // Android native shared objects must be ET_DYN, not ET_EXEC.
+                header[16] != 3.toByte() || header[17] != 0.toByte() ||
                 header[18] != 183.toByte() || header[19] != 0.toByte()
             ) throw IOException("Not an ARM64 ELF: ${file.name}")
         }
