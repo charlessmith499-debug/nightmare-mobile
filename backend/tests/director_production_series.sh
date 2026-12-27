@@ -61,4 +61,7 @@ compiler=${DIRECTOR_CXX:-c++}
     -I "$vendor/include" -I "$vendor/src" -I "$vendor/thirdparty" \
     -I "$vendor/ggml/include" -I "$vendor/ggml/src" \
     "$vendor/src/pipeline/video.cpp" -o "$work/video.o"
+test -s "$work/DitEngine.o"
+test -s "$work/video.o"
 file "$work/DitEngine.o" "$work/video.o"
+echo "PASS staged ABI 113 Android engine and H3 video pipeline translation units"
