@@ -10,6 +10,7 @@ import com.abrah.nightmare.npu.FilmJoin
 import com.abrah.nightmare.npu.H3Node
 import com.abrah.nightmare.npu.WanVideoNode
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -37,7 +38,7 @@ internal object DirectorQueueWorker {
 
     private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String): File {
         val android = requireNotNull(ctx.android)
-        val peer = connection.workerClient()
+        var peer = connection.workerClient()
         val outputs = File(android.noBackupFilesDir, "director-output-v1")
         val cache = File(android.cacheDir, "director-media-v1")
         val (w,h) = H3Node.framesTo(node)
@@ -49,8 +50,26 @@ internal object DirectorQueueWorker {
         var project: String? = null
         while (true) {
             job.ensureActive()
-            check(connection.workerClient() === peer)
-            val reply = peer.pull()
+            // A broken TCP socket must not discard a completed local checkpoint.
+            // Reconnect only on I/O failure; the tablet remains the lease owner.
+            // Re-pulling the same revision lets recoverOutput() resend its bytes.
+            val reply = try {
+                check(connection.workerClient() === peer)
+                peer.pull()
+            } catch (lost: IOException) {
+                if (!connection.retryAuthenticatedSocket()) throw lost
+                var restored: DirectorBridgeClient? = null
+                repeat(30) {
+                    job.ensureActive()
+                    if (restored == null) {
+                        delay(500)
+                        restored = runCatching { connection.workerClient() }.getOrNull()
+                    }
+                }
+                peer = restored ?: throw lost
+                peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+                continue
+            }
             if (reply.opt("type") == "EMPTY") {
                 delay(1500)
                 continue
@@ -132,7 +151,24 @@ internal object DirectorQueueWorker {
             require(verified.result.toString() == saved.result.toString()) {
                 "Director shot receipt changed before delivery"
             }
-            val receipt = peer.submitRenderedShot(verified.result, verified.frames, verified.clip)
+            val receipt = try {
+                peer.submitRenderedShot(verified.result, verified.frames, verified.clip)
+            } catch (lost: IOException) {
+                // The verified clip and ending frame are already durable. The
+                // next authenticated lease will retransmit, not regenerate.
+                if (!connection.retryAuthenticatedSocket()) throw lost
+                var restored: DirectorBridgeClient? = null
+                repeat(30) {
+                    job.ensureActive()
+                    if (restored == null) {
+                        delay(500)
+                        restored = runCatching { connection.workerClient() }.getOrNull()
+                    }
+                }
+                peer = restored ?: throw lost
+                peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+                continue
+            }
             require(receipt.opt("type") == "RECEIVED" &&
                 receipt.opt("project_id") == projectId &&
                 receipt.opt("shot_id") == request.getString("shot_id") &&
