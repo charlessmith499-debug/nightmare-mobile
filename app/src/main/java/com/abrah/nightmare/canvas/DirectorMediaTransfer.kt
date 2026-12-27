@@ -143,6 +143,30 @@ internal object DirectorMediaTransfer {
         return saved
     }
 
+    /**
+     * Recover from a locally damaged render checkpoint. Only the exact
+     * project/shot/revision slot is discarded; other completed shots survive.
+     * A valid immutable output is always reused rather than rendered again.
+     * The caller must hold the single Director rendering worker lease.
+     */
+    fun recoverOutput(root: File, key: JSONObject): Output? {
+        val target = slot(root, key)
+        if (!target.exists()) return null
+        try {
+            return restore(root, key)
+        } catch (error: Exception) {
+            // The slot name is derived exclusively from validated identifiers,
+            // never a tablet-supplied path. Reject symlinks before cleanup.
+            require(target.isDirectory && !java.nio.file.Files.isSymbolicLink(target.toPath())) {
+                "Unsafe damaged Director checkpoint"
+            }
+            check(target.deleteRecursively()) {
+                "Could not discard damaged Director checkpoint for regeneration"
+            }
+            return null
+        }
+    }
+
     fun savedOutput(root: File, key: JSONObject): Output? =
         if (slot(root, key).exists()) restore(root, key) else null
 
