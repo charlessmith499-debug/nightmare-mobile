@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -89,3 +90,14 @@ jobs:
           name: libstable_diffusion_core-${{ github.ref == 'refs/heads/nightmare-director-wifidirect-build' && 'director-abi113' || 'ordinary-abi111' }}
           path: backend/build/android/bin/arm64-v8a/libstable_diffusion_core.so
           if-no-files-found: error
+
+  pair-director-abi113:
+    if: github.ref == 'refs/heads/nightmare-director-wifidirect-build' && github.event_name != 'pull_request'
+    needs: build
+    uses: ./.github/workflows/director-abi113-pair.yml
+    with:
+      engine_run: '52165218312'
+      backend_run: ${{ github.run_id }}
+    permissions:
+      contents: read
+      actions: read
