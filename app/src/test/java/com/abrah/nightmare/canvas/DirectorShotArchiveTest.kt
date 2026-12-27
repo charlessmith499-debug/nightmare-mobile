@@ -14,6 +14,19 @@ import java.util.Base64
 // These archive/PNG/JSON tests use the real org.json test dependency and
 // Java core APIs only; no Android runtime or dynamic SDK download is needed.
 class DirectorShotArchiveTest {
+    @Test fun runtimeProbeDoesNotAuthorizeUnverifiedEngines() {
+        val report = JSONObject().put("version",1).put("engine_abi",111).put("h3",true).put("timed_guides",true)
+        fun status(code: Int = 200) = DirectorH3WireRequest.runtimeStatus(code,report.toString())
+        org.junit.Assert.assertTrue(status().contains("blocks Director guides"))
+        report.put("engine_abi",112)
+        org.junit.Assert.assertTrue(status().contains("Execution is disabled"))
+        report.put("h3",false)
+        org.junit.Assert.assertTrue(status().contains("not H3"))
+        report.put("h3","true")
+        org.junit.Assert.assertTrue(status().contains("No compatible"))
+        org.junit.Assert.assertTrue(status(404).contains("No compatible"))
+    }
+
     @Test fun mapsDirectorGuidesToSelectedH3Duration() {
         val dir = createTempDir(prefix = "director-h3-mapped-")
         try {

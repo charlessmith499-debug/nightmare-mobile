@@ -15,6 +15,22 @@ import java.util.zip.CRC32
  * stable-diffusion.cpp guide mapping have been verified together.
  */
 object DirectorH3WireRequest {
+    /** Diagnostic only. Neither a reported ABI nor an endpoint response unlocks execution. */
+    fun runtimeStatus(code: Int, body: String): String {
+        val unavailable = "No compatible Director capability report."
+        if (code != 200 || body.length > 4096) return unavailable
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return unavailable
+        val abi = json.opt("engine_abi") as? Int ?: return unavailable
+        if (json.opt("version") != 1 || abi < 0 || json.opt("h3") !is Boolean ||
+            json.opt("timed_guides") !is Boolean) return unavailable
+        return when {
+            abi == 0 -> "Video engine is not initialized."
+            !json.getBoolean("h3") -> "Loaded video engine is not H3."
+            abi < 112 || !json.getBoolean("timed_guides") -> "H3 ABI $abi blocks Director guides."
+            else -> "H3 ABI $abi reports guide support. Execution is disabled pending inference validation."
+        }
+    }
+
     data class Settings(val width: Int, val height: Int, val frames: Int, val fps: Int) {
         init {
             require(width in 256..4096 && height in 256..4096 && width % 32 == 0 && height % 32 == 0) {

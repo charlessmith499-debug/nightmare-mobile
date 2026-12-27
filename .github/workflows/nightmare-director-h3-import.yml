@@ -19,7 +19,7 @@ on:
       - '.github/workflows/nightmare-director-h3-import.yml'
 concurrency:
   group: director-h3-import-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:

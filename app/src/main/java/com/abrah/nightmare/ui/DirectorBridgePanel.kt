@@ -25,6 +25,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import com.abrah.nightmare.Backend
+import com.abrah.nightmare.canvas.DirectorH3WireRequest
 import com.abrah.nightmare.canvas.DirectorDiscoveredPeer
 import com.abrah.nightmare.canvas.DirectorPhoneConnection
 import kotlinx.coroutines.Dispatchers
@@ -175,7 +177,36 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
     // Explicit transport-only diagnostic while native guide rendering is blocked.
     // Retain the exact pulled payload in memory on interruption, so a retry can
     // resume its private content-addressed partial files without pulling anew.
-    fun receiveQueuedMedia() {
+    private suspend fun checkStagedShot(
+        staged: DirectorPhoneConnection.StagedQueuedShot, settings: DirectorPhoneSettings?,
+    ): String {
+        val request = staged.request
+        val label = "${request.getString("project_id")} / ${request.getString("shot_id")} r${request.getInt("revision")}"
+        val summary = "$label · ${staged.media.values.toSet().size} files verified."
+        if (settings == null) return "$summary Select one H3 node to validate guides."
+        val target = java.io.File(getApplication<Application>().cacheDir, "director-preflight.nmv1")
+        val count = try {
+            require(settings.fps == settings.fps.toInt().toDouble())
+            val selected = DirectorH3WireRequest.Settings(settings.width, settings.height, settings.frames, settings.fps.toInt())
+            staged.prepareH3(selected, target.absolutePath).wire.getJSONArray("timed_guides").length()
+        } catch (e: IllegalArgumentException) {
+            return "$summary H3 preparation blocked. ${e.message.orEmpty().take(160)}"
+        } catch (_: org.json.JSONException) {
+            return "$summary Incomplete shot data. Check the shot and its guides."
+        }
+        // A probe never starts a backend, loads a model or submits /video.
+        val status = try {
+            val response = Backend.probe("/director/capabilities")
+            DirectorH3WireRequest.runtimeStatus(response.code, response.body)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "No running H3 backend."
+        }
+        return "$summary Start, end and $count intermediate guides validated for ${settings.frames} frames. $status"
+    }
+
+    fun receiveQueuedMedia(settings: DirectorPhoneSettings?) {
         val active = link ?: return
         if (!connected || mediaBusy) return
         val ticket = generation
@@ -196,12 +227,12 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                             queued = validated
                         } ?: return@runCatching "No queued shot is available."
                         queued = staged.request
-                        "Verified ${staged.request.optString("shot_id")}: ${staged.media.values.toSet().size} media files received. Rendering remains disabled."
+                        checkStagedShot(staged, settings)
                     } else {
                         // Resume the same queued revision after a transport failure.
                         val shot = checkNotNull(queued)
                         val staged = active.resumeStagedQueuedShot(shot)
-                        "Verified ${staged.request.optString("shot_id")}: ${staged.media.values.toSet().size} media files received. Rendering remains disabled."
+                        checkStagedShot(staged, settings)
                     }
                 }
             }
@@ -261,7 +292,7 @@ fun DirectorBridgePanel(
                 if (bridge.settingsMessage.isNotEmpty()) Text(bridge.settingsMessage)
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
                 StudioOutlinedButton(
-                    onClick = bridge::receiveQueuedMedia,
+                    onClick = { bridge.receiveQueuedMedia(settings) },
                     enabled = bridge.connected && !bridge.mediaBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Receive queued shot media") }

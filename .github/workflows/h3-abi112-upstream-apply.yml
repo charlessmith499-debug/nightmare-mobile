@@ -5,6 +5,8 @@ on:
     branches: [nightmare-director-wifidirect-build]
     paths:
       - 'backend/tests/director_engine_abi112_test.cpp'
+      - 'backend/tests/director_production_series.sh'
+      - 'backend-patches/dit/series'
       - 'backend-patches/dit/107-h3-timed-guides-abi112.patch'
       - '.github/workflows/h3-abi112-upstream-apply.yml'
       - 'backend-patches/dit/108-h3-timed-guides-sd-dependency.patch'
@@ -784,3 +786,11 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror /tmp/h3_real_guard.cpp -o /tmp/h3_real_guard
           /tmp/h3_real_guard
           echo "PASS actual production timed-guide validation body rejects malformed inputs"
+
+      - name: Compile production NPU lineage plus staged Director changes for Android arm64
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DIRECTOR_CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang++"
+          test -x "$DIRECTOR_CXX"
+          bash nightmare/backend/tests/director_production_series.sh "$GITHUB_WORKSPACE/local-dream"
