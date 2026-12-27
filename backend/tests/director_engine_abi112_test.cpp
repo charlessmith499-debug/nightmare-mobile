@@ -139,6 +139,10 @@ int main() {
   p.identity_rgb = photos;
   with_actors = true;
   assert(run(ctx,p));
+  frames[1] = 17;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+  frames[1] = 40;
   dims[1] = 0;
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
