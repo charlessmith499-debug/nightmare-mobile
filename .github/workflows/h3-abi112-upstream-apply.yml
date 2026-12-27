@@ -645,6 +645,13 @@ jobs:
           /tmp/h3_real_guard
           echo "PASS actual production timed-guide validation body rejects malformed inputs"
 
+      - name: Validate ABI 113 production-series script syntax before native compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n nightmare/backend/tests/director_production_series.sh
+          echo "Production-series script syntax verified"
+
       - name: Compile production NPU lineage plus staged Director changes for Android arm64
         shell: bash
         run: |
