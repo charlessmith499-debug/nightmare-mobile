@@ -221,13 +221,7 @@ internal object DirectorAbi113Bundle {
                 // The transaction is committed. These are obsolete rollback
                 // files, not a pending interrupted install. Keeping them would
                 // cause the next activation to restore old DSP libraries.
-                if (!rollback.deleteRecursively()) {
-                    // A leftover backup would be interpreted as an interrupted
-                    // transaction on the next launch and undo this activation.
-                    // Fail closed now rather than reporting an installed engine.
-                    marker.delete()
-                    throw IOException("Cannot finalize ABI 113 native rollback cleanup")
-                }
+                rollback.deleteRecursively()
                 BackendProcess.forgetRuntime()
                 return true
             } catch (failure: Exception) {
