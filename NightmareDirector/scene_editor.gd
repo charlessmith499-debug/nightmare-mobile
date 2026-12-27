@@ -732,8 +732,10 @@ func _connect_bridge() -> void:
     bridge_wanted = true
     if not wifi_direct_ready:
         wifi_direct_wanted = true
+        # Android permission result is asynchronous. The permissions_ready
+        # callback owns group creation; calling create_group here races the
+        # permission dialog and can fail before the user approves it.
         _wifi_direct_request_permissions()
-        _wifi_direct_create_group()
         _message("Connecting Wi-Fi Direct; approve Android permission prompts.")
     else:
         _wifi_direct_retry_bridge()
