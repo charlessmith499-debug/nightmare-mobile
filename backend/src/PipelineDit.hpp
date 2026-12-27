@@ -312,7 +312,14 @@ class PipelineDit : public Pipeline {
     std::vector<const uint8_t *> photos;
     std::vector<int32_t> widths, heights;
     if (!req.identities.empty()) {
-      if (!isH3() || req.end_rgb.empty() || req.identities.size() > 4)
+      // Identity photos are meaningful only as part of a complete H3
+      // start/end-keyframe request. Reject mixed Ref2VA/control inputs here,
+      // before any native engine call or model allocation.
+      const size_t expected = static_cast<size_t>(req.width) * req.height * 3;
+      if (!isH3() || req.identities.size() > 4 ||
+          req.start_rgb.size() != expected || req.end_rgb.size() != expected ||
+          !req.ref_rgb.empty() || req.control_count != 0 ||
+          req.frames < 2 || req.fps <= 0)
         throw std::invalid_argument("invalid Director identity request");
       for (const auto &item : req.identities) {
         if (item.width < 32 || item.width > 2048 ||
