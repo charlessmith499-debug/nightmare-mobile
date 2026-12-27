@@ -64,7 +64,13 @@ internal object DirectorQueueWorker {
             fun status(state: String, percent: Int) {
                 val ack = peer.sendRenderStatus(projectId, state, request.getString("shot_id"),
                     percent, request.getInt("revision"))
-                check(ack.opt("type") == "ACK" && ack.opt("for") == "RENDER_STATUS")
+                require(ack.opt("type") == "ACK" && ack.opt("for") == "RENDER_STATUS" &&
+                    ack.opt("project_id") == projectId &&
+                    ack.opt("shot_id") == request.getString("shot_id") &&
+                    ack.opt("revision") is Number &&
+                    (ack.get("revision") as Number).toDouble() == request.getInt("revision").toDouble()) {
+                    "Director status acknowledgement does not match the active shot revision"
+                }
             }
             status("receiving", 0)
             val media = peer.downloadQueuedMedia(request, cache)
