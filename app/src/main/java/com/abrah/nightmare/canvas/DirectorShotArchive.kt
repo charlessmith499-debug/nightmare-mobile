@@ -180,6 +180,7 @@ object DirectorShotArchive {
             listOfNotNull(shot.startGuide, shot.endGuide) + shot.keyframes.map { it.second }
         }.toSet()
         val extracted = mutableMapOf<String, File>()
+        val created = mutableListOf<File>()
         try {
             ZipFile(zipFile).use { zip ->
                 for (name in guideNames) {
@@ -234,6 +235,7 @@ object DirectorShotArchive {
                         check(staging.delete())
                     } else {
                         require(staging.renameTo(target)) { "Cannot save Director guide: $name" }
+                        created += target
                     }
                     extracted[name] = target
                 }
@@ -248,7 +250,7 @@ object DirectorShotArchive {
                 )
             }
         } catch (failure: Exception) {
-            extracted.values.forEach { it.delete() }
+            created.forEach { it.delete() }
             destination.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
             throw failure
         }
