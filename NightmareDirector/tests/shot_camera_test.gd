@@ -89,6 +89,9 @@ func _run():
     editor._refresh_render_viewport_size()
     assert(editor.render_preview_label.text.contains("invalid phone aspect"))
     assert(editor.render_viewport.size.x<=editor.SHOT_GUIDE_MAX_EDGE)
+    assert(editor._guide_capture_size()==Vector2i.ZERO)
+    editor.director_bridge.control_state.H3_SETTINGS.width=1152
+    assert(editor._guide_capture_size()==Vector2i(1152,640))
     editor.director_bridge.control_state.H3_SETTINGS.width=384
     editor._refresh_render_viewport_size()
     var snapshot=editor.snapshot()
@@ -172,6 +175,12 @@ func _run():
         assert(selected_img.get_pixel(192,320).is_equal_approx(center))
         assert(editor.render_preview_panel.visible and editor.camera.current)
         assert(editor.render_viewport.render_target_update_mode==SubViewport.UPDATE_ALWAYS)
+        editor.director_bridge.control_state.H3_SETTINGS.width=1152
+        var large=Image.load_from_file(await editor._capture_guide())
+        assert(large.get_size()==Vector2i(1152,640))
+        assert(large.get_pixel(576,320).r>large.get_pixel(576,320).g+.06)
+        assert(editor.render_viewport.size.x==768)
+        print("DIRECTOR_FULL_SIZE_GUIDE_PASSED ",large.get_size())
         editor._set_render_camera_selected(false)
         print("DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED ",actual.get_size()," background=",corner," subject=",center)
     else:

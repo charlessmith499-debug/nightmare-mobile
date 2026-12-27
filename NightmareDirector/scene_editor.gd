@@ -2851,6 +2851,16 @@ func _capture_boundary(side: String):
     timeline.set_boundary(index,side,state,guide)
     _message("Saved shot "+str(index+1)+" "+side+(" and guide image." if guide!="" else " state (no guide image)."))
 
+# Keep the interactive preview cheap. Capture at the phone's actual pixel
+# dimensions for the H3 decoder, which rejects scaled preview images.
+func _guide_capture_size() -> Vector2i:
+    var phone=director_bridge.phone_settings()
+    if phone.is_empty():return _render_viewport_spec().size
+    for key in ["width","height"]:
+        var value=int(phone[key])
+        if value<256 or value>4096 or value%32!=0:return Vector2i.ZERO
+    return Vector2i(int(phone.width),int(phone.height))
+
 func _capture_guide() -> String:
     # The exact same isolated shot viewport produces both the selected-camera
     # preview and a guide PNG. No main viewport/camera switch or overlay pixels.
@@ -2858,12 +2868,18 @@ func _capture_guide() -> String:
     var guide=""
     capturing=true
     if DisplayServer.get_name()!="headless":
-        _refresh_render_viewport_size()
+        var target=_guide_capture_size()
+        if target==Vector2i.ZERO:
+            capturing=false
+            _message("Unsupported H3 guide dimensions reported by phone.")
+            return ""
+        render_viewport.size=target
         render_viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
         await RenderingServer.frame_post_draw
         var img=render_viewport.get_texture().get_image()
-        if img!=null and not img.is_empty() and img.get_size()==render_viewport.size:
+        if img!=null and not img.is_empty() and img.get_size()==target and _guide_capture_size()==target:
             guide=_store_asset(img.save_png_to_buffer(),"png")
+        _refresh_render_viewport_size()
         render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if render_preview else SubViewport.UPDATE_DISABLED
     capturing=false
     return guide

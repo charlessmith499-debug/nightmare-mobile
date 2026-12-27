@@ -93,6 +93,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
           fi
           timeout 90s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/shot_camera_test.gd 2>&1 | tee /tmp/director_camera_graphics.log
+          grep -F DIRECTOR_FULL_SIZE_GUIDE_PASSED /tmp/director_camera_graphics.log
           grep -F DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED /tmp/director_camera_graphics.log
           grep -F DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED /tmp/director_camera_graphics.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_camera_graphics.log; then exit 1; fi
