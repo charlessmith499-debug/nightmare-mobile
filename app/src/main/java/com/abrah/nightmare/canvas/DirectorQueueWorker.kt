@@ -106,7 +106,13 @@ internal object DirectorQueueWorker {
             job.ensureActive()
             check(connection.workerClient() === peer)
             val receipt = peer.submitRenderedShot(saved.result, saved.frames, saved.clip)
-            check(receipt.opt("type") == "RECEIVED") { "Director rejected this render revision" }
+            require(receipt.opt("type") == "RECEIVED" &&
+                receipt.opt("project_id") == projectId &&
+                receipt.opt("shot_id") == request.getString("shot_id") &&
+                receipt.opt("revision") is Number &&
+                (receipt.get("revision") as Number).toLong() == request.getInt("revision").toLong()) {
+                "Director did not acknowledge the exact rendered shot revision"
+            }
         }
     }
 }
