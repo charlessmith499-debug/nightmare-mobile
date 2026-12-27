@@ -3701,7 +3701,18 @@ func _exchange_poll_incoming():
             var finished=exchange_manifest.duplicate(true)
             finished.assembly_status="completed"
             finished.film_sha256=response.sha256
-            if _save_schedule(finished):_message("Final video assembled on the phone.")
+            if _save_schedule(finished):
+                # Persist the completion before removing the inbox receipt.
+                # A crash after checkpointing may replay the receipt safely,
+                # while a successful archive prevents perpetual reprocessing.
+                var archived=EXCHANGE_PROCESSED.path_join(filename)
+                if FileAccess.file_exists(archived):
+                    if FileAccess.get_file_as_bytes(archived)==FileAccess.get_file_as_bytes(path):
+                        dir.remove(filename)
+                elif DirAccess.rename_absolute(ProjectSettings.globalize_path(path),ProjectSettings.globalize_path(archived))!=OK:
+                    _message("Film saved; final receipt retained for retry.")
+                    continue
+                _message("Final video assembled on the phone.")
             continue
         if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=ShotExchange.VERSION or not ShotExchange.valid_revision(response.get("revision")):continue
         # The incoming folder is shared by all projects. Never stage images
