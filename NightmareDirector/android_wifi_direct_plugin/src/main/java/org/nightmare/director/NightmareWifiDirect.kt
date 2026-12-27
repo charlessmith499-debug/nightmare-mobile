@@ -93,7 +93,10 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         if (requestCode != pickRequest && requestCode != saveRequest) return
         if (resultCode != Activity.RESULT_OK || data?.data == null) {
             if (requestCode == saveRequest) pendingExport = null
-            if (requestCode == pickRequest) pendingRole = null
+            if (requestCode == pickRequest) {
+                pendingRole = null
+                emitSignal("android_file_cancelled")
+            }
             return
         }
         val uri: Uri = data.data ?: return
@@ -194,6 +197,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     override fun getPluginName() = "NightmareWifiDirect"
     override fun getPluginSignals() = setOf(
         SignalInfo("android_file_selected", String::class.java),
+        SignalInfo("android_file_cancelled"),
         SignalInfo("android_file_saved"),
         SignalInfo("group_ready", String::class.java, Boolean::class.javaObjectType),
         SignalInfo("group_lost"),
