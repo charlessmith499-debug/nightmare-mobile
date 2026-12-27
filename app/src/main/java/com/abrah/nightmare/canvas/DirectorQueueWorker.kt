@@ -118,7 +118,15 @@ internal object DirectorQueueWorker {
             }
             job.ensureActive()
             check(connection.workerClient() === peer)
-            val receipt = peer.submitRenderedShot(saved.result, saved.frames, saved.clip)
+            // Validate the retained artifact again before transmitting any
+            // bytes. A damaged checkpoint must never be acknowledged as a
+            // completed render, even when it was valid when first saved.
+            val verified = DirectorMediaTransfer.savedOutput(outputs, request)
+                ?: throw IllegalStateException("Director output checkpoint is missing or corrupt")
+            require(verified.result.toString() == saved.result.toString()) {
+                "Director shot receipt changed before delivery"
+            }
+            val receipt = peer.submitRenderedShot(verified.result, verified.frames, verified.clip)
             require(receipt.opt("type") == "RECEIVED" &&
                 receipt.opt("project_id") == projectId &&
                 receipt.opt("shot_id") == request.getString("shot_id") &&
