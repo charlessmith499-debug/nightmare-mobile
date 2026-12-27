@@ -97,9 +97,11 @@ internal object DirectorAssembly {
             require(audio.filterNotNull().all { it.matches(sound) }) { "Audio formats require resampling" }
         }
         val total = spans.last().endUs
-        if (music != null) require(music.format.getLong(MediaFormat.KEY_DURATION) >= total) {
-            "Soundtrack is shorter than the project"
-        }
+        // Repeat a short AAC soundtrack across the entire shot calendar.
+        // This is packet-level looping (no decode/re-encode) and does not
+        // mix speech or shot audio with music.
+        val musicDuration = music?.format?.getLong(MediaFormat.KEY_DURATION) ?: 0L
+        if (music != null) require(musicDuration > 0L) { "Soundtrack has no duration" }
         val temp = File.createTempFile("assembly-", ".part", root)
         try {
             val muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -140,7 +142,14 @@ internal object DirectorAssembly {
                         copy(it, checkNotNull(audioTrack), span.startUs, span.endUs)
                     }
                 }
-                if (music != null) copy(music, checkNotNull(audioTrack), 0, total)
+                if (music != null) {
+                    var offsetUs = 0L
+                    while (offsetUs < total) {
+                        if (cancelled()) throw java.util.concurrent.CancellationException("Director assembly cancelled")
+                        copy(music, checkNotNull(audioTrack), offsetUs, total)
+                        offsetUs += musicDuration
+                    }
+                }
                 muxer.stop()
             } finally { muxer.release() }
             if (cancelled()) throw java.util.concurrent.CancellationException("Director assembly cancelled")
