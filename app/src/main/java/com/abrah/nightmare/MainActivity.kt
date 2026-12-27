@@ -412,20 +412,43 @@ fun HarnessScreen(
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
         if (directorBridge.connected) {
             val settingsAccepted = directorBridge.publishSettings(directorH3)
-            // After process death the durable phone lease must be replayed,
-            // never silently replaced by a new PULL. Only a fresh authenticated
-            // socket may restart the normal generation owner.
-            // An authenticated tablet connection is the opt-in for the phone
-            // to service the Director shot calendar. The worker polls for
-            // tablet leases and renders them sequentially; no phone-side
-            // approval is required for each shot. Fail closed until the exact
-            // paired ABI 113 runtime has been activated.
-            if (settingsAccepted && directorH3 != null && !vm.busy &&
-                com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(
-                    directorAndroidContext
-                )
+            if (settingsAccepted && directorH3 != null &&
+                com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(directorAndroidContext)
             ) {
-                vm.runDirectorQueue(directorBridge.activeRenderConnection())
+                // The authenticated socket is monitored without occupying the
+                // phone generation owner, backend, or wake lock while idle.
+                // A leased shot is fsync-persisted BEFORE handing off to the
+                // owner. On process restart the exact lease takes priority.
+                val connection = directorBridge.activeRenderConnection()
+                val lease = com.abrah.nightmare.canvas.DirectorPendingLease(
+                    java.io.File(directorAndroidContext.noBackupFilesDir, "director-pending-v1.json")
+                )
+                while (directorBridge.connected) {
+                    if (!vm.busy) {
+                        val pending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            lease.load()
+                        }
+                        val queued = if (pending != null) {
+                            org.json.JSONObject().put("type", "QUEUED").put("payload", pending)
+                        } else {
+                            runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    connection.pull()
+                                }
+                            }.getOrNull()
+                        }
+                        if (queued?.optString("type") == "QUEUED" && !vm.busy) {
+                            val payload = queued.getJSONObject("payload")
+                            if (payload.optString("type") == "SHOT_READY") {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    lease.save(payload)
+                                }
+                            }
+                            vm.runDirectorQueue(connection, queued)
+                        }
+                    }
+                    kotlinx.coroutines.delay(1500)
+                }
             }
         }
     }
