@@ -110,7 +110,10 @@ func _initialize():
     editor._exchange_poll_incoming()
     final=Exchange.load_manifest(editor._project_manifest_path())
     assert(final.assembly_status=="completed" and final.film_sha256=="b".repeat(64))
-    assert(DirAccess.remove_absolute(ProjectSettings.globalize_path(report))==OK)
+    # Completion receipts are now archived after durable checkpointing.
+    # A missing inbox file is expected; never delete the processed receipt.
+    assert(not FileAccess.file_exists(report))
+    assert(FileAccess.file_exists(editor.EXCHANGE_PROCESSED.path_join(report.get_file())))
     var clips=Exchange.assemble_request(final).clips
     assert(clips.size()==3 and clips[0].sha256==final.shots[0].clip_sha256)
     assert(clips[0].transition=="cut" and clips[1].transition=="continuous" and clips[2].transition=="cut")
