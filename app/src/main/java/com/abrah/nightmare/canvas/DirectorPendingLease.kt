@@ -1,0 +1,73 @@
+package com.abrah.nightmare.canvas
+
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+/**
+ * Phone-owned durable record of the exact tablet-leased shot revision.
+ * Never stores a pairing token, peer-controlled path, or executable payload.
+ * The tablet remains authoritative for accepting the completed result.
+ */
+internal class DirectorPendingLease(private val file: File) {
+    private val safeId = Regex("[A-Za-z0-9_-]{1,128}")
+
+    private fun validate(request: JSONObject) {
+        require(request.optString("type") == "SHOT_READY" && request.opt("version") == 1 &&
+            request.opt("require_clip") == true)
+        val project = request.optString("project_id")
+        val shot = request.optString("shot_id")
+        val revision = request.opt("revision")
+        require(safeId.matches(project) && safeId.matches(shot) &&
+            revision is Number && revision.toDouble().isFinite() &&
+            revision.toDouble() in 1.0..Int.MAX_VALUE.toDouble() &&
+            revision.toDouble() == kotlin.math.floor(revision.toDouble()))
+        require(request.optJSONObject("shot") != null &&
+            request.optJSONObject("references") != null &&
+            request.optJSONObject("media_manifest") != null)
+    }
+
+    @Synchronized fun load(): JSONObject? {
+        if (!file.exists()) return null
+        require(file.isFile && file.length() in 1..1_048_576L) {
+            "Damaged Director pending lease; do not pull another revision"
+        }
+        val request = JSONObject(file.readText(Charsets.UTF_8))
+        validate(request)
+        return request
+    }
+
+    @Synchronized fun save(request: JSONObject) {
+        validate(request)
+        val existing = load()
+        if (existing != null) {
+            require(existing.toString() == request.toString()) {
+                "Another Director revision is already leased to this phone"
+            }
+            return
+        }
+        val encoded = request.toString().toByteArray(Charsets.UTF_8)
+        require(encoded.size in 1..1_048_576) { "Oversized Director lease" }
+        check(file.parentFile?.mkdirs() == true || file.parentFile?.isDirectory == true)
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.outputStream().use { output ->
+                output.write(encoded)
+                output.fd.sync()
+            }
+            check(temporary.renameTo(file)) { "Cannot commit Director pending lease" }
+        } finally {
+            if (temporary.exists()) temporary.delete()
+        }
+    }
+
+    /** Only an acknowledged matching revision may release the lease. */
+    @Synchronized fun clear(request: JSONObject) {
+        val existing = load() ?: throw IOException("Director lease disappeared before acknowledgment")
+        validate(request)
+        require(existing.toString() == request.toString()) {
+            "Cannot clear a different Director shot revision"
+        }
+        check(file.delete()) { "Cannot clear acknowledged Director lease" }
+    }
+}
