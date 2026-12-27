@@ -9973,7 +9973,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 it.type == com.abrah.nightmare.npu.H3Node.name
             } ?: throw IllegalStateException("Select a workflow with exactly one H3 node")
             val result = ops.runDirectorQueue(connection, h3, initialQueue)
-            say("Director completed project: ${result.name}")
+            if (result != null) say("Director completed project: ${result.name}")
+            else say("Director shot committed; waiting for next tablet queue item")
         }
 
     fun runCanvas() = runCanvas(auto = false)
