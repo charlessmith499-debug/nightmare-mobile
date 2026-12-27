@@ -12,6 +12,60 @@ class DirectorMediaTransferTest {
     private val bytes = ByteArray(80011) { (it % 251).toByte() }
     private val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
     private val source = "user://director_assets_v3/reference.png"
+    @Test fun preservesExactRevisionForRestartAndAssembly() {
+        val root = kotlin.io.path.createTempDirectory("outputs").toFile()
+        try {
+            val frame = File(root, "original.png").apply { writeBytes(bytes) }
+            val clip = File(root, "original.mp4").apply { writeBytes(bytes) }
+            fun result(id: String) = JSONObject().put("type","SHOT_COMPLETE").put("version",1)
+                .put("project_id","test").put("shot_id",id).put("revision",3)
+                .put("clip_uri","phone://$id").put("ending_frames",JSONArray().put("frame.png"))
+            val shots = JSONArray()
+            for (id in listOf("shot_0001","shot_0002")) {
+                val key = result(id)
+                val saved = DirectorMediaTransfer.retain(root, key, listOf(frame), clip)
+                assertNotEquals(clip,saved.clip)
+                assertEquals(saved.clip,DirectorMediaTransfer.retain(root,key,listOf(frame),clip).clip)
+                shots.put(key.put("sha256",hash).put("transition", if (shots.length()==0) "cut" else "continuous"))
+            }
+            clip.appendText("changed")
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorMediaTransfer.retain(root,result("shot_0001"),listOf(frame),clip)
+            }
+            assertTrue(clip.delete() && frame.delete())
+            val request = JSONObject().put("version",1).put("type","PROJECT_ASSEMBLE")
+                .put("project_id","test").put("clips",shots)
+            fun assemble() = DirectorMediaTransfer.assemblyParts(root,JSONObject(request.toString()))
+            val parts = assemble()
+            assertEquals(listOf(false,true),parts.map { it.continuous })
+            val spans = DirectorMediaTransfer.spans(parts + parts.first(),listOf(56,73,39),24)
+            assertEquals(listOf(55,73,39),spans.map { it.frames })
+            assertEquals(listOf(0,55,128),spans.map { it.first })
+            assertEquals(167L * 1000000 / 24, spans.last().endUs)
+            assertEquals(spans.first().endUs,spans[1].startUs)
+            val song = File(root,"$hash.m4a").apply { writeBytes(bytes) }
+            request.put("soundtrack_uri","user://song.m4a").put("soundtrack_sha256",hash)
+            assertEquals(song,DirectorMediaTransfer.soundtrack(root,request))
+            song.appendText("corrupt")
+            assertThrows(IllegalArgumentException::class.java) { DirectorMediaTransfer.soundtrack(root,request) }
+            assertArrayEquals(bytes, parts.first().file.readBytes())
+            val second = shots.getJSONObject(1)
+            for ((field,value) in listOf("revision" to 2, "clip_uri" to "../oops", "sha256" to "0".repeat(64),
+                "shot_id" to "shot_0001", "transition" to "invalid")) {
+                val before = second.get(field)
+                second.put(field,value)
+                assertThrows(IllegalArgumentException::class.java) { assemble() }
+                second.put(field,before)
+            }
+            request.put("project_id","other")
+            assertThrows(IllegalArgumentException::class.java) { assemble() }
+            request.put("project_id","test")
+            parts.last().file.appendText("damage")
+            assertThrows(IllegalArgumentException::class.java) { assemble() }
+            assertArrayEquals(bytes,DirectorMediaTransfer.restore(root,result("shot_0001")).frames.single().readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
     private fun payload(): JSONObject = JSONObject().put("type", "SHOT_READY").put("project_id", "p")
         .put("shot_id", "s").put("revision", 2).put("media_manifest", JSONObject().put("version", 1)
             .put("assets", JSONArray().put(JSONObject().put("sha256", hash).put("bytes", bytes.size)
@@ -95,6 +149,7 @@ class DirectorMediaTransferTest {
             val result = JSONObject().put("type","SHOT_COMPLETE").put("version",1).put("project_id","p")
                 .put("shot_id","shot_0001").put("revision",2).put("clip_uri","phone://clip")
                 .put("ending_frames", JSONArray().put("end.png"))
+            val outputRoot = File(directory, "outputs")
             val frames = DirectorBridgeClient.connect(pairing).use { client ->
                 val shot = client.pull().getJSONObject("payload")
                 val media = client.downloadQueuedMedia(shot, directory)
@@ -109,8 +164,9 @@ class DirectorMediaTransferTest {
                 assertEquals(35,guide.getInt("frame"))
                 assertArrayEquals(files.single().readBytes(),Base64.getDecoder().decode(guide.getString("image")))
                 assertTrue(files.single().length() > 3 * DirectorMediaTransfer.CHUNK_BYTES)
+                val saved = DirectorMediaTransfer.retain(outputRoot, result, files, clip)
                 assertThrows(java.io.EOFException::class.java) {
-                    DirectorMediaTransfer.sendFrames(result, files, clip) { chunk ->
+                    DirectorMediaTransfer.sendFrames(saved.result, saved.frames, saved.clip) { chunk ->
                         if (chunk.getInt("offset") >= 65536) throw java.io.EOFException()
                         val bad = JSONObject(chunk.toString()).put("revision",1)
                         assertEquals("ERROR",client.exchange("FRAME_CHUNK",bad).getString("type"))
@@ -121,7 +177,8 @@ class DirectorMediaTransferTest {
             }
             DirectorBridgeClient.connect(pairing).use { client ->
                 val offsets = mutableListOf<Int>()
-                val descriptors = DirectorMediaTransfer.sendFrames(result, frames, clip) {
+                val recovered = DirectorMediaTransfer.restore(outputRoot, result)
+                val descriptors = DirectorMediaTransfer.sendFrames(result, recovered.frames, recovered.clip) {
                     offsets.add(it.getInt("offset"))
                     client.exchange("FRAME_CHUNK", it)
                 }

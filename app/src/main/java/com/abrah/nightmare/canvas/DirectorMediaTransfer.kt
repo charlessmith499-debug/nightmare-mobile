@@ -23,7 +23,7 @@ internal object DirectorMediaTransfer {
         return d.toInt()
     }
 
-    private fun hash(file: File): String {
+    fun hash(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { stream ->
             val buffer = ByteArray(CHUNK_BYTES)
@@ -40,6 +40,141 @@ internal object DirectorMediaTransfer {
         val file = File(directory, name)
         require(file.canonicalFile == file.absoluteFile && file.canonicalFile.parentFile == directory) { "Unsafe cache path" }
         return file
+    }
+
+    data class Output(val result: JSONObject, val frames: List<File>, val clip: File)
+    data class Span(val first: Int, val frames: Int, val startUs: Long, val endUs: Long)
+
+    // Keep the first keyframe of every clip. Only a continuous join shares
+    // the preceding clip's last frame. Use one clock to avoid cumulative drift.
+    fun spans(parts: List<Part>, counts: List<Int>, fps: Int): List<Span> {
+        require(fps in 1..120 && parts.isNotEmpty() && !parts.first().continuous && parts.size == counts.size)
+        var cursor = 0
+        return counts.mapIndexed { i, count ->
+            require(count > 0)
+            val keep = count - if (parts.getOrNull(i + 1)?.continuous == true) 1 else 0
+            require(keep > 0)
+            val first = cursor
+            cursor = Math.addExact(cursor, keep)
+            Span(first, keep, first * 1_000_000L / fps, cursor * 1_000_000L / fps)
+        }
+    }
+
+    fun soundtrack(cache: File, request: JSONObject): File? {
+        val name = request.get("soundtrack_uri")
+        require(name is String)
+        if (name.isEmpty()) return null
+        val digest = request.getString("soundtrack_sha256")
+        val ext = name.substringAfterLast('.').lowercase()
+        require(sha.matches(digest) && ext in setOf("wav","mp3","ogg","m4a"))
+        val file = privateFile(cache.canonicalFile, "$digest.$ext")
+        require(file.isFile && file.length() in 1..MAX_ASSET_BYTES.toLong() && hash(file) == digest) {
+            "Director soundtrack is missing or damaged"
+        }
+        return file
+    }
+
+    data class Part(val file: File, val continuous: Boolean, val digest: String)
+
+    // Only a local renderer supplies source files. Requests from the tablet
+    // select a previously saved revision and never supply filesystem paths.
+    private fun slot(root: File, result: JSONObject): File {
+        val project = result.get("project_id")
+        val shot = result.get("shot_id")
+        require(project is String && id.matches(project) && shot is String && id.matches(shot))
+        val revision = integer(result.opt("revision"), 1, Int.MAX_VALUE)
+        val key = "$project/$shot/$revision".toByteArray(Charsets.US_ASCII)
+        val name = MessageDigest.getInstance("SHA-256").digest(key).joinToString("") { "%02x".format(it.toInt() and 255) }
+        return privateFile(root.canonicalFile, name)
+    }
+
+    /** Publish one immutable output directory before starting the first upload. */
+    @Synchronized
+    fun retain(root: File, result: JSONObject, frames: List<File>, clip: File): Output {
+        val receipt = JSONObject(result.toString())
+        require(receipt.opt("type") == "SHOT_COMPLETE" && receipt.opt("version") == 1)
+        require((receipt.opt("clip_uri") as? String)?.isNotBlank() == true)
+        val names = receipt.getJSONArray("ending_frames")
+        require(frames.size in 1..8 && frames.size == names.length())
+        val unique = mutableSetOf<String>()
+        val files = frames + clip
+        frames.forEachIndexed { index, frame ->
+            val name = names.get(index)
+            require(name is String && name.endsWith(".png") && id.matches(name.dropLast(4)) && unique.add(name))
+            require(frame.isFile && frame.length() in 1..6L * 1024 * 1024)
+        }
+        require(clip.isFile && clip.length() in 12..MAX_ASSET_BYTES.toLong())
+        val hashes = files.map(::hash)
+        val target = slot(root, receipt)
+        val metadata = JSONObject().put("receipt", receipt).put("hashes", org.json.JSONArray(hashes)).toString()
+        require(metadata.toByteArray().size <= 65536)
+        if (!target.exists()) {
+            require(root.mkdirs() || root.isDirectory)
+            val stage = privateFile(root.canonicalFile, target.name + ".partial")
+            if (stage.exists()) check(stage.deleteRecursively())
+            check(stage.mkdir())
+            try {
+                files.forEachIndexed { index, source ->
+                    val copy = File(stage, if (index == frames.size) "output.mp4" else "$index.png")
+                    source.inputStream().use { input ->
+                        copy.outputStream().use { output ->
+                            input.copyTo(output, CHUNK_BYTES)
+                            output.fd.sync()
+                        }
+                    }
+                    check(hash(copy) == hashes[index]) { "Director output changed while saving" }
+                }
+                File(stage, "result.json").outputStream().use {
+                    it.write(metadata.toByteArray())
+                    it.fd.sync()
+                }
+                check(stage.renameTo(target)) { "Could not commit Director output" }
+            } finally {
+                if (stage.exists()) stage.deleteRecursively()
+            }
+        }
+        val saved = restore(root, receipt)
+        require(saved.result.getString("clip_uri") == receipt.getString("clip_uri") &&
+            saved.result.getJSONArray("ending_frames").toString() == names.toString() &&
+            (saved.frames + saved.clip).map(::hash) == hashes) { "Conflicting output for saved Director revision" }
+        return saved
+    }
+
+    fun restore(root: File, key: JSONObject): Output {
+        val target = slot(root, key)
+        val file = privateFile(target, "result.json")
+        require(file.isFile && file.length() in 1..65536L) { "Missing Director result" }
+        val stored = JSONObject(file.readText())
+        val receipt = stored.getJSONObject("receipt")
+        require(slot(root, receipt) == target && receipt.opt("type") == "SHOT_COMPLETE" && receipt.opt("version") == 1)
+        val count = receipt.getJSONArray("ending_frames").length()
+        val hashes = stored.getJSONArray("hashes")
+        require(count in 1..8 && hashes.length() == count + 1)
+        fun verified(index: Int): File {
+            val item = privateFile(target, if (index == count) "output.mp4" else "$index.png")
+            require(item.isFile && hash(item) == hashes.getString(index)) { "Damaged Director output" }
+            return item
+        }
+        return Output(receipt, (0 until count).map(::verified), verified(count))
+    }
+
+    /** Resolve only the ordered revisions that the tablet independently verified. */
+    fun assemblyParts(root: File, request: JSONObject): List<Part> {
+        require(request.opt("type") == "PROJECT_ASSEMBLE" && request.opt("version") == 1)
+        val clips = request.getJSONArray("clips")
+        require(clips.length() in 1..256)
+        return (0 until clips.length()).map { i ->
+            val item = clips.getJSONObject(i)
+            require(item.opt("shot_id") == "shot_" + (i + 1).toString().padStart(4, '0'))
+            val transition = item.get("transition")
+            require(transition == "cut" || (i > 0 && transition == "continuous"))
+            val key = JSONObject(item.toString()).put("project_id", request.get("project_id"))
+            val output = restore(root, key)
+            val digest = item.getString("sha256")
+            require(output.result.get("clip_uri") == item.get("clip_uri") &&
+                sha.matches(digest) && hash(output.clip) == digest) { "Director assembly revision mismatch" }
+            Part(output.clip, transition == "continuous", digest)
+        }
     }
 
     /** Slots 0..7 hold ending PNGs. Slot 8 holds the phone-produced MP4. */

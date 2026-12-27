@@ -116,10 +116,22 @@ class DirectorPhoneConnection(
         openOnWorker(pending)
         return true
     }
-    /** Worker only. Submit a finished clip reference and its ending frames. */
+    private val outputs get() = java.io.File(appContext.noBackupFilesDir, "director-output-v1")
+
+    /** Called by the phone worker only after a complete assembly request is pulled. */
+    internal fun assembleProject(envelope: org.json.JSONObject, settings: DirectorH3WireRequest.Settings,
+                                 cancelled: () -> Boolean): java.io.File {
+        check(!closed)
+        return session.finishAssembly(envelope) { request, key ->
+            DirectorAssembly.assemble(outputs, java.io.File(appContext.cacheDir, "director-media-v1"),
+                request, key, settings.fps) { closed || cancelled() }
+        }
+    }
+
+    /** Worker only. Commit before the first byte leaves the phone. */
     fun submitRenderedShot(result: org.json.JSONObject, frames: List<java.io.File>, clip: java.io.File): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
-        return session.submitRenderedShot(result, frames, clip)
+        return session.submitRenderedShot(result, frames, clip, outputs)
     }
 
     fun submitShotResult(result: org.json.JSONObject, images: org.json.JSONArray): org.json.JSONObject {

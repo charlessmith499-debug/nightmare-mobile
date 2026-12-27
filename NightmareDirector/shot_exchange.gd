@@ -151,8 +151,16 @@ static func revise_shot(manifest: Dictionary, index: int, timeline: Dictionary={
         record.result_revision=0
         record.depends_on=deps[i]
     manifest.assembly_status="pending"
+    manifest.erase("assembly_id")
+    manifest.erase("film_sha256")
     if manifest.has("schedule"):manifest.schedule="paused"
     return true
+
+# Godot parses JSON numbers as floats. Normalize them before hashing so
+# the same assembly key survives queue and manifest reloads.
+static func assembly_key(request: Dictionary) -> String:
+    var canonical=JSON.parse_string(JSON.stringify(request))
+    return JSON.stringify(canonical).sha256_text()
 
 static func assemble_request(manifest: Dictionary) -> Dictionary:
     var clips=[]
@@ -164,7 +172,10 @@ static func assemble_request(manifest: Dictionary) -> Dictionary:
             clip.transition="continuous" if record.depends_on!="" else "cut"
         clips.append(clip)
     if clips.is_empty():return {}
-    return {"type":"PROJECT_ASSEMBLE","version":VERSION,"project_id":manifest.project_id,"clips":clips,"soundtrack_uri":manifest.get("soundtrack_uri","")}
+    var request={"type":"PROJECT_ASSEMBLE","version":VERSION,"project_id":manifest.project_id,"clips":clips,"soundtrack_uri":manifest.get("soundtrack_uri","")}
+    if request.soundtrack_uri!="" and FileAccess.file_exists(request.soundtrack_uri):
+        request.soundtrack_sha256=FileAccess.get_sha256(request.soundtrack_uri)
+    return request
 
 static func approve_shot(manifest: Dictionary, index: int) -> bool:
     if index<0 or index>=manifest.get("shots",[]).size():return false

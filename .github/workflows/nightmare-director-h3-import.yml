@@ -12,6 +12,7 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/ui/DirectorBridgePanel.kt'
       - 'app/src/main/java/com/abrah/nightmare/ui/ShellDrawer.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorPhoneConnection.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorAssembly.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeSession.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectPeer.kt'
       - 'app/build.gradle.kts'

@@ -121,6 +121,22 @@ func _run() -> void:
     var media_bytes=FileAccess.get_file_as_bytes(media_source)
     assert(media_bytes.size()>media.CHUNK_BYTES*2)
     DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outgoing))
+    var assembly={"type":"PROJECT_ASSEMBLE","version":1,"project_id":"p","clips":[{"shot_id":"shot_0001","revision":3,"clip_uri":"phone://one","sha256":"a".repeat(64),"transition":"cut"}]}
+    var key=Bridge.Exchange.assembly_key(assembly)
+    var assembly_path=outgoing.path_join("PROJECT_ASSEMBLE_%s.json" % key)
+    var assembly_file=FileAccess.open(assembly_path,FileAccess.WRITE)
+    assembly_file.store_string(JSON.stringify(assembly,"  "))
+    assembly_file.close()
+    var delivered=await request(bridge,client,token,"PULL",{})
+    assert(Bridge.Exchange.same_wire_payload(delivered.payload,assembly))
+    var film={"assembly_id":key,"project_id":"wrong","sha256":"b".repeat(64),"bytes":2000}
+    assert((await request(bridge,client,token,"PROJECT_COMPLETE",film)).type=="ERROR")
+    film.project_id="p"
+    assert((await request(bridge,client,token,"PROJECT_COMPLETE",film)).type=="RECEIVED")
+    assert(not FileAccess.file_exists(assembly_path))
+    assert((await request(bridge,client,token,"PROJECT_COMPLETE",film)).type=="RECEIVED")
+    film.sha256="f".repeat(64)
+    assert((await request(bridge,client,token,"PROJECT_COMPLETE",film)).type=="ERROR")
     var media_queued={"type":"SHOT_READY","project_id":"media_"+suffix,"shot_id":"shot_0001","revision":3,"references":{"characters":[{"reference":media_source}]},"shot":{"start":{"items":[]},"end":{"items":[]},"start_guide":media_source}}
     media_queued.media_manifest=media.stage(media_queued,outgoing.path_join("media"))
     assert(media.valid_manifest(media_queued.media_manifest))

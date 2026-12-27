@@ -112,6 +112,8 @@ func poll() -> void:
             _asset_chunk(message.get("payload"))
         elif message.get("type")=="FRAME_CHUNK":
             _reply(_return_chunk(message.get("payload")))
+        elif message.get("type")=="PROJECT_COMPLETE":
+            _reply(_finish_assembly(message.get("payload")))
         elif message.get("type")=="SHOT_COMPLETE":
             _receive(message)
         elif message.get("type")=="RENDER_STATUS":
@@ -249,6 +251,36 @@ func _receipt(project: String, shot: String, revision: int) -> String:
         return processed_dir.path_join(name)
     return incoming_dir.path_join(name)
 
+# The film stays on the phone. This receipt records its verified digest,
+# never a tablet-local file or a URI to download.
+func _finish_assembly(payload: Variant) -> Dictionary:
+    var error={"type":"ERROR","reason":"invalid or stale assembly result"}
+    if not payload is Dictionary or not Media.sha_valid(payload.get("assembly_id")) or not Media.sha_valid(payload.get("sha256")) or not Media.integer(payload.get("bytes"),12,9007199254740991):return error
+    var project=payload.get("project_id")
+    if not _ascii_token(project,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128):return error
+    var key=payload.assembly_id
+    var name="PROJECT_ASSEMBLE_%s.json" % key
+    var queue=outgoing_dir.path_join(name)
+    var path=incoming_dir.path_join("PROJECT_COMPLETE_%s.json" % key)
+    var receipt={"type":"PROJECT_COMPLETE","project_id":project,"assembly_id":key,"sha256":payload.sha256,"bytes":int(payload.bytes)}
+    if FileAccess.file_exists(path):
+        if not Exchange.same_wire_payload(JSON.parse_string(FileAccess.get_file_as_string(path)),receipt):return error
+    else:
+        if not FileAccess.file_exists(queue):return error
+        var source=JSON.parse_string(FileAccess.get_file_as_string(queue))
+        if not source is Dictionary or source.get("type")!="PROJECT_ASSEMBLE" or source.get("project_id")!=project or JSON.stringify(source).sha256_text()!=key:return error
+        var file=FileAccess.open(path+".part",FileAccess.WRITE)
+        if file==null:return error
+        file.store_string(JSON.stringify(receipt))
+        file.flush()
+        if file.get_error()!=OK:return error
+        file.close()
+        if DirAccess.rename_absolute(ProjectSettings.globalize_path(path+".part"),ProjectSettings.globalize_path(path))!=OK:return error
+    if FileAccess.file_exists(queue):DirAccess.remove_absolute(ProjectSettings.globalize_path(queue))
+    leases.erase(name)
+    receipt.type="RECEIVED"
+    return receipt
+
 func _pull() -> void:
     var dir=DirAccess.open(outgoing_dir)
     if dir==null:
@@ -273,6 +305,7 @@ func _pull() -> void:
             if not parsed.get("shot") is Dictionary:continue
             if not parsed.get("references") is Dictionary:continue
         elif message_type=="PROJECT_ASSEMBLE":
+            if FileAccess.file_exists(incoming_dir.path_join("PROJECT_COMPLETE_%s.json" % JSON.stringify(parsed).sha256_text())):continue
             var clips=parsed.get("clips")
             if not clips is Array or clips.is_empty() or clips.size()>256:continue
             if not parsed.get("soundtrack_uri","") is String:continue

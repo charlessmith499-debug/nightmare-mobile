@@ -53,5 +53,6 @@ static func plan(manifest: Dictionary,wire: Dictionary,block_reason: String) -> 
     var request=Exchange.assemble_request(next)
     if request.is_empty():return blocked("Assembly requires all shot revisions.")
     next.assembly_status="queued"
+    next.assembly_id=Exchange.assembly_key(request)
     next.schedule="idle"
     return {"action":"assemble","request":request,"checkpoint":next}

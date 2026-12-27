@@ -97,11 +97,40 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         return result
     }
 
-    fun submitRenderedShot(result: org.json.JSONObject, frames: List<java.io.File>, clip: java.io.File): org.json.JSONObject =
-        exchangeActive { it.submitRenderedShot(result, frames, clip) }
+    fun submitRenderedShot(result: JSONObject, frames: List<java.io.File>, clip: java.io.File,
+                           retainIn: java.io.File? = null): JSONObject = exchangeActive { active ->
+        if (retainIn == null) active.submitRenderedShot(result, frames, clip)
+        else {
+            // Capture the authenticated socket before any disk I/O. Re-pairing
+            // closes it and must never redirect this output to the new peer.
+            val saved = DirectorMediaTransfer.retain(retainIn, result, frames, clip)
+            active.submitRenderedShot(saved.result, saved.frames, saved.clip)
+        }
+    }
 
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject =
         exchangeActive { it.submitShotResult(result, images) }
+
+    internal fun finishAssembly(envelope: JSONObject, assemble: (JSONObject, String) -> java.io.File): java.io.File =
+        exchangeActive { active ->
+            require(envelope.get("type") == "QUEUED")
+            val filename = envelope.getString("filename")
+            require(Regex("PROJECT_ASSEMBLE_[a-f0-9]{64}[.]json").matches(filename))
+            val key = filename.removePrefix("PROJECT_ASSEMBLE_").removeSuffix(".json")
+            val request = envelope.getJSONObject("payload")
+            require(request.get("type") == "PROJECT_ASSEMBLE" && request.get("version") == 1)
+            val project = request.getString("project_id")
+            val file = assemble(request, key)
+            check(file.isFile && file.length() > 0)
+            val digest = DirectorMediaTransfer.hash(file)
+            val reply = active.exchange("PROJECT_COMPLETE", JSONObject().put("project_id",project)
+                .put("assembly_id",key).put("sha256",digest).put("bytes",file.length()))
+            check(reply.opt("type") == "RECEIVED" && reply.opt("project_id") == project &&
+                reply.opt("assembly_id") == key && reply.opt("sha256") == digest) {
+                "Director did not acknowledge the assembled film"
+            }
+            file
+        }
 
     fun pull(): JSONObject = exchangeActive { it.pull() }
 

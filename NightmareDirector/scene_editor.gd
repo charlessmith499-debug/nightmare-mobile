@@ -3345,7 +3345,7 @@ func _exchange_queue_outgoing(payload: Dictionary) -> bool:
     if payload.get("type")=="PROJECT_ASSEMBLE":
         # Assembly has no shot revision. Key its immutable queue entry by the
         # approved clip list, so a later corrected assembly cannot collide.
-        filename="PROJECT_ASSEMBLE_%s.json" % JSON.stringify(payload).sha256_text()
+        filename="PROJECT_ASSEMBLE_%s.json" % ShotExchange.assembly_key(payload)
     var destination=EXCHANGE_OUTGOING.path_join(filename)
     if FileAccess.file_exists(destination):
         var previous=JSON.parse_string(FileAccess.get_file_as_string(destination))
@@ -3414,6 +3414,18 @@ func _exchange_poll_incoming():
         var path=EXCHANGE_INCOMING.path_join(filename)
         var response=JSON.parse_string(FileAccess.get_file_as_string(path))
         if not response is Dictionary:continue
+        if response.get("type")=="PROJECT_COMPLETE":
+            if response.get("project_id")!=project_id:continue
+            if exchange_manifest.is_empty():exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
+            if exchange_manifest.get("assembly_status")!="queued" or exchange_manifest.get("project_id")!=project_id:continue
+            var key=exchange_manifest.get("assembly_id","")
+            if key=="" or response.get("assembly_id")!=key or filename!="PROJECT_COMPLETE_%s.json" % key:continue
+            if not preload("res://director_media_transfer.gd").sha_valid(response.get("sha256")):continue
+            var finished=exchange_manifest.duplicate(true)
+            finished.assembly_status="completed"
+            finished.film_sha256=response.sha256
+            if _save_schedule(finished):_message("Final video assembled on the phone.")
+            continue
         if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=ShotExchange.VERSION or not ShotExchange.valid_revision(response.get("revision")):continue
         # The incoming folder is shared by all projects. Never stage images
         # from another project or associate them with the active manifest.
@@ -3671,6 +3683,9 @@ func _render_project() -> void:
     exchange_manifest={}
     _exchange_prepare()
     if exchange_manifest.is_empty() or not _exchange_require_manifest():return
+    if exchange_manifest.get("assembly_status")=="completed":
+        _message("This revision is already assembled on the phone.")
+        return
     if exchange_manifest.get("assembly_status")=="queued":
         _message("Assembly already queued. Awaiting phone output.")
         return
@@ -3911,4 +3926,4 @@ func _exchange_assemble():
     if not _exchange_write_json(EXCHANGE_OUTBOX,request):
         _message("PROJECT_ASSEMBLE queued; legacy outbox copy unavailable")
         return
-    _message("PROJECT_ASSEMBLE queued (Mobile stitching not yet connected)")
+    _message("Assembly request queued for the phone.")
