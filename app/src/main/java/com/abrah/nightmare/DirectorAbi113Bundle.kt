@@ -44,7 +44,9 @@ internal object DirectorAbi113Bundle {
             if (java.io.DataInputStream(input).runCatching { readFully(header) }.isFailure ||
                 header[0] != 0x7f.toByte() || header[1] != 'E'.code.toByte() ||
                 header[2] != 'L'.code.toByte() || header[3] != 'F'.code.toByte() ||
-                header[4] != 2.toByte() ||
+                header[4] != 2.toByte() || // ELFCLASS64
+                header[5] != 1.toByte() || // ELFDATA2LSB: Android ARM64 is little-endian
+                header[6] != 1.toByte() || // EV_CURRENT
                 header[18] != 183.toByte() || header[19] != 0.toByte()
             ) throw IOException("Not an ARM64 ELF: ${file.name}")
         }
