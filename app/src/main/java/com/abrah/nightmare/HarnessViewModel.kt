@@ -9967,12 +9967,12 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     /** Start the complete authenticated Director shot calendar in the existing
      * phone generation owner. The ordinary Run/Stop lifecycle owns cancellation.
      */
-    fun runDirectorQueue(connection: com.abrah.nightmare.canvas.DirectorPhoneConnection) =
+    fun runDirectorQueue(connection: com.abrah.nightmare.canvas.DirectorPhoneConnection, initialQueue: org.json.JSONObject? = null) =
         run("director queue") {
             val h3 = canvas.workflow.graph.nodes.singleOrNull {
                 it.type == com.abrah.nightmare.npu.H3Node.name
             } ?: throw IllegalStateException("Select a workflow with exactly one H3 node")
-            val result = ops.runDirectorQueue(connection, h3)
+            val result = ops.runDirectorQueue(connection, h3, initialQueue)
             say("Director completed project: ${result.name}")
         }
 
