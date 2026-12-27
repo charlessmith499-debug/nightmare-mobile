@@ -1,0 +1,124 @@
+package com.abrah.nightmare
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+/**
+ * Verified staging of the paired Director native ABI 113 runtime.
+ *
+ * The phone backend is an ELF executable: Android only permits launching the
+ * APK-installed copy in nativeLibraryDir. Never execute a downloaded file from
+ * app-private storage. Staging verifies the candidate, but does not activate it.
+ * Activation requires a matching phone APK with the ABI 113 backend installed.
+ */
+internal object DirectorAbi113Bundle {
+    private const val ABI = 113
+    private val expected = setOf(
+        "libstable_diffusion_core.so",
+        "dit-engine-abi113.zip",
+        "libdit_engine.so",
+        "libggml-htp-v79.so",
+        "libggml-htp-v81.so"
+    )
+
+    private fun sha(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun requireArm64Elf(file: File) {
+        file.inputStream().use { input ->
+            val header = ByteArray(20)
+            if (input.read(header) != header.size ||
+                header[0] != 0x7f.toByte() || header[1] != 'E'.code.toByte() ||
+                header[2] != 'L'.code.toByte() || header[3] != 'F'.code.toByte() ||
+                header[4] != 2.toByte() ||
+                header[18] != 183.toByte() || header[19] != 0.toByte()
+            ) throw IOException("Not an ARM64 ELF: ${file.name}")
+        }
+    }
+
+    /**
+     * Source is an extracted CI pairing artifact directory. All files must be
+     * direct children; manifest names cannot escape the source directory.
+     * No runtime executable or ordinary ABI 111 installation is overwritten.
+     */
+    @Synchronized
+    fun stage(context: Context, source: File): File {
+        val manifestFile = File(source, "director-abi113-manifest.json")
+        val manifest = JSONObject(manifestFile.readText())
+        require(manifest.getInt("schema") == 1 && manifest.getInt("native_abi") == ABI &&
+            manifest.getString("architecture") == "arm64-v8a")
+        require(manifest.getString("engine_run").isNotBlank() &&
+            manifest.getString("backend_run").isNotBlank())
+        val entries = manifest.getJSONArray("files")
+        require(entries.length() == expected.size)
+        val actual = mutableSetOf<String>()
+        for (i in 0 until entries.length()) {
+            val record = entries.getJSONObject(i)
+            val name = record.getString("name")
+            require(name in expected && actual.add(name))
+            val file = File(source, name)
+            require(file.isFile && file.canonicalFile.parentFile == source.canonicalFile)
+            require(file.length() == record.getLong("bytes") && file.length() > 1024)
+            require(sha(file).equals(record.getString("sha256"), ignoreCase = true))
+        }
+        require(actual == expected)
+        requireArm64Elf(File(source, "libdit_engine.so"))
+        requireArm64Elf(File(source, "libstable_diffusion_core.so"))
+        ZipFile(File(source, "dit-engine-abi113.zip")).use { archive ->
+            val entriesInZip = archive.entries().asSequence().toList()
+            require(entriesInZip.size == 1 && entriesInZip[0].name == "libdit_engine.so")
+            val digest = MessageDigest.getInstance("SHA-256")
+            archive.getInputStream(entriesInZip[0]).use { stream ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            val extractedSha = digest.digest().joinToString("") { "%02x".format(it) }
+            require(extractedSha == sha(File(source, "libdit_engine.so")))
+        }
+        val parent = File(context.noBackupFilesDir, "director-abi113-candidates").apply { mkdirs() }
+        val destination = File(parent, "verified")
+        val pending = File(parent, "pending")
+        pending.deleteRecursively()
+        check(pending.mkdirs())
+        try {
+            for (name in expected) File(source, name).copyTo(File(pending, name))
+            manifestFile.copyTo(File(pending, manifestFile.name))
+            // Reverify after copying; source may be modified concurrently.
+            for (i in 0 until entries.length()) {
+                val record = entries.getJSONObject(i)
+                val file = File(pending, record.getString("name"))
+                require(file.length() == record.getLong("bytes") &&
+                    sha(file).equals(record.getString("sha256"), ignoreCase = true))
+            }
+            val old = File(parent, "previous")
+            old.deleteRecursively()
+            if (destination.exists() && !destination.renameTo(old)) throw IOException("Cannot preserve old candidate")
+            if (!pending.renameTo(destination)) {
+                old.renameTo(destination)
+                throw IOException("Cannot commit verified candidate")
+            }
+            old.deleteRecursively()
+            return destination
+        } finally {
+            pending.deleteRecursively()
+        }
+    }
+}
