@@ -136,6 +136,9 @@ internal object DirectorMediaTransfer {
         val saved = restore(root, receipt)
         require(saved.result.getString("clip_uri") == receipt.getString("clip_uri") &&
             saved.result.getJSONArray("ending_frames").toString() == names.toString() &&
+            saved.result.getString("project_id") == receipt.getString("project_id") &&
+            saved.result.getString("shot_id") == receipt.getString("shot_id") &&
+            saved.result.getInt("revision") == receipt.getInt("revision") &&
             (saved.frames + saved.clip).map(::hash) == hashes) { "Conflicting output for saved Director revision" }
         return saved
     }
