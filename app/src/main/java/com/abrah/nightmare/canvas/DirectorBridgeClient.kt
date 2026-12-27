@@ -41,7 +41,7 @@ class DirectorBridgeClient private constructor(
             val octets = host.split(".")
             require(octets.size == 4 && octets.all {
                 it.isNotEmpty() && it.length <= 3 && it.all(Char::isDigit) &&
-                    it.toIntOrNull() in 0..255
+                    (it.toIntOrNull()?.let { number -> number in 0..255 } == true)
             } && token.length in 16..256 &&
                 token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
                 "Invalid Director pairing credentials"
