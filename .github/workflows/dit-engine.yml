@@ -48,6 +48,10 @@ on:
       skels:
         description: "Extra Hexagon skels to build beside v79/v81, space-separated, e.g. 'v73 v75' (blank = none). The skel depends only on ggml, never on a *.sdcpp.patch"
         default: ""
+      director_abi113:
+        description: "Apply and compile Director ABI 113 H3 identity and timed-pose engine patches (development branch only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -217,6 +221,35 @@ jobs:
           git -C local-dream diff --stat
           git -C "$SDCPP" diff --stat
           echo "PATCH_APPLIED=${{ inputs.patch }}" >> "$GITHUB_ENV"
+
+      - name: Integrate native Director ABI 113 engine and H3 inference conditioning
+        if: inputs.director_abi113
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/nightmare-director-wifidirect-build"
+          test "${{ inputs.local_dream_ref }}" = "v3.0.0-alpha.4"
+          test -z "${{ inputs.sdcpp_ref }}"
+          src="$GITHUB_WORKSPACE/local-dream/app/src/main/cpp"
+          vendor="$src/3rdparty/stable-diffusion.cpp"
+          patches="$GITHUB_WORKSPACE/nightmare/backend-patches/dit"
+          test "$(git -C "$GITHUB_WORKSPACE/local-dream" rev-parse HEAD)" = 18be9aa6e8365d6efb9601acf7c13f7147214aa7
+          test "$(git -C "$vendor" rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          test "$(git -C "$vendor/ggml" rev-parse HEAD)" = f8758628270072da26ad44baf5e189d4695d9800
+          # Apply after the complete ABI 111 production patch series. The
+          # stable-diffusion.cpp dependency is a separate Git repository.
+          for patch in 107-h3-timed-guides-abi112.patch 108-h3-timed-guides-sd-dependency.patch 109-director-identities-abi113.patch 110-director-identities.sdcpp.patch; do
+            case "$patch" in
+              *.sdcpp.patch|108-*) target="$vendor" ;;
+              *) target="$src" ;;
+            esac
+            git -C "$target" apply --check "$patches/$patch"
+            git -C "$target" apply "$patches/$patch"
+          done
+          grep -qx '#define DIT_ENGINE_ABI_VERSION 113' "$src/include/DitEngine.h"
+          grep -Fq 'gen.h3_identity_count = params->identity_count' "$src/dit/DitEngine.cpp"
+          grep -Fq 'h3_timed_guide_frames' "$vendor/src/pipeline/video.cpp"
+          echo "ABI 113 H3 identity-and-pose native engine source integrated for Android build"
 
       - name: Record the ABI version
         run: |
