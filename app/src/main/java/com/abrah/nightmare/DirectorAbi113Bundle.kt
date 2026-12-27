@@ -41,7 +41,7 @@ internal object DirectorAbi113Bundle {
     private fun requireArm64Elf(file: File) {
         file.inputStream().use { input ->
             val header = ByteArray(20)
-            if (input.read(header) != header.size ||
+            if (java.io.DataInputStream(input).runCatching { readFully(header) }.isFailure ||
                 header[0] != 0x7f.toByte() || header[1] != 'E'.code.toByte() ||
                 header[2] != 'L'.code.toByte() || header[3] != 'F'.code.toByte() ||
                 header[4] != 2.toByte() ||
