@@ -36,7 +36,16 @@ class DirectorBridgeClient private constructor(
             require(pairing.optInt("port") == PORT) { "Unexpected Director port" }
             val host = pairing.getString("host")
             val token = pairing.getString("token")
-            require(token.length >= 16 && host.isNotBlank()) { "Invalid Director pairing credentials" }
+            // Wi-Fi Direct pairing supplies a numeric group-owner address, not a
+            // hostname. Never allow DNS to redirect a token-bearing connection.
+            val octets = host.split(".")
+            require(octets.size == 4 && octets.all {
+                it.isNotEmpty() && it.length <= 3 && it.all(Char::isDigit) &&
+                    it.toIntOrNull() in 0..255
+            } && token.length in 16..256 &&
+                token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+                "Invalid Director pairing credentials"
+            }
             require(timeoutMs in 100..30_000) { "Invalid connection timeout" }
             val socket = Socket()
             try {
