@@ -929,7 +929,10 @@ object BackendProcess {
                 // file lived there. ⭐ The callers ask `DitEngine.isInstalled`
                 // first and offer the download (`modelsPresentOrAsk`); this is
                 // the backstop for a path that did not, and it names the fix.
-                if (dit && !DitEngine.isInstalled(context)) {
+                val directorEngineReady = File(runtime, ".director-abi113-active").isFile &&
+                    DirectorAbi113Bundle.matchingApkBackend(context) &&
+                    File(runtime, DIT_ENGINE).isFile
+                if (dit && !directorEngineReady && !DitEngine.isInstalled(context)) {
                     return@withContext Start.Failed(
                         "the DiT engine ($DIT_ENGINE) is not installed. " +
                             "download it from the model this flow names"
