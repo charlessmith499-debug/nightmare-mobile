@@ -60,6 +60,10 @@ jobs:
       - name: Build
         run: bash backend/build.sh --no-stage
 
+      - name: Compile Android endpoint with staged Director headers on the development branch
+        if: github.ref == 'refs/heads/nightmare-director-wifidirect-build'
+        run: bash backend/tests/director_core_abi.sh
+
       # Host C++ tests (no NDK): the schedulers' timesteps against diffusers' lists.
       - name: Host tests
         run: bash backend/tests/run.sh
