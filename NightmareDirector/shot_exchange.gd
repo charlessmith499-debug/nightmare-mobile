@@ -54,7 +54,15 @@ static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
         if record.shot_id!=response.get("shot_id"):continue
         if record.revision!=response.get("revision") or record.status not in ["generating","completed"]:return false
         if record.status=="completed":
-            if record.has("ending_sha256") and ending_hashes(record.ending_frames)!=record.ending_sha256:return false
+            # A duplicate receipt is not sufficient evidence after process
+            # death: both the clip and ending-frame bytes may have disappeared
+            # or changed since the first completion was checkpointed.
+            if record.has("clip_path"):
+                if not FileAccess.file_exists(record.clip_path):return false
+                if FileAccess.get_sha256(record.clip_path)!=record.get("clip_sha256"):return false
+                if not record.has("ending_sha256") or ending_hashes(record.ending_frames)!=record.ending_sha256:return false
+            elif manifest.get("schedule","idle") in ["running","paused"]:
+                return false
             return record.get("clip_path")==response.get("clip_path") and record.get("clip_sha256")==response.get("clip_sha256") and record.clip_uri==response.get("clip_uri") and record.ending_frames==response.get("ending_frames")
         var uri=response.get("clip_uri","")
         var frames=response.get("ending_frames",[])
