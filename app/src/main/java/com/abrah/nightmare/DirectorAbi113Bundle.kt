@@ -195,6 +195,18 @@ internal object DirectorAbi113Bundle {
                         throw IOException("Cannot activate Director ABI 113 $name")
                     }
                 }
+                // Verify the actual installed bytes after the three renames,
+                // not only the source candidate. A truncated or mismatched
+                // destination must roll back before the active marker exists.
+                for (name in required) {
+                    val record = (0 until records.length()).map { records.getJSONObject(it) }
+                        .single { it.getString("name") == name }
+                    val installed = File(runtime, name)
+                    if (!installed.isFile || installed.length() != record.getLong("bytes") ||
+                        !sha(installed).equals(record.getString("sha256"), true)) {
+                        throw IOException("Installed ABI 113 native library verification failed: $name")
+                    }
+                }
                 // Preserve the ordinary engine for explicit ABI 111 rollback.
                 val ordinary = File(rollback, "libdit_engine.so")
                 val spare = File(runtime, "libdit_engine.so.abi111-spare")
