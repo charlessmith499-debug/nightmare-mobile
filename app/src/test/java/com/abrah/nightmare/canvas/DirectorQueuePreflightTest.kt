@@ -1,0 +1,68 @@
+package com.abrah.nightmare.canvas
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+class DirectorQueuePreflightTest {
+    private fun shot(revision: Int = 1) = JSONObject()
+        .put("type", "SHOT_READY").put("version", 1).put("require_clip", true)
+        .put("project_id", "film").put("shot_id", "shot_0001")
+        .put("revision", revision).put("shot", JSONObject())
+        .put("references", JSONObject()).put("media_manifest", JSONObject())
+    private fun queued(payload: JSONObject) =
+        JSONObject().put("type", "QUEUED").put("payload", payload)
+
+    @Test fun emptyQueueNeverStartsGenerationOwner() {
+        val root = kotlin.io.path.createTempDirectory("preflight-empty").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            assertNull(DirectorQueuePreflight.accept(JSONObject().put("type", "EMPTY"), lease))
+            assertNull(DirectorQueuePreflight.accept(null, lease))
+            assertNull(lease.load())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun shotIsJournaledBeforeHandoffAndSurvivesRestart() {
+        val root = kotlin.io.path.createTempDirectory("preflight-shot").toFile()
+        try {
+            val file = File(root, "lease.json")
+            val accepted = DirectorQueuePreflight.accept(queued(shot(3)), DirectorPendingLease(file))
+            assertEquals("QUEUED", accepted!!.getString("type"))
+            assertEquals(3, DirectorPendingLease(file).load()!!.getInt("revision"))
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(queued(shot(4)), DirectorPendingLease(file))
+            }
+            assertEquals(3, DirectorPendingLease(file).load()!!.getInt("revision"))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun assemblyCannotOvertakePendingShotAndNeverCreatesShotLease() {
+        val root = kotlin.io.path.createTempDirectory("preflight-assembly").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            val assembly = queued(JSONObject().put("type", "PROJECT_ASSEMBLE")
+                .put("version", 1).put("project_id", "film"))
+            assertEquals("QUEUED", DirectorQueuePreflight.accept(assembly, lease)!!.getString("type"))
+            assertNull(lease.load())
+            lease.save(shot())
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(assembly, lease)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun unsupportedEnvelopeAndPayloadFailClosed() {
+        val root = kotlin.io.path.createTempDirectory("preflight-invalid").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(JSONObject().put("type", "ERROR"), lease)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(queued(JSONObject().put("type", "UNKNOWN")), lease)
+            }
+        } finally { root.deleteRecursively() }
+    }
+}
