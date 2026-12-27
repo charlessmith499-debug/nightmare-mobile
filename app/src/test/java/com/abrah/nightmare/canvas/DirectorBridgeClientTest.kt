@@ -103,6 +103,46 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun rejectsWrongRevisionStatusAcknowledgements() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1,
+            java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val handled = executor.submit<Int> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    repeat(4) { index ->
+                        val request = JSONObject(reader.readLine()).getJSONObject("payload")
+                        val reply = JSONObject().put("type", "ACK").put("for", "RENDER_STATUS")
+                            .put("project_id", if (index == 0) "other" else request.getString("project_id"))
+                            .put("shot_id", if (index == 1) "other" else request.getString("shot_id"))
+                            .put("revision", if (index == 2) 999 else request.getInt("revision"))
+                        writer.write(reply.toString())
+                        writer.newLine()
+                        writer.flush()
+                    }
+                    4
+                }
+            }
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use { client ->
+                repeat(3) {
+                    assertThrows(IllegalArgumentException::class.java) {
+                        client.sendRenderStatus("project1", "generating", "shot_0001", 25, 2)
+                    }
+                }
+                assertEquals("ACK", client.sendRenderStatus("project1", "generating", "shot_0001", 25, 2).getString("type"))
+            }
+            assertEquals(4, handled.get(8, TimeUnit.SECONDS))
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun malformedRenderTelemetryIsRejectedBeforeWireWrite() {
         val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
         server.soTimeout = 5000
