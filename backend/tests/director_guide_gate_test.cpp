@@ -8,6 +8,11 @@ int main() {
   }
   assert(directorGuideFieldMask({false, false, false}) == 0u);
   assert(!rejectDirectorGuideRequest({false, false, false}));
+  // The default fourth field must remain denied when identities are supplied.
+  assert(directorGuideFieldMask({false, false, false, true}) == 8u);
+  assert(rejectDirectorGuideRequest({false, false, false, true}));
+  // An empty legacy request is the only shape permitted past this guard.
+  assert(!rejectDirectorGuideRequest({false, false, false, false}));
   for (int mask = 1; mask < 16; ++mask) {
     DirectorGuideFields fields{(mask & 1) != 0, (mask & 2) != 0,
                                (mask & 4) != 0, (mask & 8) != 0};
