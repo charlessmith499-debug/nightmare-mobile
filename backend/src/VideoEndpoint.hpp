@@ -121,6 +121,12 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       } else if (req->frames < 1 || (req->frames - 1) % 4 != 0)
         throw std::invalid_argument("frames must be 4n+1");
       if (json.contains("image")) {
+        // The authenticated Director bridge may supply full-resolution PNG
+        // pose frames. Bound the encoded input before allocating a decoded
+        // buffer; malformed JSON must not trigger unbounded base64 expansion.
+        if (!json["image"].is_string() ||
+            json["image"].get_ref<const std::string &>().size() > 24000000)
+          throw std::invalid_argument("invalid start image encoding");
         const std::string dec_str =
             base64_decode(json["image"].get<std::string>());
         const std::vector<uint8_t> dec_buf(dec_str.begin(), dec_str.end());
@@ -150,7 +156,8 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       }
       if (json.contains("director_identities")) {
         const auto &photos = json.at("director_identities");
-        if (req->end_rgb.empty() || !photos.is_array() || photos.empty() ||
+        if (!pipeline->isH3() || req->start_rgb.empty() ||
+            req->end_rgb.empty() || !photos.is_array() || photos.empty() ||
             photos.size() > 4 || json.contains("ref_image") || json.contains("control_video"))
           throw std::invalid_argument("invalid Director photo collection");
         int previous = 0;
@@ -180,7 +187,7 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       if (json.contains("timed_guides")) {
         const auto &guides = json["timed_guides"];
         if (!pipeline->isH3() || req->start_rgb.empty() ||
-            !guides.is_array() || guides.size() > 2)
+            req->end_rgb.empty() || !guides.is_array() || guides.size() > 2)
           throw std::invalid_argument("invalid H3 timed guide collection");
         int previous = 0;
         for (const auto &guide : guides) {
