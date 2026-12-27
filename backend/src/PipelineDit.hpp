@@ -315,6 +315,10 @@ class PipelineDit : public Pipeline {
       // Identity photos are meaningful only as part of a complete H3
       // start/end-keyframe request. Reject mixed Ref2VA/control inputs here,
       // before any native engine call or model allocation.
+      if (req.width <= 0 || req.height <= 0 ||
+          req.width > 4096 || req.height > 4096 ||
+          req.frames < 2 || req.fps <= 0)
+        throw std::invalid_argument("invalid Director video geometry or timing");
       const size_t expected = static_cast<size_t>(req.width) * req.height * 3;
       if (!isH3() || req.identities.size() > 4 ||
           req.start_rgb.size() != expected || req.end_rgb.size() != expected ||
@@ -345,9 +349,12 @@ class PipelineDit : public Pipeline {
     if (!req.end_rgb.empty() || !req.timed_guide_rgb.empty() ||
         !req.timed_guide_frames.empty()) {
 #if DIT_ENGINE_ABI_VERSION >= 112
+      if (req.width <= 0 || req.height <= 0 ||
+          req.width > 4096 || req.height > 4096 ||
+          req.frames < 2 || req.fps <= 0)
+        throw std::invalid_argument("invalid H3 timed guide geometry or timing");
       const size_t expected = static_cast<size_t>(req.width) * req.height * 3;
-      if (!isH3() || req.width <= 0 || req.height <= 0 ||
-          req.frames < 2 || req.fps <= 0 ||
+      if (!isH3() ||
           req.start_rgb.size() != expected ||
           req.end_rgb.size() != expected ||
           req.timed_guide_rgb.size() != req.timed_guide_frames.size() ||
