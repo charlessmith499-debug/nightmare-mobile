@@ -31,6 +31,9 @@ jobs:
           mkdir -p staging/engine staging/backend
           gh run download "$ENGINE_RUN" -R "$GITHUB_REPOSITORY" -n dit-engine-abi113 -D staging/engine
           gh run download "$BACKEND_RUN" -R "$GITHUB_REPOSITORY" -n libstable_diffusion_core-director-abi113 -D staging/backend
+          cp staging/engine/* staging/
+          cp staging/backend/libstable_diffusion_core.so staging/
+          rm -rf staging/engine staging/backend
       - name: Verify complete matching native payload and produce installation manifest
         env:
           ENGINE_RUN: ${{ inputs.engine_run }}
@@ -40,8 +43,8 @@ jobs:
           python3 - <<'PY'
           import hashlib,json,os,pathlib,struct,zipfile
           root=pathlib.Path('staging')
-          engine=root/'engine'
-          backend=root/'backend'/'libstable_diffusion_core.so'
+          engine=root
+          backend=root/'libstable_diffusion_core.so'
           bundle=engine/'dit-engine-abi113.zip'
           files=[backend,bundle,engine/'libdit_engine.so',engine/'libggml-htp-v79.so',engine/'libggml-htp-v81.so']
           for f in files:
