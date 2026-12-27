@@ -18,6 +18,75 @@ func _assert_mannequin_material(item: Dictionary) -> void:
         assert(mesh_node.material_overlay.shader.code.contains("wireframe"))
     assert(meshes>0)
 
+func _check_reach(editor,actor: Dictionary) -> void:
+    var rig=editor._rig(actor)
+    var pose=editor._bone_snapshot(actor)
+    var upper=ContactPose.bone(rig,"RightArm")
+    var elbow=ContactPose.bone(rig,"RightForeArm")
+    var goal=rig.to_global(rig.get_bone_global_pose(upper).origin+Vector3(-0.09,-0.19,0.34))
+    var id=editor.add_prop("Spatula",goal-Vector3(0,0.10,0))
+    var prop=editor._find(id)
+    editor._select(actor.id)
+    actor.locked_joints={rig.get_bone_name(elbow):true}
+    assert(not editor._reach_prop(actor,prop,"right",true))
+    assert(editor._bone_snapshot(actor)==pose and not prop.has("grip"))
+    actor.locked_joints={}
+    prop.node.position.x+=2.0
+    assert(not editor._reach_prop(actor,prop,"right",false))
+    assert(editor._bone_snapshot(actor)==pose)
+    prop.node.position.x-=2.0
+    editor._apply_pose_instruction(actor,"Reach for the spatula with the right hand.")
+    assert(ContactPose.hand_marker(rig,"right").transform.origin.distance_to(goal)<0.003)
+    assert(not prop.has("grip"))
+    editor._apply_pose_instruction(actor,"Grasp the spatula with the right hand.")
+    assert(prop.has("grip") and prop.grip.actor_id==actor.id)
+    assert(prop.node.to_global(Vector3(0,0.1,0)).distance_to(goal)<0.003)
+    var after=editor._bone_snapshot(actor)
+    for key in pose:
+        if key!=rig.get_bone_name(upper) and key!=rig.get_bone_name(elbow):assert(pose[key]==after[key])
+    editor._select(id)
+    editor._release_grip()
+    editor.remove_selected()
+    editor._select(actor.id)
+    editor._apply_bones(actor,pose)
+    print("ACTUAL_PALM_REACH_PASSED ",actor.preset)
+
+func _check_outfits(editor,item: Dictionary) -> void:
+    var rig=editor._rig(item)
+    var original=editor._bone_snapshot(item)
+    var prior=item.get("reference","")
+    var lookup={}
+    for mesh in item.node.find_children("*","MeshInstance3D",true,false):
+        lookup[str(mesh.name)]=mesh
+    assert(lookup.Outfit_original.visible and lookup.Skin_original.visible)
+    assert(not lookup.Top_tee.visible and not lookup.Top_shirt.visible and not lookup.Shoes.visible)
+    editor._select(item.id)
+    editor._edit_wardrobe()
+    var dialog: ConfirmationDialog
+    for widget in editor.find_children("*","ConfirmationDialog",true,false):
+        if widget.title.begins_with("Character wardrobe") and not widget.is_queued_for_deletion():dialog=widget
+    var presets=dialog.find_child("OutfitPreset",true,false)
+    presets.item_selected.emit(2)
+    assert(dialog.find_child("Wardrobe_top",true,false).text=="T-shirt")
+    dialog.find_child("Wardrobe_top",true,false).text="blue T-shirt"
+    dialog.confirmed.emit()
+    dialog.hide()
+    assert(lookup.Top_tee.visible and lookup.Skin_tee.visible and not lookup.Outfit_original.visible)
+    assert(lookup.Top_tee.material_override.albedo_color.is_equal_approx(Color.BLUE))
+    for mesh in [lookup.Top_tee,lookup.Trousers,lookup.Shoes]:
+        assert(mesh.visible and mesh.skin!=null and mesh.get_node(mesh.skeleton)==rig)
+    assert(editor._set_actor_wardrobe(item.id,{"top":"shirt","bottom":"black trousers"}))
+    assert(lookup.Top_shirt.visible and lookup.Skin_shirt.visible and not lookup.Skin_tee.visible)
+    assert(not lookup.Top_tee.visible and lookup.Trousers.material_override.albedo_color==Color.BLACK)
+    if lookup.has("Outfit_formal"):
+        assert(editor._set_actor_wardrobe(item.id,{"top":"formal suit"}))
+        assert(lookup.Outfit_formal.visible and lookup.Skin_formal.visible and not lookup.Trousers.visible)
+    assert(editor._set_actor_wardrobe(item.id,{}))
+    assert(lookup.Outfit_original.visible and not lookup.Shoes.visible and not lookup.Top_shirt.visible)
+    assert(editor._rig(item)==rig and editor._bone_snapshot(item)==original and item.get("reference","")==prior)
+    _assert_mannequin_material(item)
+    print("ACTUAL_SKINNED_WARDROBE_PASSED ",item.preset)
+
 func _run() -> void:
     var packed=load("res://main.tscn")
     assert(packed is PackedScene)
@@ -46,6 +115,8 @@ func _run() -> void:
     assert(toolbar_actor.preset=="slim_man")
     assert(editor._rig(toolbar_actor)!=null)
     _assert_mannequin_material(toolbar_actor)
+    _check_outfits(editor,toolbar_actor)
+    _check_reach(editor,toolbar_actor)
     var male_pose=editor._bone_snapshot(toolbar_actor)
     var male_transform=toolbar_actor.node.global_transform
     if not editor._pose_on_one_foot(toolbar_actor,"left"):
@@ -67,6 +138,8 @@ func _run() -> void:
     assert(not bed_id.is_empty())
     var bed_count=editor.items.size()
     var bed_actor=editor.add_actor("slim_woman",Vector3(1,0,0))
+    _check_outfits(editor,editor._find(bed_actor))
+    _check_reach(editor,editor._find(bed_actor))
     assert(not bed_actor.is_empty())
     assert(editor.pose_on_support(bed_actor,bed_id))
     var supported=editor._find(bed_actor)

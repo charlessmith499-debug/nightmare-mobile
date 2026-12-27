@@ -28,6 +28,7 @@ static func valid_scene(scene: Variant) -> bool:
     if not scene is Dictionary or not scene.get("items") is Array:return false
     for item in scene.items:
         if not item is Dictionary:return false
+        if item.has("photo_points") and (item.get("kind")!="actor" or item.get("reference","")=="" or not preload("res://face_registration.gd").valid(item.photo_points)):return false
         if item.has("wardrobe") and (item.get("kind")!="actor" or not valid_wardrobe(item.wardrobe)):return false
         if item.get("kind")=="actor" and (not valid_reference(item.get("reference","")) or (item.has("preset") and not item.preset is String)):return false
     return true
@@ -40,3 +41,49 @@ static func describe(value: Dictionary) -> String:
         if packed.has(key):parts.append(WARDROBE_LABELS[key]+": "+packed[key].replace("[","(").replace("]",")"))
         else:parts.append(WARDROBE_LABELS[key]+": preserve reference clothing")
     return "; ".join(parts)+"; change clothing only, preserve face, hair and body proportions"
+
+# These meshes already have bind poses for the imported Mixamo skeleton.
+# The exposed skin around the sleeves differs for each cut. Showing every
+# variant at once causes overlapping fabric and hands in the guide PNG.
+static func apply_garments(root: Node3D, wardrobe: Dictionary) -> void:
+    var parts={}
+    for mesh in root.find_children("*","MeshInstance3D",true,false):
+        if mesh.skin!=null:parts[str(mesh.name)]=mesh
+    if not parts.has("Outfit_original") or not parts.has("Skin_original"):return
+    var top=str(wardrobe.get("top","")).to_lower()
+    var bottom=str(wardrobe.get("bottom","")).to_lower()
+    var shoes=str(wardrobe.get("footwear","")).to_lower()
+    var cut="original"
+    if parts.has("Outfit_formal") and ("formal" in top or "suit" in top or "blazer" in top):
+        cut="formal"
+    elif "tee" in top or "t-shirt" in top or "t shirt" in top or "tshirt" in top:
+        cut="tee"
+    elif "shirt" in top or "trouser" in bottom or "jeans" in bottom or "pants" in bottom or shoes!="":
+        cut="shirt"
+    var separates=cut in ["tee","shirt"]
+    var visible=["Skin_"+cut]
+    if separates:visible.append_array(["Top_"+cut,"Trousers","Shoes"])
+    else:visible.append("Outfit_"+cut)
+    for key in parts:
+        var part: MeshInstance3D=parts[key]
+        if key not in ["Outfit_formal","Outfit_original","Skin_formal","Skin_original","Skin_tee","Skin_shirt","Top_tee","Top_shirt","Trousers","Shoes"]:continue
+        part.visible=key in visible
+        if not part.has_meta("slate"):
+            part.set_meta("slate",part.material_override)
+            part.set_meta("wire",part.material_overlay)
+        part.material_override=part.get_meta("slate")
+        part.material_overlay=part.get_meta("wire")
+        if not part.visible or key.begins_with("Skin_") or cut=="original":continue
+        var fabric=StandardMaterial3D.new()
+        fabric.roughness=0.87
+        if key=="Trousers":fabric.albedo_color=_cloth_color(bottom,Color("#344560"))
+        elif key=="Shoes":fabric.albedo_color=_cloth_color(shoes,Color("#242328"))
+        else:fabric.albedo_color=_cloth_color(top,Color("#343848") if cut=="formal" else Color("#bbc4cc"))
+        part.material_override=fabric
+        part.material_overlay=null
+
+static func _cloth_color(text: String,fallback: Color) -> Color:
+    for word in text.replace(","," ").split(" ",false):
+        if word in ["black","white","gray","grey","brown","navy","red","blue","green","yellow","pink","purple","orange","teal","beige","tan","silver","gold","maroon","olive"]:
+            return Color.from_string(word,fallback)
+    return fallback

@@ -12,6 +12,7 @@ const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const FacePose = preload("res://facial_pose.gd")
 const ContactPose = preload("res://contact_pose.gd")
+const FaceRegistration=preload("res://face_registration.gd")
 const Appearance = preload("res://actor_appearance.gd")
 const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
@@ -95,6 +96,7 @@ var render_preview_image: TextureRect
 var render_preview_label: Label
 var render_camera_marker: MeshInstance3D
 var render_preview = false
+var tracked_subjects: Array=[]
 var shot_camera_fields: Array[SpinBox] = []
 var shot_camera_fields_updating = false
 var camera_yaw = 0.12
@@ -155,6 +157,7 @@ func _ready():
     set_process(true)
 
 func _process(_delta):
+    if not capturing:_update_tracking()
     director_bridge.poll()
     _refresh_bridge_status()
     if render_preview and not capturing:_refresh_render_viewport_size()
@@ -491,6 +494,9 @@ func _create_ui():
     _button(itemrow,"Camera down",func(): _nudge_render_camera(Vector3(0,-0.1,0)))
     _button(itemrow,"Camera left",func(): _nudge_render_camera(Vector3(-0.1,0,0)))
     _button(itemrow,"Camera right",func(): _nudge_render_camera(Vector3(0.1,0,0)))
+    _button(itemrow,"Track actor",func(): _track_subjects(false))
+    _button(itemrow,"Track group",func(): _track_subjects(true))
+    _button(itemrow,"Stop tracking",_stop_tracking)
     var camera_row=HFlowContainer.new()
     scene_controls.add_child(camera_row)
     for camera_field in ["Shot pitch","Shot yaw","Shot roll","Shot FOV"]:
@@ -521,6 +527,7 @@ func _create_ui():
     name_field.text_submitted.connect(func(_v): _set_name())
     _button(identity_row,"Set name",_set_name)
     _button(identity_row,"Character photo",func(): _pick_file("character"))
+    _button(identity_row,"Fit face",_fit_photo)
     _button(identity_row,"Character wardrobe",_edit_wardrobe)
     support_menu=OptionButton.new()
     support_menu.custom_minimum_size=Vector2(140,44)
@@ -768,6 +775,7 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
         root.queue_free()
         return ""
     _apply_actor_wireframe(actor)
+    Appearance.apply_garments(actor,{})
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
 
@@ -1024,6 +1032,7 @@ func move_item(id: String,pos: Vector3):
 
 func remove_selected():
     if selected_id.is_empty():return
+    tracked_subjects.erase(selected_id)
     for item in items:
         if item.get("support",{}).get("id","")==selected_id:item.erase("support")
         if item.get("grip",{}).get("actor_id","")==selected_id:item.erase("grip")
@@ -1047,14 +1056,54 @@ func duplicate_selected():
         new_item["locked_joints"]=q.get("locked_joints",{}).duplicate(true)
         new_item["subject"]=q.get("subject","")
         new_item["reference"]=q.get("reference","")
-        if q.has("wardrobe"):new_item.wardrobe=q.wardrobe.duplicate(true)
+        if q.has("photo_points"):_restore_photo_points(new_item,q.photo_points)
+        if q.has("wardrobe"):_set_actor_wardrobe(id,q.wardrobe)
         if q.has("face"):_set_actor_face(new_item,q.face)
     elif q.has("support_marker"):
         new_item.support_marker=q.support_marker.duplicate(true)
         _refresh_items()
     _select(id)
 
+func _track_subjects(group: bool) -> void:
+    var targets=[]
+    for actor in items:
+        if actor.kind=="actor" and (group or actor.id==selected_id):targets.append(actor.id)
+    if targets.is_empty():
+        _message("Add an actor and select who the camera should follow.")
+        return
+    tracked_subjects=targets
+    _update_tracking()
+    _set_render_camera_selected(true)
+    _message("Tracking %d actor(s). Adjust zoom or choose Stop tracking for manual angles." % targets.size())
+
+func _stop_tracking() -> void:
+    tracked_subjects.clear()
+    _message("Tracking off. Current framing retained.")
+
+func _update_tracking() -> void:
+    if tracked_subjects.is_empty():return
+    var center=Vector3.ZERO
+    var count=0
+    for item in items:
+        if item.kind!="actor" or item.id not in tracked_subjects:continue
+        var rig=_rig(item)
+        var chest=ContactPose.bone(rig,"Spine2")
+        if chest>=0:
+            center+=rig.to_global(rig.get_bone_global_pose(chest).origin)
+        else:
+            center+=item.node.to_global(Vector3(0,1,0))
+        count+=1
+    if count==0:return
+    var target=center/float(count)
+    var direction=render_camera.global_position.direction_to(target)
+    if direction.is_zero_approx() or absf(direction.y)>0.9999:return
+    if direction.is_equal_approx(-render_camera.global_basis.z):return
+    render_camera.look_at(target,Vector3.UP)
+    _sync_render_camera_marker()
+    _refresh_shot_camera_fields()
+
 func _place_render_camera_at_editor() -> void:
+    tracked_subjects.clear()
     render_camera.global_transform = camera.global_transform
     _sync_render_camera_marker()
     _refresh_shot_camera_fields()
@@ -1062,6 +1111,7 @@ func _place_render_camera_at_editor() -> void:
     _message("Shot camera placed at the editor viewpoint.")
 
 func _reset_shot_camera() -> void:
+    tracked_subjects.clear()
     render_camera.position=Vector3(0,2,5)
     render_camera.look_at(Vector3(0,1,0))
     render_camera.fov=39
@@ -1081,7 +1131,10 @@ func _refresh_shot_camera_fields() -> void:
 
 func _apply_shot_camera_fields() -> void:
     if shot_camera_fields_updating or render_camera==null or shot_camera_fields.size()!=4:return
-    render_camera.rotation_degrees=Vector3(shot_camera_fields[0].value,shot_camera_fields[1].value,shot_camera_fields[2].value)
+    var angles=Vector3(shot_camera_fields[0].value,shot_camera_fields[1].value,shot_camera_fields[2].value)
+    if tracked_subjects.is_empty() or is_equal_approx(render_camera.fov,shot_camera_fields[3].value):
+        tracked_subjects.clear()
+        render_camera.rotation_degrees=angles
     render_camera.fov=shot_camera_fields[3].value
     _sync_render_camera_marker()
     _set_render_camera_selected(true)
@@ -1226,17 +1279,20 @@ func _unhandled_input(event):
             _update_camera()
 
 func snapshot() -> Dictionary:
+    _update_tracking()
     var rows=[]
     for i in items:
         var p=i.node.position
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
             "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{}).duplicate(true)})
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
+        if i.kind=="actor" and i.has("photo_points"):rows.back()["photo_points"]=i.photo_points.duplicate()
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
         if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
-    return {"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
-
+    var scene={"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
+    if not tracked_subjects.is_empty():scene.shot_camera.track=tracked_subjects.duplicate()
+    return scene
 
 func restore_snapshot(data: Dictionary) -> bool:
     if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Appearance.valid_scene(data) or not Timeline.valid_shot_camera(data) or data.items.size()>MAX_ITEMS:return false
@@ -1273,7 +1329,8 @@ func restore_snapshot(data: Dictionary) -> bool:
         q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{}).duplicate(true);q["locked_joints"]=row.get("locked_joints",{})
         _apply_bones(q,row.get("bones",{}))
         if row.has("face"):_set_actor_face(q,row.face)
-        if row.has("wardrobe"):q.wardrobe=Appearance.packed_wardrobe(row.wardrobe)
+        if row.has("photo_points"):_restore_photo_points(q,row.photo_points)
+        if row.has("wardrobe"):_set_actor_wardrobe(id,row.wardrobe)
         if row.has("grip"):q.grip=row.grip.duplicate(true)
         if row.has("support_marker"):q.support_marker=row.support_marker.duplicate(true)
     _refresh_items()
@@ -1293,6 +1350,7 @@ func restore_snapshot(data: Dictionary) -> bool:
     # previous shot's position/FOV.
     if data.has("shot_camera"):
         var shot_cam=data.shot_camera
+        tracked_subjects=shot_cam.get("track",[]).duplicate()
         render_camera.position=Vector3(shot_cam.position[0],shot_cam.position[1],shot_cam.position[2])
         render_camera.rotation_degrees=Vector3(shot_cam.rotation[0],shot_cam.rotation[1],shot_cam.rotation[2])
         render_camera.fov=float(shot_cam.fov)
@@ -1533,8 +1591,7 @@ func _identity_edit_allowed(actor_id: String) -> bool:
             if speaker.actor_id==actor_id:return false
     return true
 
-# Use reference images in the existing actor picker, not as arbitrary UV
-# textures on the anatomical pose-guide mesh. The latter requires registration.
+# Picker thumbnails stay independent of the optional three-point face fit.
 func _actor_reference_thumbnail(path: String) -> Texture2D:
     if path.is_empty():return null
     if actor_reference_thumbnails.has(path):return actor_reference_thumbnails[path]
@@ -1561,11 +1618,98 @@ func _assign_actor_reference(actor_id: String,path: String) -> bool:
         return false
     # Update editable scene boundaries/keyframes only. Never mutate a saved
     # immutable request, result, clip or revision history.
-    timeline.set_actor_reference(actor_id,path)
+    if item.get("reference","")!=path and item.has("photo_points"):
+        FaceRegistration.project(item.node,[],null)
+        item.erase("photo_points")
+    timeline.set_actor_reference(actor_id,path,item.get("photo_points",[]))
     item.reference=path
     _refresh_items()
     _message("Identity reference cleared for "+item.label if path.is_empty() else "Identity photo assigned to "+item.label+" across its editable shots.")
     return true
+
+func _restore_photo_points(item: Dictionary,points: Array) -> bool:
+    var photo=item.get("reference","")
+    var texture: Texture2D
+    if not points.is_empty():
+        if not FaceRegistration.valid(points) or not FileAccess.file_exists(photo):return false
+        var image=Image.load_from_file(photo)
+        if image==null or image.is_empty():return false
+        texture=ImageTexture.create_from_image(image)
+    if not FaceRegistration.project(item.node,points,texture):return false
+    if points.is_empty():item.erase("photo_points")
+    else:item.photo_points=points.duplicate()
+    return true
+
+func _set_photo_points(item: Dictionary,points: Array) -> bool:
+    if item.is_empty() or item.kind!="actor" or not _identity_edit_allowed(item.id):return false
+    if not _restore_photo_points(item,points):return false
+    timeline.set_actor_reference(item.id,item.reference,points)
+    return true
+
+func _fit_photo() -> void:
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor" or not FileAccess.file_exists(item.get("reference","")):
+        _message("Choose an actor and a front-facing character photo first.")
+        return
+    var image=Image.load_from_file(item.reference)
+    if image==null or image.is_empty():return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Fit face to photo"
+    dialog.dialog_hide_on_ok=false
+    dialog.ok_button_text="Apply"
+    dialog.get_ok_button().disabled=true
+    var layout=VBoxContainer.new()
+    var tip=Label.new()
+    layout.add_child(tip)
+    var picture=TextureRect.new()
+    picture.name="PhotoLandmarks"
+    picture.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+    picture.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    picture.texture=ImageTexture.create_from_image(image)
+    picture.custom_minimum_size=Vector2(260,180)
+    picture.size_flags_vertical=Control.SIZE_EXPAND_FILL
+    picture.mouse_filter=Control.MOUSE_FILTER_STOP
+    layout.add_child(picture)
+    var points=[]
+    var tips=["Tap the eye on the left of the photo.","Tap the eye on the right.","Tap the middle of the lips.","Apply or tap again to restart."]
+    tip.text=tips[0]
+    picture.gui_input.connect(func(event):
+        if not (event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed):return
+        var ratio=picture.size/Vector2(image.get_size())
+        var size=Vector2(image.get_size())*minf(ratio.x,ratio.y)
+        var pos=(event.position-(picture.size-size)*0.5)/size
+        if not Rect2(0,0,1,1).has_point(pos):return
+        if points.size()==6:points.clear()
+        points.append_array([pos.x,pos.y])
+        tip.text=tips[int(points.size()/2)]
+        dialog.get_ok_button().disabled=not FaceRegistration.valid(points)
+        if points.size()==6 and dialog.get_ok_button().disabled:tip.text="Check the three points. Tap to retry."
+        picture.queue_redraw()
+    )
+    picture.draw.connect(func():
+        var ratio=picture.size/Vector2(image.get_size())
+        var size=Vector2(image.get_size())*minf(ratio.x,ratio.y)
+        for i in range(0,points.size(),2):
+            var p=(picture.size-size)*0.5+Vector2(points[i],points[i+1])*size
+            picture.draw_circle(p,6,Color.BLACK,false,3)
+            picture.draw_circle(p,6,Color.CYAN,false,1.5)
+    )
+    var original=item.node
+    var path=item.reference
+    var apply=func(value):
+        if not is_instance_valid(original) or _find(item.id).get("node")!=original or item.get("reference")!=path or not _set_photo_points(item,value):
+            tip.text="Cannot update this actor. Check the render lock."
+            return
+        dialog.queue_free()
+    dialog.confirmed.connect(func():apply.call(points))
+    dialog.add_button("Slate face",true,"reset")
+    dialog.custom_action.connect(func(action):
+        if action=="reset":apply.call([])
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.popup_centered_ratio(0.78)
 
 func _set_actor_wardrobe(actor_id: String,value: Dictionary) -> bool:
     var item=_find(actor_id)
@@ -1573,6 +1717,7 @@ func _set_actor_wardrobe(actor_id: String,value: Dictionary) -> bool:
     var packed=Appearance.packed_wardrobe(value)
     if packed.is_empty():item.erase("wardrobe")
     else:item.wardrobe=packed
+    Appearance.apply_garments(item.node,packed)
     return true
 
 func _edit_wardrobe() -> void:
@@ -1617,6 +1762,20 @@ func _edit_wardrobe() -> void:
         field.text=item.get("wardrobe",{}).get(key,"")
         layout.add_child(field)
         fields[key]=field
+    var outfits=OptionButton.new()
+    outfits.name="OutfitPreset"
+    outfits.add_item("Choose a fitted outfit")
+    outfits.add_item("Slate mannequin")
+    outfits.add_item("T-shirt and trousers")
+    outfits.add_item("Shirt and trousers")
+    if item.node.find_child("Outfit_formal",true,false)!=null:outfits.add_item("Formal suit")
+    outfits.item_selected.connect(func(index):
+        if index==0:return
+        fields.top.text=["","","T-shirt","Shirt","Formal suit"][index]
+        fields.bottom.text="Trousers" if index in [2,3] else ""
+        fields.footwear.text="Shoes" if index in [2,3] else ""
+    )
+    layout.add_child(outfits)
     var clear=CheckBox.new()
     clear.name="ClearIdentityReference"
     clear.text="Clear identity reference across actor's shots"
@@ -1624,7 +1783,7 @@ func _edit_wardrobe() -> void:
     layout.add_child(clear)
     var note=Label.new()
     note.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
-    note.text="Clothing is stored as timed H3 intent. The approved wireframe mannequin remains unchanged; this is not a skin or garment simulation."
+    note.text="Use a fitted outfit and type a color, such as blue shirt. Other clothing details stay in the shot instructions."
     layout.add_child(note)
     dialog.add_child(layout)
     add_child(dialog)
@@ -2242,12 +2401,94 @@ func _pose_from_shot_text() -> void:
     var instruction=action_field.text if action_field!=null else str(timeline.shots[shot_index].action)
     _apply_pose_instruction(item,instruction)
 
+# A two-link arm solve in skeleton space. The second link ends at the
+# measured palm, so bent wrists and each model's hand length are retained.
+func _reach_prop(actor: Dictionary,prop: Dictionary,side: String,hold: bool) -> bool:
+    if actor.get("kind")!="actor" or prop.get("kind")!="prop" or prop.preset not in ContactPose.HANDHELD or prop.has("grip"):return false
+    if side not in ContactPose.HANDS:return false
+    for other in items:
+        if other.has("grip") and other.grip.actor_id==actor.id and other.grip.hand==side:return false
+    var rig=_rig(actor)
+    if rig==null:return false
+    var prefix=side.capitalize()
+    var upper=ContactPose.bone(rig,prefix+"Arm")
+    var lower=ContactPose.bone(rig,prefix+"ForeArm")
+    var wrist=ContactPose.bone(rig,prefix+"Hand")
+    if upper<0 or lower<0 or wrist<0 or rig.get_bone_parent(lower)!=upper or rig.get_bone_parent(wrist)!=lower:return false
+    for locked in actor.get("locked_joints",{}):
+        var index=ContactPose.bone(rig,locked)
+        while index>=0:
+            if index==upper:return false
+            index=rig.get_bone_parent(index)
+    var hand=ContactPose.hand_marker(rig,side)
+    if hand.is_empty():return false
+    var anchor=ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
+    var goal=prop.node.to_global(anchor)
+    var shoulder=rig.get_bone_global_pose(upper).origin
+    var elbow=rig.get_bone_global_pose(lower).origin
+    var palm=rig.to_local(hand.transform.origin)
+    var first=elbow.distance_to(shoulder)
+    var second=palm.distance_to(elbow)
+    var delta=rig.to_local(goal)-shoulder
+    var d=delta.length()
+    if minf(first,second)<0.01 or d<0.01:return false
+    var bend=(d*d-first*first-second*second)/(2.0*first*second)
+    if bend<cos(deg_to_rad(148.0)) or bend>1.0:return false
+    var axis=delta/d
+    var along=(d*d+first*first-second*second)/(2.0*d)
+    var pole=Vector3(0.35 if side=="left" else -0.35,-1,-0.45)
+    var projected=pole-axis*pole.dot(axis)
+    if projected.length()<0.01:return false
+    var desired=axis*along+projected.normalized()*sqrt(maxf(0,first*first-along*along))
+    var old_upper=rig.get_bone_pose_rotation(upper)
+    var old_lower=rig.get_bone_pose_rotation(lower)
+    _aim_segment(rig,prefix+"Arm",prefix+"ForeArm",desired)
+    var posed=rig.get_bone_global_pose(lower)
+    var new_palm=rig.to_local(ContactPose.hand_marker(rig,side).transform.origin)
+    var adjust=Quaternion((new_palm-posed.origin).normalized(),(rig.to_local(goal)-posed.origin).normalized())
+    var local=rig.get_bone_global_pose(upper).basis.inverse()*Basis(adjust)*posed.basis
+    rig.set_bone_pose_rotation(lower,local.orthonormalized().get_rotation_quaternion())
+    rig.force_update_all_bone_transforms()
+    var reached=ContactPose.hand_marker(rig,side).transform.origin.distance_to(goal)<0.003
+    if reached and (not hold or attach_hand_grip(actor.id,prop.id,side,ContactPose.point_array(anchor))):
+        _sync_contacts()
+        return true
+    rig.set_bone_pose_rotation(upper,old_upper)
+    rig.set_bone_pose_rotation(lower,old_lower)
+    rig.force_update_all_bone_transforms()
+    return false
+
+func _reach_instruction(item: Dictionary,instruction: String) -> bool:
+    var words=PoseText.words(instruction)
+    var verb=RegEx.new()
+    verb.compile("\\b(reach(?:es|ing)? (?:for|toward|towards)|grasp(?:s|ing)?|grab(?:s|bing)?|pick(?:s|ing)? up)\\b")
+    var action=verb.search(words)
+    if action==null:return false
+    var matches=[]
+    for prop in items:
+        if prop.kind!="prop" or prop.preset not in ContactPose.HANDHELD:continue
+        var label=PoseText.words(prop.label)
+        if (label.strip_edges()!="" and words.contains(label)) or (prop.preset!="Custom" and words.contains(PoseText.words(prop.preset))) or (prop.preset=="Baseball bat" and words.contains(" bat ")):
+            matches.append(prop)
+    var left=words.contains(" left hand ") or words.contains(" left arm ")
+    var right=words.contains(" right hand ") or words.contains(" right arm ")
+    if matches.size()!=1 or left==right:
+        _message("Name one handheld prop and specify the left or right hand.")
+        return true
+    var hold=not action.get_string().begins_with("reach")
+    if not _reach_prop(item,matches[0],"left" if left else "right",hold):
+        _message("Cannot reach that grip. Check distance, hand attachments and arm locks.")
+    else:
+        _message("Hand attached to the grip." if hold else "Palm placed at the grip. Refine the pose or attach the prop.")
+    return true
+
 func _apply_pose_instruction(item: Dictionary,text: String) -> void:
     var scoped=PoseText.selected(text,_pose_actor_scope(),item.id)
     var instruction: String=scoped.text.to_lower()
     if instruction.strip_edges().is_empty():
         _message("No unambiguous instruction for the selected actor; nothing changed.")
         return
+    if _reach_instruction(item,instruction):return
     var ground=RegEx.new()
     ground.compile("\\b(kneel(?:s|ing)?(?: down)?|stand(?:s|ing)? up|rise(?:s)? to (?:her|his|their) feet)\\s*$")
     var match_pose=ground.search(instruction)
@@ -2914,6 +3155,7 @@ func _capture_guide() -> String:
     var guide=""
     capturing=true
     if DisplayServer.get_name()!="headless":
+        _update_tracking()
         var target=_guide_capture_size()
         if target==Vector2i.ZERO:
             capturing=false

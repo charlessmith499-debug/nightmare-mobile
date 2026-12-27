@@ -23,6 +23,14 @@ static func valid_shot_camera(scene: Variant) -> bool:
         if not values is Array or values.size()!=3:return false
         for value in values:
             if (not value is int and not value is float) or not is_finite(float(value)) or absf(float(value))>360.0:return false
+    if shot.has("track"):
+        if not shot.track is Array or shot.track.is_empty() or not scene.get("items") is Array:return false
+        var actors={}
+        for item in scene.items:
+            if item is Dictionary and item.get("kind")=="actor":actors[item.get("id")]=true
+        for id in shot.track:
+            if not id is String or not actors.has(id):return false
+            actors.erase(id)
     var fov=shot.get("fov")
     return (fov is int or fov is float) and is_finite(float(fov)) and float(fov)>=10.0 and float(fov)<=120.0
 
@@ -200,7 +208,7 @@ func identity_issues() -> Array[Dictionary]:
                         if issue not in issues:issues.append(issue)
     return issues
 
-func set_actor_reference(actor_id: String,path: String) -> bool:
+func set_actor_reference(actor_id: String,path: String,points: Array=[]) -> bool:
     if actor_id.is_empty() or not Appearance.valid_reference(path):return false
     var found=false
     for shot in shots:
@@ -210,6 +218,8 @@ func set_actor_reference(actor_id: String,path: String) -> bool:
             for actor in state.items:
                 if actor.get("kind")=="actor" and actor.get("id")==actor_id:
                     actor.reference=path
+                    if points.is_empty():actor.erase("photo_points")
+                    else:actor.photo_points=points.duplicate()
                     found=true
     return found
 

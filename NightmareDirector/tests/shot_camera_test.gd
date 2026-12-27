@@ -94,6 +94,31 @@ func _run():
     assert(editor._guide_capture_size()==Vector2i(1152,640))
     editor.director_bridge.control_state.H3_SETTINGS.width=384
     editor._refresh_render_viewport_size()
+    var baseline=editor.snapshot()
+    var orbit=editor.camera.global_transform
+    var actor=editor.items[0]
+    editor._select(actor.id)
+    editor._track_subjects(false)
+    assert(editor.render_preview and editor.tracked_subjects==[actor.id])
+    var before_move=editor.render_camera.global_basis
+    actor.node.position.x+=1
+    await process_frame
+    editor._update_tracking()
+    assert(not editor.render_camera.global_basis.is_equal_approx(before_move))
+    assert(editor.camera.global_transform.is_equal_approx(orbit))
+    editor._track_subjects(true)
+    var group=editor.snapshot()
+    assert(group.shot_camera.track.size()==2)
+    assert(editor.restore_snapshot(group))
+    assert(editor.tracked_subjects==group.shot_camera.track)
+    editor.shot_camera_fields[3].value=51
+    assert(editor.tracked_subjects.size()==2)
+    editor.shot_camera_fields[1].value=33
+    assert(editor.tracked_subjects.is_empty())
+    group.shot_camera.track.append("unknown")
+    assert(not editor.restore_snapshot(group))
+    assert(editor.restore_snapshot(baseline))
+    editor._set_render_camera_selected(true)
     var snapshot=editor.snapshot()
     var timeline=Timeline.new()
     assert(timeline.append_shot(snapshot,true)==0)
