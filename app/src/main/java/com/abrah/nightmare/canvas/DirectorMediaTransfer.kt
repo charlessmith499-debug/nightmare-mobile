@@ -322,32 +322,43 @@ internal object DirectorMediaTransfer {
                 require(final.isFile && final.delete()) { "Cannot discard corrupt media cache" }
             }
             if (!final.exists()) {
-                // Resume only full chunk boundaries. A partial final chunk is redownloaded.
-                RandomAccessFile(part, "rw").use { file ->
-                    val offset = if (file.length() <= asset.bytes) file.length() / CHUNK_BYTES * CHUNK_BYTES else 0L
-                    file.setLength(offset)
-                    file.seek(offset)
-                    while (file.filePointer < asset.bytes) {
-                        val start = file.filePointer.toInt()
-                        val reply = request(JSONObject().put("project_id", project).put("shot_id", shot)
-                            .put("revision", revision).put("sha256", asset.hash).put("offset", start))
-                        val count = minOf(CHUNK_BYTES, asset.bytes - start)
-                        require(reply.optString("type") == "ASSET_CHUNK" && reply.opt("project_id") == project &&
-                            reply.opt("shot_id") == shot && integer(reply.opt("revision"), 1, Int.MAX_VALUE) == revision &&
-                            reply.opt("sha256") == asset.hash && integer(reply.opt("bytes"), 1, MAX_ASSET_BYTES) == asset.bytes &&
-                            integer(reply.opt("offset"), 0, MAX_ASSET_BYTES) == start &&
-                            reply.opt("eof") == (start + count == asset.bytes)) { "Invalid Director media chunk" }
-                        val encoded = reply.get("base64")
-                        require(encoded is String && encoded.length == ((count + 2) / 3) * 4)
-                        val decoded = Base64.getDecoder().decode(encoded)
-                        require(decoded.size == count) { "Invalid Director media length" }
-                        file.write(decoded)
+                // Resume an interrupted transfer on chunk boundaries. If the
+                // resumed bytes fail the manifest hash, retry once from byte
+                // zero: an earlier crash may have left a corrupt .part file.
+                // Never publish either attempt until the full SHA-256 matches.
+                var verified = false
+                for (attempt in 0..1) {
+                    RandomAccessFile(part, "rw").use { file ->
+                        val offset = if (attempt == 0 && file.length() <= asset.bytes)
+                            file.length() / CHUNK_BYTES * CHUNK_BYTES else 0L
+                        file.setLength(offset)
+                        file.seek(offset)
+                        while (file.filePointer < asset.bytes) {
+                            val start = file.filePointer.toInt()
+                            val reply = request(JSONObject().put("project_id", project).put("shot_id", shot)
+                                .put("revision", revision).put("sha256", asset.hash).put("offset", start))
+                            val count = minOf(CHUNK_BYTES, asset.bytes - start)
+                            require(reply.optString("type") == "ASSET_CHUNK" && reply.opt("project_id") == project &&
+                                reply.opt("shot_id") == shot && integer(reply.opt("revision"), 1, Int.MAX_VALUE) == revision &&
+                                reply.opt("sha256") == asset.hash && integer(reply.opt("bytes"), 1, MAX_ASSET_BYTES) == asset.bytes &&
+                                integer(reply.opt("offset"), 0, MAX_ASSET_BYTES) == start &&
+                                reply.opt("eof") == (start + count == asset.bytes)) { "Invalid Director media chunk" }
+                            val encoded = reply.get("base64")
+                            require(encoded is String && encoded.length == ((count + 2) / 3) * 4)
+                            val decoded = Base64.getDecoder().decode(encoded)
+                            require(decoded.size == count) { "Invalid Director media length" }
+                            file.write(decoded)
+                        }
+                        file.fd.sync()
                     }
-                    file.fd.sync()
+                    if (part.length() == asset.bytes.toLong() && hash(part) == asset.hash) {
+                        verified = true
+                        break
+                    }
                 }
-                if (part.length() != asset.bytes.toLong() || hash(part) != asset.hash) {
+                if (!verified) {
                     part.delete()
-                    throw IllegalArgumentException("Director media SHA-256 mismatch")
+                    throw IllegalArgumentException("Director media SHA-256 mismatch after fresh retry")
                 }
                 check(!final.exists() && part.renameTo(final)) { "Cannot commit verified media" }
             }
