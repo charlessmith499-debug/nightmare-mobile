@@ -424,8 +424,9 @@ fun HarnessScreen(
             directorBridge, directorH3,
             onStartRendering = {
                 vm.runDirectorQueue(directorBridge.activeRenderConnection())
-                directorBridgeOpen = false
             },
+            onStopRendering = { vm.cancelRun() },
+            rendering = vm.busy,
             onDismiss = { directorBridgeOpen = false },
         )
     }
