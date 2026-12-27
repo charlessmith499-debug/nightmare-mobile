@@ -1,5 +1,13 @@
 name: Director ABI 113 paired phone runtime (no APK)
 on:
+  workflow_call:
+    inputs:
+      engine_run:
+        type: string
+        required: true
+      backend_run:
+        type: string
+        required: true
   workflow_run:
     workflows: [backend]
     types: [completed]
@@ -17,7 +25,7 @@ permissions:
   actions: read
 jobs:
   pair:
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightmare-director-wifidirect-build') || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'nightmare-director-wifidirect-build' && github.event.workflow_run.conclusion == 'success')
+    if: github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightmare-director-wifidirect-build') || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'nightmare-director-wifidirect-build' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
