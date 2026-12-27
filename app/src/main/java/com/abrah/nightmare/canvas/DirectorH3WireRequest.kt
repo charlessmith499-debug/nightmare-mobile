@@ -248,13 +248,10 @@ object DirectorH3WireRequest {
             // Reuse the exact bounded PNG integrity checks applied to pose
             // guides and PNG Gallery photos. Never forward an unchecked
             // Bitmap-compressor output into the native identity decoder.
-            val validated = java.io.File.createTempFile("director-identity-", ".png")
-            try {
-                validated.writeBytes(bytes)
-                return png(validated, null)
-            } finally {
-                validated.delete()
-            }
+            // Android's default java.io.tmpdir is not guaranteed writable.
+            // Validate the compressor output directly, avoiding an unnecessary
+            // disk round trip and preserving the same PNG integrity checks.
+            return pngBytes(bytes, null)
         } finally {
             bitmap.recycle()
         }
@@ -262,7 +259,10 @@ object DirectorH3WireRequest {
 
     private fun png(file: File, settings: Settings?): String {
         require(file.isFile && file.length() in 8L..16_000_000L) { "Invalid H3 guide image file" }
-        val bytes = file.readBytes()
+        return pngBytes(file.readBytes(), settings)
+    }
+
+    private fun pngBytes(bytes: ByteArray, settings: Settings?): String {
         require(bytes.size in 8..16_000_000) { "Invalid H3 guide image size" }
         val signature = byteArrayOf(
             0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
