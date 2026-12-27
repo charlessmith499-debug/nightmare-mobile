@@ -17,12 +17,127 @@ import java.util.zip.CRC32
 object DirectorH3WireRequest {
     data class Settings(val width: Int, val height: Int, val frames: Int, val fps: Int) {
         init {
-            require(width >= 256 && height >= 256 && width % 32 == 0 && height % 32 == 0) {
-                "H3 dimensions must be >=256 and multiples of 32"
+            require(width in 256..4096 && height in 256..4096 && width % 32 == 0 && height % 32 == 0) {
+                "H3 dimensions must be 256 to 4096 and multiples of 32"
             }
             require(frames in H3Node.LENGTHS) { "H3 selected frame count is unsupported" }
             require(fps == 24) { "H3 selected FPS must match the model's 24 FPS" }
         }
+    }
+
+    /**
+     * A single verified queue revision staged for the native adapter. The
+     * identity, prop, background and audio assets stay bound to the snapshot.
+     * They are not interchangeable with timed poses or a Ref2VA input.
+     * This record has no authority to launch generation.
+     */
+    data class PreparedLiveShot(
+        val projectId: String,
+        val shotId: String,
+        val revision: Int,
+        val snapshot: JSONObject,
+        val media: Map<String, File>,
+        val wire: JSONObject,
+    )
+
+    private fun JSONObject.integer(key: String, range: IntRange): Int {
+        val value = opt(key)
+        require(value is Number && value.toDouble() == value.toInt().toDouble() &&
+            value.toInt() in range) { "Invalid Director $key" }
+        return value.toInt()
+    }
+
+    private fun JSONObject.text(key: String): String {
+        val value = opt(key)
+        require(value is String) { "Missing or invalid Director $key" }
+        return value
+    }
+
+    fun prepareLive(payload: JSONObject, media: Map<String, File>, settings: Settings,
+                    outputPath: String): PreparedLiveShot {
+        val snapshot = JSONObject(payload.toString())
+        require(snapshot.opt("type") == "SHOT_READY")
+        snapshot.integer("version", 1..1)
+        val project = snapshot.text("project_id")
+        require(project.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val index = snapshot.integer("index", 0..999)
+        val revision = snapshot.integer("revision", 1..Int.MAX_VALUE)
+        val id = snapshot.text("shot_id")
+        fun token(number: Int) = "shot_" + number.toString().padStart(4, '0')
+        require(id == token(index + 1)) { "Director shot index mismatch" }
+        val shot = snapshot.getJSONObject("shot")
+        val transition = shot.text("transition")
+        require(transition in setOf("cut", "continuous"))
+        val inherited = index > 0 && transition == "continuous"
+        val previous = snapshot.getJSONArray("previous_ending_frames")
+        require(snapshot.text("depends_on") == (if (inherited) token(index) else "") &&
+            (if (inherited) previous.length() in 1..8 else previous.length() == 0)) {
+            "Director continuation requires the exact previous shot"
+        }
+        // Reuse the transport's full manifest, private-path and SHA checks.
+        // Refuse a missing or corrupt file instead of requesting a replacement
+        // from an unverified session. The caller can resume staging separately.
+        val directory = requireNotNull(media.values.firstOrNull()?.parentFile) { "No staged media" }
+        val verified = DirectorMediaTransfer.download(snapshot, directory) {
+            throw IllegalArgumentException("Director media missing or corrupt. Resume transfer.")
+        }
+        require(verified == media) { "Staged Director assets differ from the shot manifest" }
+        fun local(alias: String): File = requireNotNull(verified[alias]) { "Unresolved Director media alias" }
+        fun checkOptional(item: JSONObject, key: String) {
+            if (item.has(key)) item.text(key).takeIf { it.isNotEmpty() }?.let(::local)
+        }
+        fun checkScene(scene: JSONObject) {
+            checkOptional(scene, "background")
+            val items = scene.getJSONArray("items")
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                checkOptional(item, "reference")
+                checkOptional(item, "asset")
+            }
+        }
+        val refs = snapshot.getJSONObject("references")
+        checkOptional(refs, "background")
+        checkOptional(refs, "soundtrack")
+        val characters = refs.getJSONArray("characters")
+        for (i in 0 until characters.length()) checkOptional(characters.getJSONObject(i), "reference")
+        checkScene(shot.getJSONObject("start"))
+        checkScene(shot.getJSONObject("end"))
+        val authoredStart = local(shot.text("start_guide"))
+        val prior = (0 until previous.length()).map { local(previous.getString(it)) }
+        val keys = shot.getJSONArray("keyframes")
+        require(keys.length() <= 2) { "Too many interior guides for the native request" }
+        val notes = mutableListOf<String>()
+        val keyframes = (0 until keys.length()).map { i ->
+            val key = keys.getJSONObject(i)
+            checkScene(key.getJSONObject("scene"))
+            notes += key.text("note")
+            key.integer("frame", 1..54) to local(key.text("guide"))
+        }
+        if (inherited) png(authoredStart, settings)
+        // Use the archive planner for its exact grid mapping and collision
+        // checks. This single-shot window starts at zero on its local clock.
+        val materialized = DirectorShotArchive.MaterializedShot(
+            1, shot.text("action"), prior.lastOrNull() ?: authoredStart, local(shot.text("end_guide")),
+            keyframes, transition, shot.text("camera"), shot.text("dialogue"), shot.text("sound")
+        )
+        val plan = DirectorShotArchive.renderPlanForH3(listOf(materialized), settings.frames)
+        val native = DirectorShotArchive.nativeGuideRequests(plan).single()
+        val sections = snapshot.optJSONObject("prompt_sections")
+        fun section(name: String) = if (sections != null && sections.has(name)) sections.text(name) else ""
+        val prompt = buildString {
+            append("subject_definitions:\n").append(section("subject_definitions"))
+            append("\n\nsummary:\n").append(section("summary"))
+            append("\n\nretention_analysis:\n").append(section("retention_analysis"))
+            append("\n\ndetailed_description:\n")
+            append(native.prompt.replaceFirst("[Shot 1]", "[Shot ${index + 1}]"))
+            notes.forEachIndexed { i, note ->
+                if (note.isNotBlank()) append("\nAt local frame ${native.interiorFrames[i]}: $note")
+            }
+            append("\n\noverall_soundscape:\n").append(section("overall_soundscape"))
+            append("\n\nnon_diegetic_music:\n").append(section("non_diegetic_music"))
+        }
+        val wire = encode(native.copy(shotIndex = index + 1, prompt = prompt), settings, outputPath)
+        return PreparedLiveShot(project, id, revision, snapshot, verified.toMap(), wire)
     }
 
     private fun png(file: File, settings: Settings): String {
@@ -98,6 +213,42 @@ object DirectorH3WireRequest {
             if (ended) break
         }
         require(ended) { "Incomplete H3 PNG image" }
+        // Check the compressed stream before transmission, including CRC-valid
+        // IDAT chunks with truncated rows or impossible PNG filter selectors.
+        // Inflate one bounded scanline at a time, never an entire bitmap.
+        val channels = when (color) { 2 -> 3; 4 -> 2; 6 -> 4; else -> 1 }
+        val scanline = ByteArray(1 + (settings.width * channels * depth + 7) / 8)
+        val inflater = java.util.zip.Inflater()
+        try {
+            var cursor = 8
+            var row = 0
+            var filled = 0
+            while (cursor < bytes.size) {
+                val length = dimension(cursor).toInt()
+                if (length > 0 && String(bytes, cursor + 4, 4, Charsets.US_ASCII) == "IDAT") {
+                    require(!inflater.finished()) { "Unexpected data after H3 PNG stream" }
+                    inflater.setInput(bytes, cursor + 8, length)
+                    while (!inflater.needsInput() && !inflater.finished()) {
+                        val count = inflater.inflate(scanline, filled, scanline.size - filled)
+                        require(count > 0 || inflater.finished() || inflater.needsInput()) { "Invalid H3 PNG stream" }
+                        filled += count
+                        if (filled == scanline.size) {
+                            require(++row <= settings.height && scanline[0].toInt() in 0..4) {
+                                "Invalid H3 PNG row"
+                            }
+                            filled = 0
+                        }
+                    }
+                    require(inflater.remaining == 0) { "Trailing H3 PNG compressed data" }
+                }
+                cursor += length + 12
+            }
+            require(inflater.finished() && filled == 0 && row == settings.height) { "Incomplete H3 PNG scanlines" }
+        } catch (failure: java.util.zip.DataFormatException) {
+            throw IllegalArgumentException("Corrupt H3 PNG stream", failure)
+        } finally {
+            inflater.end()
+        }
         return Base64.getEncoder().encodeToString(bytes)
     }
 

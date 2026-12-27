@@ -2,6 +2,8 @@ package com.abrah.nightmare.canvas
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -243,7 +245,7 @@ class DirectorShotArchiveTest {
     // This fixture uses Android-compatible Java core APIs, not java.desktop.
     // Each RGB scanline has filter type 0; the zlib stream and every chunk CRC
     // are real, so a native PNG decoder can also read the generated image.
-    private fun completePng(width: Int, height: Int): ByteArray {
+    private fun completePng(width: Int, height: Int, color: Int = 0, filter: Int = 0, rows: Int = height): ByteArray {
         val output = ByteArrayOutputStream()
         DataOutputStream(output).use { png ->
             png.write(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10))
@@ -267,8 +269,8 @@ class DirectorShotArchiveTest {
             chunk("IHDR", header.toByteArray())
             val compressed = ByteArrayOutputStream()
             DeflaterOutputStream(compressed).use { zlib ->
-                val scanline = ByteArray(1 + width * 3)
-                repeat(height) { zlib.write(scanline) }
+                val scanline = ByteArray(1 + width * 3) { if (it == 0) filter.toByte() else color.toByte() }
+                repeat(rows) { zlib.write(scanline) }
             }
             chunk("IDAT", compressed.toByteArray())
             chunk("IEND", byteArrayOf())
@@ -297,6 +299,9 @@ class DirectorShotArchiveTest {
             assertArrayEquals(valid, Base64.getDecoder().decode(
                 encoded.getJSONArray("timed_guides").getJSONObject(0).getString("image")))
             val malformed = listOf(
+                completePng(settings.width, settings.height, filter = 5),
+                completePng(settings.width, settings.height, rows = settings.height - 1),
+                completePng(settings.width, settings.height, rows = settings.height + 1),
                 valid.copyOf(24),                       // truncated IHDR
                 valid.copyOf(33),                       // IHDR without IDAT/IEND
                 valid.copyOf().apply { this[11] = 12 }, // invalid IHDR length
@@ -326,5 +331,72 @@ class DirectorShotArchiveTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun preparesExactLiveRevisionWithVerifiedContinuationAndPhoneDuration() {
+        val dir = kotlin.io.path.createTempDirectory("director-live-").toFile()
+        try {
+            val files = mutableMapOf<String, File>()
+            val entries = JSONArray()
+            fun asset(alias: String, color: Int): String {
+                val bytes = completePng(384, 384, color)
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+                files[alias] = File(dir, "$digest.png").apply { writeBytes(bytes) }
+                entries.put(JSONObject().put("sha256",digest).put("bytes",bytes.size)
+                    .put("extension","png").put("sources",JSONArray().put(alias)))
+                return alias
+            }
+            val start = asset("user://director_assets_v3/start.png", 1)
+            val middle = asset("user://director_assets_v3/turn.png", 2)
+            val end = asset("user://director_assets_v3/end.png", 3)
+            val previous = asset("user://shot_exchange_queue/assets/p/shot_0001/r1/frame_000.png", 4)
+            val identity = asset("user://director_assets_v3/person.png", 5)
+            val actor = JSONObject().put("reference",identity)
+            val scene = JSONObject().put("items",JSONArray().put(actor))
+            val key = JSONObject().put("scene",scene).put("frame",27).put("note","Hold").put("guide",middle)
+            val shot = JSONObject().put("start",scene).put("end",scene).put("start_guide",start).put("end_guide",end)
+                .put("transition","continuous").put("keyframes",JSONArray().put(key))
+                .put("action","Turn").put("dialogue","S1 says hello").put("camera","Pan left").put("sound","Steps")
+            val queued = JSONObject().put("type","SHOT_READY").put("version",1).put("index",1)
+                .put("shot_id","shot_0002").put("project_id","p").put("revision",3).put("depends_on","shot_0001")
+                .put("previous_ending_frames",JSONArray().put(previous)).put("shot",shot)
+                .put("prompt_sections",JSONObject().put("summary","Dance").put("detailed_description","Stale shot"))
+                .put("references",JSONObject().put("characters",JSONArray().put(actor)))
+                .put("media_manifest",JSONObject().put("version",1).put("assets",entries))
+            fun prepare() = DirectorH3WireRequest.prepareLive(queued, files,
+                DirectorH3WireRequest.Settings(384,384,124,24), "/tmp/target.nmv1")
+            val staged = prepare()
+            assertEquals(3, staged.revision)
+            assertEquals("shot_0002",staged.shotId)
+            assertEquals(files[identity],staged.media[identity])
+            val wire = staged.wire
+            assertEquals(124,wire.getInt("frames"))
+            assertArrayEquals(files.getValue(previous).readBytes(),Base64.getDecoder().decode(wire.getString("image")))
+            assertArrayEquals(files.getValue(end).readBytes(),Base64.getDecoder().decode(wire.getString("end_image")))
+            val mapped = wire.getJSONArray("timed_guides").getJSONObject(0)
+            assertEquals(60,mapped.getInt("frame"))
+            assertArrayEquals(files.getValue(middle).readBytes(),Base64.getDecoder().decode(mapped.getString("image")))
+            val prompt = wire.getString("prompt")
+            for (phrase in listOf("Dance", "[Shot 2]", "Turn", "Pan left", "S1 says hello", "Steps", "At local frame 60: Hold"))
+                assertTrue(prompt.contains(phrase))
+            assertFalse(prompt.contains("Stale shot"))
+            queued.put("depends_on","shot_0003")
+            assertThrows(IllegalArgumentException::class.java) { prepare() }
+            queued.put("depends_on","").put("previous_ending_frames",JSONArray())
+            shot.put("transition","cut")
+            assertArrayEquals(files.getValue(start).readBytes(),Base64.getDecoder().decode(prepare().wire.getString("image")))
+            assertEquals("continuous",staged.snapshot.getJSONObject("shot").getString("transition"))
+            for (bad in listOf(0,27.5,"27",55)) {
+                key.put("frame",bad)
+                assertThrows(IllegalArgumentException::class.java) { prepare() }
+            }
+            key.put("frame",27)
+            actor.put("reference","user://director_assets_v3/missing.png")
+            assertThrows(IllegalArgumentException::class.java) { prepare() }
+            actor.put("reference",identity)
+            files.getValue(end).writeBytes(files.getValue(start).readBytes())
+            assertThrows(IllegalArgumentException::class.java) { prepare() }
+        } finally { dir.deleteRecursively() }
     }
 }
