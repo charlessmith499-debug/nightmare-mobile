@@ -36,7 +36,7 @@ jobs:
           rm -rf staging/engine staging/backend
       - name: Verify complete matching native payload and produce installation manifest
         env:
-          ENGINE_RUN: ${{ inputs.engine_run }}
+          ENGINE_RUN: ${{ inputs.engine_run || '52165218312' }}
           BACKEND_RUN: ${{ inputs.backend_run || github.event.workflow_run.id }}
         run: |
           set -euo pipefail
