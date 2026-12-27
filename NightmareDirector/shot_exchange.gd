@@ -13,20 +13,51 @@ static func shot_ready(manifest: Dictionary, timeline: Dictionary, index: int, r
     if index<0 or index>=manifest.get("shots",[]).size() or index>=timeline.get("shots",[]).size():return {}
     var record=manifest.shots[index]
     var shot=timeline.shots[index]
-    return {"type":"SHOT_READY","version":VERSION,"project_id":manifest.project_id,"shot_id":record.shot_id,"revision":record.revision,"index":index,"shot":shot.duplicate(true),"references":references.duplicate(true),"depends_on":record.depends_on,"previous_ending_frames":manifest.shots[index-1].ending_frames.duplicate(true) if record.depends_on!="" else []}
+    # Keep the live master context separate from the per-shot action. Reusing
+    # the original detailed_description here would replay unrelated shots.
+    var sections=timeline.get("prompt_sections",{}).duplicate(true)
+    sections.erase("detailed_description")
+    sections.summary=timeline.get("summary",sections.get("summary",""))
+    sections.overall_soundscape=timeline.get("ambience",sections.get("overall_soundscape",""))
+    sections.non_diegetic_music=timeline.get("music",sections.get("non_diegetic_music",""))
+    return {"type":"SHOT_READY","prompt_sections":sections,"version":VERSION,"project_id":manifest.project_id,"shot_id":record.shot_id,"revision":record.revision,"index":index,"shot":shot.duplicate(true),"references":references.duplicate(true),"depends_on":record.depends_on,"previous_ending_frames":manifest.shots[index-1].ending_frames.duplicate(true) if record.depends_on!="" else []}
+
+# Legacy receipts with only a clip URI remain viewable in manual exchange.
+# Automatic playback/continuation always requires independently verified bytes.
+static func valid_clip(record: Dictionary,project: Variant,shot: Variant) -> bool:
+    if not record.has("clip_path") and not record.has("clip_sha256"):return true
+    var path=record.get("clip_path")
+    var digest=record.get("clip_sha256")
+    if not path is String or not digest is String or digest.length()!=64:return false
+    for ch in digest:
+        if not "0123456789abcdef".contains(ch):return false
+    for id in [project,shot]:
+        if not id is String or id.is_empty() or id.length()>128:return false
+        for ch in id:
+            if not "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains(ch):return false
+    if not valid_revision(record.get("revision")):return false
+    return path=="user://shot_exchange_queue/assets/%s/%s/r%d/clip.mp4" % [project,shot,int(record.revision)]
 
 static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
+    if not valid_clip(response,response.get("project_id"),response.get("shot_id")):return false
     if response.get("type")!="SHOT_COMPLETE" or response.get("version")!=VERSION or response.get("project_id")!=manifest.get("project_id") or not valid_revision(response.get("revision")):return false
     for record in manifest.get("shots",[]):
         if record.shot_id!=response.get("shot_id"):continue
         if record.revision!=response.get("revision") or record.status not in ["generating","completed"]:return false
         if record.status=="completed":
-            return record.clip_uri==response.get("clip_uri") and record.ending_frames==response.get("ending_frames")
+            return record.get("clip_path")==response.get("clip_path") and record.get("clip_sha256")==response.get("clip_sha256") and record.clip_uri==response.get("clip_uri") and record.ending_frames==response.get("ending_frames")
         var uri=response.get("clip_uri","")
         var frames=response.get("ending_frames",[])
         if not uri is String or uri.is_empty() or not frames is Array or frames.is_empty():return false
         for frame in frames:
             if not frame is String or frame.is_empty():return false
+        # A transport-only receipt may be viewed in manual mode, but must
+        # never mark an automatic job complete or satisfy its next dependency.
+        if manifest.get("schedule","idle") in ["running","paused"] and not response.has("clip_path"):return false
+        if response.has("clip_path"):
+            if not FileAccess.file_exists(response.clip_path) or FileAccess.get_sha256(response.clip_path)!=response.clip_sha256:return false
+            record.clip_path=response.clip_path
+            record.clip_sha256=response.clip_sha256
         record.clip_uri=uri
         record.ending_frames=frames.duplicate(true)
         record.result_revision=record.revision
@@ -95,6 +126,10 @@ static func revise_shot(manifest: Dictionary, index: int, timeline: Dictionary={
         history.append({"revision":int(record.revision),"status":record.status,
             "clip_uri":record.clip_uri,"ending_frames":record.ending_frames.duplicate(true),
             "depends_on":record.depends_on,"result_revision":int(record.result_revision)})
+        for field in ["clip_path","clip_sha256"]:
+            if record.has(field):
+                history.back()[field]=record[field]
+                record.erase(field)
         record.history=history
         record.revision=int(record.revision)+1
         record.status="pending"
@@ -103,6 +138,7 @@ static func revise_shot(manifest: Dictionary, index: int, timeline: Dictionary={
         record.result_revision=0
         record.depends_on=deps[i]
     manifest.assembly_status="pending"
+    if manifest.has("schedule"):manifest.schedule="paused"
     return true
 
 static func assemble_request(manifest: Dictionary) -> Dictionary:
@@ -214,11 +250,12 @@ static func validate_manifest(manifest: Dictionary) -> bool:
     if manifest.get("protocol")!="Nightmare.DirectorShotExchange" or not _whole_number(manifest.get("version"),VERSION,VERSION):return false
     if not manifest.get("project_id") is String or manifest.project_id.is_empty():return false
     if not manifest.get("shots") is Array or manifest.shots.is_empty():return false
+    if manifest.get("schedule","idle") not in ["idle","paused","running"]:return false
     var ids={}
     var previous_id=""
     for i in range(manifest.shots.size()):
         var record=manifest.shots[i]
-        if not record is Dictionary:return false
+        if not record is Dictionary or not valid_clip(record,manifest.project_id,record.get("shot_id")):return false
         var id=record.get("shot_id","")
         if not id is String or id.is_empty() or ids.has(id):return false
         ids[id]=true
@@ -237,7 +274,7 @@ static func validate_manifest(manifest: Dictionary) -> bool:
         if not history is Array:return false
         var last_revision=0
         for archived in history:
-            if not archived is Dictionary or not valid_revision(archived.get("revision")):return false
+            if not archived is Dictionary or not valid_clip(archived,manifest.project_id,id) or not valid_revision(archived.get("revision")):return false
             var archived_revision=int(archived.revision)
             if archived_revision<=last_revision or archived_revision>=int(record.revision):return false
             if not _whole_number(archived.get("result_revision"),0,archived_revision):return false

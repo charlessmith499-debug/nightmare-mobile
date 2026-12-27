@@ -17,6 +17,7 @@ const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
 const H3PromptImport = preload("res://h3_prompt_import.gd")
+const ShotScheduler = preload("res://shot_scheduler.gd")
 const ShotExchange = preload("res://shot_exchange.gd")
 const DirectorTCPBridge = preload("res://director_tcp_bridge.gd")
 const EXCHANGE_MANIFEST = "user://director_shot_manifest.json"
@@ -1406,10 +1407,17 @@ func _apply_loaded_project(data: Dictionary,recovered: bool):
     var saved_id=str(data.get("project_id",""))
     project_id=saved_id if saved_id.begins_with("director_") and saved_id.is_valid_filename() else _new_project_id()
     # A loaded project must not inherit another project's active manifest.
-    exchange_manifest={}
+    exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
+    if exchange_manifest.get("project_id")!=project_id:exchange_manifest={}
     shot_index=-1
     _refresh_shots()
     _message("Project recovered from backup" if recovered else "Project loaded")
+    if exchange_manifest.get("schedule")=="running":call_deferred("_resume_loaded_schedule",project_id)
+
+func _resume_loaded_schedule(loaded_project: String) -> void:
+    if project_id!=loaded_project:return
+    _exchange_poll_incoming()
+    _advance_schedule(true)
 
 func _message(s: String):
     if is_instance_valid(status):status.text=s
@@ -2602,6 +2610,8 @@ func _build_shot_ui():
     _button(details,"Preview prompt",_preview_prompt)
     var exchange_row=HFlowContainer.new()
     shot_controls.add_child(exchange_row)
+    _button(exchange_row,"Render",_render_project)
+    _button(exchange_row,"Pause queue",_pause_schedule)
     _button(exchange_row,"Wi-Fi Direct permission",_wifi_direct_request_permissions)
     _button(exchange_row,"Create Wi-Fi Direct group",_wifi_direct_create_group)
     _button(exchange_row,"Start/stop shot bridge",_exchange_toggle_bridge)
@@ -3258,6 +3268,7 @@ func _exchange_start_polling():
     exchange_poll.one_shot=false
     add_child(exchange_poll)
     exchange_poll.timeout.connect(_exchange_poll_incoming)
+    exchange_poll.timeout.connect(_advance_schedule)
     exchange_poll.start()
 
 func _exchange_queue_outgoing(payload: Dictionary) -> bool:
@@ -3572,13 +3583,91 @@ func _exchange_original_request_path(record: Dictionary) -> String:
     # overwritten by a later shot or assembly request.
     return EXCHANGE_OUTGOING.path_join("original_%s_%s_r%d.source" % [project_id,str(record.shot_id),int(record.revision)])
 
-func _exchange_send_shot():
+# Readiness must be re-established for every dispatch, including a restart.
+# Neither a connected socket nor an ABI number proves guide conditioning.
+func _render_block_reason() -> String:
+    return ShotScheduler.NATIVE_BLOCK
+
+func _save_schedule(candidate: Dictionary) -> bool:
+    if not ShotExchange.save_manifest(candidate,_project_manifest_path()):
+        _message("Could not save render checkpoint. Queue unchanged.")
+        return false
+    exchange_manifest=candidate
+    _refresh_shot_status_labels()
+    return true
+
+func _render_project() -> void:
+    var reason=_render_block_reason()
+    if reason!="":
+        _message(reason)
+        return
+    _commit_fields()
+    if timeline.shots.is_empty() or not timeline.guide_readiness_report().ready or not timeline.dialogue_issues().is_empty():
+        _message("Check shot guides and dialogue assignments before rendering.")
+        return
+    if not save_scene():return
+    exchange_manifest={}
+    _exchange_prepare()
+    if exchange_manifest.is_empty() or not _exchange_require_manifest():return
+    if exchange_manifest.get("assembly_status")=="queued":
+        _message("Assembly already queued. Awaiting phone output.")
+        return
+    var candidate=exchange_manifest.duplicate(true)
+    candidate.schedule="running"
+    candidate.soundtrack_uri=soundtrack_path
+    if _save_schedule(candidate):_advance_schedule(true)
+
+func _pause_schedule() -> void:
+    if exchange_manifest.get("schedule")!="running":
+        _message("No active render queue.")
+        return
+    var candidate=exchange_manifest.duplicate(true)
+    candidate.schedule="paused"
+    if _save_schedule(candidate):_message("Queue paused. Active phone work may finish. Press Render to resume.")
+
+func _advance_schedule(recover: bool=false) -> void:
+    if exchange_manifest.get("schedule")!="running" or exchange_manifest.get("project_id")!=project_id:return
+    var reason=_render_block_reason()
+    if reason!="":return
+    if not recover:
+        for record in exchange_manifest.shots:
+            if record.status=="generating":return
     _commit_fields()
     if not _exchange_require_manifest():return
-    if shot_index<0 or shot_index>=timeline.shots.size():
+    var step=ShotScheduler.plan(exchange_manifest,timeline.wire_dict(),reason)
+    match step.action:
+        "blocked":
+            _pause_schedule()
+            _message(step.reason)
+        "wait":
+            # A recovery dispatch restores only the exact original revision.
+            if recover:_dispatch_shot(step.index)
+        "dispatch":
+            if not timeline.guide_readiness_report().ready or not timeline.dialogue_issues().is_empty():
+                _pause_schedule()
+                _message("Check shot guides and dialogue assignments, then press Render.")
+                return
+            if not ShotExchange.same_wire_payload(step.checkpoint,exchange_manifest) and not _save_schedule(step.checkpoint):return
+            _dispatch_shot(step.index)
+        "assemble":
+            if not _exchange_queue_outgoing(step.request):
+                _message("Assembly queue unavailable. Retaining completed clips.")
+                return
+            if _save_schedule(step.checkpoint):_message("Assembly queued. Awaiting phone output.")
+
+func _exchange_send_shot():
+    if exchange_manifest.get("schedule")=="running":
+        _message("Pause the automatic queue before manual transfer.")
+        return
+    _dispatch_shot(shot_index)
+
+func _dispatch_shot(index: int):
+    _commit_fields()
+    if not _exchange_require_manifest():return
+    if index<0 or index>=timeline.shots.size():
         _message("Select a shot")
         return
-    var record=exchange_manifest.shots[shot_index]
+    var record=exchange_manifest.shots[index]
     if record.status=="generating":
         # Recover a lost queue file after a crash or interrupted transfer.
         # Reuse the exact same revision; never change a completed result.
@@ -3598,10 +3687,10 @@ func _exchange_send_shot():
         _message("Shot is not pending; revise or review it before resending")
         return
     for issue in timeline.dialogue_issues():
-        if issue.shot==shot_index+1:
+        if issue.shot==index+1:
             _message("Correct shot speaker mapping before transfer: "+issue.reason)
             return
-    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.wire_dict(),shot_index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
+    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.wire_dict(),index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
     if payload.is_empty():return
     # Save the immutable request by shot and revision before any state change.
     # Do not overwrite an existing revision with different instructions.
@@ -3609,7 +3698,7 @@ func _exchange_send_shot():
     # Check dependencies before creating an immutable request. Otherwise a
     # rejected shot could leave an orphan source file that blocks later edits.
     var candidate=exchange_manifest.duplicate(true)
-    if not ShotExchange.mark_generating(candidate,shot_index):
+    if not ShotExchange.mark_generating(candidate,index):
         _message("Previous continuous shot needs approval first")
         return
     var media=preload("res://director_media_transfer.gd").stage(payload,EXCHANGE_OUTGOING.path_join("media"))
