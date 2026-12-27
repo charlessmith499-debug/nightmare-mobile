@@ -147,6 +147,11 @@ int main() {
   assert(!run(ctx,p));
   assert(calls == 5 && delivered == 4);
   p.identity_rgb = photos;
+  const uint8_t *missing_photo[] = {actors[0], nullptr};
+  p.identity_rgb = missing_photo;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+  p.identity_rgb = photos;
   p.identity_count = 5;
   assert(!run(ctx,p));
   p.identity_count = 2;
