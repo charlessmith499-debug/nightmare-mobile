@@ -151,6 +151,9 @@ internal object DirectorAbi113Bundle {
     fun activateEngine(context: Context, backendStopped: Boolean): Boolean {
         if (!backendStopped || !matchingApkBackend(context)) return false
         if (!recoverInterruptedActivation(context)) return false
+        // Reinstalling an already verified pair must be idempotent. Replacing
+        // the same live libraries would unnecessarily risk a partial swap.
+        if (activeRuntimeVerified(context)) return true
         val candidate = File(context.noBackupFilesDir, "director-abi113-candidates/verified")
         val manifest = JSONObject(File(candidate, "director-abi113-manifest.json").readText())
         val records = manifest.getJSONArray("files")
