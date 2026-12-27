@@ -3914,7 +3914,16 @@ func _exchange_original_request_path(record: Dictionary) -> String:
 # Readiness must be re-established for every dispatch, including a restart.
 # Neither a connected socket nor an ABI number proves guide conditioning.
 func _render_block_reason() -> String:
-    return ShotScheduler.NATIVE_BLOCK
+    # A build-wide permanent block prevents even a paired, ABI-verified phone
+    # from consuming the shot calendar. Gate the actual render on an active
+    # authenticated phone session and its validated native H3 settings instead.
+    if not wifi_direct_ready or not director_bridge.server.is_listening():
+        return "Connect the Wi-Fi Direct bridge before rendering."
+    if not director_bridge.is_control_live("H3_SETTINGS"):
+        return "Wait for authenticated phone H3 settings before rendering."
+    if director_bridge.phone_settings().is_empty():
+        return "The phone has not verified an available H3 runtime."
+    return ""
 
 func _save_schedule(candidate: Dictionary) -> bool:
     if not ShotExchange.save_manifest(candidate,_project_manifest_path()):
