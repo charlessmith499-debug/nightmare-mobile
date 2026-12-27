@@ -63,12 +63,11 @@ internal object DirectorQueueWorker {
             } catch (lost: IOException) {
                 if (!connection.retryAuthenticatedSocket()) throw lost
                 var restored: DirectorBridgeClient? = null
-                repeat(30) {
+                for (attempt in 0 until 30) {
                     job.ensureActive()
-                    if (restored == null) {
-                        delay(500)
-                        restored = runCatching { connection.workerClient() }.getOrNull()
-                    }
+                    restored = runCatching { connection.workerClient() }.getOrNull()
+                    if (restored != null) break
+                    delay(500)
                 }
                 peer = restored ?: throw lost
                 peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
