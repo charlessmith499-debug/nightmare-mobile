@@ -84,4 +84,21 @@ class DirectorQueuePreflightTest {
         assertNull(DirectorQueuePreflight.initialEnvelope(hasDurableLease = false, queued = null))
     }
 
+    @Test fun unacknowledgedShotCannotBeReplacedByAnotherRevision() {
+        val root = kotlin.io.path.createTempDirectory("preflight-conflict").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            val original = shot()
+            DirectorQueuePreflight.accept(queued(original), lease)
+            // Repeated preflight of the identical durable revision is idempotent.
+            assertEquals("QUEUED", DirectorQueuePreflight.accept(queued(original), lease)!!.getString("type"))
+            val conflicting = JSONObject(original.toString())
+                .put("revision", original.optInt("revision") + 1)
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(queued(conflicting), lease)
+            }
+            assertEquals(original.toString(), lease.load()!!.toString())
+        } finally { root.deleteRecursively() }
+    }
+
 }
