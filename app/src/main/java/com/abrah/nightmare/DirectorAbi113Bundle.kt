@@ -137,7 +137,10 @@ internal object DirectorAbi113Bundle {
                 return true
             } catch (failure: Exception) {
                 marker.delete()
-                for (name in required) File(runtime, name).delete()
+                // Only delete destinations whose originals were already
+                // moved into rollback. An untouched original must survive
+                // a failure while backing up a later library.
+                for (name in moved) File(runtime, name).delete()
                 for (name in moved) {
                     val old = File(rollback, name)
                     if (old.exists() && !old.renameTo(File(runtime, name))) {
