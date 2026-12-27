@@ -46,7 +46,7 @@ jobs:
                   raise SystemExit(f'Missing or truncated ABI 113 payload: {f}')
           def elf_arm64(f):
               with f.open('rb') as inp: header=inp.read(20)
-              if header[:5]!=b'\\x7fELF\\x02' or struct.unpack('<H',header[18:20])[0]!=183:
+              if header[:5]!=b'\x7fELF\x02' or struct.unpack('<H',header[18:20])[0]!=183:
                   raise SystemExit(f'Not an arm64 ELF: {f}')
           for f in (backend,engine/'libdit_engine.so'): elf_arm64(f)
           with zipfile.ZipFile(bundle) as z:
@@ -60,7 +60,7 @@ jobs:
           manifest={'schema':1,'native_abi':113,'engine_run':os.environ['ENGINE_RUN'],
                     'backend_run':os.environ['BACKEND_RUN'],'architecture':'arm64-v8a',
                     'files':[record(f) for f in files]}
-          (root/'director-abi113-manifest.json').write_text(json.dumps(manifest,indent=2)+'\\n')
+          (root/'director-abi113-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
           print(json.dumps(manifest,indent=2))
           PY
       - name: Upload development-only paired runtime
