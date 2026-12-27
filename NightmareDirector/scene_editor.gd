@@ -206,6 +206,7 @@ func _wifi_direct_initialize() -> void:
         return
     wifi_direct=Engine.get_singleton("NightmareWifiDirect")
     wifi_direct.android_file_selected.connect(_android_file_selected)
+    wifi_direct.android_file_cancelled.connect(_android_file_cancelled)
     wifi_direct.android_file_saved.connect(_android_file_saved)
     wifi_direct.group_ready.connect(_wifi_direct_group_ready)
     wifi_direct.group_lost.connect(_wifi_direct_group_lost)
@@ -1563,6 +1564,9 @@ func _pick_file(role: String):
     var target_instance=0
     if role=="character":target_instance=_find(target).node.get_instance_id()
     if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("pick_android_file"):
+        if not android_pick_role.is_empty():
+            _message("Finish or cancel the current Android file selection first.")
+            return
         android_pick_role=role
         android_pick_target=target
         android_pick_project=requested_project
@@ -1584,6 +1588,13 @@ func _pick_file(role: String):
         dialog.queue_free()
     )
     dialog.popup_centered_ratio(.9)
+
+func _android_file_cancelled() -> void:
+    android_pick_role=""
+    android_pick_target=""
+    android_pick_project=""
+    android_pick_actor_instance=0
+    _message("Android file selection cancelled.")
 
 func _android_file_selected(path: String):
     var role=android_pick_role
