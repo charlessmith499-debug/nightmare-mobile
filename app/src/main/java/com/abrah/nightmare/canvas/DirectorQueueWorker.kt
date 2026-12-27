@@ -75,12 +75,16 @@ internal object DirectorQueueWorker {
                     "Director status acknowledgement does not match the active shot revision"
                 }
             }
-            status("receiving", 0)
-            val media = peer.downloadQueuedMedia(request, cache)
-            status("media_ready", 0)
-            val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
-                File(android.cacheDir, "director-preflight.nmv1").absolutePath)
-            val saved = DirectorMediaTransfer.savedOutput(outputs, request) ?: run {
+            // A rendered output is immutable and keyed by project/shot/revision.
+            // On retry, deliver its retained bytes directly: the tablet may
+            // already have revoked asset downloads after committing a receipt.
+            val retained = DirectorMediaTransfer.savedOutput(outputs, request)
+            val saved = retained ?: run {
+                status("receiving", 0)
+                val media = peer.downloadQueuedMedia(request, cache)
+                status("media_ready", 0)
+                val shot = DirectorH3WireRequest.prepareLive(request, media, settings,
+                    File(android.cacheDir, "director-preflight.nmv1").absolutePath)
                 val spec = if (shot.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
                 check(spec.installed(android)) { "Install the selected Director H3 model first" }
                 check(ctx.switchKey?.invoke(WanVideoNode.keyFor(node, spec)) == true) { "H3 model launch failed" }
