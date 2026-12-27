@@ -150,7 +150,9 @@ internal object DirectorAbi113Bundle {
                 BackendProcess.forgetRuntime()
                 throw failure
             } finally {
-                rollback.deleteRecursively()
+                // If a restore rename failed, keep the original files on
+                // disk for recovery instead of deleting the only backups.
+                if (rollback.listFiles().orEmpty().isEmpty()) rollback.deleteRecursively()
             }
         } finally {
             staging.deleteRecursively()
