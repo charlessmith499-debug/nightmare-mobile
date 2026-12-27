@@ -441,11 +441,17 @@ fun HarnessScreen(
                         val queued = if (pending != null) {
                             org.json.JSONObject().put("type", "QUEUED").put("payload", pending)
                         } else {
-                            runCatching {
+                            try {
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     connection.pull()
                                 }
-                            }.getOrNull()
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (lost: java.io.IOException) {
+                                // A revoked or broken authenticated connection is
+                                // never silently treated as an empty queue.
+                                throw lost
+                            }
                         }
                         if (!vm.busy) {
                             val accepted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
