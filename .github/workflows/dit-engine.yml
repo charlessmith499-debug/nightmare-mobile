@@ -177,7 +177,7 @@ jobs:
       # not. `git diff --quiet` returns non-zero when the tree changed, so an
       # unchanged tree is the error.
       - name: Apply patch
-        if: inputs.patch != ''
+        if: inputs.patch != '' || inputs.director_abi113
         run: |
           set -euo pipefail
           SDCPP=local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp
@@ -192,7 +192,15 @@ jobs:
           # track anything inside a gitlink, so the patch would be skipped and
           # the step would still exit 0. That exact silent no-op cost run
           # 35600769616 a byte-identical rebuild reported as a success.
-          for rel in ${{ inputs.patch }}; do
+          # Director builds always use the complete pinned ABI 111 production
+          # lineage, not an operator-supplied partial patch selection.
+          if [ "${{ inputs.director_abi113 }}" = "true" ]; then
+            test -z "${{ inputs.patch }}" || { echo "::error::Do not override the Director production patch series"; exit 1; }
+            mapfile -t patches < <(grep '^backend-patches/dit/' nightmare/backend-patches/dit/series)
+          else
+            read -r -a patches <<< "${{ inputs.patch }}"
+          fi
+          for rel in "${patches[@]}"; do
             echo "--- $rel"
             case "$rel" in
               # ggml is a submodule of THAT submodule: same trap, one level down.
