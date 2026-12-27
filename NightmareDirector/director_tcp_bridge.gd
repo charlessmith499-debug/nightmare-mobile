@@ -241,7 +241,11 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
     control_state=state
     if not evicted.is_empty():control_reports.erase("RENDER_STATUS:"+evicted)
     control_reports[kind+":"+project]=Time.get_ticks_msec()
-    _reply({"type":"ACK","for":kind})
+    if kind=="RENDER_STATUS":
+        _reply({"type":"ACK","for":kind,"project_id":project,
+            "shot_id":payload.shot_id,"revision":int(payload.revision)})
+    else:
+        _reply({"type":"ACK","for":kind})
 
 # The editor moves consumed receipts out of the inbox. They remain authoritative
 # for retries after a lost acknowledgement or a restart during queue cleanup.
