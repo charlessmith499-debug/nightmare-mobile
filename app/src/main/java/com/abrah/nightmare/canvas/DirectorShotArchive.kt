@@ -193,6 +193,7 @@ object DirectorShotArchive {
                     }
                     val target = File(destination, name.substringAfter("Assets/"))
                     val staging = File(destination, target.name + ".part")
+                    val digest = MessageDigest.getInstance("SHA-256")
                     zip.getInputStream(entry).use { input ->
                         staging.outputStream().use { output ->
                             val buffer = ByteArray(65536)
@@ -202,10 +203,15 @@ object DirectorShotArchive {
                                 if (count < 0) break
                                 total += count
                                 require(total <= 16_000_000L) { "Guide image too large: $name" }
+                                digest.update(buffer, 0, count)
                                 output.write(buffer, 0, count)
                             }
                             require(total == entry.size) { "Truncated guide: $name" }
                         }
+                    }
+                    val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                    require(actual.equals(name.substringAfter("Assets/").substringBefore('.'), ignoreCase = true)) {
+                        "Director guide filename checksum mismatch: $name"
                     }
                     require(staging.renameTo(target)) { "Cannot save Director guide: $name" }
                     extracted[name] = target
