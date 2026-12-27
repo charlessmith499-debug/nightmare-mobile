@@ -39,7 +39,8 @@ git -C "$src" apply "$root/backend-patches/dit/109-director-identities-abi113.pa
 git -C "$vendor" apply --check "$root/backend-patches/dit/110-director-identities.sdcpp.patch"
 git -C "$vendor" apply "$root/backend-patches/dit/110-director-identities.sdcpp.patch"
 test "$(grep -c '^#define DIT_ENGINE_ABI_VERSION 113$' "$src/include/DitEngine.h")" = 1
-grep -q 'params.identity_rgb' "$src/dit/DitEngine.cpp"
+grep -Fq 'params->identity_rgb' "$src/dit/DitEngine.cpp"
+grep -Fq 'gen.h3_identity_count = params->identity_count' "$src/dit/DitEngine.cpp"
 # Apply final vendor fixes from the production engine build.
 git -C "$vendor" apply --check "$src/dit/stable-diffusion.cpp.patch"
 git -C "$vendor" apply "$src/dit/stable-diffusion.cpp.patch"
