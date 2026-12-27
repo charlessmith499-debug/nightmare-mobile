@@ -64,8 +64,10 @@ internal object DirectorFilmPlayback {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         // The export is complete even when no external player is installed.
-        if (intent.resolveActivity(context.packageManager) != null) {
+        try {
             context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            // The MP4 is already saved in Movies even without a player.
         }
         return uri
     }
