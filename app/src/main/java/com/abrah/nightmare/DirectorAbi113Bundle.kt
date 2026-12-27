@@ -167,6 +167,10 @@ internal object DirectorAbi113Bundle {
                 }
                 marker.writeText(manifest.getString("engine_run") + ":" +
                     manifest.getString("backend_run"))
+                // The transaction is committed. These are obsolete rollback
+                // files, not a pending interrupted install. Keeping them would
+                // cause the next activation to restore old DSP libraries.
+                rollback.deleteRecursively()
                 BackendProcess.forgetRuntime()
                 return true
             } catch (failure: Exception) {
