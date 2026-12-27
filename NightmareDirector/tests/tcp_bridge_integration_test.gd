@@ -152,7 +152,10 @@ func _run() -> void:
     assert((await request(bridge,client,token,"PULL",{})).get("payload",{}).get("media_manifest",{}).assets.size()==1)
     # A verified-media status is accepted only for this exact queued revision.
     var ready={"project_id":media_queued.project_id,"shot_id":media_queued.shot_id,"revision":3,"status":"media_ready","progress_percent":0}
-    assert((await request(bridge,client,token,"RENDER_STATUS",ready)).get("type")=="ACK")
+    var ready_ack=await request(bridge,client,token,"RENDER_STATUS",ready)
+    assert(ready_ack.get("type")=="ACK" and ready_ack.get("for")=="RENDER_STATUS")
+    assert(ready_ack.get("project_id")==media_queued.project_id)
+    assert(ready_ack.get("shot_id")==media_queued.shot_id and ready_ack.get("revision")==3)
     assert(bridge.render_status_for(media_queued.project_id).status=="media_ready")
     for change in [{"shot_id":"other"},{"revision":2},{"revision":4},{"project_id":"other_project"}]:
         var wrong=ready.duplicate(true)
