@@ -19,7 +19,7 @@ class DirectorShotArchiveTest {
         fun status(code: Int = 200) = DirectorH3WireRequest.runtimeStatus(code,report.toString())
         org.junit.Assert.assertTrue(status().contains("blocks Director guides"))
         report.put("engine_abi",112)
-        org.junit.Assert.assertTrue(status().contains("Execution is disabled"))
+        org.junit.Assert.assertTrue(status().contains("does not provide the complete Director"))
         report.put("h3",false)
         org.junit.Assert.assertTrue(status().contains("not H3"))
         report.put("h3","true")
@@ -213,13 +213,20 @@ class DirectorShotArchiveTest {
         }
     }
 
-    @Test fun noReportedAbiCanAuthorizeUnverifiedInference() {
-        for (abi in listOf(111,112,113,114,999)) {
+    @Test fun onlyMatchingNativeAbi113AuthorizesDirectorRendering() {
+        for (abi in listOf(111,112,114,999)) {
             val report = JSONObject().put("version",1).put("engine_abi",abi).put("h3",true)
                 .put("timed_guides",true).put("director_identities",true)
             assertThrows(IllegalStateException::class.java) {
                 DirectorH3WireRequest.requireExecution(200,report.toString())
             }
+        }
+        val ready = JSONObject().put("version",1).put("engine_abi",113).put("h3",true)
+            .put("timed_guides",true).put("director_identities",true)
+        DirectorH3WireRequest.requireExecution(200, ready.toString())
+        ready.put("director_identities",false)
+        assertThrows(IllegalStateException::class.java) {
+            DirectorH3WireRequest.requireExecution(200,ready.toString())
         }
     }
 
