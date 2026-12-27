@@ -226,10 +226,20 @@ object DirectorH3WireRequest {
             require(bitmap.width == bounds.outWidth && bitmap.height == bounds.outHeight) {
                 "Director identity photo changed during decoding"
             }
+            // stb_image in the native engine cannot decode WebP. Normalize
+            // every Gallery format to PNG so the phone and engine agree.
+            val normalized = java.io.ByteArrayOutputStream()
+            require(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, normalized)) {
+                "Could not normalize Director identity photo"
+            }
+            val bytes = normalized.toByteArray()
+            require(bytes.isNotEmpty() && bytes.size <= 24_000_000 / 4 * 3) {
+                "Normalized Director identity photo is too large"
+            }
+            return Base64.getEncoder().encodeToString(bytes)
         } finally {
             bitmap.recycle()
         }
-        return Base64.getEncoder().encodeToString(file.readBytes())
     }
 
     private fun png(file: File, settings: Settings?): String {
