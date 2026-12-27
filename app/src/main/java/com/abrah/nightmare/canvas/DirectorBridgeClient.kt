@@ -16,7 +16,9 @@ class DirectorBridgeClient private constructor(
     private val socket: Socket,
     private val token: String,
 ) : Closeable {
-    private val input = socket.getInputStream()
+    // Buffered reads avoid a socket syscall per byte while receiving thousands
+    // of authenticated media chunks. exchange() remains synchronized and bounded.
+    private val input = java.io.BufferedInputStream(socket.getInputStream(), 64 * 1024)
     private val output = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
 
     companion object {
