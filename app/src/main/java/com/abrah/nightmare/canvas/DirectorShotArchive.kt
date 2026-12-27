@@ -213,7 +213,28 @@ object DirectorShotArchive {
                     require(actual.equals(name.substringAfter("Assets/").substringBefore('.'), ignoreCase = true)) {
                         "Director guide filename checksum mismatch: $name"
                     }
-                    require(staging.renameTo(target)) { "Cannot save Director guide: $name" }
+                    // A reused destination must never silently overwrite a guide from
+                    // another archive. The filename is content-addressed; matching
+                    // bytes are safe to reuse, differing bytes are rejected.
+                    if (target.exists()) {
+                        require(target.isFile && target.length() == entry.size) {
+                            "Conflicting cached Director guide: $name"
+                        }
+                        val existing = MessageDigest.getInstance("SHA-256")
+                        target.inputStream().use { stream ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                existing.update(buffer, 0, count)
+                            }
+                        }
+                        val existingHash = existing.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                        require(existingHash == actual) { "Damaged cached Director guide: $name" }
+                        check(staging.delete())
+                    } else {
+                        require(staging.renameTo(target)) { "Cannot save Director guide: $name" }
+                    }
                     extracted[name] = target
                 }
             }
