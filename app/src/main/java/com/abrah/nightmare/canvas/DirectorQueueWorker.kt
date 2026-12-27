@@ -41,6 +41,13 @@ internal object DirectorQueueWorker {
             withContext(Dispatchers.IO) { consume(connection, ctx, node, negative, initialQueue) }
         }
 
+    /** An authenticated socket alone is insufficient: the tablet must ACK settings. */
+    private fun requireSettingsAck(reply: JSONObject) {
+        require(reply.optString("type") == "ACK" && reply.optString("for") == "H3_SETTINGS") {
+            "Director did not acknowledge current H3 settings"
+        }
+    }
+
     private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject?): File? {
         val android = requireNotNull(ctx.android)
         var peer = connection.workerClient()
@@ -50,7 +57,7 @@ internal object DirectorQueueWorker {
         val settings = DirectorH3WireRequest.Settings(w, h, H3Node.framesOf(node.params), WanVideoNode.H3.fps)
         // The tablet must know the actual selected phone engine settings before
         // leasing any shot. A rejected/missing ACK is not a successful sync.
-        peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+        requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
         val job = currentCoroutineContext()
         var project: String? = null
         // Preserve the active tablet lease across socket replacement. A reconnect
@@ -83,7 +90,7 @@ internal object DirectorQueueWorker {
                     delay(500)
                 }
                 peer = restored ?: throw lost
-                peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+                requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
                 continue
             }
             if (reply.opt("type") == "EMPTY") {
@@ -161,7 +168,7 @@ internal object DirectorQueueWorker {
                         delay(500)
                     }
                     peer = restored ?: throw lost
-                    peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+                    requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
                     peer.downloadQueuedMedia(request, cache)
                 }
                 bestEffortStatus("media_ready", 0)
@@ -224,7 +231,7 @@ internal object DirectorQueueWorker {
                     delay(500)
                 }
                 peer = restored ?: throw lost
-                peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble())
+                requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
                 continue
             }
             require(receipt.opt("type") == "RECEIVED" &&
