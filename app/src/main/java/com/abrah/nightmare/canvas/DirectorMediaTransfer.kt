@@ -150,12 +150,30 @@ internal object DirectorMediaTransfer {
         val stored = JSONObject(file.readText())
         val receipt = stored.getJSONObject("receipt")
         require(slot(root, receipt) == target && receipt.opt("type") == "SHOT_COMPLETE" && receipt.opt("version") == 1)
-        val count = receipt.getJSONArray("ending_frames").length()
+        require((receipt.opt("clip_uri") as? String)?.isNotBlank() == true) {
+            "Invalid saved Director clip URI"
+        }
+        val names = receipt.getJSONArray("ending_frames")
+        val count = names.length()
         val hashes = stored.getJSONArray("hashes")
         require(count in 1..8 && hashes.length() == count + 1)
+        val unique = mutableSetOf<String>()
+        for (index in 0 until count) {
+            val name = names.get(index)
+            require(name is String && name.endsWith(".png") &&
+                id.matches(name.dropLast(4)) && unique.add(name)) {
+                "Invalid saved Director ending frame name"
+            }
+        }
+        for (index in 0..count) {
+            require(sha.matches(hashes.getString(index))) { "Invalid saved Director media hash" }
+        }
         fun verified(index: Int): File {
             val item = privateFile(target, if (index == count) "output.mp4" else "$index.png")
-            require(item.isFile && hash(item) == hashes.getString(index)) { "Damaged Director output" }
+            val limit = if (index == count) MAX_ASSET_BYTES.toLong() else 6L * 1024 * 1024
+            val minimum = if (index == count) 12L else 1L
+            require(item.isFile && item.length() in minimum..limit &&
+                hash(item) == hashes.getString(index)) { "Damaged Director output" }
             return item
         }
         return Output(receipt, (0 until count).map(::verified), verified(count))
