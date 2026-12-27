@@ -30,7 +30,7 @@ import org.json.JSONObject
 internal object DirectorQueueWorker {
     private val exclusive = Mutex()
 
-    suspend fun run(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String): File =
+    suspend fun run(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject? = null): File =
         exclusive.withLock {
             DirectorH3WireRequest.requireVerifiedBuild()
             val android = requireNotNull(ctx.android)
@@ -38,10 +38,10 @@ internal object DirectorQueueWorker {
                 "Director ABI 113 native runtime is not active and verified"
             }
             require(ctx.host === BackendHost && node.type == H3Node.name)
-            withContext(Dispatchers.IO) { consume(connection, ctx, node, negative) }
+            withContext(Dispatchers.IO) { consume(connection, ctx, node, negative, initialQueue) }
         }
 
-    private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String): File {
+    private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject?): File {
         val android = requireNotNull(ctx.android)
         var peer = connection.workerClient()
         val outputs = File(android.noBackupFilesDir, "director-output-v1")
@@ -59,6 +59,7 @@ internal object DirectorQueueWorker {
         // revision across process death before consuming media or rendering.
         val lease = DirectorPendingLease(File(android.noBackupFilesDir, "director-pending-v1.json"))
         var pendingShot: JSONObject? = lease.load()
+        var firstReply = initialQueue
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
@@ -67,6 +68,7 @@ internal object DirectorQueueWorker {
             val reply = try {
                 check(connection.workerClient() === peer)
                 pendingShot?.let { JSONObject().put("type", "QUEUED").put("payload", it) }
+                    ?: firstReply?.also { firstReply = null }
                     ?: peer.pull()
             } catch (lost: IOException) {
                 if (!connection.retryAuthenticatedSocket()) throw lost
