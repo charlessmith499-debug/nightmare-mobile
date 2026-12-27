@@ -242,10 +242,19 @@ object DirectorH3WireRequest {
                 "Could not normalize Director identity photo"
             }
             val bytes = normalized.toByteArray()
-            require(bytes.isNotEmpty() && bytes.size <= 24_000_000 / 4 * 3) {
+            require(bytes.isNotEmpty() && bytes.size <= 16_000_000) {
                 "Normalized Director identity photo is too large"
             }
-            return Base64.getEncoder().encodeToString(bytes)
+            // Reuse the exact bounded PNG integrity checks applied to pose
+            // guides and PNG Gallery photos. Never forward an unchecked
+            // Bitmap-compressor output into the native identity decoder.
+            val validated = java.io.File.createTempFile("director-identity-", ".png")
+            try {
+                validated.writeBytes(bytes)
+                return png(validated, null)
+            } finally {
+                validated.delete()
+            }
         } finally {
             bitmap.recycle()
         }
