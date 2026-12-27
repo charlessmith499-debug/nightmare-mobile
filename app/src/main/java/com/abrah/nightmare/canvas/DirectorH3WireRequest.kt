@@ -102,6 +102,7 @@ object DirectorH3WireRequest {
         fun checkOptional(item: JSONObject, key: String) {
             if (item.has(key)) item.text(key).takeIf { it.isNotEmpty() }?.let(::local)
         }
+        val presentActors = mutableMapOf<String, String>()
         fun checkScene(scene: JSONObject) {
             checkOptional(scene, "background")
             val items = scene.getJSONArray("items")
@@ -109,6 +110,13 @@ object DirectorH3WireRequest {
                 val item = items.getJSONObject(i)
                 checkOptional(item, "reference")
                 checkOptional(item, "asset")
+                if (item.optString("kind") == "actor") {
+                    val id = item.text("id")
+                    val photo = item.optString("reference")
+                    require(id.isNotBlank() && (presentActors[id].isNullOrEmpty() ||
+                        photo.isEmpty() || presentActors[id] == photo)) { "Conflicting actor identity in shot" }
+                    if (presentActors[id].isNullOrEmpty()) presentActors[id] = photo
+                }
             }
         }
         val refs = snapshot.getJSONObject("references")
@@ -129,6 +137,24 @@ object DirectorH3WireRequest {
             notes += key.text("note")
             key.integer("frame", 1..54) to local(key.text("guide"))
         }
+        // Global subject order survives cuts. Picture numbers are dense within this
+        // shot, including actors who enter or leave between the boundary poses.
+        val photos = JSONArray()
+        val bindings = mutableListOf<String>()
+        val known = mutableSetOf<String>()
+        for (i in 0 until characters.length()) {
+            val actor = characters.getJSONObject(i)
+            val id = actor.text("id")
+            require(id.isNotBlank() && known.add(id)) { "Invalid Director actor ID" }
+            val current = presentActors[id] ?: continue
+            val reference = actor.optString("reference")
+            require(current.isEmpty() || current == reference) { "Mismatched Director character photo" }
+            if (reference.isEmpty()) continue
+            require(photos.length() < 4) { "Director supports at most four identity photos per shot" }
+            photos.put(JSONObject().put("subject", i + 1).put("image", png(local(reference), null)))
+            bindings += "S${i+1} uses <Picture ${photos.length()}> for identity."
+        }
+        require(known.containsAll(presentActors.keys)) { "Actor missing from Director roster" }
         if (inherited) png(authoredStart, settings)
         // Use the archive planner for its exact grid mapping and collision
         // checks. This single-shot window starts at zero on its local clock.
@@ -142,6 +168,7 @@ object DirectorH3WireRequest {
         fun section(name: String) = if (sections != null && sections.has(name)) sections.text(name) else ""
         val prompt = buildString {
             append("subject_definitions:\n").append(section("subject_definitions"))
+            for (binding in bindings) append("\n").append(binding)
             append("\n\nsummary:\n").append(section("summary"))
             append("\n\nretention_analysis:\n").append(section("retention_analysis"))
             append("\n\ndetailed_description:\n")
@@ -153,10 +180,11 @@ object DirectorH3WireRequest {
             append("\n\nnon_diegetic_music:\n").append(section("non_diegetic_music"))
         }
         val wire = encode(native.copy(shotIndex = index + 1, prompt = prompt), settings, outputPath)
+        if (photos.length() != 0) wire.put("director_identities", photos)
         return PreparedLiveShot(project, id, revision, snapshot, verified.toMap(), wire)
     }
 
-    private fun png(file: File, settings: Settings): String {
+    private fun png(file: File, settings: Settings?): String {
         require(file.isFile && file.length() in 8L..16_000_000L) { "Invalid H3 guide image file" }
         val bytes = file.readBytes()
         require(bytes.size in 8..16_000_000) { "Invalid H3 guide image size" }
@@ -178,9 +206,14 @@ object DirectorH3WireRequest {
         // PNG IHDR dimensions are big-endian at byte offsets 16 and 20.
         fun dimension(offset: Int): Long =
             (0..3).fold(0L) { n, i -> (n shl 8) or (bytes[offset + i].toLong() and 255L) }
-        require(dimension(16) == settings.width.toLong() &&
-            dimension(20) == settings.height.toLong()) {
-            "H3 guide dimensions must match selected output dimensions"
+        val width = dimension(16)
+        val height = dimension(20)
+        if (settings == null) {
+            require(width in 32L..2048L && height in 32L..2048L) { "Invalid Director photo size" }
+        } else {
+            require(width == settings.width.toLong() && height == settings.height.toLong()) {
+                "H3 guide dimensions must match selected output dimensions"
+            }
         }
         // The native decoder remains the authority for pixel decompression, but
         // a fabricated IHDR alone is never a complete PNG. Check the header
@@ -233,7 +266,7 @@ object DirectorH3WireRequest {
         // IDAT chunks with truncated rows or impossible PNG filter selectors.
         // Inflate one bounded scanline at a time, never an entire bitmap.
         val channels = when (color) { 2 -> 3; 4 -> 2; 6 -> 4; else -> 1 }
-        val scanline = ByteArray(1 + (settings.width * channels * depth + 7) / 8)
+        val scanline = ByteArray(1 + (width.toInt() * channels * depth + 7) / 8)
         val inflater = java.util.zip.Inflater()
         try {
             var cursor = 8
@@ -249,7 +282,7 @@ object DirectorH3WireRequest {
                         require(count > 0 || inflater.finished() || inflater.needsInput()) { "Invalid H3 PNG stream" }
                         filled += count
                         if (filled == scanline.size) {
-                            require(++row <= settings.height && scanline[0].toInt() in 0..4) {
+                            require(++row <= height && scanline[0].toInt() in 0..4) {
                                 "Invalid H3 PNG row"
                             }
                             filled = 0
@@ -259,7 +292,7 @@ object DirectorH3WireRequest {
                 }
                 cursor += length + 12
             }
-            require(inflater.finished() && filled == 0 && row == settings.height) { "Incomplete H3 PNG scanlines" }
+            require(inflater.finished() && filled == 0 && row == height.toInt()) { "Incomplete H3 PNG scanlines" }
         } catch (failure: java.util.zip.DataFormatException) {
             throw IllegalArgumentException("Corrupt H3 PNG stream", failure)
         } finally {

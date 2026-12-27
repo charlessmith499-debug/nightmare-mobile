@@ -34,6 +34,19 @@ c++ -std=c++17 -ffunction-sections -fdata-sections -Wl,--gc-sections \
     backend/tests/director_engine_abi112_test.cpp -o "$work/wrapper"
 "$work/wrapper"
 echo "PASS NPU production series plus Director wrapper and conditioning patches"
+git -C "$src" apply "$root/backend-patches/dit/109-director-identities-abi113.patch"
+git -C "$vendor" apply "$root/backend-patches/dit/110-director-identities.sdcpp.patch"
+# Apply the same final vendor fixes as dit/CMakeLists.txt.
+git -C "$vendor" apply "$src/dit/stable-diffusion.cpp.patch"
+git -C "$vendor/ggml" apply "$src/dit/ggml.patch"
+python3 backend/tests/director_layout.py "$vendor/src/model/diffusion/minimax_h3.hpp" "$work/layout.cpp"
+c++ -std=c++17 -Wall -Wextra -Werror "$work/layout.cpp" -o "$work/layout"
+"$work/layout"
+c++ -std=c++17 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I "$src/include" -I "$src/dit" -I "$vendor" -I "$vendor/include" \
+    backend/tests/director_engine_abi112_test.cpp -o "$work/identities"
+"$work/identities"
+echo "PASS staged ABI 113 identity and timed guide layout, wrapper and vendor patches"
 compiler=${DIRECTOR_CXX:-c++}
 "$compiler" -std=c++17 -c -fPIC -I "$src/include" -I "$vendor" -I "$vendor/include" \
     "$src/dit/DitEngine.cpp" -o "$work/DitEngine.o"

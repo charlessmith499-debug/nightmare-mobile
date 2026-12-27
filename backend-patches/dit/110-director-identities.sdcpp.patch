@@ -1,0 +1,139 @@
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -423,4 +423,5 @@
+     const int32_t* h3_timed_guide_frames;
+     int h3_timed_guide_count;
++    int h3_identity_count;
+     sd_image_t* ref_images;
+     int ref_images_count;
+--- a/src/pipeline/video.cpp
++++ b/src/pipeline/video.cpp
+@@ -427,5 +427,5 @@
+         // Ordinary video requests retain their existing model-specific paths.
+         // An H3 Director request cannot fall through to a different model.
+-        if (sd_vid_gen_params->h3_director_guides || sd_vid_gen_params->h3_timed_guide_count) {
++        if (sd_vid_gen_params->h3_director_guides || sd_vid_gen_params->h3_timed_guide_count || sd_vid_gen_params->h3_identity_count) {
+             if (!sd_version_is_minimax_h3(sd->version) ||
+                 request->frames != sd_vid_gen_params->video_frames ||
+@@ -491,5 +491,16 @@
+                                   sd_vid_gen_params->ref_videos_count > 0 ||
+                                   sd_vid_gen_params->ref_audios_count > 0;
+-            if (has_references && (!start_image.empty() || !end_image.empty())) {
++            // Only a complete Director request can supply named identity photos.
++            // Generic Ref2VA inputs remain mutually exclusive with keyframes.
++            const int identities = sd_vid_gen_params->h3_identity_count;
++            if (identities && (!sd_vid_gen_params->h3_director_guides ||
++                               identities < 0 || identities > 4 ||
++                               identities != sd_vid_gen_params->ref_images_count ||
++                               sd_vid_gen_params->ref_videos_count || sd_vid_gen_params->ref_audios_count ||
++                               start_image.empty() || end_image.empty())) {
++                LOG_ERROR("invalid Director identity inputs");
++                return std::nullopt;
++            }
++            if (has_references && !identities && (!start_image.empty() || !end_image.empty())) {
+                 LOG_ERROR("MiniMax-H3 keyframes and Ref2VA references cannot be used together");
+                 return std::nullopt;
+@@ -709,8 +720,8 @@
+                                                                                                                 : "MiniMax-H3 end-frame conditioning");
+             }
+-            if (!has_references && !add_keyframe(start_image, 0, "start")) {
++            if ((!has_references || identities) && !add_keyframe(start_image, 0, "start")) {
+                 return std::nullopt;
+             }
+-            if (!has_references) {
++            if (!has_references || identities) {
+                 for (int i = 0; i < guide_count; ++i) {
+                     const auto& guide = sd_vid_gen_params->h3_timed_guide_images[i];
+@@ -725,5 +736,5 @@
+                 return std::nullopt;
+             }
+-            if (!has_references && !add_keyframe(end_image, request->frames - 1, "end")) {
++            if ((!has_references || identities) && !add_keyframe(end_image, request->frames - 1, "end")) {
+                 return std::nullopt;
+             }
+--- a/src/model/diffusion/minimax_h3.hpp
++++ b/src/model/diffusion/minimax_h3.hpp
+@@ -1024,37 +1024,5 @@
+
+         float cursor = static_cast<float>(text_len);
+-        if (reference_blocks.empty()) {
+-            float video_duration = 0.f;
+-            for (int64_t t = 0; t < latent_t; ++t) {
+-                video_duration += video_span(t);
+-            }
+-            for (size_t index = 0; index < condition_videos.size(); ++index) {
+-                const auto& condition = condition_videos[index];
+-                auto axes             = condition_spatial_axes(condition);
+-                int64_t count         = condition.shape()[2] *
+-                                static_cast<int64_t>(axes.first.size() * axes.second.size());
+-                // ABI 112: preserve interior pixel-frame timing in H3 temporal RoPE.
+-                // H3 spans repeat 1,4,4,4,4. A pixel frame advances one
+-                // FRAME_RESCALE unit, regardless of its latent group.
+-                const int64_t frame = keyframe_indices.empty()
+-                    ? 0 : static_cast<int64_t>(keyframe_indices[static_cast<int64_t>(index)]);
+-                const float last = std::max(0.f, video_duration - FRAME_RESCALE);
+-                const float keyframe_t = static_cast<float>(text_len) +
+-                    std::clamp(static_cast<float>(frame) * FRAME_RESCALE, 0.f, last);
+-                for (int64_t t = 0; t < condition.shape()[2]; ++t) {
+-                    for (float h : axes.first) {
+-                        for (float w : axes.second) {
+-                            append_position(keyframe_t, h, w);
+-                        }
+-                    }
+-                }
+-                layout.sequence_segments.push_back({row,
+-                                                    row + count,
+-                                                    SequenceKind::CONDITION_VIDEO,
+-                                                    static_cast<int32_t>(index)});
+-                layout.segments.push_back({row, row + count, condition_time_row * 3});
+-                row += count;
+-            }
+-        } else {
++        if (!reference_blocks.empty()) {
+             for (const auto& block : reference_blocks) {
+                 const sd::Tensor<float>* ref_video = nullptr;
+@@ -1110,4 +1078,44 @@
+                 }
+                 cursor = block_end;
++            }
++        }
++
++        // Identity blocks precede the generated timeline. Only the trailing
++        // pose latents have pixel timestamps relative to the target origin.
++        if (reference_blocks.empty() || !keyframe_indices.empty()) {
++            const size_t offset = reference_blocks.size();
++            GGML_ASSERT(offset <= condition_videos.size());
++            GGML_ASSERT(reference_blocks.empty() || keyframe_indices.empty() ||
++                        keyframe_indices.shape()[0] == static_cast<int64_t>(condition_videos.size() - offset));
++            float video_duration = 0.f;
++            for (int64_t t = 0; t < latent_t; ++t) {
++                video_duration += video_span(t);
++            }
++            for (size_t index = offset; index < condition_videos.size(); ++index) {
++                const auto& condition = condition_videos[index];
++                auto axes             = condition_spatial_axes(condition);
++                int64_t count         = condition.shape()[2] *
++                                static_cast<int64_t>(axes.first.size() * axes.second.size());
++                // ABI 112: preserve interior pixel-frame timing in H3 temporal RoPE.
++                // H3 spans repeat 1,4,4,4,4. A pixel frame advances one
++                // FRAME_RESCALE unit, regardless of its latent group.
++                const int64_t frame = keyframe_indices.empty()
++                    ? 0 : static_cast<int64_t>(keyframe_indices[static_cast<int64_t>(index - offset)]);
++                const float last = std::max(0.f, video_duration - FRAME_RESCALE);
++                const float keyframe_t = cursor +
++                    std::clamp(static_cast<float>(frame) * FRAME_RESCALE, 0.f, last);
++                for (int64_t t = 0; t < condition.shape()[2]; ++t) {
++                    for (float h : axes.first) {
++                        for (float w : axes.second) {
++                            append_position(keyframe_t, h, w);
++                        }
++                    }
++                }
++                layout.sequence_segments.push_back({row,
++                                                    row + count,
++                                                    SequenceKind::CONDITION_VIDEO,
++                                                    static_cast<int32_t>(index)});
++                layout.segments.push_back({row, row + count, condition_time_row * 3});
++                row += count;
+             }
+         }

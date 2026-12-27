@@ -365,7 +365,8 @@ class DirectorShotArchiveTest {
             val end = asset("user://director_assets_v3/end.png", 3)
             val previous = asset("user://shot_exchange_queue/assets/p/shot_0001/r1/frame_000.png", 4)
             val identity = asset("user://director_assets_v3/person.png", 5)
-            val actor = JSONObject().put("reference",identity)
+            val actor = JSONObject().put("reference",identity).put("id","actor_2").put("kind","actor")
+            val absent = JSONObject().put("reference",start).put("id","actor_1").put("kind","actor")
             val scene = JSONObject().put("items",JSONArray().put(actor))
             val key = JSONObject().put("scene",scene).put("frame",27).put("note","Hold").put("guide",middle)
             val shot = JSONObject().put("start",scene).put("end",scene).put("start_guide",start).put("end_guide",end)
@@ -375,7 +376,7 @@ class DirectorShotArchiveTest {
                 .put("shot_id","shot_0002").put("project_id","p").put("revision",3).put("depends_on","shot_0001")
                 .put("previous_ending_frames",JSONArray().put(previous)).put("shot",shot)
                 .put("prompt_sections",JSONObject().put("summary","Dance").put("detailed_description","Stale shot"))
-                .put("references",JSONObject().put("characters",JSONArray().put(actor)))
+                .put("references",JSONObject().put("characters",JSONArray().put(absent).put(actor)))
                 .put("media_manifest",JSONObject().put("version",1).put("assets",entries))
             fun prepare() = DirectorH3WireRequest.prepareLive(queued, files,
                 DirectorH3WireRequest.Settings(384,384,124,24), "/tmp/target.nmv1")
@@ -384,6 +385,15 @@ class DirectorShotArchiveTest {
             assertEquals("shot_0002",staged.shotId)
             assertEquals(files[identity],staged.media[identity])
             val wire = staged.wire
+            val identities = wire.getJSONArray("director_identities")
+            assertEquals(1, identities.length())
+            assertEquals(2, identities.getJSONObject(0).getInt("subject"))
+            assertTrue(wire.getString("prompt").contains("S2 uses <Picture 1>"))
+            assertArrayEquals(files.getValue(identity).readBytes(),
+                Base64.getDecoder().decode(identities.getJSONObject(0).getString("image")))
+            absent.put("id","actor_2")
+            assertThrows(IllegalArgumentException::class.java) { prepare() }
+            absent.put("id","actor_1")
             assertEquals(124,wire.getInt("frames"))
             assertArrayEquals(files.getValue(previous).readBytes(),Base64.getDecoder().decode(wire.getString("image")))
             assertArrayEquals(files.getValue(end).readBytes(),Base64.getDecoder().decode(wire.getString("end_image")))

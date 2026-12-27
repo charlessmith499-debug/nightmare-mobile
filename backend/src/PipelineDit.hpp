@@ -37,6 +37,11 @@ struct VideoRequest {
   std::vector<uint8_t> end_rgb;
   std::vector<std::vector<uint8_t>> timed_guide_rgb;
   std::vector<int32_t> timed_guide_frames;
+  struct Identity {
+    int32_t width, height;
+    std::vector<uint8_t> rgb;
+  };
+  std::vector<Identity> identities;
   bool temporal_tiling = true;
   std::string tiling_args;
   // nightmare (031): > 0 also tiles the decode spatially (latent px a side),
@@ -302,6 +307,31 @@ class PipelineDit : public Pipeline {
       params.lora_count = static_cast<int>(lora_paths.size());
     }
 
+#if DIT_ENGINE_ABI_VERSION == 113
+    // The pointers remain valid through the synchronous engine call.
+    std::vector<const uint8_t *> photos;
+    std::vector<int32_t> widths, heights;
+    if (!req.identities.empty()) {
+      if (!isH3() || req.end_rgb.empty() || req.identities.size() > 4)
+        throw std::invalid_argument("invalid Director identity request");
+      for (const auto &item : req.identities) {
+        if (item.width < 32 || item.width > 2048 ||
+            item.height < 32 || item.height > 2048 ||
+            item.rgb.size() != static_cast<size_t>(item.width) * item.height * 3)
+          throw std::invalid_argument("invalid Director photo dimensions");
+        photos.push_back(item.rgb.data());
+        widths.push_back(item.width);
+        heights.push_back(item.height);
+      }
+      params.identity_rgb = photos.data();
+      params.identity_widths = widths.data();
+      params.identity_heights = heights.data();
+      params.identity_count = static_cast<int>(photos.size());
+    }
+#else
+    if (!req.identities.empty())
+      throw std::invalid_argument("Director identities require verified ABI 113");
+#endif
     std::vector<const uint8_t *> guide_ptrs;
     // Director timed guides require an ABI 112 engine. The currently shipped
     // ABI 111 core must reject them rather than silently drop pose guidance.

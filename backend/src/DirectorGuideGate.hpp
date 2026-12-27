@@ -7,10 +7,12 @@ struct DirectorGuideFields {
   bool timed_guides;
   bool end_image;
   bool director_shots;
+  bool director_identities = false;
 };
 
 inline bool rejectDirectorGuideRequest(const DirectorGuideFields &fields) {
-  return fields.timed_guides || fields.end_image || fields.director_shots;
+  return fields.timed_guides || fields.end_image || fields.director_shots ||
+         fields.director_identities;
 }
 
 // Diagnostics must track the actual admission rule. ABI alone is insufficient.

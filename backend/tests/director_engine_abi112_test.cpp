@@ -5,7 +5,11 @@
 
 #include <cassert>
 
-static_assert(DIT_ENGINE_ABI_VERSION == 112);
+static_assert(DIT_ENGINE_ABI_VERSION == 112 || DIT_ENGINE_ABI_VERSION == 113);
+#if DIT_ENGINE_ABI_VERSION == 113
+static uint8_t actors[2][32*32*3] = {{10}, {11}};
+static bool with_actors;
+#endif
 struct sd_ctx_t {};
 static sd_progress_cb_t progress_callback;
 static uint8_t pixels[4][12] = {{11}, {22}, {33}, {44}};
@@ -31,6 +35,14 @@ void free_sd_images(sd_image_t *, int count) {
 bool generate_video(sd_ctx_t *, const sd_vid_gen_params_t *p, sd_image_t **out,
                     int *count, sd_audio_t **) {
   ++calls;
+#if DIT_ENGINE_ABI_VERSION == 113
+  assert(p->h3_identity_count == (with_actors ? 2 : 0));
+  assert(p->ref_images_count == p->h3_identity_count);
+  for (int i=0; i<p->h3_identity_count; ++i) {
+    assert(p->ref_images[i].data == actors[i]);
+    assert(p->ref_images[i].width == 32 && p->ref_images[i].height == 32);
+  }
+#endif
   assert(p->h3_director_guides == director);
   assert(p->init_image.data == pixels[0]);
   if (director) {
@@ -117,4 +129,23 @@ int main() {
   assert(run(ctx, p));
   assert(calls == 4 && releases == 4 && callbacks == 4 && delivered == 3);
   assert(!progress_callback);
+#if DIT_ENGINE_ABI_VERSION == 113
+  p.identity_count = 2;
+  assert(!run(ctx,p));
+  const uint8_t *photos[] = {actors[0],actors[1]};
+  int32_t dims[] = {32,32};
+  p.identity_widths = p.identity_heights = dims;
+  p.identity_rgb = photos;
+  with_actors = true;
+  assert(run(ctx,p));
+  dims[1] = 4096;
+  assert(!run(ctx,p));
+  dims[1] = 32;
+  p.identity_count = 5;
+  assert(!run(ctx,p));
+  p.identity_count = 2;
+  p.end_image_rgb = nullptr;
+  assert(!run(ctx,p));
+  assert(calls == 5 && delivered == 4);
+#endif
 }

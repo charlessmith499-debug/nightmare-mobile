@@ -55,10 +55,11 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       auto json = nlohmann::json::parse(request.body);
       // ABI 112 is not installed in the currently deployed engine. Reject the
       // entire Director request before any generation or output-file creation.
-      // Explicitly recognize all three new wire fields so none can be ignored.
+      // Explicitly recognize all Director wire fields so none can be ignored.
       if (rejectDirectorGuideRequest({json.contains("timed_guides"),
                                       json.contains("end_image"),
-                                      json.contains("director_shots")})) {
+                                      json.contains("director_shots"),
+                                      json.contains("director_identities")})) {
         throw std::invalid_argument(
             "Director timed guides require ABI 112 engine and endpoint support");
       }
@@ -138,6 +139,35 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
         if (!pipeline->isH3() || req->start_rgb.empty())
           throw std::invalid_argument("H3 end guide requires a start guide");
         decode_h3_guide(json["end_image"], req->end_rgb);
+      }
+      if (json.contains("director_identities")) {
+        const auto &photos = json.at("director_identities");
+        if (req->end_rgb.empty() || !photos.is_array() || photos.empty() ||
+            photos.size() > 4 || json.contains("ref_image") || json.contains("control_video"))
+          throw std::invalid_argument("invalid Director photo collection");
+        int previous = 0;
+        for (const auto &photo : photos) {
+          if (!photo.is_object() || !photo.at("subject").is_number_integer() ||
+              photo.at("subject") <= previous || photo.at("subject") > 10000 ||
+              !photo.at("image").is_string())
+            throw std::invalid_argument("invalid Director subject order");
+          previous = photo.at("subject").get<int>();
+          const auto &encoded = photo.at("image").get_ref<const std::string &>();
+          if (encoded.empty() || encoded.size() > 24000000)
+            throw std::invalid_argument("invalid Director photo length");
+          const auto data = base64_decode(encoded);
+          std::vector<uint8_t> bytes(data.begin(), data.end());
+          int w = 0, h = 0, channels = 0;
+          if (!stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &channels) ||
+              w < 32 || h < 32 || w > 2048 || h > 2048)
+            throw std::invalid_argument("invalid Director photo dimensions");
+          VideoRequest::Identity item{w, h, {}};
+          decode_reference_image(bytes, item.rgb, w, h);
+          if (w != item.width || h != item.height ||
+              item.rgb.size() != static_cast<size_t>(w) * h * 3)
+            throw std::invalid_argument("invalid Director photo");
+          req->identities.push_back(std::move(item));
+        }
       }
       if (json.contains("timed_guides")) {
         const auto &guides = json["timed_guides"];

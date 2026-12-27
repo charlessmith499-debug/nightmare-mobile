@@ -1,0 +1,48 @@
+--- a/include/DitEngine.h
++++ b/include/DitEngine.h
+@@ -41,5 +41,5 @@
+ // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
+ // is skipped: the shelved FlashVSR branch used it.
+-#define DIT_ENGINE_ABI_VERSION 112
++#define DIT_ENGINE_ABI_VERSION 113
+
+ // Name of the single symbol the core resolves after dlopen.
+@@ -214,4 +214,9 @@
+   const int32_t *timed_guide_frames;
+   int timed_guide_count;
++  // ABI 113. Actor photos in H3 Picture order, separate from pose frames.
++  const uint8_t *const *identity_rgb;
++  const int32_t *identity_widths;
++  const int32_t *identity_heights;
++  int identity_count;
+ } dit_video_params;
+
+--- a/dit/DitEngine.cpp
++++ b/dit/DitEngine.cpp
+@@ -449,4 +449,26 @@
+   // the stable-diffusion.cpp H3 conditioning path. All pointers remain valid
+   // until the synchronous generate_video call returns.
++  std::vector<sd_image_t> identities;
++  if (params->identity_count) {
++    if (params->identity_count < 0 || params->identity_count > 4 ||
++        !params->identity_rgb || !params->identity_widths || !params->identity_heights ||
++        !params->end_image_rgb || params->ref_image_rgb) {
++      ctx->last_error = "invalid Director identity collection";
++      return false;
++    }
++    for (int i = 0; i < params->identity_count; ++i) {
++      const int w = params->identity_widths[i], h = params->identity_heights[i];
++      if (!params->identity_rgb[i] || w < 32 || h < 32 || w > 4096 || h > 4096 ||
++          w * h > 4194304) {
++        ctx->last_error = "invalid Director identity dimensions";
++        return false;
++      }
++      identities.push_back({static_cast<uint32_t>(w), static_cast<uint32_t>(h),
++                            3, const_cast<uint8_t *>(params->identity_rgb[i])});
++    }
++    gen.ref_images = identities.data();
++    gen.ref_images_count = params->identity_count;
++    gen.h3_identity_count = params->identity_count;
++  }
+   std::vector<sd_image_t> timed_images;
+   if (params->end_image_rgb || params->timed_guide_count) {
