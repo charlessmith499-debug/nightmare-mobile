@@ -161,6 +161,14 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     @Synchronized
     internal fun reserveRetry(): PendingOwner? {
         val host = ownerAddress ?: return null
+        // A transport read/write may fail while the stale socket is still
+        // registered as active. Revoke that socket generation without revoking
+        // the authenticated pairing or Android Wi-Fi Direct group owner.
+        val old = client
+        client = null
+        connecting = false
+        generation++
+        runCatching { old?.close() }
         return reserveGroupOwner(host)
     }
 
