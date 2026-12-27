@@ -63,6 +63,12 @@ func _run() -> void:
     assert(bridge.control_state.has("H3_SETTINGS"))
     assert(bridge.phone_settings().fps==29.97)
     assert(bridge.is_control_live("H3_SETTINGS"))
+    var accepted_settings=bridge.phone_settings()
+    for change in [{"width":255},{"width":641},{"height":0},{"height":4097},{"frames":1001},{"fps":241.0},{"fps":0.0}]:
+        var invalid_settings={"width":640,"height":384,"frames":36,"fps":29.97}
+        invalid_settings.merge(change,true)
+        assert((await request(bridge,client,token,"H3_SETTINGS",invalid_settings)).get("type")=="ERROR")
+        assert(bridge.phone_settings()==accepted_settings)
     var status={"project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"status":"rendering","progress_percent":17}
     var manifest={"project_id":"checkpoint_project","shots":[{"shot_id":"checkpoint_shot","revision":2}]}
     var status_ack=await request(bridge,client,token,"RENDER_STATUS",status)
