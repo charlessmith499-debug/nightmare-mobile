@@ -445,9 +445,18 @@ fun HarnessScreen(
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
                             } catch (lost: java.io.IOException) {
-                                // A revoked or broken authenticated connection is
-                                // never silently treated as an empty queue.
-                                throw lost
+                                // Preserve the durable lease and retry the authenticated
+                                // transport without killing the Compose monitor. A failed
+                                // reconnect exits this monitor; the next connection epoch
+                                // starts a new one. Never treat I/O loss as EMPTY.
+                                val restored = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching { connection.retryAuthenticatedSocket() }.getOrDefault(false)
+                                }
+                                if (restored) {
+                                    kotlinx.coroutines.delay(500)
+                                    continue
+                                }
+                                break
                             }
                         }
                         if (!vm.busy) {
