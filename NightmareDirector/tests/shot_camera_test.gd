@@ -77,9 +77,9 @@ func _run():
     assert(editor.get_viewport().get_camera_3d()==editor.camera)
     assert(editor.render_camera_marker.global_transform.is_equal_approx(shot_transform))
     # Phone aspect controls preview/capture framing, not the editor orbit.
-    editor.director_bridge.control_state={"H3_SETTINGS":{"width":1920,"height":1080,"frames":36,"fps":24}}
+    editor.director_bridge.control_state={"H3_SETTINGS":{"width":1920,"height":1088,"frames":39,"fps":24}}
     editor._refresh_render_viewport_size()
-    assert(editor.render_viewport.size==Vector2i(768,432))
+    assert(editor.render_viewport.size==Vector2i(768,435))
     assert(editor.render_preview_label.text.contains("last phone"))
     editor.director_bridge.control_state.H3_SETTINGS.width=384
     editor.director_bridge.control_state.H3_SETTINGS.height=640
