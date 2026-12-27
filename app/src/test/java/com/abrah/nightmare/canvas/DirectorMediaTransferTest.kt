@@ -132,6 +132,38 @@ class DirectorMediaTransferTest {
         }
     }
 
+    @Test fun resultUploadAcceptsOnlyContiguousAcknowledgedChunks() {
+        val root = kotlin.io.path.createTempDirectory("director-upload-contiguous").toFile()
+        try {
+            val frame = File(root, "end.png").apply { writeBytes(bytes) }
+            val clip = File(root, "clip.mp4").apply { writeBytes(bytes) }
+            val receipt = JSONObject().put("type", "SHOT_COMPLETE").put("version", 1)
+                .put("project_id", "p").put("shot_id", "shot_0001").put("revision", 2)
+                .put("clip_uri", "phone://p/shot_0001/r2")
+                .put("ending_frames", JSONArray().put("end.png"))
+            val offsets = mutableMapOf<Int, MutableList<Int>>()
+            val descriptors = DirectorMediaTransfer.sendFrames(receipt, listOf(frame), clip) { chunk ->
+                val index = chunk.getInt("index")
+                val offset = chunk.getInt("offset")
+                offsets.getOrPut(index) { mutableListOf() }.add(offset)
+                val length = Base64.getDecoder().decode(chunk.getString("base64")).size
+                JSONObject().put("type", "ACK").put("for", "FRAME_CHUNK")
+                    .put("project_id", chunk.getString("project_id"))
+                    .put("shot_id", chunk.getString("shot_id"))
+                    .put("revision", chunk.getInt("revision"))
+                    .put("index", index).put("sha256", chunk.getString("sha256"))
+                    .put("next_offset", offset + length)
+            }
+            assertEquals(listOf(0, 32768, 65536), offsets[0])
+            assertEquals(listOf(0, 32768, 65536), offsets[8])
+            assertEquals(1, descriptors.length())
+            assertEquals(hash, descriptors.getJSONObject(0).getString("sha256"))
+            assertEquals(hash, receipt.getJSONObject("clip_media").getString("sha256"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun payload(): JSONObject = JSONObject().put("type", "SHOT_READY").put("project_id", "p")
         .put("shot_id", "s").put("revision", 2).put("media_manifest", JSONObject().put("version", 1)
             .put("assets", JSONArray().put(JSONObject().put("sha256", hash).put("bytes", bytes.size)
