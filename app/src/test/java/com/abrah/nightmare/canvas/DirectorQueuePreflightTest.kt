@@ -77,4 +77,11 @@ class DirectorQueuePreflightTest {
     }
 
 
+    @Test fun recoveredLeaseSupersedesStalePreflightEnvelope() {
+        val stale = queued(shot())
+        assertNull(DirectorQueuePreflight.initialEnvelope(hasDurableLease = true, queued = stale))
+        assertEquals(stale, DirectorQueuePreflight.initialEnvelope(hasDurableLease = false, queued = stale))
+        assertNull(DirectorQueuePreflight.initialEnvelope(hasDurableLease = false, queued = null))
+    }
+
 }
