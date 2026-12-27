@@ -22,7 +22,16 @@ internal object DirectorQueuePreflight {
         }
         val payload = envelope.getJSONObject("payload")
         when (payload.optString("type")) {
-            "SHOT_READY" -> lease.save(payload)
+            "SHOT_READY" -> {
+                val existing = lease.load()
+                require(existing == null || (
+                    existing.optString("project_id") == payload.optString("project_id") &&
+                    existing.optString("shot_id") == payload.optString("shot_id") &&
+                    existing.optInt("revision", -1) == payload.optInt("revision", -2) &&
+                    existing.toString() == payload.toString()
+                )) { "Refusing to overwrite an unacknowledged Director shot lease" }
+                if (existing == null) lease.save(payload)
+            }
             "PROJECT_ASSEMBLE" -> {
                 require(lease.load() == null) {
                     "Cannot assemble while an unacknowledged shot is leased"
