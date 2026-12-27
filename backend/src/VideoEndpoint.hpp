@@ -67,7 +67,9 @@ static void registerVideoEndpoint(httplib::Server &svr, PipelineDit *pipeline,
       if (json.contains("director_shots") ||
           (director_fields && !director_native) ||
           (director_fields && (!json.contains("image") ||
-              !json.contains("end_image") || !json.contains("timed_guides")))) {
+              !json.contains("end_image") || !json.contains("timed_guides"))) ||
+          (director_fields && (json.contains("ref_image") ||
+              json.contains("control_video")))) {
         throw std::invalid_argument(
             "Director H3 requires matching ABI 113 and complete pose guides");
       }
