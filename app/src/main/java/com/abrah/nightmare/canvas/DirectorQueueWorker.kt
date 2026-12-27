@@ -30,7 +30,7 @@ import org.json.JSONObject
 internal object DirectorQueueWorker {
     private val exclusive = Mutex()
 
-    suspend fun run(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject? = null): File =
+    suspend fun run(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject? = null): File? =
         exclusive.withLock {
             DirectorH3WireRequest.requireVerifiedBuild()
             val android = requireNotNull(ctx.android)
@@ -41,7 +41,7 @@ internal object DirectorQueueWorker {
             withContext(Dispatchers.IO) { consume(connection, ctx, node, negative, initialQueue) }
         }
 
-    private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject?): File {
+    private suspend fun consume(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String, initialQueue: JSONObject?): File? {
         val android = requireNotNull(ctx.android)
         var peer = connection.workerClient()
         val outputs = File(android.noBackupFilesDir, "director-output-v1")
@@ -60,6 +60,7 @@ internal object DirectorQueueWorker {
         val lease = DirectorPendingLease(File(android.noBackupFilesDir, "director-pending-v1.json"))
         var pendingShot: JSONObject? = lease.load()
         var firstReply = initialQueue
+        var completedShot = false
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
@@ -84,6 +85,10 @@ internal object DirectorQueueWorker {
                 continue
             }
             if (reply.opt("type") == "EMPTY") {
+                // Once a shot is acknowledged, release the generation owner.
+                // The authenticated idle monitor will pick up the next shot
+                // or final assembly without holding backend resources.
+                if (completedShot) return null
                 delay(1500)
                 continue
             }
@@ -230,6 +235,7 @@ internal object DirectorQueueWorker {
             // worker lease the next shot in the automatic sequence.
             lease.clear(request)
             pendingShot = null
+            completedShot = true
             // Completion is reported only after the tablet has committed the
             // exact shot revision. A telemetry failure must not rerender it.
             bestEffortStatus("completed", 100)
