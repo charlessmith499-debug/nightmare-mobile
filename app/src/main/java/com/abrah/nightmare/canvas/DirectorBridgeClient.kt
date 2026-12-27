@@ -97,9 +97,16 @@ class DirectorBridgeClient private constructor(
             shotId.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
             status.matches(Regex("[a-z_]{1,40}")) &&
             progress in 0..100 && revision > 0) { "Invalid render status" }
-        return exchange("RENDER_STATUS", JSONObject()
+        val reply = exchange("RENDER_STATUS", JSONObject()
             .put("project_id", projectId).put("status", status)
             .put("shot_id", shotId).put("progress_percent", progress).put("revision", revision))
+        require(reply.opt("type") == "ACK" && reply.opt("for") == "RENDER_STATUS" &&
+            reply.opt("project_id") == projectId && reply.opt("shot_id") == shotId &&
+            reply.opt("revision") is Number &&
+            (reply.get("revision") as Number).toDouble() == revision.toDouble()) {
+            "Mismatched Director render status acknowledgement"
+        }
+        return reply
     }
     /**
      * Transfers only an already-produced result. This API cannot launch a render.
