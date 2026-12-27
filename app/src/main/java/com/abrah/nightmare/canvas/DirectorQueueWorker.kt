@@ -60,7 +60,6 @@ internal object DirectorQueueWorker {
         val lease = DirectorPendingLease(File(android.noBackupFilesDir, "director-pending-v1.json"))
         var pendingShot: JSONObject? = lease.load()
         var firstReply = initialQueue
-        var completedShot = false
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
@@ -88,9 +87,10 @@ internal object DirectorQueueWorker {
                 // Once a shot is acknowledged, release the generation owner.
                 // The authenticated idle monitor will pick up the next shot
                 // or final assembly without holding backend resources.
-                if (DirectorQueuePreflight.releaseOwnerOnEmpty(completedShot)) return null
-                delay(1500)
-                continue
+                // The idle monitor already owns polling. Even if a leased
+                // queue entry disappears between preflight and worker pull,
+                // never retain the backend owner waiting for future work.
+                return null
             }
             check(reply.opt("type") == "QUEUED")
             val request = reply.getJSONObject("payload")
@@ -235,7 +235,6 @@ internal object DirectorQueueWorker {
             // worker lease the next shot in the automatic sequence.
             lease.clear(request)
             pendingShot = null
-            completedShot = true
             // Completion is reported only after the tablet has committed the
             // exact shot revision. A telemetry failure must not rerender it.
             bestEffortStatus("completed", 100)
