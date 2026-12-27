@@ -183,6 +183,11 @@ int main() {
   assert(!run(ctx, p));
   assert(ctx.last_error == "cancelled");
   assert(delivered == delivered_before_cancel);
+  assert(!progress_callback);
   cancel_requested = false;
+  // Cancellation must not poison the next revision's native engine state.
+  assert(run(ctx, p));
+  assert(calls == 7 && delivered == 5);
+  assert(!progress_callback);
 #endif
 }
