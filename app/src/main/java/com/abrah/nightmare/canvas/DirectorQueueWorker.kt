@@ -89,7 +89,10 @@ internal object DirectorQueueWorker {
                 check(spec.installed(android)) { "Install the selected Director H3 model first" }
                 check(ctx.switchKey?.invoke(WanVideoNode.keyFor(node, spec)) == true) { "H3 model launch failed" }
                 job.ensureActive()
-                status("generating",0)
+                // The render is already staged locally. A transient loss of
+                // telemetry must not discard the verified assets or prevent the
+                // expensive shot from completing; the receipt is authoritative.
+                runCatching { status("generating", 0) }
                 val prompt = Value.Prompt(shot.wire.getString("prompt"),negative)
                 val ports = WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot) { update ->
                     if (update.total > 0) {
