@@ -45,4 +45,28 @@ class DirectorPendingLeaseTest {
             root.deleteRecursively()
         }
     }
+    @Test fun authenticatedPreflightHandoffSurvivesRestartBeforeWorkerStarts() {
+        val root = kotlin.io.path.createTempDirectory("director-preflight").toFile()
+        try {
+            val journal = File(root, "pending.json")
+            val authenticatedEnvelope = JSONObject().put("type", "QUEUED")
+                .put("payload", shot(4))
+            // The idle connection monitor commits the exact lease before the
+            // generation owner can start, including if Android kills the app.
+            DirectorPendingLease(journal).save(authenticatedEnvelope.getJSONObject("payload"))
+            val resumed = DirectorPendingLease(journal).load()!!
+            assertEquals("project", resumed.getString("project_id"))
+            assertEquals("shot_0001", resumed.getString("shot_id"))
+            assertEquals(4, resumed.getInt("revision"))
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorPendingLease(journal).save(shot(5))
+            }
+            // Only a matching tablet-acknowledged result releases this lease.
+            DirectorPendingLease(journal).clear(resumed)
+            assertNull(DirectorPendingLease(journal).load())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
 }
