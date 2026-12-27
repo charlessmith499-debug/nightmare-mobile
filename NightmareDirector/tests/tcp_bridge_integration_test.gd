@@ -65,7 +65,10 @@ func _run() -> void:
     assert(bridge.is_control_live("H3_SETTINGS"))
     var status={"project_id":"checkpoint_project","shot_id":"checkpoint_shot","revision":2,"status":"rendering","progress_percent":17}
     var manifest={"project_id":"checkpoint_project","shots":[{"shot_id":"checkpoint_shot","revision":2}]}
-    assert((await request(bridge,client,token,"RENDER_STATUS",status)).get("type")=="ACK")
+    var status_ack=await request(bridge,client,token,"RENDER_STATUS",status)
+    assert(status_ack.get("type")=="ACK" and status_ack.get("for")=="RENDER_STATUS")
+    assert(status_ack.get("project_id")==status.project_id and status_ack.get("shot_id")==status.shot_id)
+    assert(status_ack.get("revision")==status.revision)
     assert(bridge.matching_render_status("checkpoint_project",manifest).progress_percent==17)
     assert(bridge.is_control_live("RENDER_STATUS","checkpoint_project"))
     # Incomplete, wrong types, and stale revisions cannot displace the accepted report.
