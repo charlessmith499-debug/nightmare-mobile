@@ -65,8 +65,14 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 type = mime
             }
         }
-        activity?.startActivityForResult(intent, pickRequest)
-            ?: emitSignal("operation_error", "Android file picker unavailable")
+        try {
+            val host = activity ?: error("Android file picker unavailable")
+            host.startActivityForResult(intent, pickRequest)
+        } catch (failure: Exception) {
+            pendingRole = null
+            emitSignal("android_file_cancelled")
+            emitSignal("operation_error", failure.message ?: "Cannot launch Android file picker")
+        }
     }
     @UsedByGodot
     fun save_android_file(path: String, filename: String) {
@@ -85,8 +91,13 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
             type = if (filename.endsWith(".json", ignoreCase = true)) "application/json" else "application/zip"
             putExtra(Intent.EXTRA_TITLE, filename)
         }
-        activity?.startActivityForResult(intent, saveRequest)
-            ?: emitSignal("operation_error", "Android save picker unavailable")
+        try {
+            val host = activity ?: error("Android save picker unavailable")
+            host.startActivityForResult(intent, saveRequest)
+        } catch (failure: Exception) {
+            pendingExport = null
+            emitSignal("operation_error", failure.message ?: "Cannot launch Android save picker")
+        }
     }
     override fun onMainActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onMainActivityResult(requestCode, resultCode, data)
