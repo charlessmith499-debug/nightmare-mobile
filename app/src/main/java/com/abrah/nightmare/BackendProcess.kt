@@ -475,8 +475,7 @@ object BackendProcess {
         // A verified ABI 113 Director candidate must retain its matching
         // Hexagon skels across normal runtime preparation. Otherwise APK
         // asset extraction silently replaces them with ordinary ABI 111 skels.
-        val directorActive = File(dir, ".director-abi113-active").isFile &&
-            DirectorAbi113Bundle.matchingApkBackend(context)
+        val directorActive = DirectorAbi113Bundle.activeRuntimeVerified(context)
         for (n in context.assets.list(DIT_ASSETS).orEmpty()) {
             if (directorActive && (n == "libggml-htp-v79.so" || n == "libggml-htp-v81.so")) continue
             val dst = File(dir, n)
@@ -934,9 +933,7 @@ object BackendProcess {
                 // file lived there. ⭐ The callers ask `DitEngine.isInstalled`
                 // first and offer the download (`modelsPresentOrAsk`); this is
                 // the backstop for a path that did not, and it names the fix.
-                val directorEngineReady = File(runtime, ".director-abi113-active").isFile &&
-                    DirectorAbi113Bundle.matchingApkBackend(context) &&
-                    File(runtime, DIT_ENGINE).isFile
+                val directorEngineReady = DirectorAbi113Bundle.activeRuntimeVerified(context)
                 if (dit && !directorEngineReady && !DitEngine.isInstalled(context)) {
                     return@withContext Start.Failed(
                         "the DiT engine ($DIT_ENGINE) is not installed. " +
