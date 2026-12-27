@@ -65,6 +65,14 @@ internal object DirectorAssembly {
             // The final MP4 may have been atomically renamed just before a
             // process crash, leaving its sidecar unwritten. Recover the sidecar
             // from the verified finalized media rather than rerendering shots.
+            // A missing sidecar is recoverable only if the published MP4
+            // contains every frame from the immutable retained shot clips.
+            val expectedFrames = parts.sumOf { part ->
+                countFrames(requireNotNull(track(part.file, "video/")), fps)
+            }
+            require(countFrames(requireNotNull(track(final, "video/")), fps) == expectedFrames) {
+                "Recovered Director film is incomplete"
+            }
             val actual = DirectorMediaTransfer.hash(final)
             if (!checksum.isFile) {
                 val recovered = File(root, "film-$key.sha256.tmp")
