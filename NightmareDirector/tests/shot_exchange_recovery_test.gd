@@ -66,5 +66,35 @@ func _initialize():
     invalid=recovered.duplicate(true)
     invalid.shots[1].index=0
     check(not Exchange.validate_manifest(invalid),"duplicate index rejected")
+    # Simulate a process restart followed by a duplicate completion receipt.
+    # A persisted receipt cannot hide missing or corrupted output bytes.
+    var clip_path=root.path_join("clip.mp4")
+    var frame_path=root.path_join("ending.png")
+    var clip_file=FileAccess.open(clip_path,FileAccess.WRITE)
+    clip_file.store_string("verified clip bytes")
+    clip_file.close()
+    var frame_file=FileAccess.open(frame_path,FileAccess.WRITE)
+    frame_file.store_string("verified frame bytes")
+    frame_file.close()
+    var durable=Exchange.new_manifest("durable-project",{"shots":[{"transition":"cut"}]})
+    durable.schedule="running"
+    check(Exchange.mark_generating(durable,0),"durable shot starts")
+    var durable_result={"type":"SHOT_COMPLETE","version":1,"project_id":"durable-project",
+        "shot_id":"shot_0001","revision":1,"clip_uri":"phone://durable",
+        "clip_path":"user://shot_exchange_queue/assets/durable-project/shot_0001/r1/clip.mp4",
+        "clip_sha256":FileAccess.get_sha256(clip_path),"ending_frames":[frame_path]}
+    # Use the protocol's immutable clip path for a genuine accepted receipt.
+    check(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(durable_result.clip_path.get_base_dir()))==OK,"create immutable clip slot")
+    var copied=DirAccess.copy_absolute(ProjectSettings.globalize_path(clip_path),ProjectSettings.globalize_path(durable_result.clip_path))
+    check(copied==OK,"copy verified clip to immutable slot")
+    check(Exchange.accept_complete(durable,durable_result),"accept durable completion")
+    check(Exchange.accept_complete(durable,durable_result),"idempotent duplicate completion")
+    var tampered=FileAccess.open(durable_result.clip_path,FileAccess.WRITE)
+    tampered.store_string("changed clip bytes")
+    tampered.close()
+    check(not Exchange.accept_complete(durable,durable_result),"reject duplicate after clip corruption")
+    check(DirAccess.copy_absolute(ProjectSettings.globalize_path(clip_path),ProjectSettings.globalize_path(durable_result.clip_path))==OK,"restore clip bytes")
+    check(DirAccess.remove_absolute(ProjectSettings.globalize_path(frame_path))==OK,"simulate missing ending frame")
+    check(not Exchange.accept_complete(durable,durable_result),"reject duplicate after ending frame loss")
     print("Director checkpoint recovery regression: ", "PASS" if failures==0 else "FAIL ("+str(failures)+")")
     quit(0 if failures==0 else 1)
