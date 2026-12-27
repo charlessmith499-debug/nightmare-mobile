@@ -14,7 +14,7 @@ import java.io.File
  * assembly untouched so interrupted gallery export can be retried.
  */
 internal object DirectorFilmPlayback {
-    fun publishAndPlay(context: Context, film: File): Uri {
+    fun publish(context: Context, film: File): Uri {
         require(film.isFile && film.length() > 0 && film.extension.equals("mp4", true))
         require(Regex("film-[a-f0-9]{64}\\.mp4").matches(film.name)) {
             "Unverified Director assembly filename"
@@ -59,16 +59,19 @@ internal object DirectorFilmPlayback {
             resolver.delete(uri, null, null)
             throw failure
         }
+        return uri
+    }
+    /** Launch only from a foreground UI callback, never the IO export worker. */
+    fun play(context: Context, uri: Uri) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "video/mp4")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        // The export is complete even when no external player is installed.
         try {
             context.startActivity(intent)
         } catch (_: android.content.ActivityNotFoundException) {
-            // The MP4 is already saved in Movies even without a player.
+            // The completed MP4 remains in Movies for later playback.
         }
-        return uri
     }
+
 }
