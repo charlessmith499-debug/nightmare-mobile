@@ -66,7 +66,14 @@ internal object DirectorAbi113Bundle {
         var restored = true
         for (name in listOf("libdit_engine.so", "libggml-htp-v79.so", "libggml-htp-v81.so")) {
             val backup = File(rollback, name)
-            if (!backup.exists()) continue
+            val orphan = File(runtime, name + ".interrupted")
+            // A prior power loss may have moved the only surviving original
+            // to the temporary path. Do not accept an empty rollback directory
+            // as recovery success while that displaced original still exists.
+            if (!backup.exists()) {
+                if (orphan.exists()) restored = false
+                continue
+            }
             val target = File(runtime, name)
             val temporary = File(runtime, name + ".interrupted")
             // A prior recovery attempt may have left the displaced file.
