@@ -37,6 +37,10 @@ jobs:
           assert 'params.timed_guide_frames = req.timed_guide_frames.data()' in pipe
           assert 'rejectDirectorGuideRequest({json.contains("timed_guides")' in endpoint
           assert 'Director timed guides require ABI 112' in endpoint
+          assert '{"timed_guides", false}, {"director_identities", false}' in endpoint
+          assert endpoint.index('{"timed_guides", false}') < endpoint.index('svr.Post("/video"')
+          # The capabilities endpoint must never claim a staged ABI is usable
+          # while /video continues to reject Director-specific requests.
           assert 'decode_h3_guide(guide["image"]' in endpoint
           assert 'gen.h3_timed_guide_images = timed_images.data()' in patch
           assert '#define DIT_ENGINE_ABI_VERSION 112' in patch
