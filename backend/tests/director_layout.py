@@ -87,36 +87,6 @@ int main() {
     assert(ref.sequence_segments[1].kind==SequenceKind::CONDITION_VIDEO);
     assert(ref.sequence_segments[1].index==0);
     assert(ref.positions.size()==static_cast<size_t>(ref.video_segment.end)*3);
-    // ABI 113: verify all supported identity counts, with identity references
-    // preceding the four timed pose guides. Every pose must retain its
-    // absolute pixel-frame timestamp relative to the target video origin.
-    for (int identity_count=1; identity_count<=4; ++identity_count) {
-        std::vector<V> input;
-        std::vector<MiniMaxH3ReferenceBlock> identity_refs;
-        for (int n=0; n<identity_count; ++n) {
-            input.push_back(V({4+n,4,1}));
-            identity_refs.push_back({MiniMaxH3ReferenceKind::IMAGE,n,-1});
-        }
-        input.insert(input.end(), guides.begin(), guides.end());
-        auto result=Harness::build_layout(2,5,4,4,2,input,{},
-                                         I({4},{0,4,12,16}),identity_refs,I{},.5f,.5f);
-        assert(result.sequence_segments.size()==static_cast<size_t>(identity_count+7));
-        const float origin=result.positions.at(result.video_segment.start*3);
-        assert(result.positions.at(result.audio_segment.start*3)==origin);
-        for (int n=0; n<identity_count; ++n) {
-            const auto& seg=result.sequence_segments.at(1+n);
-            assert(seg.kind==SequenceKind::CONDITION_VIDEO && seg.index==n);
-            assert(result.positions.at(seg.start*3)<origin);
-        }
-        const int frame_numbers[]={0,4,12,16};
-        for (int n=0; n<4; ++n) {
-            const auto& seg=result.sequence_segments.at(1+identity_count+n);
-            assert(seg.kind==SequenceKind::CONDITION_VIDEO &&
-                   seg.index==identity_count+n);
-            assert(std::abs(result.positions.at(seg.start*3) -
-                   (origin+frame_numbers[n]*5.f/3.f))<.001f);
-        }
-    }
     // Different spatial dimensions and temporal depths exercise real token accounting.
     auto mixed=Harness::build_layout(3,1,6,4,1,{V({6,4,2}),V({4,6,1})},{},I({2},{0,0}),{},I{},.25f,.75f);
     assert(mixed.sequence_segments.size()==5);
@@ -190,6 +160,6 @@ if len(sys.argv) == 3:
             assert(std::abs(actors.positions.at(j*3)-expected[i])<.001f);
     }
     """
-    footer = footer.replace('// Different spatial dimensions', mixed+'// Different spatial dimensions')
+    footer = footer.replace('// Different spatial dimensions', mixed+"    // ABI 113: verify all supported identity counts, with identity references\n    // preceding the four timed pose guides. Every pose must retain its\n    // absolute pixel-frame timestamp relative to the target video origin.\n    for (int identity_count=1; identity_count<=4; ++identity_count) {\n        std::vector<V> input;\n        std::vector<MiniMaxH3ReferenceBlock> identity_refs;\n        for (int n=0; n<identity_count; ++n) {\n            input.push_back(V({4+n,4,1}));\n            identity_refs.push_back({MiniMaxH3ReferenceKind::IMAGE,n,-1});\n        }\n        input.insert(input.end(), guides.begin(), guides.end());\n        auto result=Harness::build_layout(2,5,4,4,2,input,{},\n                                         I({4},{0,4,12,16}),identity_refs,I{},.5f,.5f);\n        assert(result.sequence_segments.size()==static_cast<size_t>(identity_count+7));\n        const float origin=result.positions.at(result.video_segment.start*3);\n        assert(result.positions.at(result.audio_segment.start*3)==origin);\n        for (int n=0; n<identity_count; ++n) {\n            const auto& seg=result.sequence_segments.at(1+n);\n            assert(seg.kind==SequenceKind::CONDITION_VIDEO && seg.index==n);\n            assert(result.positions.at(seg.start*3)<origin);\n        }\n        const int frame_numbers[]={0,4,12,16};\n        for (int n=0; n<4; ++n) {\n            const auto& seg=result.sequence_segments.at(1+identity_count+n);\n            assert(seg.kind==SequenceKind::CONDITION_VIDEO &&\n                   seg.index==identity_count+n);\n            assert(std::abs(result.positions.at(seg.start*3) -\n                   (origin+frame_numbers[n]*5.f/3.f))<.001f);\n        }\n    }\n"+'// Different spatial dimensions')
     assert 'auto actors =' in footer
 Path(sys.argv[2] if len(sys.argv)==3 else '/tmp/h3_actual_layout.cpp').write_text(header+actual+footer)
