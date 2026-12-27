@@ -2603,6 +2603,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         connection: com.abrah.nightmare.canvas.DirectorPhoneConnection,
         h3: Node,
         negative: String = "",
+        initialQueue: org.json.JSONObject? = null,
     ): java.io.File {
         require(h3.type == com.abrah.nightmare.npu.H3Node.name)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
@@ -2621,7 +2622,7 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
                 warn = { line -> sink.say(line, true) },
                 switchKey = { key -> ensureBackend(key) },
             )
-            return com.abrah.nightmare.canvas.DirectorQueueWorker.run(connection, nodeContext, h3, negative)
+            return com.abrah.nightmare.canvas.DirectorQueueWorker.run(connection, nodeContext, h3, negative, initialQueue)
         } finally {
             // The backend idle gate must always be released, including when
             // acquiring the wake lock or constructing the worker fails.
