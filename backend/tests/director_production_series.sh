@@ -70,4 +70,10 @@ compiler=${DIRECTOR_CXX:-c++}
 test -s "$work/DitEngine.o"
 test -s "$work/video.o"
 file "$work/DitEngine.o" "$work/video.o"
+if [[ "${DIRECTOR_CXX:-}" == *aarch64-linux-android* ]]; then
+  for object in "$work/DitEngine.o" "$work/video.o"; do
+    readelf -h "$object" | grep -q 'Machine:.*AArch64' ||
+      { echo "Wrong Android native object architecture: $object" >&2; exit 1; }
+  done
+fi
 echo "PASS staged ABI 113 Android engine and H3 video pipeline translation units"
