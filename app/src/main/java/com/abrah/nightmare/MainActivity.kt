@@ -408,6 +408,7 @@ fun HarnessScreen(
             com.abrah.nightmare.npu.WanVideoNode.H3.fps.toDouble(),
         )
     }
+    val directorAndroidContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
         if (directorBridge.connected) {
             directorBridge.publishSettings(directorH3)
@@ -421,7 +422,7 @@ fun HarnessScreen(
             // paired ABI 113 runtime has been activated.
             if (directorH3 != null && !vm.busy &&
                 com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(
-                    applicationContext
+                    directorAndroidContext
                 )
             ) {
                 vm.runDirectorQueue(directorBridge.activeRenderConnection())
