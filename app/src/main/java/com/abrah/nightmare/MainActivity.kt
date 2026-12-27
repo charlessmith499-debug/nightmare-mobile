@@ -409,7 +409,15 @@ fun HarnessScreen(
         )
     }
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
-        if (directorBridge.connected) directorBridge.publishSettings(directorH3)
+        if (directorBridge.connected) {
+            directorBridge.publishSettings(directorH3)
+            // After process death the durable phone lease must be replayed,
+            // never silently replaced by a new PULL. Only a fresh authenticated
+            // socket may restart the normal generation owner.
+            if (directorH3 != null && directorBridge.hasInterruptedRender()) {
+                vm.runDirectorQueue(directorBridge.activeRenderConnection())
+            }
+        }
     }
     if (directorBridgeOpen) {
         com.abrah.nightmare.ui.DirectorBridgePanel(
