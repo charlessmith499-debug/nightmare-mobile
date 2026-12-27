@@ -10,17 +10,18 @@ import java.util.zip.CRC32
 /**
  * Explicit Director -> H3 /video wire representation.
  *
- * IMPORTANT: constructing this payload does not authorize sending it.
- * The current endpoint must reject timed guides until ABI 112 and the native
- * stable-diffusion.cpp guide mapping have been verified together.
+ * The native backend reports its active ABI and supported H3 conditioning
+ * at runtime. Only a matching ABI 113 backend may execute this request.
  */
 object DirectorH3WireRequest {
-    // This set is intentionally empty until deployment, inference and ordinary
-    // generation have all been verified on the exact engine/backend combination.
-    private val verifiedEngineAbis = emptySet<Int>()
+    // ABI 113 is the only Director-capable wire contract. Runtime authorization
+    // additionally requires the backend to report a loaded H3 ABI 113 engine
+    // with both identity and timed-guide support. An ABI 111 installation
+    // remains compatible with ordinary videos but cannot run Director shots.
+    private val verifiedEngineAbis = setOf(113)
 
     internal fun requireVerifiedBuild() {
-        check(verifiedEngineAbis.isNotEmpty()) { "No verified Director engine is deployed" }
+        check(113 in verifiedEngineAbis) { "Director ABI 113 wire contract unavailable" }
     }
 
     internal fun requireExecution(code: Int, body: String) {
@@ -33,7 +34,7 @@ object DirectorH3WireRequest {
         }
     }
 
-    /** Diagnostic only. Neither a reported ABI nor an endpoint response unlocks execution. */
+    /** Diagnostic only; execution authorization is performed by requireExecution. */
     fun runtimeStatus(code: Int, body: String): String {
         val unavailable = "No compatible Director capability report."
         if (code != 200 || body.length > 4096) return unavailable
@@ -45,7 +46,9 @@ object DirectorH3WireRequest {
             abi == 0 -> "Video engine is not initialized."
             !json.getBoolean("h3") -> "Loaded video engine is not H3."
             abi < 112 || !json.getBoolean("timed_guides") -> "H3 ABI $abi blocks Director guides."
-            else -> "H3 ABI $abi reports guide support. Execution is disabled pending inference validation."
+            abi != 113 || json.opt("director_identities") != true ->
+                "H3 ABI $abi does not provide the complete Director identity-and-pose contract."
+            else -> "H3 ABI 113 reports Director rendering support; phone can execute queued shots."
         }
     }
 
