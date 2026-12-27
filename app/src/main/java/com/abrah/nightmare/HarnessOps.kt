@@ -2595,6 +2595,40 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
     }
 
     /**
+     * Director uses the SAME generation owner, image store, backend switching,
+     * wake lock and idle gate as the normal canvas. A socket callback must not
+     * create a second rendering executor.
+     */
+    suspend fun runDirectorQueue(
+        connection: com.abrah.nightmare.canvas.DirectorPhoneConnection,
+        h3: Node,
+        negative: String = "",
+    ): java.io.File {
+        require(h3.type == com.abrah.nightmare.npu.H3Node.name)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            BackendIdle.begin()
+        }
+        RunWakeLock.begin(ctx)
+        try {
+            val nodeContext = NodeCtx(
+                host = BackendHost,
+                images = images,
+                android = ctx,
+                onProgress = { p -> sink.progress(if (p.total > 0) p.step to p.total else null) },
+                say = { line -> sink.say(line) },
+                warn = { line -> sink.say(line, true) },
+                switchKey = { key -> ensureBackend(key) },
+            )
+            return com.abrah.nightmare.canvas.DirectorQueueWorker.run(connection, nodeContext, h3, negative)
+        } finally {
+            try { releaseBackendIfTooBig() } finally {
+                BackendIdle.end()
+                RunWakeLock.end()
+            }
+        }
+    }
+
+    /**
      * Run a workflow, reporting each node as it settles.
      *
      * ⭐ The ONE path a graph runs by. The canvas's Run button and the headless
