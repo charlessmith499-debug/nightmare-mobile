@@ -131,7 +131,8 @@ int main() {
   assert(!progress_callback);
 #if DIT_ENGINE_ABI_VERSION == 113
   p.identity_count = 2;
-  assert(!run(ctx,p));
+  assert(!run(ctx,p)); // Missing actor photo pointers must fail before generation.
+  assert(calls == 4 && delivered == 3);
   const uint8_t *photos[] = {actors[0],actors[1]};
   int32_t dims[] = {32,32};
   p.identity_widths = p.identity_heights = dims;
