@@ -122,6 +122,9 @@ internal object DirectorQueueWorker {
                 (receipt.get("revision") as Number).toLong() == request.getInt("revision").toLong()) {
                 "Director did not acknowledge the exact rendered shot revision"
             }
+            // Completion is reported only after the tablet has committed the
+            // exact shot revision. A telemetry failure must not rerender it.
+            runCatching { status("completed", 100) }
         }
     }
 }
