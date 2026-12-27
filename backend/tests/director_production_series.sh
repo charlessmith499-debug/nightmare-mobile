@@ -40,7 +40,9 @@ git -C "$vendor" apply --check "$root/backend-patches/dit/110-director-identitie
 git -C "$vendor" apply "$root/backend-patches/dit/110-director-identities.sdcpp.patch"
 test "$(grep -c '^#define DIT_ENGINE_ABI_VERSION 113
 # Apply the same final vendor fixes as dit/CMakeLists.txt.
+git -C "$vendor" apply --check "$src/dit/stable-diffusion.cpp.patch"
 git -C "$vendor" apply "$src/dit/stable-diffusion.cpp.patch"
+git -C "$vendor/ggml" apply --check "$src/dit/ggml.patch"
 git -C "$vendor/ggml" apply "$src/dit/ggml.patch"
 python3 backend/tests/director_layout.py "$vendor/src/model/diffusion/minimax_h3.hpp" "$work/layout.cpp"
 c++ -std=c++17 -Wall -Wextra -Werror "$work/layout.cpp" -o "$work/layout"
