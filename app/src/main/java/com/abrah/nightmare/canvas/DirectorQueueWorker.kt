@@ -78,7 +78,7 @@ internal object DirectorQueueWorker {
             // A rendered output is immutable and keyed by project/shot/revision.
             // On retry, deliver its retained bytes directly: the tablet may
             // already have revoked asset downloads after committing a receipt.
-            val retained = DirectorMediaTransfer.savedOutput(outputs, request)
+            val retained = DirectorMediaTransfer.recoverOutput(outputs, request)
             val saved = retained ?: run {
                 status("receiving", 0)
                 val media = peer.downloadQueuedMedia(request, cache)
