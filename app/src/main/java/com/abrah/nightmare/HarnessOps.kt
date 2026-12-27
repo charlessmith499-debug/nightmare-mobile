@@ -2608,8 +2608,10 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             BackendIdle.begin()
         }
-        RunWakeLock.begin(ctx)
+        var wakeLockAcquired = false
         try {
+            RunWakeLock.begin(ctx)
+            wakeLockAcquired = true
             val nodeContext = NodeCtx(
                 host = BackendHost,
                 images = images,
@@ -2621,9 +2623,17 @@ class HarnessOps(private val ctx: Context, private val sink: Sink) {
             )
             return com.abrah.nightmare.canvas.DirectorQueueWorker.run(connection, nodeContext, h3, negative)
         } finally {
-            try { releaseBackendIfTooBig() } finally {
-                BackendIdle.end()
-                RunWakeLock.end()
+            // The backend idle gate must always be released, including when
+            // acquiring the wake lock or constructing the worker fails.
+            // Cancellation is allowed to propagate after cleanup.
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    releaseBackendIfTooBig()
+                }
+            } finally {
+                try { BackendIdle.end() } finally {
+                    if (wakeLockAcquired) RunWakeLock.end()
+                }
             }
         }
     }
