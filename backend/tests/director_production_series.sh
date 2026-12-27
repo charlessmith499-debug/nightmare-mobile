@@ -2,6 +2,7 @@
 # Exercise the downloaded NPU engine lineage independently of the minimal ABI tests.
 # Only exported copies of the three pinned repositories are patched.
 set -euo pipefail
+trap 'rc=$?; echo "Director native production-series failure at line $LINENO: $BASH_COMMAND (exit $rc)" >&2' ERR
 original=${1:?path to local-dream with pinned submodules}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
