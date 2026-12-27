@@ -2,6 +2,7 @@ package com.abrah.nightmare.canvas
 
 import android.graphics.Bitmap
 import com.abrah.nightmare.BackendHost
+import com.abrah.nightmare.DirectorAbi113Bundle
 import com.abrah.nightmare.ModelCatalog
 import com.abrah.nightmare.Node
 import com.abrah.nightmare.NodeCtx
@@ -32,6 +33,10 @@ internal object DirectorQueueWorker {
     suspend fun run(connection: DirectorPhoneConnection, ctx: NodeCtx, node: Node, negative: String): File =
         exclusive.withLock {
             DirectorH3WireRequest.requireVerifiedBuild()
+            val android = requireNotNull(ctx.android)
+            check(DirectorAbi113Bundle.activeRuntimeVerified(android)) {
+                "Director ABI 113 native runtime is not active and verified"
+            }
             require(ctx.host === BackendHost && node.type == H3Node.name)
             withContext(Dispatchers.IO) { consume(connection, ctx, node, negative) }
         }
