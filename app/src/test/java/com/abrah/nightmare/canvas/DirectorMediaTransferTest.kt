@@ -66,6 +66,41 @@ class DirectorMediaTransferTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun rejectsTamperedSavedOutputMetadataBeforeReplay() {
+        val root = kotlin.io.path.createTempDirectory("director-restore-tamper").toFile()
+        try {
+            val frame = File(root, "frame.png").apply { writeBytes(bytes) }
+            val clip = File(root, "clip.mp4").apply { writeBytes(bytes) }
+            val receipt = JSONObject().put("type", "SHOT_COMPLETE").put("version", 1)
+                .put("project_id", "p").put("shot_id", "shot_0001").put("revision", 1)
+                .put("clip_uri", "phone://p/shot_0001/r1")
+                .put("ending_frames", JSONArray().put("end.png"))
+            val output = DirectorMediaTransfer.retain(root, receipt, listOf(frame), clip)
+            val metadata = File(output.clip.parentFile, "result.json")
+            val original = metadata.readText()
+            fun reject(change: (JSONObject) -> Unit) {
+                val altered = JSONObject(original)
+                change(altered)
+                metadata.writeText(altered.toString())
+                try {
+                    assertThrows(IllegalArgumentException::class.java) {
+                        DirectorMediaTransfer.restore(root, receipt)
+                    }
+                } finally {
+                    metadata.writeText(original)
+                }
+            }
+            reject { it.getJSONObject("receipt").put("clip_uri", "") }
+            reject { it.getJSONObject("receipt").put("ending_frames", JSONArray().put("../end.png")) }
+            reject { it.getJSONObject("receipt").put("ending_frames", JSONArray().put("bad.jpg")) }
+            reject { it.getJSONArray("hashes").put(0, "not-a-sha256") }
+            reject { it.getJSONArray("hashes").put(1, "0".repeat(64)) }
+            assertArrayEquals(bytes, DirectorMediaTransfer.restore(root, receipt).clip.readBytes())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun payload(): JSONObject = JSONObject().put("type", "SHOT_READY").put("project_id", "p")
         .put("shot_id", "s").put("revision", 2).put("media_manifest", JSONObject().put("version", 1)
             .put("assets", JSONArray().put(JSONObject().put("sha256", hash).put("bytes", bytes.size)
