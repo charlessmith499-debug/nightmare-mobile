@@ -28,6 +28,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import com.abrah.nightmare.Backend
+import com.abrah.nightmare.BackendProcess
 import com.abrah.nightmare.canvas.DirectorH3WireRequest
 import com.abrah.nightmare.canvas.DirectorDiscoveredPeer
 import com.abrah.nightmare.canvas.DirectorPhoneConnection
@@ -114,6 +115,40 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                     "ABI 113 bundle verified and staged. Matching APK backend present; activation requires stopped backend."
                 else "ABI 113 bundle verified and staged. This phone APK does not contain the matching native backend; activation blocked." },
                 onFailure = { "ABI 113 import rejected: ${it.message.orEmpty().take(160)}" },
+            )
+        }
+    }
+
+    /**
+     * User-initiated native activation. Never replace mapped libraries while
+     * the phone backend is alive; the next normal model launch loads the
+     * verified runtime. Import alone does not activate a candidate.
+     */
+    fun activatePairedNativeBundle() {
+        if (BackendProcess.isRunning) {
+            nativeBundleMessage = "Stop the active phone generation/backend before activating ABI 113."
+            return
+        }
+        nativeBundleMessage = "Activating verified ABI 113 engine…"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    check(!BackendProcess.isRunning) { "Backend started while activation was pending" }
+                    check(DirectorAbi113Bundle.matchingApkBackend(app)) {
+                        "Matching ABI 113 backend is not installed in this APK"
+                    }
+                    check(DirectorAbi113Bundle.activateEngine(app, backendStopped = !BackendProcess.isRunning)) {
+                        "ABI 113 activation was refused"
+                    }
+                    check(DirectorAbi113Bundle.activeRuntimeVerified(app)) {
+                        "Activated native libraries did not match the paired manifest"
+                    }
+                }
+            }
+            nativeBundleMessage = result.fold(
+                onSuccess = { "ABI 113 engine installed and verified. Restart the H3 backend to load it; live Director capabilities must still pass." },
+                onFailure = { "ABI 113 activation blocked: ${it.message.orEmpty().take(160)}" },
             )
         }
     }
@@ -322,6 +357,11 @@ fun DirectorBridgePanel(
                     onClick = { nativeBundlePicker.launch(arrayOf("application/zip", "application/octet-stream")) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Import verified ABI 113 runtime ZIP") }
+                StudioOutlinedButton(
+                    onClick = bridge::activatePairedNativeBundle,
+                    enabled = !bridge.mediaBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Activate verified ABI 113 engine (backend must be stopped)") }
                 StudioOutlinedButton(
                     onClick = { bridge.receiveQueuedMedia(settings) },
                     enabled = bridge.connected && !bridge.mediaBusy,
