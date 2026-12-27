@@ -255,6 +255,53 @@ internal object DirectorAbi113Bundle {
         }
     }
 
+    /** Import the exact CI artifact ZIP through Android's document picker.
+     * All entries are flat, allowlisted, size bounded and independently
+     * verified by stage() before they can become a candidate runtime.
+     * The ZIP never supplies executable paths or arbitrary filenames.
+     */
+    @Synchronized
+    fun importArtifactZip(context: Context, uri: android.net.Uri): File {
+        val root = File(context.cacheDir, "director-abi113-import")
+        if (root.exists()) check(root.deleteRecursively())
+        check(root.mkdirs())
+        val allowed = expected + "director-abi113-manifest.json"
+        val seen = mutableSetOf<String>()
+        var total = 0L
+        try {
+            val source = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Cannot open paired runtime document")
+            java.util.zip.ZipInputStream(source.buffered()).use { archive ->
+                while (true) {
+                    val entry = archive.nextEntry ?: break
+                    val name = entry.name
+                    require(!entry.isDirectory && name in allowed && seen.add(name)) {
+                        "Unexpected or duplicate paired runtime entry"
+                    }
+                    val destination = File(root, name)
+                    destination.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(65536)
+                        var entryBytes = 0L
+                        while (true) {
+                            val count = archive.read(buffer)
+                            if (count < 0) break
+                            entryBytes += count
+                            total += count
+                            require(entryBytes <= 128L * 1024 * 1024 &&
+                                total <= 192L * 1024 * 1024) { "Paired runtime exceeds size limit" }
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                    archive.closeEntry()
+                }
+            }
+            require(seen == allowed) { "Incomplete paired ABI 113 artifact" }
+            return stage(context, root)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     /**
      * Source is an extracted CI pairing artifact directory. All files must be
      * direct children; manifest names cannot escape the source directory.
