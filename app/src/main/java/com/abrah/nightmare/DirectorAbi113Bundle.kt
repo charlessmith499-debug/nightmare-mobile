@@ -73,6 +73,59 @@ internal object DirectorAbi113Bundle {
     }
 
     /**
+     * Install the verified Director engine only after the APK's native backend
+     * matches the same signed-build manifest. Caller must stop the backend
+     * process before activation; no in-place truncation of dlopen'ed libraries.
+     * Ordinary ABI 111 engine is preserved for rollback.
+     */
+    @Synchronized
+    fun activateEngine(context: Context, backendStopped: Boolean): Boolean {
+        if (!backendStopped || !matchingApkBackend(context)) return false
+        val candidate = File(context.noBackupFilesDir, "director-abi113-candidates/verified")
+        val manifest = JSONObject(File(candidate, "director-abi113-manifest.json").readText())
+        val records = manifest.getJSONArray("files")
+        val required = listOf("libdit_engine.so", "libggml-htp-v79.so", "libggml-htp-v81.so")
+        for (name in required) {
+            val record = (0 until records.length()).map { records.getJSONObject(it) }
+                .single { it.getString("name") == name }
+            val file = File(candidate, name)
+            require(file.isFile && file.length() == record.getLong("bytes") &&
+                sha(file).equals(record.getString("sha256"), true))
+        }
+        val runtime = BackendProcess.runtimeDir(context).apply { mkdirs() }
+        val staging = File(runtime, ".director-abi113-staging")
+        staging.deleteRecursively()
+        check(staging.mkdirs())
+        try {
+            for (name in required) {
+                val file = File(staging, name)
+                File(candidate, name).copyTo(file)
+                file.setReadable(true, false)
+                file.setExecutable(true, false)
+            }
+            // Keep the previous ordinary engine for an explicit rollback.
+            val engine = File(runtime, "libdit_engine.so")
+            val spare = File(runtime, "libdit_engine.so.abi111-spare")
+            if (engine.exists() && !spare.exists()) {
+                if (!engine.renameTo(spare)) throw IOException("Cannot preserve ordinary DiT engine")
+            }
+            for (name in required) {
+                val source = File(staging, name)
+                if (!source.renameTo(File(runtime, name))) {
+                    throw IOException("Cannot activate Director ABI 113 $name")
+                }
+            }
+            File(runtime, ".director-abi113-active").writeText(
+                manifest.getString("engine_run") + ":" + manifest.getString("backend_run")
+            )
+            BackendProcess.forgetRuntime()
+            return true
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    /**
      * Source is an extracted CI pairing artifact directory. All files must be
      * direct children; manifest names cannot escape the source directory.
      * No runtime executable or ordinary ABI 111 installation is overwritten.
