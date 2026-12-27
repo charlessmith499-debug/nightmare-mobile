@@ -348,6 +348,9 @@ func _asset_chunk(request: Variant) -> void:
             if not filename.ends_with(".json"):continue
             var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
             if not queued is Dictionary or queued.get("type")!="SHOT_READY" or queued.get("project_id")!=request.project_id or queued.get("shot_id")!=request.shot_id or not _valid_revision(queued.get("revision")) or queued.revision!=request.revision:continue
+            # A completed revision must not authorize further asset downloads.
+            if FileAccess.file_exists(_receipt(str(request.project_id),str(request.shot_id),int(request.revision))):
+                continue
             var result=Media.chunk(queued.get("media_manifest"),request.sha256,request.get("offset"),outgoing_dir.path_join("media"))
             if not result.is_empty():
                 result.merge({"type":"ASSET_CHUNK","project_id":request.project_id,"shot_id":request.shot_id,"revision":request.revision})
