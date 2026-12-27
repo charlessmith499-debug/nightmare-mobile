@@ -62,7 +62,7 @@ internal object DirectorQueueWorker {
         // The fsync-persisted lease takes priority over any preflight envelope.
         // Never replay that stale envelope after the tablet acknowledges the
         // recovered revision; the next request must be pulled afresh.
-        var firstReply = if (pendingShot == null) initialQueue else null
+        var firstReply = DirectorQueuePreflight.initialEnvelope(pendingShot != null, initialQueue)
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
