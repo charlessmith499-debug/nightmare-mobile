@@ -47,6 +47,40 @@ static func valid_scene(scene: Variant) -> bool:
         if item.has("face") and (item.get("kind")!="actor" or not valid(item.face)):return false
     return true
 
+# Parse an explicitly facial-only command. Return an empty dictionary for
+# unrelated or mixed body/face actions, so a facial edit never silently
+# changes a pose or consumes choreography instructions.
+static func instruction(text: String,current: Dictionary) -> Dictionary:
+    var words=text.to_lower().strip_edges()
+    if words.is_empty():return {}
+    for forbidden in ["kneel","stand","walk","spin","dip","reach","arm","leg","hand","foot","turn around","move toward","bend over","sit down","lie down"]:
+        if forbidden in words:return {}
+    var expression=""
+    for key in ["neutral","smile","fear","anger","surprise"]:
+        var aliases=[key]
+        match key:
+            "neutral":aliases.append_array(["relaxed face","blank expression","expressionless"])
+            "smile":aliases.append_array(["happy","smiling","grin"])
+            "fear":aliases.append_array(["afraid","scared","frightened","fearful"])
+            "anger":aliases.append_array(["angry","mad","furious"])
+            "surprise":aliases.append_array(["surprised","shocked","astonished"])
+        for alias in aliases:
+            if alias in words:
+                if expression!="" and expression!=key:return {}
+                expression=key
+    var jaw_command="open mouth" in words or "mouth open" in words or "open jaw" in words or "jaw open" in words or "close mouth" in words or "mouth closed" in words or "close jaw" in words
+    var tongue_command="tongue out" in words or "stick out tongue" in words or "retract tongue" in words or "tongue inside" in words
+    if expression=="" and not jaw_command and not tongue_command:return {}
+    var next=expanded(current)
+    if expression!="":
+        next.expression=expression
+        next.strength=0.0 if expression=="neutral" else 1.0
+    if jaw_command:
+        next.jaw_open=0.0 if "close" in words else 1.0
+    if tongue_command:
+        next.tongue_out=0.0 if "retract" in words or "inside" in words else 1.0
+    return next
+
 static func describe(value: Dictionary) -> String:
     var pose=expanded(value)
     var expression="neutral expression" if pose.expression=="neutral" else "%s expression at %d%% intensity" % [pose.expression,roundi(pose.strength*100)]
