@@ -60,6 +60,63 @@ internal object DirectorMediaTransfer {
         }
     }
 
+    /** Resume the immutable assembly soundtrack without a shot lease or H3 model. */
+    fun downloadAssemblySoundtrack(cache: File, request: JSONObject, key: String,
+                                  fetch: (JSONObject) -> JSONObject): File? {
+        val name = request.getString("soundtrack_uri")
+        if (name.isEmpty()) return null
+        val digest = request.getString("soundtrack_sha256")
+        val ext = name.substringAfterLast('.').lowercase(java.util.Locale.ROOT)
+        require(sha.matches(key) && sha.matches(digest) && ext in setOf("wav", "mp3", "ogg", "m4a"))
+        val project = request.getString("project_id")
+        require(id.matches(project))
+        require(cache.isDirectory || cache.mkdirs())
+        val final = privateFile(cache.canonicalFile, "$"+"{digest}.$"+"{ext}")
+        if (final.exists() && (!final.isFile || final.length() !in 1..MAX_ASSET_BYTES.toLong() || hash(final) != digest)) {
+            require(final.isFile && final.delete())
+        }
+        if (final.isFile) return final
+        val part = privateFile(cache.canonicalFile, final.name + ".part")
+        var verified = false
+        for (attempt in 0..1) {
+            java.io.RandomAccessFile(part, "rw").use { file ->
+                val offset = if (attempt == 0 && file.length() <= MAX_ASSET_BYTES)
+                    file.length() / CHUNK_BYTES * CHUNK_BYTES else 0L
+                file.setLength(offset)
+                file.seek(offset)
+                var total = -1
+                while (total < 0 || file.filePointer < total) {
+                    val start = file.filePointer.toInt()
+                    val reply = fetch(JSONObject().put("project_id", project).put("assembly_id", key)
+                        .put("sha256", digest).put("offset", start))
+                    require(reply.optString("type") == "ASSEMBLY_AUDIO_CHUNK" &&
+                        reply.optString("project_id") == project && reply.optString("assembly_id") == key &&
+                        reply.optString("sha256") == digest && reply.optInt("offset", -1) == start)
+                    val bytes = integer(reply.opt("bytes"), 1, MAX_ASSET_BYTES)
+                    if (total < 0) total = bytes else require(total == bytes)
+                    val count = minOf(CHUNK_BYTES, total - start)
+                    require(count > 0 && reply.opt("eof") == (start + count == total))
+                    val encoded = reply.getString("base64")
+                    require(encoded.length == ((count + 2) / 3) * 4)
+                    val decoded = java.util.Base64.getDecoder().decode(encoded)
+                    require(decoded.size == count)
+                    file.write(decoded)
+                }
+                file.fd.sync()
+            }
+            if (part.length() in 1..MAX_ASSET_BYTES.toLong() && hash(part) == digest) {
+                verified = true
+                break
+            }
+        }
+        if (!verified) {
+            part.delete()
+            throw IllegalArgumentException("Director assembly soundtrack SHA-256 mismatch")
+        }
+        check(!final.exists() && part.renameTo(final))
+        return final
+    }
+
     fun soundtrack(cache: File, request: JSONObject): File? {
         val name = request.get("soundtrack_uri")
         require(name is String)
