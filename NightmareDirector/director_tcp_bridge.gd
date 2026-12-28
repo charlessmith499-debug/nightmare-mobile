@@ -22,12 +22,15 @@ var processed_dir = ""
 const LEASE_SECONDS = 120
 const MAX_FRAMES = 8
 var leases: Dictionary = {}
+# Snapshot each immutable soundtrack once; chunk requests never rehash 200 MB.
+var assembly_audio_snapshots: Dictionary = {}
 
 func start(token: String, incoming: String, outgoing: String, bind_address: String, processed: String="") -> int:
     if token.length() < 16 or bind_address.is_empty():return ERR_INVALID_PARAMETER
     if server.is_listening():stop()
     # A new connection session must not inherit outstanding shot leases.
     leases.clear()
+    assembly_audio_snapshots.clear()
     control_reports.clear()
     secret=token
     incoming_dir=incoming
@@ -58,6 +61,7 @@ func stop() -> void:
     server.stop()
     buffer.clear()
     leases.clear()
+    assembly_audio_snapshots.clear()
     control_reports.clear()
     secret=""
 
@@ -464,12 +468,22 @@ func _assembly_audio_chunk(request: Variant) -> Dictionary:
     if not queued is Dictionary or queued.get("type")!="PROJECT_ASSEMBLE" or queued.get("project_id")!=request.project_id or JSON.stringify(queued).sha256_text()!=request.assembly_id or queued.get("soundtrack_sha256")!=request.sha256:return error
     var source=queued.get("soundtrack_uri","")
     if not source is String or not source.begins_with("user://") or source.contains("..") or source.contains("\\") or not source.get_extension().to_lower() in ["wav","mp3","ogg","m4a"]:return error
-    var file=FileAccess.open(source,FileAccess.READ)
+    # Copy into a private immutable content-addressed snapshot before serving.
+    # This prevents mixed chunks when the user replaces music mid-transfer and
+    # avoids a full-file SHA-256 pass on every 32 KiB network request.
+    var snapshot=outgoing_dir.path_join("assembly-audio-"+request.sha256+".bin")
+    if not assembly_audio_snapshots.has(request.sha256):
+        if not FileAccess.file_exists(snapshot):
+            if DirAccess.copy_absolute(ProjectSettings.globalize_path(source),ProjectSettings.globalize_path(snapshot))!=OK:return error
+        if FileAccess.get_sha256(snapshot)!=request.sha256:
+            DirAccess.remove_absolute(ProjectSettings.globalize_path(snapshot))
+            return error
+        assembly_audio_snapshots[request.sha256]=snapshot
+    var file=FileAccess.open(snapshot,FileAccess.READ)
     if file==null:return error
     var size=file.get_length()
     var offset=int(request.offset)
     if size<1 or size>Media.MAX_ASSET_BYTES or offset>=size or offset%Media.CHUNK_BYTES!=0:return error
-    if FileAccess.get_sha256(source)!=request.sha256:return error
     file.seek(offset)
     var bytes=file.get_buffer(mini(Media.CHUNK_BYTES,size-offset))
     if bytes.is_empty():return error
