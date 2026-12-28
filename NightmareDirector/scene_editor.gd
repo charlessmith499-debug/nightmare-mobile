@@ -493,6 +493,8 @@ func _create_ui():
     _button(project_row,"Add scene",_add_scene_from_toolbar)
     _button(project_row,"Character image",func(): _pick_file("character"))
     _button(project_row,"Import text",_paste_shot_text)
+    _button(project_row,"H3 prompts",_open_prompt_workspace)
+    _button(project_row,"Soundtrack",func(): _pick_file("soundtrack"))
     _button(project_row,"Camera",_toggle_render_camera_preview)
     _button(project_row,"Lock joint",_choose_joint_lock_from_toolbar)
     _button(project_row,"Props",_choose_prop_from_toolbar)
@@ -3613,6 +3615,24 @@ func _capture_guide() -> String:
         render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if render_preview else SubViewport.UPDATE_DISABLED
     capturing=false
     return guide
+
+func _open_prompt_workspace() -> void:
+    # All three approved editing workflows are reachable without expanding
+    # the large inspector over the 3D stage. Keep one compact edge action.
+    var menu=PopupMenu.new()
+    menu.name="H3PromptWorkspace"
+    add_child(menu)
+    menu.add_item("Paste complete six-section H3 prompt",0)
+    menu.add_item("Edit individual H3 sections",1)
+    menu.add_item("Append numbered shot instructions",2)
+    menu.id_pressed.connect(func(choice: int):
+        menu.queue_free()
+        match choice:
+            0: _master_h3_prompt()
+            1: _h3_sections()
+            2: _paste_shot_text()
+    )
+    menu.popup_centered(Vector2i(390,150))
 
 func _master_h3_prompt():
     _commit_fields()
