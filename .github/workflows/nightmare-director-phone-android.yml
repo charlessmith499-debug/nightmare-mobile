@@ -1,0 +1,165 @@
+name: Nightmare Mobile Director ABI 113 signed phone package
+# Intentionally manual-only. No APK is built by development pushes.
+on:
+  workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Full approved development branch commit SHA
+        required: true
+      approval:
+        description: Type ALL APPROVED FEATURES VERIFIED only after user approval
+        required: true
+      backend_run:
+        description: Successful backend run containing its paired ABI 113 runtime artifact
+        required: true
+      engine_run:
+        description: Matching successful native ABI 113 engine run
+        required: true
+      importer_run:
+        description: Successful full phone Kotlin importer compilation and tests run
+        required: true
+      bridge_run:
+        description: Successful live Godot / Kotlin bridge tests run
+        required: true
+      version_code:
+        description: New versionCode greater than the installed phone version
+        required: true
+      installed_version_code:
+        description: Existing Nightmare Mobile versionCode from the phone
+        required: true
+      version_name:
+        description: Three-part Nightmare Mobile development version name
+        required: true
+      expected_signer:
+        description: Existing phone APK SHA-256 signer fingerprint (64 hex characters)
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed-phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require completed source verification and explicit approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_source_sha }}
+          APPROVAL: ${{ inputs.approval }}
+          BACKEND_RUN: ${{ inputs.backend_run }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          IMPORTER_RUN: ${{ inputs.importer_run }}
+          BRIDGE_RUN: ${{ inputs.bridge_run }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          INSTALLED_VERSION: ${{ inputs.installed_version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+        run: |
+          set -euo pipefail
+          bash tools/director_package_gate.sh phone
+          python3 - <<'PY'
+          import os,re
+          e=os.environ
+          assert re.fullmatch(r'[1-9][0-9]{0,9}',e['VERSION_CODE'])
+          assert re.fullmatch(r'[1-9][0-9]{0,9}',e['INSTALLED_VERSION'])
+          assert 708 < int(e['VERSION_CODE']) <= 2100000000
+          assert int(e['VERSION_CODE']) > int(e['INSTALLED_VERSION'])
+          assert re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+',e['VERSION_NAME'])
+          assert re.fullmatch(r'[0-9a-fA-F]{64}',e['EXPECTED_SIGNER'])
+          PY
+          python3 -m unittest discover -s tools -p test_director_package_preflight.py
+      - name: Download and verify the exact paired backend and engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_RUN: ${{ inputs.backend_run }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+        run: |
+          set -euo pipefail
+          gh run download "$BACKEND_RUN" -R "$GITHUB_REPOSITORY" -n director-abi113-paired-runtime -D "$RUNNER_TEMP/director-pair"
+          python3 tools/director_package_preflight.py check "$RUNNER_TEMP/director-pair"
+          jq -e --arg b "$BACKEND_RUN" --arg e "$ENGINE_RUN" '.backend_run == $b and .engine_run == $e' "$RUNNER_TEMP/director-pair/director-abi113-manifest.json"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Require the existing phone update signing key (never generate one)
+        env:
+          KEYSTORE_B64: ${{ secrets.NIGHTMARE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.NIGHTMARE_KEYSTORE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NIGHTMARE_KEYSTORE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.NIGHTMARE_KEYSTORE_KEY_PASSWORD }}
+          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64,os,pathlib
+          e=os.environ
+          for name in ('KEYSTORE_B64','STORE_PASSWORD','KEY_ALIAS','KEY_PASSWORD'):
+              if not e[name]:
+                  raise SystemExit('Existing Nightmare Mobile signing configuration is not available')
+          root=pathlib.Path('../.secrets/nightmare-keystore')
+          root.mkdir(parents=True,exist_ok=True)
+          (root/'phone.keystore').write_bytes(base64.b64decode(e['KEYSTORE_B64'],validate=True))
+          # Java Properties uses escapes for all non-ASCII characters and
+          # whitespace; do not interpolate or echo secrets in shell commands.
+          def property_value(value):
+              return ''.join('\\u%04x'%int.from_bytes(value.encode('utf-16-be')[i:i+2],'big')
+                             for i in range(0,len(value.encode('utf-16-be')),2))
+          (root/'keystore.properties').write_text('storeFile=phone.keystore\n'+''.join(
+              key+'='+property_value(e[env])+'\n'
+              for key,env in [('storePassword','STORE_PASSWORD'),('keyAlias','KEY_ALIAS'),('keyPassword','KEY_PASSWORD')]))
+          PY
+          actual="$(keytool -exportcert -keystore ../.secrets/nightmare-keystore/phone.keystore -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
+          test "$actual" = "${EXPECTED_SIGNER,,}"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install native build prerequisites
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "cmake;4.1.2" "ndk;27.0.12077973" "ndk;27.2.12479018" "ndk;29.0.14206865"
+          python3 backend/fetch_qairt.py --app-headers
+          bash tools/fetch_quickjs.sh
+          bash tools/build_foxlet.sh
+          bash tools/fetch_prebuilt_assets.sh
+          # Override the older release skels on both supported Samsung HTPs.
+          python3 tools/director_package_preflight.py stage "$RUNNER_TEMP/director-pair" app
+      - name: Assemble signed phone development package
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          bash ./gradlew :app:assembleDev -PdirectorVersionCode="$VERSION_CODE" -PdirectorVersionName="$VERSION_NAME" --no-daemon --stacktrace
+      - name: Verify signature, upgrade version, and actual APK/runtime contents
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/dev/app-dev.apk
+          test -s "$apk"
+          report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
+          test "$actual" = "${EXPECTED_SIGNER,,}"
+          badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
+          grep -F "package: name='com.abrah.nightmare' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<<"$badging"
+          mkdir -p verified-phone
+          cp "$apk" verified-phone/NightmareMobile-Director.apk
+          python3 tools/director_package_preflight.py verify-apk "$RUNNER_TEMP/director-pair" verified-phone/NightmareMobile-Director.apk verified-phone/Director-ABI113-Runtime.zip
+          cp "$RUNNER_TEMP/director-pair/director-abi113-manifest.json" verified-phone/
+          printf '%s\n' "$GITHUB_SHA" > verified-phone/SOURCE_COMMIT
+          (cd verified-phone && sha256sum NightmareMobile-Director.apk Director-ABI113-Runtime.zip director-abi113-manifest.json SOURCE_COMMIT > SHA256SUMS)
+      - name: Remove ephemeral signing material
+        if: always()
+        run: rm -rf ../.secrets/nightmare-keystore
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: NightmareMobile-Director-ABI113-verified-phone
+          path: verified-phone/
+          if-no-files-found: error

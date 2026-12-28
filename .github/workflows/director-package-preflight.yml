@@ -1,0 +1,21 @@
+name: Director package preflight source-only verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'tools/director_package_*'
+      - 'tools/test_director_package_preflight.py'
+      - '.github/workflows/nightmare-director-android.yml'
+      - '.github/workflows/nightmare-director-phone-android.yml'
+      - '.github/workflows/director-package-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m unittest discover -s tools -p test_director_package_preflight.py -v
+          bash -n tools/director_package_gate.sh

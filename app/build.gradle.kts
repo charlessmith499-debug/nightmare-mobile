@@ -51,8 +51,18 @@ android {
         // a minor bump per push, which is what the rule exists to stop. The
         // minor moves only when a release is called a release. âš  versionCode
         // stays a plain incrementing integer; Android requires that.
-        versionCode = 673
-        versionName = "1.6.366"
+        // Manual Director packages must upgrade the installed app, not reset
+        // its version or require uninstalling the existing model library.
+        val directorCode = providers.gradleProperty("directorVersionCode").orNull
+        val directorName = providers.gradleProperty("directorVersionName").orNull
+        require((directorCode == null) == (directorName == null)) { "Specify both Director version properties" }
+        versionCode = directorCode?.let { value ->
+            require(value.toIntOrNull()?.let { it > 708 && it <= 2100000000 } == true)
+            value.toInt()
+        } ?: 673
+        versionName = directorName?.also {
+            require(Regex("[0-9]+[.][0-9]+[.][0-9]+").matches(it))
+        } ?: "1.6.366"
         ndk { abiFilters += "arm64-v8a" }
 
         // The plugin runtime and the NPU runner, both built from source.

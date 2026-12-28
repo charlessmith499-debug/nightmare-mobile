@@ -2,8 +2,25 @@ name: Nightmare Director Android Wi-Fi Direct build
 # Full-feature approval gate: APK builds require an explicit manual dispatch.
 on:
   workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Full approved development branch commit SHA
+        required: true
+      approval:
+        description: Type ALL APPROVED FEATURES VERIFIED only after user approval
+        required: true
+      godot_run:
+        description: Successful Godot verification run ID
+        required: true
+      tablet_plugin_run:
+        description: Successful tablet plugin compilation run ID
+        required: true
+      expected_signer:
+        description: Existing tablet APK SHA-256 signer fingerprint (64 hex characters)
+        required: true
 permissions:
   contents: read
+  actions: read
 jobs:
   android:
     runs-on: ubuntu-24.04
@@ -12,6 +29,19 @@ jobs:
       GODOT_ANDROID_VERSION: 4.4.1.stable
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require explicit approved source and verified tablet inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SHA: ${{ inputs.approved_source_sha }}
+          APPROVAL: ${{ inputs.approval }}
+          GODOT_RUN: ${{ inputs.godot_run }}
+          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run }}
+          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+        run: |
+          bash tools/director_package_gate.sh tablet
+          [[ "$EXPECTED_SIGNER" =~ ^[0-9a-fA-F]{64}$ ]]
       - name: Require Director project before build
         run: |
           test -f NightmareDirector/project.godot
@@ -43,13 +73,14 @@ jobs:
           unzip -q /tmp/templates.tpz -d /tmp/godot-templates
           cp -a /tmp/godot-templates/templates/. "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
           godot --headless --version
-      - name: Verify exact Revision 22 scripts
+      - name: Verify exact approved source scripts
         working-directory: NightmareDirector
         run: |
-          set -euxo pipefail
-          test -s scene_editor.gd
-          echo 'Revision 22 editor updated for missing-asset fallback and responsive UI'
-          test "$(git hash-object director_tcp_bridge.gd)" = '6c579758029f0592cf6c17c821b207c6a1199516'
+          set -euo pipefail
+          for file in scene_editor.gd director_tcp_bridge.gd; do
+            test -s "$file"
+            test "$(git hash-object "$file")" = "$(git rev-parse "$GITHUB_SHA:NightmareDirector/$file")"
+          done
       - name: Build Wi-Fi Direct Android plugin
         working-directory: NightmareDirector/android_wifi_direct_plugin
         run: |
@@ -94,6 +125,15 @@ jobs:
         with:
           path: ~/.local/share/godot/keystores/debug.keystore
           key: nightmare-director-signing-rev23-v1
+      - name: Require the existing tablet signing key
+        env:
+          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$HOME/.local/share/godot/keystores/debug.keystore"
+          test -s "$KEYSTORE" || { echo "Existing tablet signing key unavailable; do not replace it." >&2; exit 1; }
+          actual="$(keytool -exportcert -keystore "$KEYSTORE" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
+          test "$actual" = "${EXPECTED_SIGNER,,}"
       - name: Export Android debug APK
         working-directory: NightmareDirector
         run: |
@@ -117,15 +157,27 @@ jobs:
           PY
           KEYSTORE="$HOME/.local/share/godot/keystores/debug.keystore"
           mkdir -p "$(dirname "$KEYSTORE")"
-          if [ ! -s "$KEYSTORE" ]; then
-            keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
           test -s "$KEYSTORE"
           echo "Keystore ready"
           godot --headless --verbose --path . --export-debug Android build/NightmareDirector-debug.apk
           test -s build/NightmareDirector-debug.apk
+      - name: Verify final tablet package and signer
+        working-directory: NightmareDirector
+        env:
+          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+        run: |
+          set -euo pipefail
+          apk=build/NightmareDirector-debug.apk
+          report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
+          test "$actual" = "${EXPECTED_SIGNER,,}"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='org.nightmare.director.rev23'"
+          (cd build && sha256sum NightmareDirector-debug.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: success()
         with:
           name: NightmareDirector-WiFiDirect-debug-apk
-          path: NightmareDirector/build/NightmareDirector-debug.apk
+          path: |
+            NightmareDirector/build/NightmareDirector-debug.apk
+            NightmareDirector/build/SHA256SUMS
+          if-no-files-found: error
