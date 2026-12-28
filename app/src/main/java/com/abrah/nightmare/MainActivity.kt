@@ -497,9 +497,9 @@ fun HarnessScreen(
                                 directorBridge.finishReceive(manual, description)
                             }
                             if (!vm.directorAutoPaused && !vm.busy && directorBridge.connected && accepted != null) {
-                                when (accepted.optJSONObject("payload")?.optString("type")) {
-                                    "PROJECT_ASSEMBLE" -> vm.finishDirectorFilm(connection, accepted)
-                                    "SHOT_READY" -> if (renderReady) vm.runDirectorQueue(connection, accepted)
+                                when (com.abrah.nightmare.canvas.DirectorQueuePreflight.dispatch(accepted, renderReady)) {
+                                    "film" -> vm.finishDirectorFilm(connection, accepted)
+                                    "shot" -> vm.runDirectorQueue(connection, accepted)
                                 }
                             }
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
