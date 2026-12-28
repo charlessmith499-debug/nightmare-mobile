@@ -142,20 +142,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/power-tests"
           javac -d "$RUNNER_TEMP/power-tests" app/src/main/java/com/abrah/nightmare/Recharge.java tools/RechargeTest.java
           java -cp "$RUNNER_TEMP/power-tests" RechargeTest
-      - uses: actions/download-artifact@v4
-        with:
-          name: h3-verified-foxlet-aar
-          run-id: 49374875013
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/retained-foxlet
-      - name: Restore verified Foxlet AAR
+      - name: Rebuild pinned Foxlet AAR from source (retired artifact unavailable)
         run: |
           set -euo pipefail
-          src="$RUNNER_TEMP/retained-foxlet"
-          (cd "$src" && sha256sum -c SHA256SUMS)
-          unzip -tq "$src/foxlet-release.aar"
-          mkdir -p app/libs
-          cp "$src/foxlet-release.aar" app/libs/
+          bash tools/build_foxlet.sh
+          unzip -tq app/libs/foxlet-release.aar
           python3 backend/fetch_qairt.py --app-headers
           bash tools/fetch_quickjs.sh
           bash tools/fetch_prebuilt_assets.sh
