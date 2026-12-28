@@ -317,6 +317,27 @@ func _run() -> void:
     assert(editor._find(actor_id).node.position.is_equal_approx(Vector3(3,0,0)))
     editor.shot_index=0
     editor._load_boundary("start")
+    # Execute the real shot-calendar action on two rigged actors, not just
+    # the standalone text parser. Both bodies must change independently.
+    var scoped_actors=editor._pose_actor_scope()
+    assert(scoped_actors.size()>=2)
+    var first_actor=editor._find(str(scoped_actors[0].id))
+    var second_actor=editor._find(str(scoped_actors[1].id))
+    var pose_before_a=editor._bone_snapshot(first_actor)
+    var pose_before_b=editor._bone_snapshot(second_actor)
+    var prior_action=editor.timeline.shots[0].action
+    editor.action_field.text="S1 raise left arm; S2 raise right arm"
+    editor._pose_from_shot_text()
+    assert(editor._bone_snapshot(first_actor)!=pose_before_a)
+    assert(editor._bone_snapshot(second_actor)!=pose_before_b)
+    editor._apply_bones(first_actor,pose_before_a)
+    editor._apply_bones(second_actor,pose_before_b)
+    editor.action_field.text="S1 raise left arm; S99 raise right arm"
+    editor._pose_from_shot_text()
+    assert(editor._bone_snapshot(first_actor)==pose_before_a)
+    assert(editor._bone_snapshot(second_actor)==pose_before_b)
+    editor.action_field.text=prior_action
+    print("ACTUAL_MULTI_ACTOR_SHOT_POSE_PASSED")
     assert(editor._find(actor_id).node.position.is_equal_approx(Vector3(2,0,0)))
     assert(editor._find(actor_id).face==applied_face)
     assert(editor.timeline.wire_dict().shots[0].action.contains("jaw open 35%"))
