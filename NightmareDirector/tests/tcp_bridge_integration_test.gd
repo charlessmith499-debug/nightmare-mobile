@@ -531,6 +531,53 @@ func _run() -> void:
     assert((await pair(bridge,fresh,fresh_token)).get("type")=="ACK")
     assert((await self.request(bridge,fresh,fresh_token,"SHOT_LEASE_STATE",finished_id)).state=="completed")
     assert(FileAccess.get_file_as_bytes(asset)==png)
+    # Exercise the actual authenticated two-shot delivery order followed by
+    # the terminal film command. Synthetic frames replace native H3 inference
+    # in this host-only integration test; phone MP4 publication is tested by
+    # Android integration separately.
+    var sequence_project="sequence_"+suffix
+    var sequence_ids=["shot_0001","shot_0002"]
+    for shot_name in sequence_ids:
+        var queued_shot={"type":"SHOT_READY","version":1,"require_clip":true,
+            "project_id":sequence_project,"shot_id":shot_name,"revision":1,
+            "shot":{},"references":{}}
+        var queue_file=outgoing.path_join("sequence_"+shot_name+".json")
+        assert(bridge._write_bytes(queue_file,JSON.stringify(queued_shot).to_utf8_buffer()))
+        var picked=await self.request(bridge,fresh,fresh_token,"PULL",{})
+        assert(picked.get("type")=="QUEUED")
+        assert(picked.payload.project_id==sequence_project and picked.payload.shot_id==shot_name)
+        assert((await self.request(bridge,fresh,fresh_token,"PULL",{})).get("type")=="EMPTY")
+        var render_status={"project_id":sequence_project,"shot_id":shot_name,"revision":1,
+            "status":"generating","progress_percent":75}
+        assert((await self.request(bridge,fresh,fresh_token,"RENDER_STATUS",render_status)).type=="ACK")
+        var shot_result={"type":"SHOT_COMPLETE","version":1,"project_id":sequence_project,
+            "shot_id":shot_name,"revision":1,"clip_uri":"phone://"+sequence_project+"/"+shot_name+"/r1",
+            "ending_frames":["end.png"]}
+        var complete_message={"bridge_version":1,"token":fresh_token,"type":"SHOT_COMPLETE",
+            "result":shot_result,"images":[{"name":"end.png","base64":Marshalls.raw_to_base64(png)}]}
+        var accepted=await self.request(bridge,fresh,fresh_token,"SHOT_COMPLETE",complete_message)
+        assert(accepted.get("type")=="RECEIVED" and accepted.get("shot_id")==shot_name)
+        assert(not FileAccess.file_exists(queue_file))
+        assert((await self.request(bridge,fresh,fresh_token,"SHOT_LEASE_STATE",
+            {"project_id":sequence_project,"shot_id":shot_name,"revision":1})).state=="completed")
+    var final_request={"type":"PROJECT_ASSEMBLE","version":1,"project_id":sequence_project,
+        "clips":[{"shot_id":"shot_0001","revision":1,"clip_uri":"phone://"+sequence_project+"/shot_0001/r1",
+            "sha256":"a".repeat(64),"transition":"cut"},
+            {"shot_id":"shot_0002","revision":1,"clip_uri":"phone://"+sequence_project+"/shot_0002/r1",
+            "sha256":"b".repeat(64),"transition":"continuous"}]}
+    var final_id=Bridge.Exchange.assembly_key(final_request)
+    var final_queue=outgoing.path_join("PROJECT_ASSEMBLE_%s.json" % final_id)
+    assert(bridge._write_bytes(final_queue,JSON.stringify(final_request).to_utf8_buffer()))
+    var film_request=await self.request(bridge,fresh,fresh_token,"PULL",{})
+    assert(film_request.get("type")=="QUEUED" and film_request.payload.type=="PROJECT_ASSEMBLE")
+    assert(film_request.payload.clips.size()==2)
+    assert((await self.request(bridge,fresh,fresh_token,"PULL",{})).type=="EMPTY")
+    var film_receipt={"project_id":sequence_project,"assembly_id":final_id,
+        "sha256":"c".repeat(64),"bytes":4096}
+    assert((await self.request(bridge,fresh,fresh_token,"PROJECT_COMPLETE",film_receipt)).type=="RECEIVED")
+    assert(not FileAccess.file_exists(final_queue))
+    assert((await self.request(bridge,fresh,fresh_token,"PROJECT_COMPLETE",film_receipt)).type=="RECEIVED")
+    print("DIRECTOR_AUTHENTICATED_TWO_SHOT_TO_ASSEMBLY_PASSED")
     bridge.stop()
     print("DIRECTOR_AUTHENTICATED_RECONNECT_AND_DURABLE_DELIVERY_PASSED")
     print("DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED")
