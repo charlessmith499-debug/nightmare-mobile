@@ -83,10 +83,28 @@ internal object DirectorFilmPlayback {
             resolver.openOutputStream(uri, "w")!!.use { out ->
                 film.inputStream().use { input -> input.copyTo(out) }
             }
+            // A successful output stream close does not guarantee that the
+            // provider persisted every byte. Verify the published object
+            // before making it visible to the gallery or playback UI.
+            val publishedHash = resolver.openInputStream(uri)?.use { stream ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val bytes = ByteArray(65536)
+                while (true) {
+                    val count = stream.read(bytes)
+                    if (count < 0) break
+                    digest.update(bytes, 0, count)
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }
+            check(publishedHash == checksum.readText().trim()) {
+                "Director gallery export differs from verified assembled film"
+            }
             if (Build.VERSION.SDK_INT >= 29) {
-                resolver.update(uri, ContentValues().apply {
+                check(resolver.update(uri, ContentValues().apply {
                     put(MediaStore.Video.Media.IS_PENDING, 0)
-                }, null, null)
+                }, null, null) == 1) {
+                    "Director gallery export could not be finalized"
+                }
             }
         } catch (failure: Exception) {
             resolver.delete(uri, null, null)
