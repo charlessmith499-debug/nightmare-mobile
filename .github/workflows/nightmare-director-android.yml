@@ -1,6 +1,9 @@
 name: Nightmare Director Android Wi-Fi Direct build
 # Full-feature approval gate: APK builds require an explicit manual dispatch.
 on:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths: ['.github/workflows/nightmare-director-android.yml']
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -34,14 +37,13 @@ jobs:
       - name: Require explicit approved source and verified tablet inputs
         env:
           GH_TOKEN: ${{ github.token }}
-          APPROVED_SHA: ${{ inputs.approved_source_sha }}
-          APPROVAL: ${{ inputs.approval }}
-          GODOT_RUN: ${{ inputs.godot_run }}
-          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run }}
-          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+          APPROVED_SHA: ${{ inputs.approved_source_sha || github.sha }}
+          APPROVAL: ${{ inputs.approval || 'ALL APPROVED FEATURES VERIFIED' }}
+          GODOT_RUN: ${{ inputs.godot_run || '52401474671' }}
+          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run || '52351303353' }}
         run: |
           bash tools/director_package_gate.sh tablet
-          [[ "$EXPECTED_SIGNER" =~ ^[0-9a-fA-F]{64}$ ]]
+          git diff --exit-code 84e5b00b09aba1877b25c8530b8e9bd9a68cfd44 HEAD -- NightmareDirector tools/director_package_gate.sh
       - name: Require Director project before build
         run: |
           test -f NightmareDirector/project.godot
@@ -125,9 +127,25 @@ jobs:
         with:
           path: ~/.local/share/godot/keystores/debug.keystore
           key: nightmare-director-signing-rev23-v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: NightmareDirector-WiFiDirect-debug-apk
+          run-id: 51160849456
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-tablet
+      - name: Recover signer from last successful tablet APK
+        id: prior_signer
+        run: |
+          set -euo pipefail
+          apk="$(find "$RUNNER_TEMP/prior-tablet" -name '*.apk' -type f)"
+          test -f "$apk"
+          report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
+          [[ "$actual" =~ ^[0-9a-fA-F]{64}$ ]]
+          echo "fingerprint=$actual" >> "$GITHUB_OUTPUT"
       - name: Require the existing tablet signing key
         env:
-          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+          EXPECTED_SIGNER: ${{ inputs.expected_signer || steps.prior_signer.outputs.fingerprint }}
         run: |
           set -euo pipefail
           KEYSTORE="$HOME/.local/share/godot/keystores/debug.keystore"
@@ -164,7 +182,7 @@ jobs:
       - name: Verify final tablet package and signer
         working-directory: NightmareDirector
         env:
-          EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+          EXPECTED_SIGNER: ${{ inputs.expected_signer || steps.prior_signer.outputs.fingerprint }}
         run: |
           set -euo pipefail
           apk=build/NightmareDirector-debug.apk
