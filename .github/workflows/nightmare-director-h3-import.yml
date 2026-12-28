@@ -18,6 +18,7 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/ui/ShellDrawer.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorPhoneConnection.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorAssembly.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorAudioMix.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorQueueWorker.kt'
       - 'app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt'
       - 'app/src/main/java/com/abrah/nightmare/Backend.kt'

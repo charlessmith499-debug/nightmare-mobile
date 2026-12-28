@@ -371,6 +371,52 @@ class DirectorShotArchiveTest {
         }
     }
 
+    @Test fun directorAudioClockAndMixKeepVoiceAndMusic() {
+        // Exactly 2,000 stereo samples per 24fps video frame: the global
+        // clock does not drift at continuous cuts or short phone durations.
+        assertEquals(112000L, DirectorAudioMix.sampleFrames(56,24))
+        assertEquals(78000L, DirectorAudioMix.sampleFrames(39,24))
+        assertEquals(190000L, DirectorAudioMix.sampleFrames(95,24))
+        assertEquals(10500.toShort(), DirectorAudioMix.mixSample(10000,10000,true,true))
+        assertEquals(2500.toShort(), DirectorAudioMix.mixSample(0,10000,true,true))
+        assertEquals(10000.toShort(), DirectorAudioMix.mixSample(10000,0,true,false))
+        assertEquals(10000.toShort(), DirectorAudioMix.mixSample(0,10000,false,true))
+        assertEquals(Short.MAX_VALUE, DirectorAudioMix.mixSample(32767,32767,true,true))
+        assertEquals(Short.MIN_VALUE, DirectorAudioMix.mixSample(-32768,-32768,true,true))
+    }
+
+    @Test fun directorPcmResamplingAndLoopPreserveSamplesAcrossBuffers() {
+        val bytes = java.io.ByteArrayOutputStream()
+        val out = java.io.BufferedOutputStream(bytes)
+        val resample = DirectorAudioMix.Normalizer(out,24000,1,
+            android.media.AudioFormat.ENCODING_PCM_16BIT,100L)
+        // Two mono input samples supplied in different codec buffers.
+        fun sample(n: Short) = java.nio.ByteBuffer.allocate(2)
+            .order(java.nio.ByteOrder.nativeOrder()).putShort(n).apply { flip() }
+        resample.append(sample(1000))
+        resample.append(sample(3000))
+        resample.finish()
+        out.flush()
+        assertEquals(4L, resample.written)
+        val pcm = java.nio.ByteBuffer.wrap(bytes.toByteArray()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (value in listOf(1000,2000,3000,3000)) {
+            assertEquals(value.toShort(),pcm.short)
+            assertEquals(value.toShort(),pcm.short)
+        }
+        val f = File.createTempFile("director-pcm-test-", ".pcm")
+        try {
+            f.writeBytes(bytes.toByteArray())
+            DirectorAudioMix.StereoReader(f,true).use { reader ->
+                assertEquals(listOf(1000,2000,3000,3000,1000,2000),
+                    List(6) { reader.next().toShort().toInt() })
+            }
+            DirectorAudioMix.StereoReader(f,false).use { reader ->
+                assertEquals(listOf(1000,2000,3000,3000,0,0),
+                    List(6) { reader.next().toShort().toInt() })
+            }
+        } finally { f.delete() }
+    }
+
     @Test fun preparesExactLiveRevisionWithVerifiedContinuationAndPhoneDuration() {
         val dir = kotlin.io.path.createTempDirectory("director-live-").toFile()
         try {
@@ -443,6 +489,20 @@ class DirectorShotArchiveTest {
             val shortest = prepare(22).wire
             assertEquals(19, shortest.getJSONArray("timed_guides").getJSONObject(0).getInt("frame"))
             key.put("frame",27)
+            // The transport-only fixture stands in for selected music bytes.
+            // Native sound decoding is independently exercised on Android.
+            val musicAlias = "user://director_assets_v3/music.mp3"
+            val musicBytes = "test-selected-audio".toByteArray()
+            val musicHash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(musicBytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+            files[musicAlias] = File(dir,"$musicHash.mp3").apply { writeBytes(musicBytes) }
+            entries.put(JSONObject().put("sha256",musicHash).put("bytes",musicBytes.size)
+                .put("extension","mp3").put("sources",JSONArray().put(musicAlias)))
+            queued.getJSONObject("references").put("soundtrack",musicAlias)
+            val soundPrompt = prepare().wire.getString("prompt")
+            assertTrue(soundPrompt.contains("Do not generate background music"))
+            assertTrue(soundPrompt.contains("S1 says hello"))
+            assertTrue(soundPrompt.contains("Steps"))
             queued.put("depends_on","shot_0003")
             assertThrows(IllegalArgumentException::class.java) { prepare() }
             queued.put("depends_on","").put("previous_ending_frames",JSONArray())

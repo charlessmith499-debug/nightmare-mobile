@@ -203,7 +203,10 @@ object DirectorH3WireRequest {
                 if (note.isNotBlank()) append("\nAt local frame ${native.interiorFrames[i]}: $note")
             }
             append("\n\noverall_soundscape:\n").append(section("overall_soundscape"))
-            append("\n\nnon_diegetic_music:\n").append(section("non_diegetic_music"))
+            append("\n\nnon_diegetic_music:\n")
+            if (refs.optString("soundtrack").isNotEmpty())
+                append("Do not generate background music. The selected continuous soundtrack will be mixed with this shot's dialogue and diegetic sound after rendering.")
+            else append(section("non_diegetic_music"))
         }
         val wire = encode(native.copy(shotIndex = index + 1, prompt = prompt), settings, outputPath)
         if (photos.length() != 0) wire.put("director_identities", photos)

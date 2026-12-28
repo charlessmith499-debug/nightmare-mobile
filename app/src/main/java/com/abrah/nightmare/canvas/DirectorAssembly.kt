@@ -89,21 +89,20 @@ internal object DirectorAssembly {
         require(videos.all { it.matches(videos.first()) }) { "Shot formats require re-encoding" }
         val spans = DirectorMediaTransfer.spans(parts, videos.map { countFrames(it, fps) }, fps)
         val audio = parts.map { track(it.file, "audio/") }
-        val music = DirectorMediaTransfer.soundtrack(cache, request)?.let { requireNotNull(track(it, "audio/")) }
-        require(music == null || audio.all { it == null }) { "Music and shot audio require mixing" }
-        val sound = music ?: audio.filterNotNull().firstOrNull()
-        if (sound != null) {
-            require(sound.format.getString(MediaFormat.KEY_MIME) == "audio/mp4a-latm") { "Audio requires AAC encoding" }
-            require(audio.filterNotNull().all { it.matches(sound) }) { "Audio formats require resampling" }
-        }
+        val selectedSoundtrack = DirectorMediaTransfer.soundtrack(cache, request)
+        val firstAudio = audio.filterNotNull().firstOrNull()
+        // Remux compatible shot-only AAC directly. Decode/mix/re-encode audio
+        // if the project has external music or differing audio formats.
+        val needsMix = selectedSoundtrack != null || (firstAudio != null &&
+            (firstAudio.format.getString(MediaFormat.KEY_MIME) != "audio/mp4a-latm" ||
+                audio.any { it == null } || audio.filterNotNull().any { !it.matches(firstAudio) }))
         val total = spans.last().endUs
-        // Repeat a short AAC soundtrack across the entire shot calendar.
-        // This is packet-level looping (no decode/re-encode) and does not
-        // mix speech or shot audio with music.
-        val musicDuration = music?.format?.getLong(MediaFormat.KEY_DURATION) ?: 0L
-        if (music != null) require(musicDuration > 0L) { "Soundtrack has no duration" }
         val temp = File.createTempFile("assembly-", ".part", root)
+        var mixed: File? = null
         try {
+            if (needsMix) mixed = DirectorAudioMix.render(root, selectedSoundtrack,
+                audio.map { it?.file }, spans, fps, cancelled)
+            val sound = mixed?.let { requireNotNull(track(it, "audio/")) } ?: firstAudio
             val muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val buffer = ByteBuffer.allocateDirect(8 shl 20)
             val info = MediaCodec.BufferInfo()
@@ -138,17 +137,12 @@ internal object DirectorAssembly {
                 muxer.start()
                 spans.forEachIndexed { i, span ->
                     check(copy(videos[i], videoTrack, span.startUs, span.endUs, span.first) == span.frames)
-                    if (music == null) audio[i]?.let {
+                    if (mixed == null) audio[i]?.let {
                         copy(it, checkNotNull(audioTrack), span.startUs, span.endUs)
                     }
                 }
-                if (music != null) {
-                    var offsetUs = 0L
-                    while (offsetUs < total) {
-                        if (cancelled()) throw java.util.concurrent.CancellationException("Director assembly cancelled")
-                        copy(music, checkNotNull(audioTrack), offsetUs, total)
-                        offsetUs += musicDuration
-                    }
+                if (mixed != null) {
+                    copy(checkNotNull(sound), checkNotNull(audioTrack), 0L, total)
                 }
                 muxer.stop()
             } finally { muxer.release() }
@@ -166,6 +160,9 @@ internal object DirectorAssembly {
             }
             check(sidecar.renameTo(checksum)) { "Cannot publish film checksum" }
             return final
-        } finally { temp.delete() }
+        } finally {
+            temp.delete()
+            mixed?.delete()
+        }
     }
 }
