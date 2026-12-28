@@ -16,7 +16,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -360,15 +359,6 @@ fun DirectorBridgePanel(
     fun discover() {
         val needed = bridge.permissionToRequest()
         if (needed != null) permission.launch(needed) else bridge.discover()
-    }
-    // A tablet-submitted calendar begins through the existing phone generation
-    // owner as soon as the authenticated bridge and selected H3 settings are
-    // ready. Do not require a second Render button in the transport panel.
-    // A changed connection epoch allows a recovered tablet job to resume.
-    LaunchedEffect(bridge.connectionEpoch, bridge.connected, settings, rendering) {
-        if (bridge.connected && settings != null && !rendering && !bridge.mediaBusy) {
-            onStartRendering()
-        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
