@@ -94,6 +94,11 @@ jobs:
             exit 1
           }
           cat /tmp/director-tcp-loopback.log
+          # Godot assertions can log errors without a nonzero process exit.
+          if grep -E '(^|[[:space:]])(SCRIPT ERROR:|ERROR:|Assertion failed)' /tmp/director-tcp-loopback.log; then
+            echo 'Godot reported an integration error despite process completion' >&2
+            exit 1
+          fi
           grep -Fq 'DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED' /tmp/director-tcp-loopback.log
       - name: Compile and run Android JVM and live Godot loopback tests
         env:
