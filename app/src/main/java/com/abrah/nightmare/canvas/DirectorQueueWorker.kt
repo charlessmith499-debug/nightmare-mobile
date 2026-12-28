@@ -114,7 +114,25 @@ internal object DirectorQueueWorker {
                 check(pendingShot == null && lease.load() == null) {
                     "Cannot assemble while a shot revision is still leased"
                 }
-                return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
+                try {
+                    return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
+                } catch (lost: IOException) {
+                    // The finished film is content-addressed on disk. Recover
+                    // the authenticated socket and retry this exact assembly
+                    // envelope instead of waiting for a new user Render press.
+                    if (!connection.retryAuthenticatedSocket()) throw lost
+                    var restored: DirectorBridgeClient? = null
+                    for (attempt in 0 until 30) {
+                        job.ensureActive()
+                        restored = runCatching { connection.workerClient() }.getOrNull()
+                        if (restored != null) break
+                        delay(500)
+                    }
+                    peer = restored ?: throw lost
+                    requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+                    firstReply = reply
+                    continue
+                }
             }
             require(request.opt("type") == "SHOT_READY" && request.opt("require_clip") == true)
             // Durable before the first media byte is requested. A restarted
