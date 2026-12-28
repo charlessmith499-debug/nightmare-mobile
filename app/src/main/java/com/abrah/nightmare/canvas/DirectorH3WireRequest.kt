@@ -156,7 +156,9 @@ object DirectorH3WireRequest {
             val key = keys.getJSONObject(i)
             checkScene(key.getJSONObject("scene"))
             notes += key.text("note")
-            key.integer("frame", 1..(settings.frames - 2)) to local(key.text("guide"))
+            // The wire carries the editor's normalized 56-frame clock. The
+            // archive planner maps exactly once to the selected phone length.
+            key.integer("frame", 1..54) to local(key.text("guide"))
         }
         // Global subject order survives cuts. Picture numbers are dense within this
         // shot, including actors who enter or leave between the boundary poses.

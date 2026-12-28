@@ -403,8 +403,8 @@ class DirectorShotArchiveTest {
                 .put("prompt_sections",JSONObject().put("summary","Dance").put("detailed_description","Stale shot"))
                 .put("references",JSONObject().put("characters",JSONArray().put(absent).put(actor)))
                 .put("media_manifest",JSONObject().put("version",1).put("assets",entries))
-            fun prepare() = DirectorH3WireRequest.prepareLive(queued, files,
-                DirectorH3WireRequest.Settings(384,384,124,24), "/tmp/target.nmv1")
+            fun prepare(frames: Int = 124) = DirectorH3WireRequest.prepareLive(queued, files,
+                DirectorH3WireRequest.Settings(384,384,frames,24), "/tmp/target.nmv1")
             val staged = prepare()
             assertEquals(3, staged.revision)
             assertEquals("shot_0002",staged.shotId)
@@ -430,6 +430,19 @@ class DirectorShotArchiveTest {
                 assertTrue(prompt.contains(phrase))
             assertFalse(prompt.contains("Stale shot"))
             assertTrue(prompt.contains("The target video lasts 5.17 seconds."))
+            // A 54/55 authored pose is valid on a 39-frame phone shot.
+            // Rejecting that authoring index against 39 before mapping used
+            // to prevent short shots from rendering at all.
+            key.put("frame",54)
+            val shorter = prepare(39).wire
+            assertEquals(39, shorter.getInt("frames"))
+            assertEquals(37, shorter.getJSONArray("timed_guides").getJSONObject(0).getInt("frame"))
+            assertTrue(shorter.getString("prompt").contains("At local frame 37: Hold"))
+            assertThrows(IllegalArgumentException::class.java) { prepare(22) } // collapses onto end
+            key.put("frame",50)
+            val shortest = prepare(22).wire
+            assertEquals(19, shortest.getJSONArray("timed_guides").getJSONObject(0).getInt("frame"))
+            key.put("frame",27)
             queued.put("depends_on","shot_0003")
             assertThrows(IllegalArgumentException::class.java) { prepare() }
             queued.put("depends_on","").put("previous_ending_frames",JSONArray())

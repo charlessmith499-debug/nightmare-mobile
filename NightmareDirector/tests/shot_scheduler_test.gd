@@ -39,6 +39,19 @@ func _test_preparation():
         editor.timeline.shots[i].start_guide=path
         editor.timeline.shots[i].end_guide=path
     editor.shot_index=1
+    # Actual phone durations are shorter or longer than the authored 56
+    # frame clock. Preflight mirrors the Kotlin native request mapping.
+    assert(editor.timeline.set_keyframe(1,54,editor.pose,path,"late pose"))
+    editor.director_bridge.control_state.H3_SETTINGS.frames=39
+    assert(editor._phone_duration_issue([1]).is_empty())
+    assert(editor.timeline.phone_guide_frame(54,39)==37)
+    editor.director_bridge.control_state.H3_SETTINGS.frames=22
+    assert(not editor._phone_duration_issue([1]).is_empty())
+    assert(editor._phone_duration_issue([0]).is_empty())
+    await editor._render_project()
+    assert(editor.exchange_manifest.is_empty() and editor.captures==0)
+    editor.timeline.shots[1].keyframes.clear()
+    editor.director_bridge.control_state.H3_SETTINGS.frames=56
     editor.fail_at=2
     var before=editor.timeline.to_dict()
     assert(not await editor._render_missing_pose_guides())

@@ -2861,7 +2861,8 @@ func _build_shot_ui():
     _button(row,"Set end",func(): _capture_boundary("end"))
     var pose_row=HFlowContainer.new()
     shot_controls.add_child(pose_row)
-    pose_frame=_spin(pose_row,"Pose frame",1,54,1)
+    pose_frame=_spin(pose_row,"Pose position",1,54,1)
+    pose_frame.tooltip_text="Normalized into the selected phone shot duration (1–54 of the authoring timeline)."
     pose_frame.value=27
     pose_note=_line(pose_row,"Pose action / note")
     key_menu=OptionButton.new()
@@ -3508,12 +3509,26 @@ func _phone_guide_size() -> Vector2i:
     var settings=director_bridge.phone_settings()
     return Vector2i.ZERO if settings.is_empty() else Vector2i(int(settings.width),int(settings.height))
 
+func _phone_duration_issue(indices: Variant=null) -> String:
+    var phone=director_bridge.phone_settings()
+    if phone.is_empty():return ""
+    var issues=timeline.duration_issues(int(phone.frames),indices)
+    if issues.is_empty():return ""
+    var issue=issues[0]
+    return "Shot %d pose %d collides with another pose or boundary at the phone's %d frames. Move that pose or select a longer H3 shot on the phone." % [issue.shot,issue.frame,int(phone.frames)]
+
+
 ## Give the user a precise list of guides still requiring rendering.
 func _check_pose_guides() -> void:
     if timeline.shots.is_empty():
         _message("No shots to inspect.")
         return
-    var report=timeline.guide_readiness_report(false,_phone_guide_size(),_editable_guide_shots())
+    var pending=_editable_guide_shots()
+    var issue=_phone_duration_issue(pending)
+    if not issue.is_empty():
+        _message(issue)
+        return
+    var report=timeline.guide_readiness_report(false,_phone_guide_size(),pending)
     if report.ready:
         _message("All pending shot guides are ready within the four-guide budget.")
         return
@@ -4036,6 +4051,10 @@ func _render_project() -> void:
     # Pasted shot calendars and newly created scenes can have saved poses
     # without guide images. Prepare them automatically on Render.
     var pending=_editable_guide_shots()
+    var duration_issue=_phone_duration_issue(pending)
+    if not duration_issue.is_empty():
+        _message(duration_issue)
+        return
     if not timeline.guide_readiness_report(false,_phone_guide_size(),pending).ready:
         if not await _render_missing_pose_guides(pending):
             return
@@ -4043,6 +4062,10 @@ func _render_project() -> void:
     reason=_render_block_reason()
     if reason!="":
         _message(reason)
+        return
+    duration_issue=_phone_duration_issue(pending)
+    if not duration_issue.is_empty():
+        _message(duration_issue)
         return
     if not timeline.guide_readiness_report(false,_phone_guide_size(),pending).ready:return
     if not save_scene():return
@@ -4102,6 +4125,11 @@ func _advance_schedule(recover: bool=false) -> void:
                 return
             # A future shot may have been edited while another was rendering.
             # Prepare only this pending shot and never overwrite prior guides.
+            var duration_issue=_phone_duration_issue([step.index])
+            if not duration_issue.is_empty():
+                _pause_schedule()
+                _message(duration_issue)
+                return
             if not timeline.guide_readiness_report(false,_phone_guide_size(),[step.index]).ready:
                 if not await _render_missing_pose_guides([step.index]):
                     _pause_schedule()
@@ -4110,6 +4138,11 @@ func _advance_schedule(recover: bool=false) -> void:
                 if exchange_manifest.get("schedule")!="running" or not _exchange_require_manifest():return
                 step=ShotScheduler.plan(exchange_manifest,timeline.wire_dict(),"")
                 if step.action!="dispatch":return
+                duration_issue=_phone_duration_issue([step.index])
+                if not duration_issue.is_empty():
+                    _pause_schedule()
+                    _message(duration_issue)
+                    return
                 if not timeline.guide_readiness_report(false,_phone_guide_size(),[step.index]).ready:return
             # If a pending shot was edited, its durable scene must agree with
             # the original SHOT_READY request after process death.

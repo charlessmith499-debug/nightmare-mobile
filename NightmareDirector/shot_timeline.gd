@@ -541,6 +541,25 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
         return {"error":"Choreography exceeds the four available H3 guide slots."}
     return {"added_shots":groups.size(),"total_phases":cursor,"warning":"Pose guides require rendering and physical-contact review."}
 
+## Mirror DirectorShotArchive.renderPlanForH3: author on 0..55 and map once
+## to the selected native duration. Diagnose collapsed/colliding poses before
+## leasing a shot that the phone cannot decode into distinct timed guides.
+static func phone_guide_frame(frame: int, phone_frames: int) -> int:
+    return floori(float(frame*(phone_frames-1)+27)/55.0)
+
+func duration_issues(phone_frames: int, indices: Variant=null) -> Array[Dictionary]:
+    var issues: Array[Dictionary]=[]
+    if phone_frames<2:return issues # no phone duration selected
+    for i in range(shots.size()):
+        if indices!=null and i not in indices:continue
+        var previous=0
+        for key in shots[i].keyframes:
+            var target=phone_guide_frame(int(key.frame),phone_frames)
+            if target<=previous or target>=phone_frames-1:
+                issues.append({"shot":i+1,"frame":int(key.frame),"phone_frame":target})
+            previous=target
+    return issues
+
 ## Report required pose-guide images at the selected phone's actual resolution.
 ## null indices means all shots; an empty array means no pending shots.
 ## A continuous opening is supplied by the previous generated ending frame.
