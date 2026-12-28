@@ -71,5 +71,32 @@ func _initialize() -> void:
         assert(guides.set_boundary(i,"end",_scene(0),"guide%d.png" % i))
     var before_move=guides.to_dict()
     assert(not guides.move_shot(1,2) and guides.to_dict()==before_move)
+    # Shot editing must preserve authored timing, camera, dialogue, music
+    # and intermediate pose guides when a continuous boundary is revised.
+    var editorial=Timeline.new()
+    var opening=_scene(0)
+    var closing=_scene(1)
+    assert(editorial.append_shot(opening,true)==0)
+    editorial.shots[0].camera="Wide two-shot"
+    editorial.shots[0].dialogue="S1: Hello"
+    editorial.shots[0].sound="Footsteps"
+    editorial.music="Continuous tango"
+    assert(editorial.set_keyframe(0,12,opening,"intermediate.png","Turn"))
+    assert(editorial.set_boundary(0,"end",closing,"end-guide.png"))
+    assert(editorial.append_shot(closing)==1)
+    assert(editorial.shots[1].start==closing)
+    assert(editorial.shots[1].start_guide=="end-guide.png")
+    var revised=_scene(2)
+    assert(editorial.set_boundary(0,"end",revised,"revised-guide.png"))
+    assert(editorial.shots[1].start==revised and editorial.shots[1].start_guide=="revised-guide.png")
+    assert(editorial.shots[0].keyframes[0].frame==12)
+    assert(editorial.shots[0].keyframes[0].guide=="intermediate.png")
+    assert(editorial.shots[0].camera=="Wide two-shot")
+    assert(editorial.shots[0].dialogue=="S1: Hello")
+    assert(editorial.shots[0].sound=="Footsteps")
+    assert(editorial.music=="Continuous tango")
+    var editorial_roundtrip=Timeline.new()
+    assert(editorial_roundtrip.from_dict(JSON.parse_string(JSON.stringify(editorial.to_dict()))))
+    assert(editorial_roundtrip.to_dict()==editorial.to_dict())
     print("TIMELINE_INTEGRITY_TESTS_PASSED")
     quit(0)
