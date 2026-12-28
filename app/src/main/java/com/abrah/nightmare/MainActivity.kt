@@ -508,17 +508,6 @@ fun HarnessScreen(
     if (directorBridgeOpen) {
         com.abrah.nightmare.ui.DirectorBridgePanel(
             directorBridge, directorH3,
-            onStartRendering = {
-                // Resume the authenticated idle monitor. Do not acquire the
-                // generation owner while the tablet queue is empty.
-                directorAutoPaused = false
-                directorMonitorRetry++
-            },
-            onStopRendering = {
-                directorAutoPaused = true
-                vm.cancelRun()
-            },
-            rendering = vm.busy,
             onDismiss = { directorBridgeOpen = false },
         )
     }
