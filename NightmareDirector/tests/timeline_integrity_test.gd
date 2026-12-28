@@ -97,6 +97,8 @@ func _initialize() -> void:
     assert(editorial.music=="Continuous tango")
     var editorial_roundtrip=Timeline.new()
     assert(editorial_roundtrip.from_dict(JSON.parse_string(JSON.stringify(editorial.to_dict()))))
-    assert(editorial_roundtrip.to_dict()==editorial.to_dict())
+    # JSON numbers are decoded as floats, including integer-valued coordinates.
+    # Compare the canonical persisted representation, not Variant numeric types.
+    assert(JSON.parse_string(JSON.stringify(editorial_roundtrip.to_dict()))==JSON.parse_string(JSON.stringify(editorial.to_dict())))
     print("TIMELINE_INTEGRITY_TESTS_PASSED")
     quit(0)
