@@ -2109,7 +2109,9 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
             _exchange_read_result_path(path)
         "background":
             var p=import_photo(path)
-            if p!="" and set_background(p):_message("Background imported. Adjust camera and objects to match.")
+            if p!="" and set_background(p):
+                if save_scene():_message("Background imported and saved. Adjust camera and objects to match.")
+                else:_message("Background imported, but project autosave failed.")
             else:_message("Invalid background image.")
         "character":
             var item=_find(target)
@@ -2120,15 +2122,25 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
                 _message("Identity locked by a preserved render request; photo not changed.")
                 return
             var p=import_photo(path)
-            if p=="" or not _assign_actor_reference(target,p):_message("Character photo not imported.")
+            if p=="" or not _assign_actor_reference(target,p):
+                _message("Character photo not imported.")
+            elif not save_scene():
+                _message("Character photo imported, but project autosave failed.")
+            else:
+                _message("Character photo imported and saved.")
         "object":
             var p=_copy_asset(path,"glb")
-            if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":_message("Object imported.")
+            if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":
+                if save_scene():_message("Object imported and saved.")
+                else:_message("Object imported, but project autosave failed.")
             else:_message("Could not import GLB object.")
         "soundtrack":
             var ext=path.get_extension().to_lower()
             var p=_copy_asset(path,ext,200000000)
-            if p!="":soundtrack_path=p;_message("One continuous soundtrack selected.")
+            if p!="":
+                soundtrack_path=p
+                if save_scene():_message("Continuous soundtrack imported and saved.")
+                else:_message("Soundtrack imported, but project autosave failed.")
             else:_message("Soundtrack not imported.")
 
 
