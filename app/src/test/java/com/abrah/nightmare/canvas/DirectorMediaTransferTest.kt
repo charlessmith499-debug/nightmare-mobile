@@ -13,6 +13,19 @@ import java.security.MessageDigest
 import java.util.Base64
 
 class DirectorMediaTransferTest {
+    @Test fun multiShotDialogueUsesContinuousAudioClock() {
+        // Even matching AAC codecs must be decoded into one sample timeline:
+        // concatenating their encoded packets preserves per-clip priming and
+        // can create gaps or lose dialogue across a continuous cut.
+        assertTrue(DirectorAssembly.requiresContinuousMix(2, true, false, true, true))
+        assertTrue(DirectorAssembly.requiresContinuousMix(3, true, false, true, false))
+        assertTrue(DirectorAssembly.requiresContinuousMix(2, true, true, true, true))
+        assertTrue(DirectorAssembly.requiresContinuousMix(2, false, true, false, false))
+        assertFalse(DirectorAssembly.requiresContinuousMix(2, false, false, false, false))
+        assertFalse(DirectorAssembly.requiresContinuousMix(1, true, false, true, true))
+        assertTrue(DirectorAssembly.requiresContinuousMix(1, true, false, false, true))
+    }
+
     @Test fun authenticatedAssemblyAudioResumesAndRejectsMismatchedChunks() {
         val root = kotlin.io.path.createTempDirectory("director-audio").toFile()
         try {
