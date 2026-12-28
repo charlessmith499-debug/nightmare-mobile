@@ -145,6 +145,7 @@ internal object DirectorQueueWorker {
             require(assembly.load() == null) { "A Director film is still pending publication" }
             lease.save(request)
             pendingShot = JSONObject(request.toString())
+            ctx.say("Director shot ${request.getInt("index") + 1}, revision ${request.getInt("revision")}")
             fun stopForCorrection() {
                 // Match the normal Run/Stop ordering: interrupt the backend
                 // SSE before unwinding the generation coroutine. The idle
@@ -222,12 +223,13 @@ internal object DirectorQueueWorker {
                     },
                     abort = { com.abrah.nightmare.Backend.abortInFlight() },
                 ) {
-                    com.abrah.nightmare.BatteryHeat.awaitCool(android, ctx, heartbeat::cooling)
+                    com.abrah.nightmare.BatteryHeat.awaitDirectorReady(
+                        android, ctx, heartbeat::cooling, heartbeat::batteryHold)
                     check(ctx.switchKey?.invoke(WanVideoNode.keyFor(node, spec)) == true) { "H3 model launch failed" }
                     currentCoroutineContext().ensureActive()
                     heartbeat.phase("generating")
                     WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot,
-                        directorHeatChanged = heartbeat::cooling) { update ->
+                        directorHeatChanged = heartbeat::cooling, directorBatteryChanged = heartbeat::batteryHold) { update ->
                         heartbeat.progress(update.step, update.total)
                     }
                 }

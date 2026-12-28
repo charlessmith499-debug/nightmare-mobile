@@ -573,6 +573,7 @@ object WanVideoNode : NodeType {
         spec: com.abrah.nightmare.ModelSpec, driving: WanFun.Driving?,
         director: com.abrah.nightmare.canvas.DirectorH3WireRequest.PreparedLiveShot? = null,
         directorHeatChanged: (Boolean) -> Unit = {},
+        directorBatteryChanged: (Boolean) -> Unit = {},
         telemetry: (Ops.Progress) -> Unit = {},
     ): Map<String, Value> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -864,9 +865,11 @@ object WanVideoNode : NodeType {
         }
         // ⭐ The battery's heat around the whole clip, every part ([com.abrah.nightmare.BatteryHeat]): a warning when it is
         // warm, and with Settings' pause on, the render waits between steps while it is hot.
-        if (director != null) com.abrah.nightmare.BatteryHeat.awaitCool(android, ctx, directorHeatChanged)
+        if (director != null) com.abrah.nightmare.BatteryHeat.awaitDirectorReady(
+            android, ctx, directorHeatChanged, directorBatteryChanged)
         val clip = com.abrah.nightmare.BatteryHeat.watch(android, com.abrah.nightmare.Prefs.heatPause, ctx,
-            { Ops.pauseVideo(it) }, pauseChanged = directorHeatChanged) {
+            { Ops.pauseVideo(it) }, pauseChanged = directorHeatChanged,
+            directorLowBattery = director != null, lowBatteryChanged = directorBatteryChanged) {
         if (director != null) unwrap(
             Ops.video(
                 prompt = promptText, negative = neg.text, width = w, height = h, frames = clipFrames, fps = fps,

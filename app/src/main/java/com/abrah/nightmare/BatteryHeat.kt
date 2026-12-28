@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import com.abrah.nightmare.canvas.DirectorSafetyHold
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,25 +62,38 @@ object BatteryHeat {
         }
     }
 
-    /** A Director calendar may start another shot without an operator present.
-     * If its existing heat-pause setting is enabled, wait BEFORE model launch
-     * or a new native request. Use the same hysteresis as the in-flight watch.
-     */
-    suspend fun awaitCool(context: Context, ctx: NodeCtx, pauseChanged: (Boolean) -> Unit = {}) {
-        if (!Prefs.heatPause) return
+    /** Use Android's battery-low policy rather than a new percentage setting. */
+    private fun batteryLow(context: Context): Boolean? = runCatching {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        if (intent.hasExtra(BatteryManager.EXTRA_BATTERY_LOW))
+            intent.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW, false) else null
+    }.getOrNull()
+
+    /** An unattended Director calendar must wait before model launch and before
+     * each new native request, with no new low-battery percentage threshold. */
+    suspend fun awaitDirectorReady(context: Context, ctx: NodeCtx, heatChanged: (Boolean) -> Unit,
+                                  lowBatteryChanged: (Boolean) -> Unit) {
         val pauseAt = Prefs.heatPauseAt.toDouble()
-        val initial = celsius(context) ?: return
-        if (!nextPaused(false, initial, pauseAt)) return
-        pauseChanged(true)
-        ctx.warn("Director waiting for battery to cool to ${format(resumeAt(pauseAt))} °C before the next render")
+        var hold = DirectorSafetyHold()
         try {
             while (true) {
+                val next = hold.update(Prefs.heatPause, celsius(context), pauseAt, resumeAt(pauseAt),
+                    true, batteryLow(context))
+                if (next.cooling != hold.cooling) {
+                    heatChanged(next.cooling)
+                    if (next.cooling) ctx.warn("Director waiting for battery to cool to ${format(resumeAt(pauseAt))} °C")
+                }
+                if (next.lowBattery != hold.lowBattery) {
+                    lowBatteryChanged(next.lowBattery)
+                    if (next.lowBattery) ctx.warn("Director waiting for Android's low-battery warning to clear")
+                }
+                hold = next
+                if (!hold.paused) return
                 delay(POLL_MS)
-                val temperature = celsius(context) ?: continue
-                if (!nextPaused(true, temperature, pauseAt)) break
             }
         } finally {
-            pauseChanged(false)
+            heatChanged(false)
+            lowBatteryChanged(false)
         }
     }
 
@@ -96,30 +110,44 @@ object BatteryHeat {
         setPaused: suspend (Boolean) -> Unit,
         pauseAt: Double = Prefs.heatPauseAt.toDouble(),
         pauseChanged: (Boolean) -> Unit = {},
+        directorLowBattery: Boolean = false,
+        lowBatteryChanged: (Boolean) -> Unit = {},
         render: suspend () -> T,
     ): T {
         val start = warnIfWarm(context, ctx)
         var peak = start ?: 0.0
-        var paused = false
+        var hold = DirectorSafetyHold()
+        var backendPaused = false
         return try {
             coroutineScope {
                 val watcher = launch {
                     while (true) {
                         delay(POLL_MS)
-                        val c = celsius(context) ?: continue
-                        peak = maxOf(peak, c)
-                        if (!pause) continue
-                        val next = nextPaused(paused, c, pauseAt)
-                        if (next && !paused) {
+                        val c = celsius(context)
+                        if (c != null) peak = maxOf(peak, c)
+                        val next = hold.update(pause, c, pauseAt, resumeAt(pauseAt), directorLowBattery,
+                            if (directorLowBattery) batteryLow(context) else null)
+                        if (next.cooling && !hold.cooling && c != null) {
                             ctx.warn(ctx.text(R.string.run_heat_paused,
                                 "Paused: the battery is at %1\$s °C. The clip carries on when it cools to %2\$s °C",
                                 format(c), format(resumeAt(pauseAt))))
-                        } else if (!next && paused) {
-                            ctx.say("  battery at ${format(c)} °C: carrying on")
                         }
-                        if (next || paused) runCatching { setPaused(next) }
-                        if (next != paused) pauseChanged(next)
-                        paused = next
+                        if (next.lowBattery && !hold.lowBattery)
+                            ctx.warn("Director paused: Android reports low battery. Rendering resumes when the warning clears.")
+                        if (hold.paused && !next.paused) ctx.say("  battery safeguards cleared: carrying on")
+                        // Retry unpause if the previous request failed; clearing
+                        // one reason must not release the other safety hold.
+                        if (next.paused) {
+                            // A lost response does not prove the native pause
+                            // failed. Remember the need for a future release.
+                            backendPaused = true
+                            runCatching { setPaused(true) }
+                        } else if (backendPaused || hold.paused) {
+                            backendPaused = !runCatching { setPaused(false) }.isSuccess
+                        }
+                        if (next.cooling != hold.cooling) pauseChanged(next.cooling)
+                        if (next.lowBattery != hold.lowBattery) lowBatteryChanged(next.lowBattery)
+                        hold = next
                     }
                 }
                 try {
@@ -129,10 +157,9 @@ object BatteryHeat {
                 }
             }
         } finally {
-            if (paused) {
-                runCatching { setPaused(false) }
-                pauseChanged(false)
-            }
+            if (hold.paused || backendPaused) runCatching { setPaused(false) }
+            if (hold.cooling) pauseChanged(false)
+            if (hold.lowBattery) lowBatteryChanged(false)
             warnIfHot(peak, ctx, pauseAt)
         }
     }

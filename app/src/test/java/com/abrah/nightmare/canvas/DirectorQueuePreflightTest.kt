@@ -261,4 +261,53 @@ class DirectorQueuePreflightTest {
         assertFalse(aborted.get())
     }
 
+    @Test fun independentBatteryAndThermalHoldsMustBothClearBeforeResume() {
+        fun DirectorSafetyHold.sample(c: Double?, low: Boolean?) = update(true, c, 45.0, 40.0, true, low)
+        val both = DirectorSafetyHold().sample(46.0, true)
+        assertTrue(both.cooling && both.lowBattery && both.paused)
+        val coolingCleared = both.sample(40.0, true)
+        assertFalse(coolingCleared.cooling)
+        assertTrue(coolingCleared.paused)
+        assertTrue(coolingCleared.sample(null, null).paused)
+        assertFalse(coolingCleared.sample(39.0, false).paused)
+        val powerCleared = both.sample(42.0, false)
+        assertTrue(powerCleared.cooling && powerCleared.paused)
+        assertFalse(powerCleared.lowBattery)
+        assertFalse(powerCleared.sample(40.0, false).paused)
+        assertFalse(DirectorSafetyHold().update(false, 50.0, 45.0, 40.0, false, true).paused)
+    }
+
+    @Test fun batteryHoldKeepsTheLastSamplerProgressUntilAllHoldsClear() {
+        val heartbeat = DirectorRenderHeartbeat()
+        heartbeat.phase("generating")
+        heartbeat.progress(2, 4)
+        heartbeat.batteryHold(true)
+        assertEquals(DirectorRenderHeartbeat.Report("battery_hold", 50), heartbeat.snapshot())
+        heartbeat.cooling(true)
+        assertEquals(DirectorRenderHeartbeat.Report("cooling", 50), heartbeat.snapshot())
+        heartbeat.cooling(false)
+        assertEquals(DirectorRenderHeartbeat.Report("battery_hold", 50), heartbeat.snapshot())
+        heartbeat.batteryHold(false)
+        assertEquals(DirectorRenderHeartbeat.Report("generating", 50), heartbeat.snapshot())
+    }
+
+    @Test fun streamAbortFailureRemainsTabletCorrectionRatherThanH3Failure() {
+        val aborts = java.util.concurrent.atomic.AtomicInteger()
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                val inFlight = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val heartbeat = DirectorRenderHeartbeat()
+                heartbeat.watch(intervalMs = 10, report = {
+                    inFlight.await()
+                    true
+                }, abort = { aborts.incrementAndGet(); Unit }) {
+                    inFlight.complete(Unit)
+                    try { kotlinx.coroutines.awaitCancellation() }
+                    catch (_: kotlinx.coroutines.CancellationException) { throw java.io.IOException("SSE interrupted") }
+                }
+            }
+        }
+        assertEquals(1, aborts.get())
+    }
+
 }

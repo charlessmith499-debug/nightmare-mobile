@@ -206,7 +206,17 @@ func _refresh_bridge_status() -> void:
     var render=director_bridge.matching_render_status(project_id,exchange_manifest)
     if not render.is_empty():
         var prefix="Phone report" if director_bridge.is_control_live("RENDER_STATUS",project_id) else "Last phone report"
-        lines.append("%s: %s | Shot %s r%d | %d%%" % [prefix,render.status,render.shot_id,int(render.revision),int(render.progress_percent)])
+        var stage_names={"receiving":"Receiving media","media_ready":"Media verified",
+            "loading_model":"Loading H3 model","generating":"Rendering","rendering":"Rendering",
+            "cooling":"Cooling battery","battery_hold":"Battery hold","completed":"Shot delivered"}
+        var stage=str(stage_names.get(render.status,str(render.status).replace("_"," ").capitalize()))
+        var shot_position=0
+        var records=exchange_manifest.get("shots",[])
+        for i in range(records.size()):
+            if records[i].get("shot_id")==render.shot_id:
+                shot_position=i+1
+                break
+        lines.append("%s: %s | Shot %d of %d r%d | %d%%" % [prefix,stage,shot_position,records.size(),int(render.revision),int(render.progress_percent)])
     elif not director_bridge.render_status_for(project_id).is_empty():
         lines.append("Phone status: report does not match this project's current shot revision")
     if lines.is_empty():lines.append("Phone status: awaiting Wi-Fi Direct updates")

@@ -71,7 +71,9 @@ before the tablet sends an automatic render. Explicit Receive stages the
 same journaled media without launching inference when pickup is paused or the
 runtime is unavailable. The existing phone heat-pause preference and thresholds
 apply before model loading, before each new native render, and during
-sampling; the tablet receives a cooling status and can request correction.
+sampling. Director also honors Android's low-battery signal without a second
+percentage setting. Both holds must clear before sampling resumes. The tablet
+receives cooling or battery-hold status and can request correction.
 No downloaded backend
 executable is launched from writable app storage.
 

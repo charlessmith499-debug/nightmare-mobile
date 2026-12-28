@@ -454,6 +454,14 @@ func _run() -> void:
     editor._refresh_bridge_status()
     assert(editor.bridge_status_label.text.contains("Last phone report"))
     assert(editor.bridge_status_label.text.contains("23%"))
+    assert(editor.bridge_status_label.text.contains("Shot 1 of "+str(checkpoint.shots.size())))
+    report.status="cooling"
+    editor._refresh_bridge_status()
+    assert(editor.bridge_status_label.text.contains("Cooling battery"))
+    report.status="battery_hold"
+    editor._refresh_bridge_status()
+    assert(editor.bridge_status_label.text.contains("Battery hold"))
+    assert(editor.bridge_status_label.text.contains("23%"))
     report.revision+=1
     editor._refresh_bridge_status()
     assert(not editor.bridge_status_label.text.contains("23%"))
