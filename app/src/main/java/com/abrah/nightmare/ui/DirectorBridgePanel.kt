@@ -335,6 +335,42 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    var filmMessage by mutableStateOf("")
+        private set
+    var filmBusy by mutableStateOf(false)
+        private set
+
+    /** Publish and open the latest fully assembled Director MP4 on the phone.
+     * The checksum and playable duration are verified by FilmPlayback before
+     * the gallery receives a copy; the private assembly remains recoverable.
+     */
+    fun playLatestCompletedFilm() {
+        if (filmBusy) return
+        filmBusy = true
+        filmMessage = "Checking completed Director film…"
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val directory = java.io.File(context.noBackupFilesDir, "director-output-v1")
+                    val latest = directory.listFiles()
+                        ?.filter { it.isFile && Regex("film-[a-f0-9]{64}\\\\.mp4").matches(it.name) }
+                        ?.maxByOrNull { it.lastModified() }
+                        ?: error("No completed Director MP4 is stored on this phone")
+                    com.abrah.nightmare.canvas.DirectorFilmPlayback.publish(context, latest)
+                }
+            }
+            filmBusy = false
+            result.fold(
+                onSuccess = { uri ->
+                    filmMessage = "Completed film verified and available in Movies/Nightmare Director."
+                    com.abrah.nightmare.canvas.DirectorFilmPlayback.play(context, uri)
+                },
+                onFailure = { filmMessage = "Cannot play Director film: " + (it.message ?: "verification failed") },
+            )
+        }
+    }
+
     override fun onCleared() {
         disconnect()
         super.onCleared()
@@ -386,6 +422,12 @@ fun DirectorBridgePanel(
                 if (bridge.settingsMessage.isNotEmpty()) Text(bridge.settingsMessage)
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
                 if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
+                if (bridge.filmMessage.isNotEmpty()) Text(bridge.filmMessage)
+                StudioOutlinedButton(
+                    onClick = bridge::playLatestCompletedFilm,
+                    enabled = !bridge.filmBusy && !rendering,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Play latest completed Director MP4") }
                 StudioOutlinedButton(
                     onClick = { nativeBundlePicker.launch(arrayOf("application/zip", "application/octet-stream")) },
                     modifier = Modifier.fillMaxWidth(),
