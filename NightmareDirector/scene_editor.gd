@@ -474,7 +474,7 @@ func _create_ui():
     _button(project_row,"Character image",func(): _pick_file("character"))
     _button(project_row,"Import text",_paste_shot_text)
     _button(project_row,"Camera",_toggle_render_camera_preview)
-    _button(project_row,"Props",func(): _show_panel(false))
+    _button(project_row,"Props",_choose_prop_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Pairing",_wifi_direct_copy_pairing)
@@ -741,6 +741,28 @@ func _fit_ui():
         render_preview_panel.position=layout.preview.position
         render_preview_panel.size=layout.preview.size
         if not capturing:_refresh_render_viewport_size()
+
+func _choose_prop_from_toolbar() -> void:
+    # Choose and place a scene prop without hunting for the secondary
+    # inspector's object selector.
+    var picker=PopupMenu.new()
+    picker.name="AddScenePropPicker"
+    add_child(picker)
+    for i in range(PROP_NAMES.size()):
+        picker.add_item(str(PROP_NAMES[i]),i)
+    picker.id_pressed.connect(func(id: int):
+        if id<0 or id>=PROP_NAMES.size():
+            return
+        var object_id=add_prop(str(PROP_NAMES[id]))
+        if object_id.is_empty():
+            _message("Unable to add object. Check the scene item limit.")
+            return
+        _select(object_id)
+        _show_panel(false)
+        _message(str(PROP_NAMES[id])+" added and selected.")
+    )
+    picker.popup_hide.connect(picker.queue_free)
+    picker.popup(Rect2i(Vector2i(get_viewport().get_visible_rect().size/2.0)-Vector2i(120,150),Vector2i(240,300)))
 
 func _add_selected_object() -> void:
     if prop_menu.selected<0:
