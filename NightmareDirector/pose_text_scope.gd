@@ -33,7 +33,7 @@ static func mentions(clause: String,actors: Array) -> Array[String]:
 static func selected(text: String,actors: Array,actor_id: String) -> Dictionary:
     var clauses=[]
     var explicit=false
-    for clause in text.replace("\n",";").replace(".",";").replace("!",";").replace("?",";").split(";",false):
+    # Split sentence punctuation without corrupting decimal durations (e.g. 2.3 s).\n    var boundaries=RegEx.new()\n    boundaries.compile("(?<![0-9])[.]|[.](?![0-9])|[!?;\\\\n]")\n    var separated=boundaries.sub(text,";",true)\n    for clause in separated.split(";",false):
         var ids=mentions(clause,actors)
         if not ids.is_empty():explicit=true
         clauses.append({"text":clause.strip_edges(),"ids":ids})
