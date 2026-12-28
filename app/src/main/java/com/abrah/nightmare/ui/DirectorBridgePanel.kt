@@ -16,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -353,15 +354,21 @@ fun DirectorBridgePanel(
     // Pairing credentials remain only in this dialog and the active session.
     var pairing by remember { mutableStateOf("") }
     var deviceAddress by remember { mutableStateOf("") }
-    val nativeBundlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) bridge.importPairedNativeBundle(uri)
-    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) bridge.discover() else bridge.permissionDenied()
     }
     fun discover() {
         val needed = bridge.permissionToRequest()
         if (needed != null) permission.launch(needed) else bridge.discover()
+    }
+    // A tablet-submitted calendar begins through the existing phone generation
+    // owner as soon as the authenticated bridge and selected H3 settings are
+    // ready. Do not require a second Render button in the transport panel.
+    // A changed connection epoch allows a recovered tablet job to resume.
+    LaunchedEffect(bridge.connectionEpoch, bridge.connected, settings, rendering) {
+        if (bridge.connected && settings != null && !rendering && !bridge.mediaBusy) {
+            onStartRendering()
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -387,30 +394,11 @@ fun DirectorBridgePanel(
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
                 if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
                 StudioOutlinedButton(
-                    onClick = { nativeBundlePicker.launch(arrayOf("application/zip", "application/octet-stream")) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Import verified ABI 113 runtime ZIP") }
-                StudioOutlinedButton(
-                    onClick = bridge::activatePairedNativeBundle,
-                    enabled = !bridge.mediaBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Activate verified ABI 113 engine (backend must be stopped)") }
-                StudioOutlinedButton(
                     onClick = { bridge.receiveQueuedMedia(settings) },
                     enabled = bridge.connected && !bridge.mediaBusy,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Receive queued shot media") }
-                StudioButton(
-                    onClick = onStartRendering,
-                    enabled = bridge.connected && settings != null && !bridge.mediaBusy && !rendering,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Render entire Director shot calendar automatically") }
-                StudioOutlinedButton(
-                    onClick = onStopRendering,
-                    enabled = rendering,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Stop Director rendering (preserve shot checkpoint)") }
-                Text("Rendering requires the verified paired ABI 113 engine and matching live backend capabilities. Stop from the normal phone Run controls.")
+                ) { Text("Receive") }
+                Text("The tablet owns the shot calendar and starts rendering automatically. Stop generation using the phone's normal Run controls.")
                 OutlinedTextField(
                     value = pairing,
                     onValueChange = { pairing = it },
@@ -448,11 +436,6 @@ fun DirectorBridgePanel(
                         pairing.isNotBlank() && deviceAddress.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Connect") }
-                StudioOutlinedButton(
-                    onClick = bridge::retrySocket,
-                    enabled = bridge.state == "disconnected",
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Retry connection") }
                 StudioOutlinedButton(onClick = bridge::disconnect, modifier = Modifier.fillMaxWidth()) {
                     Text("Disconnect")
                 }
