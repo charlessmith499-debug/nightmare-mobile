@@ -9982,6 +9982,26 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     /** Start the complete authenticated Director shot calendar in the existing
      * phone generation owner. The ordinary Run/Stop lifecycle owns cancellation.
      */
+    fun finishDirectorFilm(connection: com.abrah.nightmare.canvas.DirectorPhoneConnection,
+                           envelope: org.json.JSONObject): String? = run("director film") {
+        val app = getApplication<Application>()
+        val film = withContext(Dispatchers.IO) {
+            val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            connection.assembleRetainedProject(envelope, connection.workerClient()) { job?.isActive == false }
+        }
+        val uri = withContext(Dispatchers.IO) {
+            com.abrah.nightmare.canvas.DirectorFilmPlayback.publish(app, film)
+        }
+        withContext(Dispatchers.Main) {
+            com.abrah.nightmare.canvas.DirectorFilmPlayback.play(app, uri)
+        }
+        withContext(Dispatchers.IO) {
+            com.abrah.nightmare.canvas.DirectorPendingAssembly.inDirectory(app.noBackupFilesDir)
+                .clearForFilm(film.name)
+        }
+        say("Director completed project: ${film.name}; saved video: $uri")
+    }
+
     fun runDirectorQueue(connection: com.abrah.nightmare.canvas.DirectorPhoneConnection, initialQueue: org.json.JSONObject? = null): String? {
         if (directorRunGate.paused) return "Director pickup paused; press Run to resume"
         return run("director queue") {
