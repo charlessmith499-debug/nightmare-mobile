@@ -4415,10 +4415,16 @@ func _advance_schedule(recover: bool=false) -> void:
             if not ShotExchange.same_wire_payload(step.checkpoint,exchange_manifest) and not _save_schedule(step.checkpoint):return
             _dispatch_shot(step.index)
         "assemble":
+            # Commit the assembly checkpoint before making the request visible
+            # to the phone. Otherwise a fast PROJECT_COMPLETE receipt can
+            # arrive while the tablet still claims assembly is unqueued.
+            if not _save_schedule(step.checkpoint):return
             if not _exchange_queue_outgoing(step.request):
-                _message("Assembly queue unavailable. Retaining completed clips.")
+                # Keep the queued checkpoint: the next scheduler tick retries
+                # this exact immutable assembly rather than losing the clips.
+                _message("Assembly transfer unavailable; completed clips preserved for retry.")
                 return
-            if _save_schedule(step.checkpoint):_message("Assembly queued. Awaiting phone output.")
+            _message("Assembly queued. Awaiting phone output.")
 
 func _exchange_send_shot():
     if exchange_manifest.get("schedule")=="running":
