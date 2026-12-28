@@ -83,4 +83,39 @@ class DirectorPendingLeaseTest {
         }
     }
 
+    @Test fun recoversFsyncedUncommittedLeaseWithoutAdvancingRevision() {
+        val root = kotlin.io.path.createTempDirectory("director-lease-interrupted").toFile()
+        try {
+            val journal = File(root, "pending.json")
+            File(root, "pending.json.tmp").writeText(shot(7).toString())
+            val recovered = DirectorPendingLease(journal)
+            assertEquals(7, recovered.load()!!.getInt("revision"))
+            assertTrue(journal.isFile)
+            assertFalse(File(root, "pending.json.tmp").exists())
+            assertThrows(IllegalArgumentException::class.java) { recovered.save(shot(8)) }
+            recovered.clear(shot(7))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun committedLeaseWinsOverOrphanedDifferentRevision() {
+        val root = kotlin.io.path.createTempDirectory("director-lease-stale-tmp").toFile()
+        try {
+            val journal = File(root, "pending.json")
+            journal.writeText(shot(3).toString())
+            File(root, "pending.json.tmp").writeText(shot(4).toString())
+            assertEquals(3, DirectorPendingLease(journal).load()!!.getInt("revision"))
+            assertFalse(File(root, "pending.json.tmp").exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun damagedUncommittedLeaseFailsClosed() {
+        val root = kotlin.io.path.createTempDirectory("director-lease-bad-tmp").toFile()
+        try {
+            val journal = File(root, "pending.json")
+            File(root, "pending.json.tmp").writeText("{")
+            assertThrows(Exception::class.java) { DirectorPendingLease(journal).load() }
+            assertFalse(journal.exists())
+        } finally { root.deleteRecursively() }
+    }
+
 }
