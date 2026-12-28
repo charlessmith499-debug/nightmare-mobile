@@ -186,6 +186,12 @@ func _run():
     assert(absf(_foot_height(editor,woman,"right")-.025)<.002)
     assert(_foot_height(editor,woman,"left")>.075)
     var bed=editor.add_prop("Bed")
+    # Furniture commands must target the named actor, not whoever happens
+    # to be selected in the editor when a shot prompt is interpreted.
+    editor._select(man.id)
+    editor._apply_pose_instruction(woman,"Candy lies on bed")
+    assert(editor._find(woman.id).get("support",{}).get("id","")==bed)
+    assert(editor._find(man.id).get("support",{}).is_empty())
     assert(editor.pose_on_support(woman.id,bed))
     assert(not editor._pose_on_one_foot(woman,"left"))
     assert(not editor._ground_pose(woman,true))
