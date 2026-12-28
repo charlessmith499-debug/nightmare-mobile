@@ -131,6 +131,17 @@ func _run():
     assert(skeleton.get_bone_pose_rotation(left_knee).is_equal_approx(left_expected))
     assert(skeleton.get_bone_pose_rotation(right_knee).is_equal_approx(skeleton.get_bone_rest(right_knee).basis.get_rotation_quaternion()))
     assert(editor._bone_snapshot(man)==other_pose)
+    # Locked joints must survive compound commands while unlocked joints
+    # still receive their own requested numeric angles.
+    var locked_right_name=skeleton.get_bone_name(right_knee)
+    var right_locked_rotation=skeleton.get_bone_pose_rotation(right_knee)
+    woman.locked_joints={locked_right_name:true}
+    editor._apply_pose_instruction(woman,"Candy bends right knee to 110 degrees; Candy bends left knee to 55 degrees")
+    assert(skeleton.get_bone_pose_rotation(right_knee).is_equal_approx(right_locked_rotation))
+    var left_55=Quaternion(Vector3.RIGHT,deg_to_rad(55.0))*skeleton.get_bone_rest(left_knee).basis.get_rotation_quaternion()
+    assert(skeleton.get_bone_pose_rotation(left_knee).is_equal_approx(left_55))
+    assert(editor._bone_snapshot(man)==other_pose)
+    woman.erase("locked_joints")
     woman.erase("reference")
     woman.erase("wardrobe")
     var man_before=editor._bone_snapshot(man)
