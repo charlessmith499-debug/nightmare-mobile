@@ -332,6 +332,12 @@ func _run() -> void:
     assert(editor._bone_snapshot(second_actor)!=pose_before_b)
     editor._apply_bones(first_actor,pose_before_a)
     editor._apply_bones(second_actor,pose_before_b)
+    editor._select(second_actor.id)
+    editor.action_field.text="S1 raise left arm"
+    editor._pose_from_shot_text()
+    assert(editor._bone_snapshot(first_actor)!=pose_before_a)
+    assert(editor._bone_snapshot(second_actor)==pose_before_b)
+    editor._apply_bones(first_actor,pose_before_a)
     editor.action_field.text="S1 raise left arm; S99 raise right arm"
     editor._pose_from_shot_text()
     assert(editor._bone_snapshot(first_actor)==pose_before_a)
