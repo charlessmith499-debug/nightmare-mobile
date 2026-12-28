@@ -60,6 +60,33 @@ establish feature or data compatibility. The manual workflow now blocks an
 ID mismatch before downloading runtimes, accessing signing material, or
 starting an APK build. Do not uninstall either application to work around it.
 
+The prior H3 AV production packaging records provide a recovery map, not an
+authorization to build:
+
+| Candidate | Successful signing/assembly run | Workflow commit | Pinned source checkout |
+| --- | --- | --- | --- |
+| 709 / 1.6.400-h3studioav.32 | 50826514163 | ae32f02d3973cf163b3ce6cc5924aa5ac155d93f | 06272924439ad04f517268fa6ec44822b5ec639f |
+| 710 / 1.6.401-h3studioav.33 | 50874772438 | 8f711ff11481d9c2a6e36ea55ccdd4a28c0aaa86 | 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4 |
+
+Both signed-package job logs report the H3 Studio AV application ID and
+public certificate SHA-256
+`fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f`.
+The original workflows explicitly apply staged H3 changes using the pinned
+source and the workflow commit's diagnostic/camera integration files; the
+710 log verifies its ABI114 native input embed. A plain checkout of these
+branches (whose unmodified Gradle version is 678) is **not** the actual
+packaged 709/710 source tree. The Director ABI113 artifact must not silently
+replace those ABI114 runtime components. First reconstruct the correct
+installed H3 production baseline using the verified staged integration, port
+the Director bridge and runtime contract while preserving H3 functionality
+and user data, and compile/test that combination without assembling an APK.
+Then verify the actual combined engine/backend and original signing identity,
+with a version code above the installed version and H3-compatible version
+name. The current standard Nightmare phone build cannot satisfy that gate.
+
+The above establishes historical build identity; it does not identify
+which version Charles currently has installed.
+
 Never post private signing material in chat or commit it. If the key or
 GitHub workflow dispatch is unavailable, run the equivalent approved
 commands in the authorized original signing environment on the development
