@@ -757,16 +757,27 @@ func _add_selected_object() -> void:
     _message(kind+" added and selected. Drag to move or use position controls.")
 
 func _add_actor_from_toolbar() -> void:
-    if actor_menu==null or actor_menu.selected<0 or actor_menu.selected>=actor_menu.item_count:
-        _message("Select an actor type before adding a mannequin.")
-        return
-    var preset=PRESETS.get(actor_menu.get_item_text(actor_menu.selected),"slim_woman")
+    # The compact edge action must work without scrolling to a separate
+    # actor selector. Offer the actual installed rig presets in a native
+    # Godot popup and create the selected mannequin immediately.
+    var picker=PopupMenu.new()
+    picker.name="AddActorPresetPicker"
+    add_child(picker)
+    var names=PRESETS.keys()
+    for i in range(names.size()):
+        picker.add_item(str(names[i]),i)
+    picker.id_pressed.connect(func(id: int):
+        if id>=0 and id<names.size():
+            _insert_actor_preset(str(PRESETS[names[id]]))
+    )
+    picker.popup_hide.connect(picker.queue_free)
+    picker.popup(Rect2i(Vector2i(get_viewport().get_visible_rect().size/2.0)-Vector2i(110,40),Vector2i(220,maxi(110,names.size()*40))))
+
+func _insert_actor_preset(preset: String) -> void:
     var actor_id=add_actor(preset)
     if actor_id.is_empty():
         return
     _select(actor_id)
-    if not controls_expanded:
-        _toggle_controls()
     _show_panel(false)
     _message("Actor added. Select and pose the new model.")
 
