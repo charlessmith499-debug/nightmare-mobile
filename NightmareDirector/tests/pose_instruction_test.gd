@@ -47,16 +47,16 @@ func _foot_height(editor,item: Dictionary,side: String) -> float:
     return minf(foot.y,toe.y)
 
 func _run():
-    var previous={"expression":"smile","strength":0.7,"jaw_open":0.0,"tongue_out":0.0}
-    var angry=FacePose.instruction("Change her facial expression to angry",previous)
+    var face_before={"expression":"smile","strength":0.7,"jaw_open":0.0,"tongue_out":0.0}
+    var angry=FacePose.instruction("Change her facial expression to angry",face_before)
     assert(angry.expression=="anger" and angry.strength==1.0)
     assert(angry.jaw_open==0.0 and angry.tongue_out==0.0)
-    assert(FacePose.instruction("She spins while smiling",previous).is_empty())
-    assert(FacePose.instruction("Raise her right arm",previous).is_empty())
-    var mouth=FacePose.instruction("Open mouth",previous)
+    assert(FacePose.instruction("She spins while smiling",face_before).is_empty())
+    assert(FacePose.instruction("Raise her right arm",face_before).is_empty())
+    var mouth=FacePose.instruction("Open mouth",face_before)
     assert(mouth.expression=="smile" and mouth.strength==0.7 and mouth.jaw_open==1.0)
     assert(FacePose.instruction("Close mouth",mouth).jaw_open==0.0)
-    assert(FacePose.instruction("Make her look surprised",previous).expression=="surprise")
+    assert(FacePose.instruction("Make her look surprised",face_before).expression=="surprise")
     var editor=load("res://main.tscn").instantiate()
     var fixture=_fixture()
     editor.loaded_assets={"slim_man":fixture,"slim_woman":fixture}
