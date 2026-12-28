@@ -128,10 +128,18 @@ internal object DirectorAssembly {
         val audio = parts.map { track(it.file, "audio/") }
         val selectedSoundtrack = DirectorMediaTransfer.soundtrack(cache, request)
         val firstAudio = audio.filterNotNull().firstOrNull()
-        // Remux compatible shot-only AAC directly. Decode/mix/re-encode audio
-        // if the project has external music or differing audio formats.
+        // A multi-shot film needs one sample-clock audio timeline, even when
+        // every source happens to use compatible AAC. Independently remuxing
+        // AAC packets at shot boundaries can preserve encoder delay, leave
+        // audible gaps, and lose short dialogue at continuous-frame trims.
+        // The streaming mixer trims/pads each shot to its exact retained
+        // video span, inserts silence where a shot has no audio, and loops
+        // the selected soundtrack across the entire film.
+        // Single-shot compatible AAC without external music can still be
+        // remuxed losslessly.
         val needsMix = selectedSoundtrack != null || (firstAudio != null &&
-            (firstAudio.format.getString(MediaFormat.KEY_MIME) != "audio/mp4a-latm" ||
+            (parts.size > 1 ||
+                firstAudio.format.getString(MediaFormat.KEY_MIME) != "audio/mp4a-latm" ||
                 audio.any { it == null } || audio.filterNotNull().any { !it.matches(firstAudio) }))
         val total = spans.last().endUs
         val temp = File.createTempFile("assembly-", ".part", root)
