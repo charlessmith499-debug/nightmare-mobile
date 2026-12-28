@@ -106,6 +106,12 @@ func _run() -> void:
         labels[button.text]=button
     for name in required:
         assert(labels.has(name))
+    # Actor and prop selectors must be children of the main scrolling rail,
+    # not trapped in a second 70px scroll viewport.
+    assert(editor.actor_menu.get_parent()==editor.prop_menu.get_parent())
+    assert(editor.actor_menu.get_parent().get_parent() is VBoxContainer)
+    for obsolete in ["Prepare exchange","Send shot file","Read result file","Check incoming","Preview ending","Assembly file","Start/stop shot bridge"]:
+        assert(not labels.has(obsolete))
     # Exercise the actual toolbar callback, not just the add_actor helper.
     assert(editor.actor_menu.item_count>=3)
     editor.actor_menu.select(1)
