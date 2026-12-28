@@ -342,6 +342,10 @@ func _run() -> void:
     assert(editor._bone_snapshot(first_actor)!=pose_before_a)
     assert(editor._bone_snapshot(second_actor)==pose_before_b)
     editor._apply_bones(first_actor,pose_before_a)
+    # Compare the unknown-subject rejection to the actual restored rig state.
+    # Applying bone rotations may normalize quaternions during restoration.
+    pose_before_a=editor._bone_snapshot(first_actor)
+    pose_before_b=editor._bone_snapshot(second_actor)
     editor.action_field.text="S1 raise left arm; S99 raise right arm"
     editor._pose_from_shot_text()
     assert(editor._bone_snapshot(first_actor)==pose_before_a)
