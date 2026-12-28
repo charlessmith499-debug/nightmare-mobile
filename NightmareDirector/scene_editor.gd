@@ -823,21 +823,17 @@ func _add_selected_object() -> void:
     _message(kind+" added and selected. Drag to move or use position controls.")
 
 func _add_actor_from_toolbar() -> void:
-    # The compact edge action must work without scrolling to a separate
-    # actor selector. Offer the actual installed rig presets in a native
-    # Godot popup and create the selected mannequin immediately.
-    var picker=PopupMenu.new()
-    picker.name="AddActorPresetPicker"
-    add_child(picker)
-    var names=PRESETS.keys()
-    for i in range(names.size()):
-        picker.add_item(str(names[i]),i)
-    picker.id_pressed.connect(func(id: int):
-        if id>=0 and id<names.size():
-            _insert_actor_preset(str(PRESETS[names[id]]))
-    )
-    picker.popup_hide.connect(picker.queue_free)
-    picker.popup(Rect2i(Vector2i(get_viewport().get_visible_rect().size/2.0)-Vector2i(110,40),Vector2i(220,maxi(110,names.size()*40))))
+    # The toolbar creates the actor currently selected in the existing
+    # preset selector. Keep this immediate action compatible with the
+    # editor's established Add Actor workflow.
+    if actor_menu==null or actor_menu.selected<0:
+        _message("Select an actor preset first.")
+        return
+    var preset_name=actor_menu.get_item_text(actor_menu.selected)
+    if not PRESETS.has(preset_name):
+        _message("Unknown actor preset: "+preset_name)
+        return
+    _insert_actor_preset(str(PRESETS[preset_name]))
 
 func _insert_actor_preset(preset: String) -> void:
     var actor_id=add_actor(preset)
