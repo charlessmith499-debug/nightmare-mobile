@@ -800,6 +800,9 @@ func _choose_prop_from_toolbar() -> void:
             return
         _select(object_id)
         _show_panel(false)
+        if not save_scene():
+            _message("Object added, but project autosave failed.")
+            return
         _message(str(PROP_NAMES[id])+" added and selected.")
     )
     picker.popup_hide.connect(picker.queue_free)
@@ -842,6 +845,9 @@ func _insert_actor_preset(preset: String) -> void:
         return
     _select(actor_id)
     _show_panel(false)
+    if not save_scene():
+        _message("Actor added, but project autosave failed.")
+        return
     _message("Actor added. Select and pose the new model.")
 
 func _new_project_from_toolbar() -> void:
