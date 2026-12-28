@@ -149,10 +149,9 @@ func _ready():
     # sample scene is only a first-run fallback, never a replacement for a
     # render interrupted by Android process death.
     var restored=false
-    # Integration tests inject their actor fixture into loaded_assets before
-    # entering the tree. Such a fixture must not be overwritten by an unrelated
-    # saved project, including under xvfb's real graphics renderer.
-    # A normal app starts with no injected assets and still restores its work.
+    # A test-provided rig fixture must not be replaced by a persisted project,
+    # whether Godot uses a headless or graphical display. Ordinary launches
+    # (including headless integration of the real assets) still restore work.
     if loaded_assets.is_empty():
         var saved=_read_saved_project(SAVE_FILE)
         var from_backup=false
