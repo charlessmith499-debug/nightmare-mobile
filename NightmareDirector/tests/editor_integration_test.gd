@@ -16,6 +16,7 @@ func _assert_mannequin_material(item: Dictionary) -> void:
         assert(mesh_node.material_override.albedo_color.is_equal_approx(Color("#687D89")))
         assert(mesh_node.material_overlay is ShaderMaterial)
         assert(mesh_node.material_overlay.shader.code.contains("wireframe"))
+        assert(mesh_node.material_overlay.shader.code.contains("vec3(0.749, 0.843, 0.898)"))
     assert(meshes>0)
 
 func _check_reach(editor,actor: Dictionary) -> void:
