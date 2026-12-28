@@ -184,6 +184,14 @@ func _run() -> void:
     audio_identity.offset=0
     var replay_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
     assert(replay_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK")
+    # Simulate a tablet restart and deleted imported source. The verified
+    # content-addressed spool must still resume the original assembly.
+    assert(DirAccess.remove_absolute(ProjectSettings.globalize_path(music_path))==OK)
+    bridge.assembly_audio_snapshots.clear()
+    audio_identity.offset=Bridge.Media.CHUNK_BYTES
+    var recovered_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
+    assert(recovered_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK")
+    assert(Marshalls.base64_to_raw(recovered_audio.base64)==music.slice(Bridge.Media.CHUNK_BYTES,Bridge.Media.CHUNK_BYTES*2))
     assert((await request(bridge,client,token,"PULL",{})).get("type")=="EMPTY")
     var film={"assembly_id":key,"project_id":"wrong","sha256":"b".repeat(64),"bytes":2000}
     assert((await request(bridge,client,token,"PROJECT_COMPLETE",film)).type=="ERROR")
