@@ -67,9 +67,13 @@ internal object DirectorAssembly {
             // from the verified finalized media rather than rerendering shots.
             // A missing sidecar is recoverable only if the published MP4
             // contains every frame from the immutable retained shot clips.
-            val expectedFrames = parts.sumOf { part ->
+            val sourceCounts = parts.map { part ->
                 countFrames(requireNotNull(track(part.file, "video/")), fps)
             }
+            // Continuous shot boundaries intentionally discard one duplicate
+            // frame. The recovered film must match the assembled timeline,
+            // not the untrimmed sum of its source clips.
+            val expectedFrames = DirectorMediaTransfer.spans(parts, sourceCounts, fps).sumOf { it.frames }
             require(countFrames(requireNotNull(track(final, "video/")), fps) == expectedFrames) {
                 "Recovered Director film is incomplete"
             }
