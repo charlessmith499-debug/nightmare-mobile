@@ -197,8 +197,18 @@ static func assemble_request(manifest: Dictionary) -> Dictionary:
         clips.append(clip)
     if clips.is_empty():return {}
     var request={"type":"PROJECT_ASSEMBLE","version":VERSION,"project_id":manifest.project_id,"clips":clips,"soundtrack_uri":manifest.get("soundtrack_uri","")}
-    if request.soundtrack_uri!="" and FileAccess.file_exists(request.soundtrack_uri):
-        request.soundtrack_sha256=FileAccess.get_sha256(request.soundtrack_uri)
+    if request.soundtrack_uri!="":
+        # An explicitly selected soundtrack must never disappear silently from
+        # the final film after a tablet restart or an interrupted import.
+        var source=request.soundtrack_uri
+        if not source is String or not source.begins_with("user://") or source.contains("..") or source.contains("\\") or not source.get_extension().to_lower() in ["wav","mp3","ogg","m4a"] or not FileAccess.file_exists(source):return {}
+        var audio=FileAccess.open(source,FileAccess.READ)
+        if audio==null:return {}
+        var bytes=audio.get_length()
+        audio.close()
+        if bytes<1 or bytes>200*1024*1024:return {}
+        request.soundtrack_sha256=FileAccess.get_sha256(source)
+        if request.soundtrack_sha256.length()!=64:return {}
     return request
 
 static func approve_shot(manifest: Dictionary, index: int) -> bool:
