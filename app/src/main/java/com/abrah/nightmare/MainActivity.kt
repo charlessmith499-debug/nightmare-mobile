@@ -400,7 +400,6 @@ fun HarnessScreen(
     )
     var directorBridgeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var directorRuntimeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    var directorMonitorRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val directorH3 = vm.canvas.workflow.graph.nodes.singleOrNull {
         it.type == com.abrah.nightmare.npu.H3Node.name
     }?.let { node ->
@@ -417,7 +416,7 @@ fun HarnessScreen(
         vm.setDirectorBridgeConnected(directorBridge.connected)
     }
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3,
-        directorBridge.nativeActivationEpoch, directorMonitorRetry) {
+        directorBridge.nativeActivationEpoch) {
         if (directorBridge.connected) {
             // The runtime check hashes the installed native bundle; keep it
             // off the UI thread. Don't advertise the H3 settings as render
@@ -426,7 +425,7 @@ fun HarnessScreen(
                 com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(directorAndroidContext)
             }
             val settingsAccepted = directorBridge.publishSettings(directorH3, runtimeVerified)
-            if (settingsAccepted) {
+            if (directorBridge.connected) {
                 // The authenticated socket is monitored without occupying the
                 // phone generation owner, backend, or wake lock while idle.
                 // A leased shot is fsync-persisted BEFORE handing off to the
@@ -461,33 +460,57 @@ fun HarnessScreen(
                             kotlinx.coroutines.delay(500)
                             continue
                         } catch (rejected: Exception) {
-                            directorBridge.reportQueueIssue("Cannot reconcile stopped shot: " + rejected.message.orEmpty().take(120))
+                            val issue = "Cannot reconcile stopped shot: " + rejected.message.orEmpty().take(120)
+                            directorBridge.takeReceiveRequest()?.let { directorBridge.finishReceive(it, issue) }
+                            directorBridge.reportQueueIssue(issue)
                             kotlinx.coroutines.delay(1500)
                             continue
                         }
                     }
-                    if (directorH3 != null && runtimeVerified && com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
-                        directorBridge.connected, vm.busy, vm.directorAutoPaused
-                    )) {
+                    val manual = if (!vm.busy) directorBridge.takeReceiveRequest() else null
+                    val renderReady = settingsAccepted && directorH3 != null && runtimeVerified
+                    val automatic = renderReady && com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
+                        directorBridge.connected, vm.busy, vm.directorAutoPaused)
+                    if (manual != null || automatic) {
                         try {
-                            // PULL and its durable journal commit are one uncancellable
-                            // handoff. A changed Compose epoch cannot interrupt them.
+                            // PULL and the durable journal commit are one handoff.
+                            // Both manual Receive and automatic pickup share it.
                             val accepted = kotlinx.coroutines.withContext(
                                 kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable
                             ) {
-                                val queued = com.abrah.nightmare.canvas.DirectorQueuePreflight.pendingEnvelope(
-                                    lease, assembly) ?: connection.pull()
-                                com.abrah.nightmare.canvas.DirectorQueuePreflight.accept(queued, lease, assembly)
+                                com.abrah.nightmare.canvas.DirectorQueuePreflight.acquire(lease, assembly) {
+                                    connection.pull()
+                                }
                             }
-                            if (!vm.busy && accepted != null) vm.runDirectorQueue(connection, accepted)
+                            if (manual != null) {
+                                val description = when (accepted?.optJSONObject("payload")?.optString("type")) {
+                                    "SHOT_READY" -> {
+                                        val count = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            connection.stageJournaledReceive(lease)
+                                        }
+                                        if (count == null) "Shot already acknowledged; retained delivery will recover."
+                                        else "$count verified media files received for the durable shot."
+                                    }
+                                    "PROJECT_ASSEMBLE" -> "Final film request received and retained for publication."
+                                    else -> "No queued Director shot or film."
+                                }
+                                directorBridge.finishReceive(manual, description)
+                            }
+                            if (renderReady && !vm.directorAutoPaused && !vm.busy &&
+                                directorBridge.connected && accepted != null) {
+                                vm.runDirectorQueue(connection, accepted)
+                            }
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            manual?.let { directorBridge.finishReceive(it, "Receive interrupted; retained media can resume.") }
                             throw cancelled
                         } catch (lost: java.io.IOException) {
-                            // pull() reserves a new authenticated socket if the
-                            // group remains intact. A new epoch restarts monitoring.
+                            manual?.let { directorBridge.finishReceive(it, "Connection interrupted; Receive can resume the durable shot.") }
+                            // Socket recovery schedules the next authenticated epoch.
                             break
                         } catch (rejected: Exception) {
-                            directorBridge.reportQueueIssue("Director queue blocked: " + rejected.message.orEmpty().take(120))
+                            val issue = "Director queue blocked: " + rejected.message.orEmpty().take(120)
+                            manual?.let { directorBridge.finishReceive(it, issue) }
+                            directorBridge.reportQueueIssue(issue)
                         }
                     }
                     kotlinx.coroutines.delay(1500)
@@ -498,7 +521,7 @@ fun HarnessScreen(
     if (directorBridgeOpen) {
         com.abrah.nightmare.ui.DirectorBridgePanel(
             directorBridge, directorH3,
-            onReceive = { directorMonitorRetry++ },
+            onReceive = directorBridge::requestReceive,
             receivingAllowed = !vm.busy,
             pickupPaused = vm.directorAutoPaused,
             onDismiss = { directorBridgeOpen = false },

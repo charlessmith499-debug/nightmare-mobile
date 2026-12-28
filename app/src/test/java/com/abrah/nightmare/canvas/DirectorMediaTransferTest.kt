@@ -4,6 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
@@ -280,7 +284,16 @@ class DirectorMediaTransferTest {
                 .put("ending_frames", JSONArray().put("end.png"))
             val outputRoot = File(directory, "outputs")
             val frames = DirectorBridgeClient.connect(pairing).use { client ->
-                val shot = client.pull().getJSONObject("payload")
+                val receiving = DirectorPendingLease(File(directory, "receive-lease.json"))
+                val assembly = DirectorPendingAssembly.inDirectory(directory)
+                val accepted = DirectorQueuePreflight.acquire(receiving, assembly, client::pull)!!
+                val shot = accepted.getJSONObject("payload")
+                assertEquals(shot.toString(), receiving.load()!!.toString())
+                assertEquals(1, DirectorQueuePreflight.stageReceive(client, receiving, directory))
+                assertEquals(accepted.getJSONObject("payload").toString(),
+                    DirectorQueuePreflight.acquire(receiving, assembly) { error("Repeated Receive must not PULL another shot") }!!
+                        .getJSONObject("payload").toString())
+                // Automatic inference uses precisely the already verified media.
                 val media = client.downloadQueuedMedia(shot, directory)
                 val files = media.values.toList()
                 val prepared = DirectorH3WireRequest.prepareLive(shot, media,
@@ -343,7 +356,32 @@ class DirectorMediaTransferTest {
                 lease.save(pulled)
                 val marker = JSONObject().put("type", "SHOT_CANCEL_REQUEST").put("version", 1)
                     .put("project_id", "p").put("shot_id", "shot_0002").put("revision", 1)
-                File(outgoing, "CANCEL_REQUEST_p_shot_0002_r1.json").writeText(marker.toString())
+                // Simulate a silent native render: no progress callback, only
+                // the production heartbeat. The real tablet sends the stop in
+                // its authenticated status ACK; it must interrupt the owner.
+                val heartbeat = DirectorRenderHeartbeat().apply { phase("generating"); cooling(true) }
+                val reports = java.util.concurrent.atomic.AtomicInteger()
+                val aborts = java.util.concurrent.atomic.AtomicInteger()
+                assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+                    runBlocking {
+                        heartbeat.watch(intervalMs = 25, report = { status ->
+                            assertEquals("cooling", status.status)
+                            assertEquals(0, status.percent)
+                            val ack = client.sendRenderStatus("p", status.status, "shot_0002", status.percent, 1)
+                            reports.incrementAndGet()
+                            ack.optBoolean("cancel_requested")
+                        }, abort = { aborts.incrementAndGet(); Unit }) {
+                            withTimeout(4_000) {
+                                while (reports.get() < 2) delay(10)
+                                File(outgoing, "CANCEL_REQUEST_p_shot_0002_r1.json").writeText(marker.toString())
+                                awaitCancellation()
+                            }
+                        }
+                    }
+                }
+                assertTrue(reports.get() >= 3)
+                assertEquals(1, aborts.get())
+                assertEquals(1, lease.load()!!.getInt("revision"))
                 assertEquals("cancel_requested", client.leaseState(pulled))
                 assertTrue(DirectorQueuePreflight.reconcileCancellation(client, DirectorPendingLease(journal)))
                 assertNull(lease.load())

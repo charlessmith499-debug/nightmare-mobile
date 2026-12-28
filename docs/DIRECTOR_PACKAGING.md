@@ -12,7 +12,10 @@ Nightmare Mobile Kotlin import tests, live Godot/Kotlin phone bridge tests, and
 package preflight tests. The two-shot live calendar fixture exercises real
 editor dispatch, authenticated H3 settings, future shot editing, actual media
 transfer, native-wire conversion, previous-frame continuation, persisted
-revisions and completion receipt. Fixture rigs, guides, inference output,
+revisions and completion receipt. A live loopback additionally verifies
+manual Receive reuses the exact durable shot and the independent render
+heartbeat cancels a silent/cooling shot before its next sampler progress event.
+Fixture rigs, guides, inference output,
 and ffmpeg assembly are not device inference or Android codec validation.
 
 The package gate accepts a successful development-branch CI run only if its
@@ -64,7 +67,12 @@ The pair is not automatically active merely because the APK installs.
 On the phone, open **Director runtime setup** from the sidebar (separate from the minimal bridge), import the matching runtime ZIP and
 activate it with the app's backend stopped. The phone's existing runtime
 validation, authenticated capability report and H3 settings must succeed
-before the tablet sends an automatic render. No downloaded backend
+before the tablet sends an automatic render. Explicit Receive stages the
+same journaled media without launching inference when pickup is paused or the
+runtime is unavailable. The existing phone heat-pause preference and thresholds
+apply before model loading, before each new native render, and during
+sampling; the tablet receives a cooling status and can request correction.
+No downloaded backend
 executable is launched from writable app storage.
 
 ## Hardware acceptance (Charles)

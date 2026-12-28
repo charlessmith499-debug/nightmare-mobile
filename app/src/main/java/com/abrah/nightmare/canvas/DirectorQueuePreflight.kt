@@ -45,6 +45,30 @@ internal object DirectorQueuePreflight {
         return film ?: shot?.let { JSONObject().put("type", "QUEUED").put("payload", it) }
     }
 
+    /** Both automatic pickup and explicit Receive use the same durable journal.
+     * Never issue another PULL while either a shot or a film is pending.
+     */
+    fun acquire(lease: DirectorPendingLease, assembly: DirectorPendingAssembly,
+                pull: () -> JSONObject): JSONObject? =
+        accept(pendingEnvelope(lease, assembly) ?: pull(), lease, assembly)
+
+    /** Manual Receive can stage media even while rendering is paused or the
+     * native runtime is unavailable. It cannot start generation or release a
+     * lease. A completed revision needs delivery recovery, not a new download.
+     */
+    fun stageReceive(client: DirectorBridgeClient, lease: DirectorPendingLease,
+                     cache: java.io.File): Int? {
+        val shot = requireNotNull(lease.load()) { "No durable Director shot to receive" }
+        val state = client.leaseState(shot)
+        if (state == "completed") return null
+        require(state == "active") { "Shot is no longer active; wait for tablet cancellation to settle" }
+        val files = client.downloadQueuedMedia(shot, cache)
+        val ack = client.sendRenderStatus(shot.getString("project_id"), "media_ready",
+            shot.getString("shot_id"), 0, shot.getInt("revision"))
+        require(!ack.optBoolean("cancel_requested")) { "Tablet requested shot correction; wait for cancellation" }
+        return files.values.toSet().size
+    }
+
     fun accept(envelope: JSONObject?, lease: DirectorPendingLease, assembly: DirectorPendingAssembly? = null): JSONObject? {
         if (envelope == null || envelope.optString("type") == "EMPTY") return null
         require(envelope.optString("type") == "QUEUED") {

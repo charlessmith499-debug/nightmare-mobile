@@ -18,9 +18,13 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/ui/ShellDrawer.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorPhoneConnection.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorAssembly.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorFilmCatalog.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorFilmPlayback.kt'
+      - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorFilmCatalogTest.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorAudioMix.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorQueueWorker.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorRenderHeartbeat.kt'
+      - 'app/src/main/java/com/abrah/nightmare/BatteryHeat.kt'
       - 'app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt'
       - 'app/src/main/java/com/abrah/nightmare/Backend.kt'
       - 'app/src/main/java/com/abrah/nightmare/BackendProcess.kt'
@@ -32,7 +36,6 @@ on:
       - 'tools/foxlet-overrides.patch'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorPendingLeaseTest.kt'
-      - 'app/src/test/java/com/abrah/nightmare/DirectorAbi113RecoveryTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorQueuePreflightTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt'
@@ -63,4 +66,4 @@ jobs:
           bash tools/build_foxlet.sh
           test -s app/libs/foxlet-release.aar
       - name: Compile Nightmare Mobile Kotlin importer
-        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests com.abrah.nightmare.canvas.DirectorShotArchiveTest --tests com.abrah.nightmare.canvas.DirectorQueuePreflightTest --tests com.abrah.nightmare.canvas.DirectorPendingLeaseTest --tests com.abrah.nightmare.canvas.DirectorBridgeClientTest --tests com.abrah.nightmare.canvas.DirectorMediaTransferTest --tests com.abrah.nightmare.DirectorAbi113RecoveryTest -PdirectorImporterOnly --no-daemon --stacktrace
+        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests com.abrah.nightmare.canvas.DirectorShotArchiveTest --tests com.abrah.nightmare.canvas.DirectorQueuePreflightTest --tests com.abrah.nightmare.canvas.DirectorPendingLeaseTest --tests com.abrah.nightmare.canvas.DirectorBridgeClientTest --tests com.abrah.nightmare.canvas.DirectorMediaTransferTest --tests com.abrah.nightmare.canvas.DirectorFilmCatalogTest -PdirectorImporterOnly --no-daemon --stacktrace

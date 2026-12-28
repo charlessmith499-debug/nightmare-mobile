@@ -61,6 +61,28 @@ object BatteryHeat {
         }
     }
 
+    /** A Director calendar may start another shot without an operator present.
+     * If its existing heat-pause setting is enabled, wait BEFORE model launch
+     * or a new native request. Use the same hysteresis as the in-flight watch.
+     */
+    suspend fun awaitCool(context: Context, ctx: NodeCtx, pauseChanged: (Boolean) -> Unit = {}) {
+        if (!Prefs.heatPause) return
+        val pauseAt = Prefs.heatPauseAt.toDouble()
+        val initial = celsius(context) ?: return
+        if (!nextPaused(false, initial, pauseAt)) return
+        pauseChanged(true)
+        ctx.warn("Director waiting for battery to cool to ${format(resumeAt(pauseAt))} °C before the next render")
+        try {
+            while (true) {
+                delay(POLL_MS)
+                val temperature = celsius(context) ?: continue
+                if (!nextPaused(true, temperature, pauseAt)) break
+            }
+        } finally {
+            pauseChanged(false)
+        }
+    }
+
     /**
      * ⭐ Runs [render] (one video clip, all its parts) while watching the battery: a warning before it when the battery
      * is already at [WARN_AT], the pause when [pause] is on, and a warning after it when the clip took the battery
@@ -73,6 +95,7 @@ object BatteryHeat {
         ctx: NodeCtx,
         setPaused: suspend (Boolean) -> Unit,
         pauseAt: Double = Prefs.heatPauseAt.toDouble(),
+        pauseChanged: (Boolean) -> Unit = {},
         render: suspend () -> T,
     ): T {
         val start = warnIfWarm(context, ctx)
@@ -95,6 +118,7 @@ object BatteryHeat {
                             ctx.say("  battery at ${format(c)} °C: carrying on")
                         }
                         if (next || paused) runCatching { setPaused(next) }
+                        if (next != paused) pauseChanged(next)
                         paused = next
                     }
                 }
@@ -105,7 +129,10 @@ object BatteryHeat {
                 }
             }
         } finally {
-            if (paused) runCatching { setPaused(false) }
+            if (paused) {
+                runCatching { setPaused(false) }
+                pauseChanged(false)
+            }
             warnIfHot(peak, ctx, pauseAt)
         }
     }

@@ -209,18 +209,26 @@ internal object DirectorQueueWorker {
                     File(android.cacheDir, "director-preflight.nmv1").absolutePath)
                 val spec = if (shot.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3
                 check(spec.installed(android)) { "Install the selected Director H3 model first" }
-                check(ctx.switchKey?.invoke(WanVideoNode.keyFor(node, spec)) == true) { "H3 model launch failed" }
-                job.ensureActive()
-                // The render is already staged locally. A transient loss of
-                // telemetry must not discard the verified assets or prevent the
-                // expensive shot from completing; the receipt is authoritative.
-                bestEffortStatus("generating", 0)
+                val heartbeat = DirectorRenderHeartbeat()
                 val prompt = Value.Prompt(shot.wire.getString("prompt"),negative)
-                val ports = WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot) { update ->
-                    if (update.total > 0) {
-                        // A lost status packet cannot invalidate an expensive render.
-                        // Save its files first and retry delivery on a fresh lease.
-                        bestEffortStatus("generating", (100L*update.step/update.total).toInt().coerceIn(0,99))
+                // Keep status and correction responsive even when the sampler
+                // emits no progress (model launch, a thermal hold, encoding).
+                val ports = heartbeat.watch(
+                    report = { report ->
+                        val ack = recoverExchange {
+                            it.sendRenderStatus(projectId, report.status, shot.shotId, report.percent, shot.revision)
+                        }
+                        ack.optBoolean("cancel_requested")
+                    },
+                    abort = { com.abrah.nightmare.Backend.abortInFlight() },
+                ) {
+                    com.abrah.nightmare.BatteryHeat.awaitCool(android, ctx, heartbeat::cooling)
+                    check(ctx.switchKey?.invoke(WanVideoNode.keyFor(node, spec)) == true) { "H3 model launch failed" }
+                    currentCoroutineContext().ensureActive()
+                    heartbeat.phase("generating")
+                    WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot,
+                        directorHeatChanged = heartbeat::cooling) { update ->
+                        heartbeat.progress(update.step, update.total)
                     }
                 }
                 job.ensureActive()

@@ -169,100 +169,14 @@ class DirectorPhoneConnection(
         return session.downloadQueuedMedia(payload, java.io.File(appContext.cacheDir, "director-media-v1"))
     }
 
-    /**
-     * Pull one authenticated Director queue entry and stage its verified media.
-     * This is a single worker-thread operation: no automatic render or ABI bypass.
-     * Callers receive the exact queued JSON and immutable local media paths together,
-     * instead of accidentally executing a request before its assets are available.
-     */
-    data class StagedQueuedShot(
-        val request: org.json.JSONObject,
-        val media: Map<String, java.io.File>,
-    ) {
-        fun prepareH3(settings: DirectorH3WireRequest.Settings, outputPath: String) =
-            DirectorH3WireRequest.prepareLive(request, media, settings, outputPath)
-    }
-
-    fun pullAndStageQueuedShot(onValidatedQueue: (org.json.JSONObject) -> Unit = {}): StagedQueuedShot? {
-        check(!closed) { "Director connection already closed" }
-        val reply = session.pull()
-        when (reply.optString("type")) {
-            "EMPTY" -> return null
-            "QUEUED" -> Unit
-            "ERROR" -> throw IllegalStateException(
-                "Director rejected queue request: " + reply.optString("reason")
-            )
-            else -> throw IllegalStateException("Unexpected Director queue reply")
+    /** Only the idle queue monitor calls this, after acquire() has committed
+     * the exact durable shot. No second diagnostic PULL or render owner. */
+    internal fun stageJournaledReceive(lease: DirectorPendingLease): Int? {
+        check(!closed)
+        return recoverOnIo {
+            DirectorQueuePreflight.stageReceive(session.workerClient(), lease,
+                java.io.File(appContext.cacheDir, "director-media-v1"))
         }
-        val payload = reply.optJSONObject("payload")
-            ?: throw IllegalArgumentException("Queued Director request has no payload")
-        require(payload.optString("type") == "SHOT_READY") {
-            "Queued Director entry is not a render shot; assembly requires its own handler"
-        }
-        require(payload.optJSONObject("shot") != null &&
-            payload.optJSONObject("references") != null) {
-            "Queued Director shot lacks required scene or references"
-        }
-        val projectId = payload.optString("project_id")
-        val shotId = payload.optString("shot_id")
-        val revision = payload.opt("revision")
-        val safeId = Regex("[A-Za-z0-9_-]{1,128}")
-        require(safeId.matches(projectId) && safeId.matches(shotId) &&
-            revision is Number && revision.toDouble().isFinite() &&
-            revision.toDouble() >= 1.0 &&
-            revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
-            revision.toDouble() == kotlin.math.floor(revision.toDouble())) {
-            "Invalid queued Director shot identity"
-        }
-        // Retain the validated queue identity before any network transfer. A
-        // disconnect mid-chunk must not force a new PULL and lose the lease.
-        onValidatedQueue(org.json.JSONObject(payload.toString()))
-        // The download routine validates each declared hash and byte count before
-        // returning. No H3 execution is reachable through this operation.
-        val media = session.downloadQueuedMedia(
-            payload, java.io.File(appContext.cacheDir, "director-media-v1")
-        )
-        // Publish a real, post-verification status to the tablet. This does
-        // not claim rendering has begun and cannot authorize H3 execution.
-        val acknowledgement = session.sendRenderStatus(
-            projectId, "media_ready", shotId, 0, revision.toInt()
-        )
-        require(acknowledgement.optString("type") == "ACK" &&
-            acknowledgement.optString("for") == "RENDER_STATUS") {
-            "Director did not acknowledge verified media readiness"
-        }
-        return StagedQueuedShot(org.json.JSONObject(payload.toString()), media.toMap())
-    }
-
-    /**
-     * Resume a previously leased shot without pulling a different queue entry.
-     * The same validated status receipt is required as for first-time staging.
-     */
-    fun resumeStagedQueuedShot(payload: org.json.JSONObject): StagedQueuedShot {
-        check(!closed) { "Director connection already closed" }
-        require(payload.optString("type") == "SHOT_READY" &&
-            payload.optJSONObject("shot") != null &&
-            payload.optJSONObject("references") != null) { "Invalid retained Director shot" }
-        val projectId = payload.optString("project_id")
-        val shotId = payload.optString("shot_id")
-        val safeId = Regex("[A-Za-z0-9_-]{1,128}")
-        require(safeId.matches(projectId) && safeId.matches(shotId)) {
-            "Invalid retained Director shot identity"
-        }
-        val revision = payload.opt("revision")
-        require(revision is Number && revision.toDouble().isFinite() &&
-            revision.toDouble() >= 1.0 && revision.toDouble() <= Int.MAX_VALUE.toDouble() &&
-            revision.toDouble() == kotlin.math.floor(revision.toDouble())) {
-            "Invalid retained Director revision"
-        }
-        val media = session.downloadQueuedMedia(
-            payload, java.io.File(appContext.cacheDir, "director-media-v1")
-        )
-        val reply = session.sendRenderStatus(projectId, "media_ready", shotId, 0, revision.toInt())
-        require(reply.optString("type") == "ACK" && reply.optString("for") == "RENDER_STATUS") {
-            "Director did not acknowledge resumed media readiness"
-        }
-        return StagedQueuedShot(org.json.JSONObject(payload.toString()), media.toMap())
     }
 
     /** Publish the actual current phone settings; does not launch a render. */

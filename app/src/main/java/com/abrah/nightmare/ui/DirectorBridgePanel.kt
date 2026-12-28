@@ -24,12 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.launch
 import org.json.JSONObject
-import com.abrah.nightmare.Backend
 import com.abrah.nightmare.BackendProcess
-import com.abrah.nightmare.canvas.DirectorH3WireRequest
 import com.abrah.nightmare.canvas.DirectorDiscoveredPeer
 import com.abrah.nightmare.canvas.DirectorPhoneConnection
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +55,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         private set
     var mediaBusy by mutableStateOf(false)
         private set
-    private var pendingMedia: JSONObject? = null
+    private var receivePending = false
     private var mediaEpoch = 0L
     var connectionEpoch by mutableStateOf(0L)
         private set
@@ -190,7 +186,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             // replacement. No network connect happens until Android confirms
             // the selected group's owner address.
             mediaEpoch++
-            pendingMedia = null
+            receivePending = false
             mediaMessage = ""
             mediaBusy = false
             if (JSONObject(pairing.trim()).opt("bridge_version") != com.abrah.nightmare.canvas.DirectorBridgeClient.PROTOCOL_VERSION) {
@@ -227,7 +223,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         message = ""
         settingsMessage = ""
         mediaMessage = ""
-        pendingMedia = null
+        receivePending = false
         mediaBusy = false
     }
 
@@ -258,77 +254,26 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         return accepted && ticket == generation && connected
     }
 
-    // Explicit transport-only diagnostic while native guide rendering is blocked.
-    // Retain the exact pulled payload in memory on interruption, so a retry can
-    // resume its private content-addressed partial files without pulling anew.
-    private suspend fun checkStagedShot(
-        staged: DirectorPhoneConnection.StagedQueuedShot, settings: DirectorPhoneSettings?,
-    ): String {
-        val request = staged.request
-        val label = "${request.getString("project_id")} / ${request.getString("shot_id")} r${request.getInt("revision")}"
-        val summary = "$label · ${staged.media.values.toSet().size} files verified."
-        if (settings == null) return "$summary Select one H3 node to validate guides."
-        val target = java.io.File(getApplication<Application>().cacheDir, "director-preflight.nmv1")
-        val count = try {
-            require(settings.fps == settings.fps.toInt().toDouble())
-            val selected = DirectorH3WireRequest.Settings(settings.width, settings.height, settings.frames, settings.fps.toInt())
-            staged.prepareH3(selected, target.absolutePath).wire.getJSONArray("timed_guides").length()
-        } catch (e: IllegalArgumentException) {
-            return "$summary H3 preparation blocked. ${e.message.orEmpty().take(160)}"
-        } catch (_: org.json.JSONException) {
-            return "$summary Incomplete shot data. Check the shot and its guides."
-        }
-        // A probe never starts a backend, loads a model or submits /video.
-        val status = try {
-            val response = Backend.probe("/director/capabilities")
-            DirectorH3WireRequest.runtimeStatus(response.code, response.body)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            "No running H3 backend."
-        }
-        return "$summary Start, end and $count intermediate guides validated for ${settings.frames} frames. $status"
+    /** Request the idle monitor to receive, never pull independently of it.
+     * An explicit Receive while paused only stages verified media. */
+    fun requestReceive() {
+        if (!connected || mediaBusy) return
+        receivePending = true
+        mediaBusy = true
+        mediaEpoch++
+        mediaMessage = "Checking the durable Director queue…"
     }
 
-    fun receiveQueuedMedia(settings: DirectorPhoneSettings?) {
-        val active = link ?: return
-        if (!connected || mediaBusy) return
-        val ticket = generation
-        val mediaTicket = ++mediaEpoch
-        mediaBusy = true
-        mediaMessage = "Receiving queued shot media…"
-        val previous = pendingMedia
-        viewModelScope.launch {
-            var queued = previous
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (queued == null) {
-                        // The connection validates the queued shot identity and stages
-                        // its hash-verified media as a single explicit operation.
-                        val staged = active.pullAndStageQueuedShot { validated ->
-                            // Capture before downloading; retain this exact revision
-                            // when an authenticated chunk transfer is interrupted.
-                            queued = validated
-                        } ?: return@runCatching "No queued shot is available."
-                        queued = staged.request
-                        checkStagedShot(staged, settings)
-                    } else {
-                        // Resume the same queued revision after a transport failure.
-                        val shot = checkNotNull(queued)
-                        val staged = active.resumeStagedQueuedShot(shot)
-                        checkStagedShot(staged, settings)
-                    }
-                }
-            }
-            if (ticket == generation && mediaTicket == mediaEpoch && link === active) {
-                pendingMedia = if (result.isSuccess) null else queued
-                mediaMessage = result.getOrElse {
-                    if (queued != null) "Media transfer or tablet acknowledgement incomplete. Retry the retained shot after reconnecting; no render started."
-                    else "Could not validate a queued shot. Reconnect before requesting another; no render started."
-                }
-                mediaBusy = false
-            }
-        }
+    fun takeReceiveRequest(): Long? {
+        if (!receivePending || !connected) return null
+        receivePending = false
+        return mediaEpoch
+    }
+
+    fun finishReceive(ticket: Long, result: String) {
+        if (ticket != mediaEpoch) return
+        mediaBusy = false
+        mediaMessage = result
     }
 
     override fun onCleared() {
@@ -380,13 +325,13 @@ fun DirectorBridgePanel(
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
                 if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
                 StudioOutlinedButton(
-                    // Receive nudges the same durable automatic queue owner;
-                    // it cannot independently pull and hide an active lease.
+                    // Receive uses the same journal and asset cache as render;
+                    // it remains useful when native inference is unavailable.
                     onClick = onReceive,
-                    enabled = bridge.connected && receivingAllowed && !pickupPaused,
+                    enabled = bridge.connected && receivingAllowed && !bridge.mediaBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Receive") }
-                Text(if (pickupPaused) "Director pickup paused. Use the phone's normal Run control to resume."
+                Text(if (pickupPaused) "Director pickup paused. Receive stages media only; use the phone's normal Run control to resume."
                     else "The tablet owns the shot calendar and starts rendering automatically. Stop generation using the phone's normal Run controls.")
                 OutlinedTextField(
                     value = pairing,

@@ -213,4 +213,52 @@ class DirectorQueuePreflightTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun manualAndAutomaticReceiveShareAnExactDurableHandoff() {
+        val root = kotlin.io.path.createTempDirectory("receive-handoff").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            val assembly = DirectorPendingAssembly.inDirectory(root)
+            var pulls = 0
+            val first = DirectorQueuePreflight.acquire(lease, assembly) { pulls++; queued(shot(7)) }!!
+            val recovered = DirectorQueuePreflight.acquire(DirectorPendingLease(File(root, "lease.json")), assembly) {
+                error("Manual Receive must not pull over the active lease")
+            }!!
+            assertEquals(first.getJSONObject("payload").toString(), recovered.getJSONObject("payload").toString())
+            assertEquals(1, pulls)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun heartbeatPreservesProgressWhileCoolingAndDoesNotRegress() {
+        val heartbeat = DirectorRenderHeartbeat()
+        assertEquals(DirectorRenderHeartbeat.Report("loading_model", 0), heartbeat.snapshot())
+        heartbeat.phase("generating")
+        heartbeat.progress(2, 4)
+        heartbeat.cooling(true)
+        heartbeat.progress(0, 4)
+        assertEquals(DirectorRenderHeartbeat.Report("cooling", 50), heartbeat.snapshot())
+        heartbeat.cooling(false)
+        heartbeat.progress(4, 4)
+        assertEquals(DirectorRenderHeartbeat.Report("generating", 99), heartbeat.snapshot())
+    }
+
+    @Test fun heartbeatRetriesTelemetryFailureAndStopsAfterWorkReturns() = kotlinx.coroutines.runBlocking {
+        val heartbeat = DirectorRenderHeartbeat()
+        val reports = java.util.concurrent.atomic.AtomicInteger()
+        val aborted = java.util.concurrent.atomic.AtomicBoolean()
+        val response = heartbeat.watch(intervalMs = 10, report = {
+            if (reports.incrementAndGet() == 1) throw java.io.IOException("network unavailable")
+            false
+        }, abort = { aborted.set(true) }) {
+            kotlinx.coroutines.withTimeout(3_000) {
+                while (reports.get() < 2) kotlinx.coroutines.delay(10)
+                "retained clip"
+            }
+        }
+        val after = reports.get()
+        kotlinx.coroutines.delay(50)
+        assertEquals("retained clip", response)
+        assertEquals(after, reports.get())
+        assertFalse(aborted.get())
+    }
+
 }
