@@ -84,6 +84,16 @@ internal object DirectorAssembly {
             require(recoveredVideo.matches(requireNotNull(track(parts.first().file, "video/")))) {
                 "Recovered Director film has an incompatible video track"
             }
+            // A film recovered after an interrupted sidecar write must still
+            // contain its audio track when the original rendered shots carry
+            // audio. Frame count and video codec alone cannot establish that
+            // the final MP4 preserved the project's sound.
+            val sourceHasAudio = parts.any { track(it.file, "audio/") != null }
+            if (sourceHasAudio) {
+                require(track(final, "audio/") != null) {
+                    "Recovered Director film lost the source audio track"
+                }
+            }
             val actual = DirectorMediaTransfer.hash(final)
             if (!checksum.isFile) {
                 val recovered = File(root, "film-$key.sha256.tmp")
