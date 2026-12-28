@@ -1985,6 +1985,9 @@ func _fit_photo() -> void:
         if not is_instance_valid(original) or _find(item.id).get("node")!=original or item.get("reference")!=path or not _set_photo_points(item,value):
             tip.text="Cannot update this actor. Check the render lock."
             return
+        if not save_scene():
+            tip.text="Face alignment applied, but project recovery save failed."
+            return
         dialog.queue_free()
     dialog.confirmed.connect(func():apply.call(points))
     dialog.add_button("Slate face",true,"reset")
@@ -2086,7 +2089,10 @@ func _edit_wardrobe() -> void:
             note.text="Identity is locked by an existing render request."
             return
         if _set_actor_wardrobe(actor_id,draft):
-            _message("Wardrobe saved for "+current.label+". Capture the pose to retain it.")
+            if not save_scene():
+                note.text="Clothing applied, but project recovery save failed."
+                return
+            _message("Wardrobe saved for "+current.label+". Capture the shot boundary or keyframe to include it in H3.")
             dialog.queue_free()
     )
     dialog.canceled.connect(dialog.queue_free)
@@ -3005,6 +3011,7 @@ func _edit_actor_face() -> void:
         return
     var actor_id: String=item.id
     var actor_node: Node3D=item.node
+    var requested_project=project_id
     var original=FacePose.expanded(item.get("face",{}))
     var before_morphs=FacePose.capture_managed(actor_node)
     var preview_channels=FacePose.capabilities(actor_node)
@@ -3054,11 +3061,15 @@ func _edit_actor_face() -> void:
     add_child(dialog)
     dialog.confirmed.connect(func():
         var current=_find(actor_id)
-        if current.is_empty() or current.node!=actor_node or not _set_actor_face(current,draft.call()):
+        if project_id!=requested_project or current.is_empty() or current.node!=actor_node or not _set_actor_face(current,draft.call()):
             _message("Actor changed; face edit was not applied.")
             dialog.queue_free()
             return
         committed[0]=true
+        if not save_scene():
+            _message("Face applied, but project recovery save failed.")
+            dialog.queue_free()
+            return
         _message("Face saved. Capture the shot boundary or keyframe to include it in H3." if not preview_channels.is_empty() else "Facial instructions saved for H3; mannequin has no recognized facial morphs. Capture the shot pose.")
         dialog.queue_free()
     )
