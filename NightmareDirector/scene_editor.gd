@@ -3517,9 +3517,9 @@ func _switch_shot(index: int):
     _load_boundary("start")
 
 func _add_scene_from_toolbar() -> void:
-    if not controls_expanded:
-        _toggle_controls()
-    _show_panel(true)
+    # Scene creation is an immediate edge-rail action. Do not open the large
+    # inspector or expand the controls over the 3D viewport: the shot calendar
+    # updates itself and _new_shot persists the new scene checkpoint.
     _new_shot(true)
 
 func _new_shot(new_scene: bool):
