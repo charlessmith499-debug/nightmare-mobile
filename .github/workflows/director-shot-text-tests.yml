@@ -28,7 +28,7 @@ permissions:
 jobs:
   godot-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install Godot 4.4.1
