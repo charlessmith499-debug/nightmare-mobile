@@ -473,14 +473,21 @@ func _assembly_audio_chunk(request: Variant) -> Dictionary:
     # avoids a full-file SHA-256 pass on every 32 KiB network request.
     var snapshot=outgoing_dir.path_join("assembly-audio-"+request.sha256+".bin")
     if not assembly_audio_snapshots.has(request.sha256):
-        var source_file=FileAccess.open(source,FileAccess.READ)
-        if source_file==null:return error
-        var source_size=source_file.get_length()
-        source_file.close()
-        if source_size<1 or source_size>Media.MAX_ASSET_BYTES:return error
         if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outgoing_dir))!=OK:return error
+        # Resume from the verified spool after reconnect or tablet restart even
+        # if the original imported music was moved or replaced in the editor.
         if not FileAccess.file_exists(snapshot):
-            if DirAccess.copy_absolute(ProjectSettings.globalize_path(source),ProjectSettings.globalize_path(snapshot))!=OK:return error
+            var source_file=FileAccess.open(source,FileAccess.READ)
+            if source_file==null:return error
+            var source_size=source_file.get_length()
+            source_file.close()
+            if source_size<1 or source_size>Media.MAX_ASSET_BYTES:return error
+            var temp=snapshot+".part"
+            if DirAccess.copy_absolute(ProjectSettings.globalize_path(source),ProjectSettings.globalize_path(temp))!=OK:return error
+            if FileAccess.get_sha256(temp)!=request.sha256:
+                DirAccess.remove_absolute(ProjectSettings.globalize_path(temp))
+                return error
+            if DirAccess.rename_absolute(ProjectSettings.globalize_path(temp),ProjectSettings.globalize_path(snapshot))!=OK:return error
         if FileAccess.get_sha256(snapshot)!=request.sha256:
             DirAccess.remove_absolute(ProjectSettings.globalize_path(snapshot))
             return error
