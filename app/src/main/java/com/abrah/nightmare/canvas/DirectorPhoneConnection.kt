@@ -147,6 +147,18 @@ class DirectorPhoneConnection(
         }
     }
 
+    /** Finalize an already-rendered project without loading an H3 node or model. */
+    internal fun assembleRetainedProject(envelope: org.json.JSONObject,
+                                        expected: DirectorBridgeClient,
+                                        cancelled: () -> Boolean): java.io.File {
+        check(!closed)
+        return session.finishAssembly(envelope, expected) { request, key ->
+            val fps = DirectorAssembly.retainedFps(outputs, request)
+            DirectorAssembly.assemble(outputs, java.io.File(appContext.cacheDir, "director-media-v1"),
+                request, key, fps) { closed || cancelled() }
+        }
+    }
+
     /** Worker only. Commit before the first byte leaves the phone. */
     fun submitRenderedShot(result: org.json.JSONObject, frames: List<java.io.File>, clip: java.io.File): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
