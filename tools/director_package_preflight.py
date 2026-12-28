@@ -87,16 +87,17 @@ def stage(root, app):
     _, hashes = validate(root)
     app = Path(app)
     native = app / "src/main/jniLibs/arm64-v8a"
-    assets = app / "src/main/assets/ditlibs"
     require(not (native / ENGINE).exists(), "Stale bundled engine; import the matching runtime instead")
-    for name, destination in [(BACKEND, native), *((name, assets) for name in SKELS)]:
-        destination.mkdir(parents=True, exist_ok=True)
-        out = destination / name
-        shutil.copyfile(Path(root) / name, out)
-        require(hash_file(out) == hashes[name], f"Staging failed: {name}")
+    # Ordinary ABI 111 rendering still uses assets/ditlibs before activation.
+    # Keep those stock skels intact; the paired ZIP supplies the ABI 113
+    # replacements only through the verified on-phone activation transaction.
+    native.mkdir(parents=True, exist_ok=True)
+    out = native / BACKEND
+    shutil.copyfile(Path(root) / BACKEND, out)
+    require(hash_file(out) == hashes[BACKEND], "Native backend staging failed")
 
 
-def verify_apk(root, apk, runtime):
+def verify_apk(root, app, apk, runtime):
     manifest, hashes = validate(root)
     with zipfile.ZipFile(apk) as z:
         names = z.namelist()
@@ -104,12 +105,19 @@ def verify_apk(root, apk, runtime):
         require(all(n.startswith("lib/arm64-v8a/") for n in names if n.startswith("lib/")),
                 "Unexpected APK ABI")
         require("lib/arm64-v8a/" + ENGINE not in names, "APK has an obsolete bundled engine")
-        required = {f"lib/arm64-v8a/{BACKEND}": BACKEND,
-                    **{f"assets/ditlibs/{name}": name for name in SKELS}}
-        for path, name in required.items():
-            require(path in names, f"Missing APK entry: {path}")
+        backend_path = f"lib/arm64-v8a/{BACKEND}"
+        require(backend_path in names, "Missing APK backend")
+        with z.open(backend_path) as stream:
+            require(digest(stream) == hashes[BACKEND], "APK/runtime backend mismatch")
+        # Compare ordinary assets to the pinned release assets fetched before
+        # Gradle. Runtime skels in the separate import ZIP are already hashed
+        # by validate(); do not install them before the ABI 113 engine.
+        for name in SKELS:
+            path = f"assets/ditlibs/{name}"
+            stock = Path(app) / "src/main" / path
+            require(stock.is_file() and path in names, f"Missing ordinary skel: {name}")
             with z.open(path) as stream:
-                require(digest(stream) == hashes[name], f"APK/runtime mismatch: {name}")
+                require(digest(stream) == hash_file(stock), f"APK ordinary skel mismatch: {name}")
         for name in ("libnmjs.so", "libnmqnn.so"):
             require(f"lib/arm64-v8a/{name}" in names, f"Missing phone JNI: {name}")
         require(any(n.startswith("assets/npu/canary_") for n in names),
@@ -132,6 +140,7 @@ if __name__ == "__main__":
     st.add_argument("app", type=Path)
     apk = sub.add_parser("verify-apk")
     apk.add_argument("pair", type=Path)
+    apk.add_argument("app", type=Path)
     apk.add_argument("apk", type=Path)
     apk.add_argument("runtime", type=Path)
     args = parser.parse_args()
@@ -140,4 +149,4 @@ if __name__ == "__main__":
     elif args.command == "stage":
         stage(args.pair, args.app)
     else:
-        verify_apk(args.pair, args.apk, args.runtime)
+        verify_apk(args.pair, args.app, args.apk, args.runtime)

@@ -15,6 +15,11 @@ class PairingTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.pair = self.root / "pair"
         self.pair.mkdir()
+        self.app = self.root / "app"
+        self.stock = self.app / "src/main/assets/ditlibs"
+        self.stock.mkdir(parents=True)
+        for name in p.SKELS:
+            (self.stock / name).write_bytes(b"ordinary ABI111 " + name.encode())
         elf = bytearray(2048)
         elf[:7] = b"\x7fELF\x02\x01\x01"
         struct.pack_into("<HH", elf, 16, 3, 183)
@@ -39,7 +44,7 @@ class PairingTests(unittest.TestCase):
     def fake_apk(self, *, corrupt=None, omit=None):
         apk = self.root / "fixture.apk"
         entries = {f"lib/arm64-v8a/{p.BACKEND}": (self.pair / p.BACKEND).read_bytes(),
-                   **{f"assets/ditlibs/{n}": (self.pair / n).read_bytes() for n in p.SKELS},
+                   **{f"assets/ditlibs/{n}": (self.stock / n).read_bytes() for n in p.SKELS},
                    "lib/arm64-v8a/libnmjs.so": b"fixture",
                    "lib/arm64-v8a/libnmqnn.so": b"fixture",
                    "assets/npu/canary_test": b"fixture"}
@@ -53,12 +58,14 @@ class PairingTests(unittest.TestCase):
         return apk
 
     def test_stage_and_roundtrip(self):
-        app = self.root / "app"
+        app = self.app
         p.stage(self.pair, app)
         self.assertEqual(p.hash_file(app / "src/main/jniLibs/arm64-v8a" / p.BACKEND),
                          p.hash_file(self.pair / p.BACKEND))
+        for name in p.SKELS:
+            self.assertEqual((self.stock / name).read_bytes(),b"ordinary ABI111 " + name.encode())
         out = self.root / "runtime.zip"
-        p.verify_apk(self.pair, self.fake_apk(), out)
+        p.verify_apk(self.pair, self.app, self.fake_apk(), out)
         with zipfile.ZipFile(out) as z:
             self.assertEqual(set(z.namelist()), set(p.FILES) | {p.MANIFEST})
             extracted = self.root / "extracted"
@@ -91,11 +98,11 @@ class PairingTests(unittest.TestCase):
     def test_corrupt_apk_contents(self):
         for entry in (f"lib/arm64-v8a/{p.BACKEND}", f"assets/ditlibs/{p.SKELS[0]}"):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
-                p.verify_apk(self.pair, self.fake_apk(corrupt=entry), self.root / "runtime.zip")
+                p.verify_apk(self.pair, self.app, self.fake_apk(corrupt=entry), self.root / "runtime.zip")
 
     def test_missing_native_jni(self):
         with self.assertRaises(ValueError):
-            p.verify_apk(self.pair, self.fake_apk(omit="lib/arm64-v8a/libnmqnn.so"), self.root / "runtime.zip")
+            p.verify_apk(self.pair, self.app, self.fake_apk(omit="lib/arm64-v8a/libnmqnn.so"), self.root / "runtime.zip")
 
     def test_bad_manifest(self):
         path = self.pair / p.MANIFEST

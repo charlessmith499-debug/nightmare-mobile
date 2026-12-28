@@ -126,7 +126,7 @@ jobs:
           bash tools/fetch_quickjs.sh
           bash tools/build_foxlet.sh
           bash tools/fetch_prebuilt_assets.sh
-          # Override the older release skels on both supported Samsung HTPs.
+          # Keep ordinary skels intact. The ABI 113 ZIP activates its paired skels on the phone.
           python3 tools/director_package_preflight.py stage "$RUNNER_TEMP/director-pair" app
       - name: Assemble signed phone development package
         env:
@@ -150,7 +150,7 @@ jobs:
           grep -F "package: name='com.abrah.nightmare' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<<"$badging"
           mkdir -p verified-phone
           cp "$apk" verified-phone/NightmareMobile-Director.apk
-          python3 tools/director_package_preflight.py verify-apk "$RUNNER_TEMP/director-pair" verified-phone/NightmareMobile-Director.apk verified-phone/Director-ABI113-Runtime.zip
+          python3 tools/director_package_preflight.py verify-apk "$RUNNER_TEMP/director-pair" app verified-phone/NightmareMobile-Director.apk verified-phone/Director-ABI113-Runtime.zip
           cp "$RUNNER_TEMP/director-pair/director-abi113-manifest.json" verified-phone/
           printf '%s\n' "$GITHUB_SHA" > verified-phone/SOURCE_COMMIT
           (cd verified-phone && sha256sum NightmareMobile-Director.apk Director-ABI113-Runtime.zip director-abi113-manifest.json SOURCE_COMMIT > SHA256SUMS)
