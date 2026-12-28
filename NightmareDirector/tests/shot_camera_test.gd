@@ -164,7 +164,45 @@ func _run():
     assert(editor.set_background(path))
     assert(editor.render_background_rect.visible)
     assert(editor.render_background_rect.texture==editor.background_rect.texture)
+    # An offline guide must not masquerade as a full-size phone guide.
+    var saved=Timeline.new()
+    var pose=editor.snapshot()
+    assert(saved.append_shot(pose,true)==0)
+    assert(saved.append_shot(pose)==1)
+    saved.shots[0].start_guide=path
+    saved.shots[0].end_guide=path
+    saved.shots[1].start_guide=path
+    saved.shots[1].end_guide=path
+    assert(saved.guide_readiness_report().ready)
+    var phone_size=Vector2i(384,640)
+    var missing=saved.guide_readiness_report(false,phone_size)
+    assert(not missing.ready and missing.tasks.size()==3)
+    assert(missing.tasks[0].side=="start" and missing.tasks[1].side=="end")
+    assert(missing.tasks[2].shot==1 and missing.tasks[2].side=="end")
+    assert(saved.guide_readiness_report(false,phone_size,[1]).tasks.size()==1)
+    assert(saved.guide_readiness_report(false,phone_size,[]).ready)
+    assert(Timeline.guide_matches_size(path,Vector2i(16,16)))
+    assert(not Timeline.guide_matches_size(path,phone_size))
+    var damaged_path=path+".invalid.png"
+    var damaged=FileAccess.open(damaged_path,FileAccess.WRITE)
+    damaged.store_string("not a PNG")
+    damaged.close()
+    assert(not Timeline.guide_matches_size(damaged_path))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(damaged_path))
     if DisplayServer.get_name()!="headless":
+        # Real capture batch replaces wrong-size guides from the saved scene,
+        # preserving both poses and current editor selection.
+        editor.timeline=saved
+        editor.shot_index=1
+        assert(await editor._render_missing_pose_guides())
+        assert(saved.guide_readiness_report(false,phone_size).ready)
+        assert(saved.shots[0].start==pose and saved.shots[1].end==pose)
+        assert(saved.shots[1].start_guide==saved.shots[0].end_guide)
+        assert(editor.shot_index==1 and editor.background_path==pose.background)
+        assert(Image.load_from_file(saved.shots[0].start_guide).get_size()==phone_size)
+        assert(Image.load_from_file(saved.shots[0].end_guide).get_size()==phone_size)
+        assert(Image.load_from_file(saved.shots[1].end_guide).get_size()==phone_size)
+        print("DIRECTOR_PHONE_GUIDE_REGENERATION_PASSED")
         # Aim above normal scene items at a shared-world colored mesh.
         # The camera gizmo's blue forward ray must not contaminate the PNG.
         editor.render_camera.position=Vector3(0,8,0)

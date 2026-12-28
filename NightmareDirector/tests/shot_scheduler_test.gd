@@ -9,6 +9,66 @@ class FixtureEditor extends Editor:
     func _render_block_reason() -> String:
         return ""
 
+# Inject only the capture boundary for deterministic headless testing of
+# actual preparation and queue code. This is not a native render or device test.
+class CaptureFixture extends FixtureEditor:
+    var captures=0
+    var fail_at=-1
+    var pose={"schema":1,"items":[]}
+    func snapshot() -> Dictionary:
+        return pose.duplicate(true)
+    func restore_snapshot(data: Dictionary) -> bool:
+        pose=data.duplicate(true)
+        return true
+    func _capture_guide() -> String:
+        captures+=1
+        if captures==fail_at:return ""
+        var size=_phone_guide_size()
+        var img=Image.create_empty(size.x,size.y,false,Image.FORMAT_RGB8)
+        img.fill(Color(float(captures)/10.0,0,0))
+        return _store_asset(img.save_png_to_buffer(),"png")
+
+func _test_preparation():
+    var editor=CaptureFixture.new()
+    editor.project_id=editor._new_project_id()
+    editor.director_bridge.control_state={"H3_SETTINGS":{"width":384,"height":640,"frames":56,"fps":24}}
+    var path=editor.ASSET_DIR.path_join(editor.project_id+".png")
+    assert(Image.create_empty(16,16,false,Image.FORMAT_RGB8).save_png(path)==OK)
+    for i in range(2):
+        assert(editor.timeline.append_shot(editor.pose,i==0)==i)
+        editor.timeline.shots[i].start_guide=path
+        editor.timeline.shots[i].end_guide=path
+    editor.shot_index=1
+    editor.fail_at=2
+    var before=editor.timeline.to_dict()
+    assert(not await editor._render_missing_pose_guides())
+    assert(editor.timeline.to_dict()==before and not editor.guide_batch_active)
+    editor.fail_at=-1
+    await editor._render_project()
+    assert(editor.exchange_manifest.shots[0].status=="generating")
+    assert(editor.timeline.guide_readiness_report(false,Vector2i(384,640)).ready)
+    var original=FileAccess.get_file_as_string(editor._exchange_original_request_path(editor.exchange_manifest.shots[0]))
+    var current_start=editor.timeline.shots[0].start_guide
+    var current_end=editor.timeline.shots[0].end_guide
+    # Changing phone dimensions must not silently rewrite the dispatched shot.
+    var saved_format=Exchange.load_manifest(editor._project_manifest_path())
+    assert(saved_format.has("render_format") and Exchange.render_format_matches(saved_format,editor.director_bridge.phone_settings()))
+    editor.director_bridge.control_state.H3_SETTINGS.width=640
+    assert(not editor._render_format_reason(editor.exchange_manifest).is_empty())
+    assert(not Exchange.render_format_matches(editor.exchange_manifest,editor.director_bridge.phone_settings()))
+    assert(editor._editable_guide_shots()==[1])
+    assert(not await editor._render_missing_pose_guides([0]))
+    assert(await editor._render_missing_pose_guides([1]))
+    assert(editor.timeline.shots[0].start_guide==current_start and editor.timeline.shots[0].end_guide==current_end)
+    assert(editor.timeline.shots[1].start_guide==current_end)
+    assert(editor.timeline.guide_readiness_report(false,Vector2i(640,640),[1]).ready)
+    assert(FileAccess.get_file_as_string(editor._exchange_original_request_path(editor.exchange_manifest.shots[0]))==original)
+    editor.director_bridge.control_state.H3_SETTINGS.width=384
+    editor.director_bridge.control_state.H3_SETTINGS.frames=39
+    assert(editor._render_format_reason(editor.exchange_manifest).is_empty())
+    editor.free()
+    return true
+
 func receipt(editor,index: int) -> Dictionary:
     var record=editor.exchange_manifest.shots[index]
     var folder=editor.EXCHANGE_ASSETS.path_join(editor.project_id).path_join(record.shot_id).path_join("r%d" % record.revision)
@@ -35,7 +95,7 @@ func _initialize():
     editor.render_camera=Camera3D.new()
     editor.add_child(editor.camera)
     editor.add_child(editor.render_camera)
-    for folder in [editor.ASSET_DIR,editor.EXCHANGE_OUTGOING]:
+    for folder in [editor.ASSET_DIR,editor.EXCHANGE_OUTGOING,editor.EXCHANGE_PROCESSED]:
         assert(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))==OK)
     var guide=editor.ASSET_DIR.path_join(editor.project_id+".png")
     assert(Image.create_empty(2,2,false,Image.FORMAT_RGB8).save_png(guide)==OK)
@@ -95,7 +155,14 @@ func _initialize():
         var payload=JSON.parse_string(FileAccess.get_file_as_string(editor._exchange_original_request_path(record)))
         assert(payload.shot.action==wire.shots[i].action and editor.shot_index==2)
         if i==1:assert(payload.previous_ending_frames==result.ending_frames)
-        else:assert(payload.previous_ending_frames.is_empty())
+        else:
+            assert(payload.previous_ending_frames.is_empty())
+            assert(payload.shot.action=="Edited while shot two rendered")
+            var recovered_project=editor._read_saved_project(editor._project_save_path())
+            assert(recovered_project.timeline.shots[2].action==payload.shot.action)
+        if i==1:
+            timeline.shots[2].action="Edited while shot two rendered"
+            wire=timeline.wire_dict()
         assert(not Exchange.accept_complete(editor.exchange_manifest,result))
         assert(Exchange.accept_complete(editor.exchange_manifest,receipt(editor,i)))
         assert(editor._save_schedule(editor.exchange_manifest))
@@ -131,5 +198,6 @@ func _initialize():
     assert(not final.shots[1].has("ending_sha256") and final.shots[1].history[0].has("ending_sha256"))
     assert(Exchange.validate_manifest(final))
     editor.free()
+    assert(await _test_preparation())
     print("DIRECTOR_SHOT_SCHEDULER_TESTS_PASSED")
     quit(0)

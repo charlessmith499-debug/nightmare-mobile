@@ -282,11 +282,26 @@ static func load_manifest(path: String) -> Dictionary:
     if not primary.is_empty():return primary
     return _read_manifest(path+".bak")
 
+# Phone MediaMuxer joins the retained streams without re-encoding. Lock
+# width, height and fps for a render calendar; frame counts may vary.
+static func valid_render_format(value: Variant) -> bool:
+    if not value is Dictionary or value.size()!=3:return false
+    for field in ["width","height"]:
+        if not _whole_number(value.get(field),256,4096) or int(value[field])%32!=0:return false
+    return _whole_number(value.get("fps"),1,120)
+
+static func render_format_matches(manifest: Dictionary, settings: Dictionary) -> bool:
+    if not manifest.has("render_format"):return true # older checkpoints
+    var locked=manifest.render_format
+    if not valid_render_format(locked):return false
+    return locked.width==settings.get("width") and locked.height==settings.get("height") and locked.fps==settings.get("fps")
+
 static func validate_manifest(manifest: Dictionary) -> bool:
     if manifest.get("protocol")!="Nightmare.DirectorShotExchange" or not _whole_number(manifest.get("version"),VERSION,VERSION):return false
     if not manifest.get("project_id") is String or manifest.project_id.is_empty():return false
     if not manifest.get("shots") is Array or manifest.shots.is_empty():return false
     if manifest.get("schedule","idle") not in ["idle","paused","running"]:return false
+    if manifest.has("render_format") and not valid_render_format(manifest.render_format):return false
     var ids={}
     var previous_id=""
     for i in range(manifest.shots.size()):

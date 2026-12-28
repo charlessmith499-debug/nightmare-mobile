@@ -541,27 +541,47 @@ func append_choreography(preview: Dictionary, partition: Dictionary, action_pref
         return {"error":"Choreography exceeds the four available H3 guide slots."}
     return {"added_shots":groups.size(),"total_phases":cursor,"warning":"Pose guides require rendering and physical-contact review."}
 
-## Report missing pose-guide images before a planned shot is transferred to H3.
-## This does not confuse saved pose snapshots with actual rendered image files.
-func guide_readiness_report(motion_context: bool=false) -> Dictionary:
+## Report required pose-guide images at the selected phone's actual resolution.
+## null indices means all shots; an empty array means no pending shots.
+## A continuous opening is supplied by the previous generated ending frame.
+func guide_readiness_report(motion_context: bool=false, expected_size: Vector2i=Vector2i.ZERO, indices: Variant=null) -> Dictionary:
     var budget=abi114_report(motion_context)
+    var overflow=[]
+    for number in budget.overflow_shots:
+        if indices==null or number-1 in indices:overflow.append(number)
     var missing=[]
+    var tasks=[]
     for i in range(shots.size()):
+        if indices!=null and i not in indices:continue
         var shot=shots[i]
         var continuation=i>0 and shot.transition=="continuous"
         var absent=[]
-        if not continuation and not _guide_exists(str(shot.start_guide)):
+        if not continuation and not guide_matches_size(str(shot.start_guide),expected_size):
             absent.append("start")
-        if not _guide_exists(str(shot.end_guide)):
-            absent.append("end")
-        for key in shot.keyframes:
-            if not _guide_exists(str(key.get("guide",""))):
+            tasks.append({"shot":i,"side":"start","scene":shot.start})
+        for j in range(shot.keyframes.size()):
+            var key=shot.keyframes[j]
+            if not guide_matches_size(str(key.get("guide","")),expected_size):
                 absent.append("frame "+str(key.frame))
+                tasks.append({"shot":i,"side":"key","key_index":j,"scene":key.scene})
+        if not guide_matches_size(str(shot.end_guide),expected_size):
+            absent.append("end")
+            tasks.append({"shot":i,"side":"end","scene":shot.end})
         if not absent.is_empty():
             missing.append({"shot":i+1,"missing":absent})
-    return {"ready":missing.is_empty() and budget.overflow_shots.is_empty(),"missing_guides":missing,"overflow_shots":budget.overflow_shots}
+    return {"ready":missing.is_empty() and overflow.is_empty(),"missing_guides":missing,"overflow_shots":overflow,"tasks":tasks}
 
-## An assigned guide is only usable when its image file still exists.
-## Local asset paths must never be mistaken for successfully rendered images.
-func _guide_exists(path: String) -> bool:
-    return not path.strip_edges().is_empty() and FileAccess.file_exists(path)
+## Read only the bounded PNG header during calendar checks, not every full
+## image on the UI thread. Native staging still validates the actual pixels.
+## Vector2i.ZERO permits any valid dimensions for offline authoring.
+static func guide_matches_size(path: String, expected_size: Vector2i=Vector2i.ZERO) -> bool:
+    if path.strip_edges().is_empty():return false
+    var file=FileAccess.open(path,FileAccess.READ)
+    if file==null or file.get_length()<45:return false
+    if file.get_buffer(8)!=PackedByteArray([137,80,78,71,13,10,26,10]):return false
+    file.big_endian=true
+    if file.get_32()!=13 or file.get_buffer(4)!=PackedByteArray([73,72,68,82]):return false
+    var width=file.get_32()
+    var height=file.get_32()
+    if width<1 or height<1 or width>4096 or height>4096:return false
+    return expected_size==Vector2i.ZERO or expected_size==Vector2i(width,height)

@@ -1255,10 +1255,10 @@ func _try_begin_joint_drag(screen_position: Vector2) -> bool:
     return true
 
 func _input(_event):
-    if capturing:get_viewport().set_input_as_handled()
+    if capturing or guide_batch_active:get_viewport().set_input_as_handled()
 
 func _unhandled_input(event):
-    if capturing:return
+    if capturing or guide_batch_active:return
     if event is InputEventMouseButton:
         if event.button_index==MOUSE_BUTTON_WHEEL_UP and event.pressed:camera_distance-=.4;_update_camera()
         elif event.button_index==MOUSE_BUTTON_WHEEL_DOWN and event.pressed:camera_distance+=.4;_update_camera()
@@ -1354,7 +1354,9 @@ func restore_snapshot(data: Dictionary) -> bool:
         if not row.get("locked_joints",{}) is Dictionary:return false
         ids[id]=true
     if data.get("background","")!="" and not FileAccess.file_exists(data.background):return false
-    for i in items:i.node.queue_free()
+    for i in items:
+        i.node.get_parent().remove_child(i.node)
+        i.node.queue_free()
     items.clear()
     for row in data.items:
         var pos=Vector3(row.position[0],row.position[1],row.position[2])
@@ -3488,14 +3490,32 @@ func _plan_spin_shots() -> void:
     _load_boundary("start")
     _message("Planned "+str(result.added_shots)+" continuous spin shots. Review poses, render guides and verify contacts before H3 export.")
 
+## A project's original requests are immutable. Only unpublished pending
+## shots may have guide pixels regenerated for new phone dimensions.
+func _editable_guide_shots() -> Array[int]:
+    var indices: Array[int]=[]
+    var manifest=exchange_manifest
+    if manifest.is_empty():manifest=ShotExchange.load_manifest(_project_manifest_path())
+    if manifest.is_empty():
+        for i in range(timeline.shots.size()):indices.append(i)
+    elif manifest.get("project_id")==project_id and manifest.shots.size()==timeline.shots.size():
+        for i in range(manifest.shots.size()):
+            var record=manifest.shots[i]
+            if record.status=="pending" and not FileAccess.file_exists(_exchange_original_request_path(record)):indices.append(i)
+    return indices
+
+func _phone_guide_size() -> Vector2i:
+    var settings=director_bridge.phone_settings()
+    return Vector2i.ZERO if settings.is_empty() else Vector2i(int(settings.width),int(settings.height))
+
 ## Give the user a precise list of guides still requiring rendering.
 func _check_pose_guides() -> void:
     if timeline.shots.is_empty():
         _message("No shots to inspect.")
         return
-    var report=timeline.guide_readiness_report(false)
+    var report=timeline.guide_readiness_report(false,_phone_guide_size(),_editable_guide_shots())
     if report.ready:
-        _message("All shot boundaries and intermediate poses have guide references within the four-guide budget.")
+        _message("All pending shot guides are ready within the four-guide budget.")
         return
     var details=[]
     for entry in report.missing_guides:
@@ -3503,64 +3523,67 @@ func _check_pose_guides() -> void:
     if not report.overflow_shots.is_empty():
         details.append("Guide overflow in shots "+str(report.overflow_shots))
     var dialog=AcceptDialog.new()
-    dialog.title="Pose guides still needed"
+    dialog.title="Missing or incorrectly sized pose guides"
     dialog.dialog_text="\n".join(details)
     add_child(dialog)
     dialog.confirmed.connect(dialog.queue_free)
     dialog.canceled.connect(dialog.queue_free)
     dialog.popup_centered_ratio(0.7)
 
-## Render missing guide PNGs with the shot camera, without replacing pose snapshots.
-## Stage guide paths first and update the timeline only after every capture succeeds.
+## Render missing or wrong-size guide PNGs from saved poses at the phone's
+## resolution. Never resize old pixels or rewrite an immutable request.
 var guide_batch_active=false
 
-func _render_missing_pose_guides() -> void:
+func _render_missing_pose_guides(indices: Variant=null) -> bool:
     if capturing or guide_batch_active:
         _message("A guide capture is already running.")
-        return
+        return false
     if timeline.shots.is_empty():
         _message("Create shots before rendering guides.")
-        return
-    var budget=timeline.abi114_report(false)
-    if not budget.overflow_shots.is_empty():
-        _message("Reduce intermediate poses in shots "+str(budget.overflow_shots)+" before rendering.")
-        return
+        return false
+    var allowed=_editable_guide_shots()
+    if indices==null:indices=allowed
+    for index in indices:
+        if index not in allowed:return false
+    var target=_phone_guide_size()
+    var report=timeline.guide_readiness_report(false,target,indices)
+    if not report.overflow_shots.is_empty():
+        _message("Reduce intermediate poses in shots "+str(report.overflow_shots)+" before rendering.")
+        return false
+    if report.tasks.is_empty():
+        return true
     _commit_fields()
     var original=snapshot()
-    var tasks=[]
-    for i in range(timeline.shots.size()):
-        var shot=timeline.shots[i]
-        if (i==0 or shot.transition=="cut") and not FileAccess.file_exists(str(shot.start_guide)):
-            tasks.append({"shot":i,"side":"start","scene":shot.start.duplicate(true)})
-        for j in range(shot.keyframes.size()):
-            var key=shot.keyframes[j]
-            if not FileAccess.file_exists(str(key.get("guide",""))):
-                tasks.append({"shot":i,"side":"key","key_index":j,"scene":key.scene.duplicate(true)})
-        if not FileAccess.file_exists(str(shot.end_guide)):
-            tasks.append({"shot":i,"side":"end","scene":shot.end.duplicate(true)})
-    if tasks.is_empty():
-        _message("All required pose-guide image files are present.")
-        return
+    var original_timeline=timeline.to_dict()
+    var original_project=project_id
+    var original_selection=shot_index
+    var tasks=report.tasks.duplicate(true)
     guide_batch_active=true
     var staged=[]
     var failure=""
     for task in tasks:
+        if project_id!=original_project or timeline.to_dict()!=original_timeline or _phone_guide_size()!=target:
+            failure="Project or phone settings changed during guide preparation."
+            break
         if not restore_snapshot(task.scene):
             failure="Cannot restore the saved pose for shot "+str(task.shot+1)+"."
             break
         var guide=await _capture_guide()
-        if guide.is_empty():
-            failure="Could not capture the pose image for shot "+str(task.shot+1)+"."
+        if not Timeline.guide_matches_size(guide,target):
+            failure="Could not capture the correctly sized pose image for shot "+str(task.shot+1)+"."
             break
         staged.append({"task":task,"guide":guide})
-    var restored=restore_snapshot(original)
+    var unchanged=project_id==original_project and timeline.to_dict()==original_timeline and _phone_guide_size()==target and shot_index==original_selection
+    var restored=project_id==original_project and restore_snapshot(original)
     guide_batch_active=false
-    if not restored:
-        _message("Guide capture stopped: could not restore the editor scene. No timeline guides changed.")
-        return
-    if not failure.is_empty():
-        _message(failure+" Existing guide assignments preserved.")
-        return
+    if not restored or not unchanged or not failure.is_empty():
+        _message(failure if not failure.is_empty() else "Guide preparation interrupted. Existing assignments preserved.")
+        return false
+    for result in staged:
+        var task=result.task
+        if task.shot not in _editable_guide_shots():
+            _message("Shot became immutable during guide preparation.")
+            return false
     for result in staged:
         var task=result.task
         var shot=timeline.shots[task.shot]
@@ -3572,7 +3595,8 @@ func _render_missing_pose_guides() -> void:
                 timeline.shots[task.shot+1].start_guide=result.guide
         else:
             shot.keyframes[task.key_index].guide=result.guide
-    _message("Rendered "+str(staged.size())+" missing pose-guide images. Review before sending to H3.")
+    _message("Prepared "+str(staged.size())+" pose guides at the current capture resolution.")
+    return true
 
 func _capture_keyframe():
     if guide_batch_active:return
@@ -3976,6 +4000,13 @@ func _render_block_reason() -> String:
         return "Wait for authenticated phone H3 settings before rendering."
     if director_bridge.phone_settings().is_empty():
         return "The phone has not verified an available H3 runtime."
+    return _render_format_reason(exchange_manifest)
+
+func _render_format_reason(manifest: Dictionary) -> String:
+    var settings=director_bridge.phone_settings()
+    if not ShotExchange.render_format_matches(manifest,settings):
+        var format=manifest.render_format
+        return "Restore the phone to %dx%d at %d fps to continue this film without changing retained clips." % [int(format.width),int(format.height),int(format.fps)]
     return ""
 
 func _save_schedule(candidate: Dictionary) -> bool:
@@ -3996,13 +4027,24 @@ func _render_project() -> void:
     if timeline.shots.is_empty() or not timeline.dialogue_issues().is_empty():
         _message("Create shots and check dialogue assignments before rendering.")
         return
+    var retained=exchange_manifest
+    if retained.is_empty():retained=ShotExchange.load_manifest(_project_manifest_path())
+    reason=_render_format_reason(retained)
+    if reason!="":
+        _message(reason)
+        return
     # Pasted shot calendars and newly created scenes can have saved poses
     # without guide images. Prepare them automatically on Render.
-    if not timeline.guide_readiness_report().ready:
-        await _render_missing_pose_guides()
-        if not timeline.guide_readiness_report().ready:
-            _message("Could not prepare all shot guides. Check saved poses.")
+    var pending=_editable_guide_shots()
+    if not timeline.guide_readiness_report(false,_phone_guide_size(),pending).ready:
+        if not await _render_missing_pose_guides(pending):
             return
+    # During capture the phone can disconnect or switch to a new sampling node.
+    reason=_render_block_reason()
+    if reason!="":
+        _message(reason)
+        return
+    if not timeline.guide_readiness_report(false,_phone_guide_size(),pending).ready:return
     if not save_scene():return
     exchange_manifest={}
     _exchange_prepare()
@@ -4016,6 +4058,13 @@ func _render_project() -> void:
     var candidate=exchange_manifest.duplicate(true)
     candidate.schedule="running"
     candidate.soundtrack_uri=soundtrack_path
+    var formats=director_bridge.phone_settings()
+    if not candidate.has("render_format") and not formats.is_empty():
+        var format={"width":formats.width,"height":formats.height,"fps":formats.fps}
+        if not ShotExchange.valid_render_format(format):
+            _message("The current phone video format cannot be assembled into a Director MP4.")
+            return
+        candidate.render_format=format
     if _save_schedule(candidate):_advance_schedule(true)
 
 func _pause_schedule() -> void:
@@ -4027,9 +4076,12 @@ func _pause_schedule() -> void:
     if _save_schedule(candidate):_message("Queue paused. Active phone work may finish. Press Render to resume.")
 
 func _advance_schedule(recover: bool=false) -> void:
+    if capturing or guide_batch_active:return
     if exchange_manifest.get("schedule")!="running" or exchange_manifest.get("project_id")!=project_id:return
     var reason=_render_block_reason()
-    if reason!="":return
+    if reason!="":
+        if not _render_format_reason(exchange_manifest).is_empty() and not director_bridge.phone_settings().is_empty():_message(reason)
+        return
     if not recover:
         for record in exchange_manifest.shots:
             if record.status=="generating":return
@@ -4044,9 +4096,25 @@ func _advance_schedule(recover: bool=false) -> void:
             # A recovery dispatch restores only the exact original revision.
             if recover:_dispatch_shot(step.index)
         "dispatch":
-            if not timeline.guide_readiness_report().ready or not timeline.dialogue_issues().is_empty():
+            if not timeline.dialogue_issues().is_empty():
                 _pause_schedule()
-                _message("Check shot guides and dialogue assignments, then press Render.")
+                _message("Check dialogue assignments, then press Render.")
+                return
+            # A future shot may have been edited while another was rendering.
+            # Prepare only this pending shot and never overwrite prior guides.
+            if not timeline.guide_readiness_report(false,_phone_guide_size(),[step.index]).ready:
+                if not await _render_missing_pose_guides([step.index]):
+                    _pause_schedule()
+                    return
+                if not _render_block_reason().is_empty():return
+                if exchange_manifest.get("schedule")!="running" or not _exchange_require_manifest():return
+                step=ShotScheduler.plan(exchange_manifest,timeline.wire_dict(),"")
+                if step.action!="dispatch":return
+                if not timeline.guide_readiness_report(false,_phone_guide_size(),[step.index]).ready:return
+            # If a pending shot was edited, its durable scene must agree with
+            # the original SHOT_READY request after process death.
+            if not save_scene():
+                _pause_schedule()
                 return
             if not ShotExchange.same_wire_payload(step.checkpoint,exchange_manifest) and not _save_schedule(step.checkpoint):return
             _dispatch_shot(step.index)
