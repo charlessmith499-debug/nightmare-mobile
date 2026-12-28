@@ -3574,7 +3574,10 @@ func _master_h3_prompt():
             _message(result.error)
         else:
             _refresh_shots()
-            _message("Updated "+str(result.sections.size())+" H3 sections and "+str(result.shots)+" numbered shots. Existing pose guides retained.")
+            if not save_scene():
+                _message("H3 sections imported, but automatic project recovery save failed.")
+            else:
+                _message("Updated "+str(result.sections.size())+" H3 sections and "+str(result.shots)+" numbered shots. Existing pose guides retained.")
         dialog.queue_free()
     )
     dialog.canceled.connect(dialog.queue_free)
@@ -3614,7 +3617,10 @@ func _h3_sections():
             _refresh_shots()
             baseline.merge(H3PromptImport.editable_sections(timeline),true)
             for key in editors:editors[key].text=baseline[key]
-            _message("Saved "+str(changed.size())+" H3 sections.")
+            if not save_scene():
+                _message("H3 section edits applied, but automatic project recovery save failed.")
+            else:
+                _message("Saved "+str(changed.size())+" H3 sections.")
         else:_message(result.error)
     )
     dialog.add_child(layout);add_child(dialog)
