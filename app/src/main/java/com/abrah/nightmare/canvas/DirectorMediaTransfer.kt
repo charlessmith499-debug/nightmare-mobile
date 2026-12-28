@@ -77,6 +77,13 @@ internal object DirectorMediaTransfer {
         }
         if (final.isFile) return final
         val part = privateFile(cache.canonicalFile, final.name + ".part")
+        // A crash may occur after the final chunk was fsynced but before
+        // rename. Promote the already complete, hash-verified partial without
+        // requesting an out-of-range offset or destroying recovered bytes.
+        if (part.isFile && part.length() in 1..MAX_ASSET_BYTES.toLong() && hash(part) == digest) {
+            check(part.renameTo(final)) { "Cannot commit recovered Director soundtrack" }
+            return final
+        }
         var verified = false
         for (attempt in 0..1) {
             java.io.RandomAccessFile(part, "rw").use { file ->
