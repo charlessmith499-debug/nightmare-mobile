@@ -2754,22 +2754,25 @@ func _pose_from_shot_text() -> void:
     var instruction=action_field.text if action_field!=null else str(timeline.shots[shot_index].action)
     var actors=_pose_actor_scope()
     var addressed=[]
+    # Reuse the same actor/subject/label parser that guards individual poses.
+    # An S1/S2 mention alone is not enough: only independently scoped
+    # instructions may change an actor, and an unknown S-number blocks all.
+    var mentioned=PoseText.mentions(instruction,actors)
+    if mentioned.any(func(id):return str(id).begins_with("unknown:")):
+        _message("Shot refers to an unknown subject. Correct S-number assignments first.")
+        return
     for actor in actors:
-        var code=str(actor.code)
-        var matcher=RegEx.new()
-        matcher.compile("(?i)(?<![a-z0-9])"+code+"(?![a-z0-9])")
-        if matcher.search(instruction)!=null:
+        var scoped=PoseText.selected(instruction,actors,str(actor.id))
+        if str(actor.id) in mentioned and not str(scoped.text).strip_edges().is_empty():
             addressed.append(actor)
     if addressed.size()>1:
-        # Require the established PoseText scoping parser to disambiguate
-        # each actor. Never apply the entire multi-actor prompt to one body.
+        var applied=0
         for actor in addressed:
             var item=_find(str(actor.id))
             if item.is_empty() or item.kind!="actor":continue
-            var scoped=PoseText.selected(instruction,actors,item.id)
-            if not str(scoped.text).strip_edges().is_empty():
-                _apply_pose_instruction(item,instruction)
-        _message("Applied individually scoped shot instructions to "+str(addressed.size())+" actors. Refine poses manually.")
+            _apply_pose_instruction(item,instruction)
+            applied+=1
+        _message("Processed separately scoped pose instructions for "+str(applied)+" actors. Refine manually.")
         return
     var item=_find(selected_id)
     if item.is_empty() or item.kind!="actor":
