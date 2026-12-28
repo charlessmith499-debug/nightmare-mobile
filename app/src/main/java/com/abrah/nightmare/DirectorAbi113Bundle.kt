@@ -75,7 +75,17 @@ internal object DirectorAbi113Bundle {
             // to the temporary path. Do not accept an empty rollback directory
             // as recovery success while that displaced original still exists.
             if (!backup.exists()) {
-                if (orphan.exists()) restored = false
+                // An absent original must be recorded before any replacement
+                // is installed. Otherwise a crash leaves the new library
+                // looking like an ordinary pre-existing runtime file.
+                val absent = File(rollback, name + ".original-absent")
+                val target = File(runtime, name)
+                if (!absent.isFile || orphan.exists() ||
+                    (target.exists() && !target.delete())) {
+                    restored = false
+                } else if (!absent.delete()) {
+                    restored = false
+                }
                 continue
             }
             val target = File(runtime, name)
@@ -199,8 +209,15 @@ internal object DirectorAbi113Bundle {
             try {
                 for (name in required) {
                     val original = File(runtime, name)
-                    if (original.exists() && !original.renameTo(File(rollback, name))) {
-                        throw IOException("Cannot preserve existing runtime $name")
+                    if (original.exists()) {
+                        if (!original.renameTo(File(rollback, name))) {
+                            throw IOException("Cannot preserve existing runtime $name")
+                        }
+                    } else {
+                        // Durable absence record distinguishes a new ABI 113
+                        // library from an original that must be restored.
+                        val absent = File(rollback, name + ".original-absent")
+                        absent.outputStream().use { it.fd.sync() }
                     }
                     moved.add(name)
                 }
@@ -243,8 +260,11 @@ internal object DirectorAbi113Bundle {
                 for (name in moved) File(runtime, name).delete()
                 for (name in moved) {
                     val old = File(rollback, name)
+                    val absent = File(rollback, name + ".original-absent")
                     if (old.exists() && !old.renameTo(File(runtime, name))) {
                         failure.addSuppressed(IOException("Failed restoring $name"))
+                    } else if (absent.exists() && !absent.delete()) {
+                        failure.addSuppressed(IOException("Failed clearing absent-original record for $name"))
                     }
                 }
                 BackendProcess.forgetRuntime()
