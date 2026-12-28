@@ -38,7 +38,7 @@ class DirectorMediaTransferTest {
             partial.writeBytes(content.copyOfRange(0, 32768))
             val file = requireNotNull(DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key, fetch))
             assertArrayEquals(content, file.readBytes())
-            assertEquals(2, calls)
+            assertEquals(3, calls) // boundary chunk is revalidated after restart
             assertEquals(file, DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key) {
                 throw AssertionError("verified soundtrack must not download twice")
             })
@@ -51,6 +51,25 @@ class DirectorMediaTransferTest {
             assertFalse(partial.exists())
             recovered.delete()
             partial.delete()
+            // A corrupted complete-size partial must restart inside the
+            // source rather than asking for the forbidden offset == EOF.
+            val exact = ByteArray(32768) { (it % 191).toByte() }
+            val exactHash = MessageDigest.getInstance("SHA-256").digest(exact)
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            val exactRequest = JSONObject(request.toString()).put("soundtrack_sha256", exactHash)
+            val exactPart = File(root, exactHash + ".wav.part")
+            exactPart.writeBytes(ByteArray(32768) { 0 })
+            var exactCalls = 0
+            val repaired = DirectorMediaTransfer.downloadAssemblySoundtrack(root, exactRequest, key) { query ->
+                exactCalls++
+                assertEquals(0, query.getInt("offset"))
+                JSONObject().put("type", "ASSEMBLY_AUDIO_CHUNK").put("project_id", "project")
+                    .put("assembly_id", key).put("sha256", exactHash).put("offset", 0)
+                    .put("bytes", exact.size).put("eof", true)
+                    .put("base64", Base64.getEncoder().encodeToString(exact))
+            }
+            assertEquals(1, exactCalls)
+            assertArrayEquals(exact, requireNotNull(repaired).readBytes())
             assertThrows(IllegalArgumentException::class.java) {
                 DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key) { query ->
                     fetch(query).put("assembly_id", "wrong")
