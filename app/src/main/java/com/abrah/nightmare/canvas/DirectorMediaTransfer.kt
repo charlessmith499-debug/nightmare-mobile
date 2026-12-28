@@ -71,7 +71,7 @@ internal object DirectorMediaTransfer {
         val project = request.getString("project_id")
         require(id.matches(project))
         require(cache.isDirectory || cache.mkdirs())
-        val final = privateFile(cache.canonicalFile, "$"+"{digest}.$"+"{ext}")
+        val final = privateFile(cache.canonicalFile, digest + "." + ext)
         if (final.exists() && (!final.isFile || final.length() !in 1..MAX_ASSET_BYTES.toLong() || hash(final) != digest)) {
             require(final.isFile && final.delete())
         }
