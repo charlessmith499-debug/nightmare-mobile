@@ -1696,14 +1696,21 @@ func _load_project_path(path: String):
         # Assign a new ID to prevent collision with a previous phone lease.
         data.project_id=_new_project_id()
         if _apply_loaded_project(data,false):
-            save_scene()
-            _message("Editable backup opened as a new project copy. Original render checkpoints remain separate.")
+            if not save_scene():
+                _message("Editable backup opened, but automatic project recovery save failed.")
+            else:
+                _message("Editable backup opened as a new project copy. Original render checkpoints remain separate.")
         return
     var data=_read_saved_project(path)
     if data.is_empty():
         _message("Selected file is not a valid Director project")
         return
-    _apply_loaded_project(data,false)
+    if _apply_loaded_project(data,false):
+        # A project opened through Android Files must become the durable
+        # recovery target immediately. Otherwise a process restart silently
+        # reopens the previously active project from the shared latest slot.
+        if not save_scene():
+            _message("Project opened, but automatic project recovery save failed.")
 
 func load_scene():
     if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active:
