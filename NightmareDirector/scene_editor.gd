@@ -3339,7 +3339,13 @@ func _new_shot(new_scene: bool):
     if shot_index<0:return
     _refresh_shots()
     _load_boundary("start")
-    if shot_index==0 or new_scene:await _capture_boundary("start")
+    if shot_index==0 or new_scene:
+        await _capture_boundary("start")
+    # A newly added shot must survive an Android process death even when
+    # the user has not pressed Render or manually saved the project.
+    if not save_scene():
+        _message("New shot created but automatic project save failed.")
+        return
     _message("Shot "+str(shot_index+1)+" · "+("new scene start captured." if new_scene or shot_index==0 else "start inherits previous end.")+" Edit scene, then Set end.")
 
 func _load_boundary(side: String):
@@ -3356,7 +3362,14 @@ func _capture_boundary(side: String):
     var state=snapshot()
     var index=shot_index
     var guide=await _capture_guide()
-    timeline.set_boundary(index,side,state,guide)
+    if not timeline.set_boundary(index,side,state,guide):
+        _message("Shot boundary was not accepted.")
+        return
+    # Save the complete editable project, not only the generated guide image:
+    # a restart must recover the pose, shot order and dialogue together.
+    if not save_scene():
+        _message("Pose captured but project recovery save failed.")
+        return
     _message("Saved shot "+str(index+1)+" "+side+(" and guide image." if guide!="" else " state (no guide image)."))
 
 # Keep the interactive preview cheap. Capture at the phone's actual pixel
