@@ -34,7 +34,7 @@ class DirectorMediaTransferTest {
                     .put("bytes", content.size).put("eof", offset + part.size == content.size)
                     .put("base64", Base64.getEncoder().encodeToString(part))
             }
-            val partial = File(root, "$"+"{digest}.wav.part")
+            val partial = File(root, digest + ".wav.part")
             partial.writeBytes(content.copyOfRange(0, 32768))
             val file = requireNotNull(DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key, fetch))
             assertArrayEquals(content, file.readBytes())
