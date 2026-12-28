@@ -89,9 +89,10 @@ internal object DirectorAssembly {
             // audio. Frame count and video codec alone cannot establish that
             // the final MP4 preserved the project's sound.
             val sourceHasAudio = parts.any { track(it.file, "audio/") != null }
-            if (sourceHasAudio) {
+            val soundtrackRequested = DirectorMediaTransfer.soundtrack(cache, request) != null
+            if (sourceHasAudio || soundtrackRequested) {
                 require(track(final, "audio/") != null) {
-                    "Recovered Director film lost the source audio track"
+                    "Recovered Director film lost its required audio track"
                 }
             }
             val actual = DirectorMediaTransfer.hash(final)
