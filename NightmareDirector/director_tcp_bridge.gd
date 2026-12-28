@@ -133,6 +133,8 @@ func poll() -> void:
             _pull()
         elif message.get("type")=="ASSET_CHUNK":
             _asset_chunk(message.get("payload"))
+        elif message.get("type")=="ASSEMBLY_AUDIO_CHUNK":
+            _reply(_assembly_audio_chunk(message.get("payload")))
         elif message.get("type")=="FRAME_CHUNK":
             _reply(_return_chunk(message.get("payload")))
         elif message.get("type")=="PROJECT_COMPLETE":
@@ -449,6 +451,30 @@ func _pull() -> void:
         _reply(queued_reply)
         return
     _reply({"type":"EMPTY"})
+
+## Serve only the soundtrack bound to an immutable, queued assembly.
+## Never accept a path supplied by the phone. A reconnect can resume by hash.
+func _assembly_audio_chunk(request: Variant) -> Dictionary:
+    var error={"type":"ERROR","reason":"assembly soundtrack unavailable"}
+    if not request is Dictionary or not _ascii_token(request.get("project_id"),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128) or not Media.sha_valid(request.get("assembly_id")) or not Media.sha_valid(request.get("sha256")) or not Media.integer(request.get("offset"),0,Media.MAX_ASSET_BYTES-1):return error
+    var name="PROJECT_ASSEMBLE_%s.json" % request.assembly_id
+    var path=outgoing_dir.path_join(name)
+    if not FileAccess.file_exists(path):return error
+    var queued=JSON.parse_string(FileAccess.get_file_as_string(path))
+    if not queued is Dictionary or queued.get("type")!="PROJECT_ASSEMBLE" or queued.get("project_id")!=request.project_id or JSON.stringify(queued).sha256_text()!=request.assembly_id or queued.get("soundtrack_sha256")!=request.sha256:return error
+    var source=queued.get("soundtrack_uri","")
+    if not source is String or not source.begins_with("user://") or source.contains("..") or source.contains("\\") or not source.get_extension().to_lower() in ["wav","mp3","ogg","m4a"]:return error
+    var file=FileAccess.open(source,FileAccess.READ)
+    if file==null:return error
+    var size=file.get_length()
+    var offset=int(request.offset)
+    if size<1 or size>Media.MAX_ASSET_BYTES or offset>=size or offset%Media.CHUNK_BYTES!=0:return error
+    if FileAccess.get_sha256(source)!=request.sha256:return error
+    file.seek(offset)
+    var bytes=file.get_buffer(mini(Media.CHUNK_BYTES,size-offset))
+    if bytes.is_empty():return error
+    leases[name]=Time.get_unix_time_from_system()
+    return {"type":"ASSEMBLY_AUDIO_CHUNK","project_id":request.project_id,"assembly_id":request.assembly_id,"sha256":request.sha256,"bytes":size,"offset":offset,"eof":offset+bytes.size()==size,"base64":Marshalls.raw_to_base64(bytes)}
 
 ## Only an exact, still-queued shot revision may authorize a content hash.
 func _asset_chunk(request: Variant) -> void:
