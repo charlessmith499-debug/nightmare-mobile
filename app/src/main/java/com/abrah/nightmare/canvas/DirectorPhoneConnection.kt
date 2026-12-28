@@ -152,6 +152,8 @@ class DirectorPhoneConnection(
                                         expected: DirectorBridgeClient,
                                         cancelled: () -> Boolean): java.io.File {
         check(!closed)
+        val cache = java.io.File(appContext.cacheDir, "director-media-v1")
+        session.stageAssemblySoundtrack(envelope, expected, cache)
         return session.finishAssembly(envelope, expected) { request, key ->
             val fps = DirectorAssembly.retainedFps(outputs, request)
             DirectorAssembly.assemble(outputs, java.io.File(appContext.cacheDir, "director-media-v1"),
