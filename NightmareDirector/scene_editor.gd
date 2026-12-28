@@ -149,10 +149,11 @@ func _ready():
     # sample scene is only a first-run fallback, never a replacement for a
     # render interrupted by Android process death.
     var restored=false
-    # Headless integration fixtures must start from a clean scene, not the
-    # persistent last-project slot left by another test in the same workspace.
-    # Android and interactive desktop sessions still recover real projects.
-    if not DisplayServer.get_name()=="headless":
+    # Integration tests inject their actor fixture into loaded_assets before
+    # entering the tree. Such a fixture must not be overwritten by an unrelated
+    # saved project, including under xvfb's real graphics renderer.
+    # A normal app starts with no injected assets and still restores its work.
+    if loaded_assets.is_empty():
         var saved=_read_saved_project(SAVE_FILE)
         var from_backup=false
         if saved.is_empty():
