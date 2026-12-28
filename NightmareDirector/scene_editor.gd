@@ -2797,6 +2797,14 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
     if instruction.strip_edges().is_empty():
         _message("No unambiguous instruction for the selected actor; nothing changed.")
         return
+    # Parse independent clauses separately. A numeric bend angle or facial
+    # command in one clause must never be borrowed by another joint/action.
+    # Actor scoping is already resolved above; each clause is revalidated.
+    if instruction.contains(";"):
+        for clause in instruction.split(";",false):
+            if not clause.strip_edges().is_empty():
+                _apply_pose_instruction(item,clause.strip_edges())
+        return
     var facial=FacePose.instruction(instruction,item.get("face",{}))
     if not facial.is_empty():
         if _set_actor_face(item,facial):
