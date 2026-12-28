@@ -78,6 +78,12 @@ internal object DirectorAssembly {
             require(countFrames(requireNotNull(track(final, "video/")), fps) == expectedFrames) {
                 "Recovered Director film is incomplete"
             }
+            // A completed movie must be self-consistent with the current
+            // immutable shot formats, not merely have the expected length.
+            val recoveredVideo = requireNotNull(track(final, "video/"))
+            require(recoveredVideo.matches(requireNotNull(track(parts.first().file, "video/")))) {
+                "Recovered Director film has an incompatible video track"
+            }
             val actual = DirectorMediaTransfer.hash(final)
             if (!checksum.isFile) {
                 val recovered = File(root, "film-$key.sha256.tmp")
