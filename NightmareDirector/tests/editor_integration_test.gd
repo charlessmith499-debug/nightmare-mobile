@@ -345,8 +345,10 @@ func _run() -> void:
     # recovery slot; otherwise Android restart reopens the previous project.
     editor._load_project_path(independent)
     assert(not editor._read_saved_project(editor.SAVE_FILE).is_empty())
-    assert(editor._read_saved_project(editor.SAVE_FILE).timeline==expected_timeline)
-    assert(editor._read_saved_project(editor._project_save_path()).timeline==expected_timeline)
+    # Disk JSON returns floating-point numbers for integer-valued fields,
+    # whereas the recovered editor normalizes typed counters and keyframes.
+    assert(Exchange.same_wire_payload(editor._read_saved_project(editor.SAVE_FILE).timeline,expected_timeline))
+    assert(Exchange.same_wire_payload(editor._read_saved_project(editor._project_save_path()).timeline,expected_timeline))
     assert(editor.restore_snapshot(before))
     assert(editor.items.size()==count+1)
     assert(editor._find(actor_id).size()>0)
@@ -499,8 +501,13 @@ func _run() -> void:
     editor._connect_bridge()
     assert(editor.bridge_wanted)
     assert(not editor.wifi_direct_ready)
+    editor.bridge_token="old-token"
     editor._disconnect_bridge()
-    assert(not editor.bridge_wanted)
+    assert(not editor.bridge_wanted and not editor.wifi_direct_wanted)
+    assert(not editor.wifi_direct_ready and editor.wifi_direct_address.is_empty())
+    assert(editor.bridge_token.is_empty() and not editor.bridge_pairing_requested)
+    editor._wifi_direct_group_ready("127.0.0.1",true) # delayed Android callback
+    assert(not editor.wifi_direct_ready and not editor.director_bridge.server.is_listening())
     print("DIRECTOR_EDITOR_INTEGRATION_PASSED")
     editor.queue_free()
     quit(0)
