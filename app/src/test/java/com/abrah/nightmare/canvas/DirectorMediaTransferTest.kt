@@ -366,4 +366,120 @@ class DirectorMediaTransferTest {
             directory.deleteRecursively()
         }
     }
+    @Test(timeout = 75000) fun liveEditorRunsContinuousCalendarToFilmAcknowledgement() {
+        val binary = System.getenv("DIRECTOR_GODOT")
+        org.junit.Assume.assumeTrue(binary != null)
+        val directory = java.nio.file.Files.createTempDirectory("director-calendar").toFile()
+        val fixture = File(System.getenv("DIRECTOR_CLIP"))
+        val process = ProcessBuilder(binary, "--headless", "--path", System.getenv("DIRECTOR_PROJECT"),
+            "--script", "res://tests/phone_calendar_loopback.gd").redirectErrorStream(true).apply {
+            environment()["XDG_DATA_HOME"] = directory.absolutePath
+        }.start()
+        val transcript = File(directory,"godot.log")
+        // Drain Godot output concurrently, including any later editor errors.
+        val logger = Thread {
+            process.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { transcript.appendText(it + "\n") }
+            }
+        }.apply { isDaemon = true; start() }
+        fun waitFor(message: String) {
+            val deadline = System.nanoTime() + 25_000_000_000L
+            while (System.nanoTime() < deadline) {
+                val log = if (transcript.exists()) transcript.readText() else ""
+                check(!log.contains("SCRIPT ERROR")) { log }
+                if (log.contains(message)) return
+                if (!process.isAlive) {
+                    logger.join(1000)
+                    val last = transcript.readText()
+                    check(last.contains(message) && !last.contains("SCRIPT ERROR")) { last }
+                    return
+                }
+                Thread.sleep(50)
+            }
+            error("Godot did not reach $message: " + transcript.takeIf { it.exists() }?.readText())
+        }
+        try {
+            waitFor("DIRECTOR_CALENDAR_READY")
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"calendar-loopback-123"}"""
+            val outputs = File(directory,"retained")
+            val lease = DirectorPendingLease(File(directory,"lease.json"))
+            val states = mutableListOf<String>()
+            val settings = DirectorH3WireRequest.Settings(256,256,56,24)
+            DirectorBridgeSession { states.add(it) }.use { session ->
+                session.setPairing(pairing)
+                session.onGroupOwner("127.0.0.1")
+                assertEquals("connected", states.last())
+                session.sendSettings(256,256,56,24.0)
+                fun next(): JSONObject {
+                    val deadline = System.nanoTime() + 15_000_000_000L
+                    while (System.nanoTime() < deadline) {
+                        DirectorQueuePreflight.accept(session.pull(),lease)?.let { return it }
+                        Thread.sleep(50)
+                    }
+                    error("Tablet did not advance its real calendar: " + transcript.readText())
+                }
+                var previousFrame: ByteArray? = null
+                for (index in 0..1) {
+                    val shot = next().getJSONObject("payload")
+                    assertEquals("shot_000" + (index+1), shot.getString("shot_id"))
+                    assertEquals(1,shot.getInt("revision"))
+                    assertNotNull(lease.load())
+                    val media = session.downloadQueuedMedia(shot, File(directory,"downloads"))
+                    val prepared = DirectorH3WireRequest.prepareLive(shot, media, settings,
+                        File(directory,"native-output.nmv1").absolutePath)
+                    val prompt = prepared.wire.getString("prompt")
+                    assertTrue(prompt.contains("Two-shot calendar fixture"))
+                    assertEquals(2,prepared.wire.getJSONArray("director_identities").length())
+                    if (index == 0) {
+                        assertTrue(prompt.contains("Ready to begin."))
+                        assertTrue(prompt.contains("Track left"))
+                        assertEquals(27,prepared.wire.getJSONArray("timed_guides").getJSONObject(0).getInt("frame"))
+                    } else {
+                        assertTrue(prompt.contains("Revised: continue past the chair"))
+                        assertTrue(prompt.contains("Keep going."))
+                        assertArrayEquals(requireNotNull(previousFrame),Base64.getDecoder().decode(prepared.wire.getString("image")))
+                    }
+                    val actor = shot.getJSONObject("references").getJSONArray("characters").getJSONObject(index)
+                    val returned = requireNotNull(media[actor.getString("reference")])
+                    val returnedBytes = returned.readBytes()
+                    previousFrame = returnedBytes
+                    assertFalse(returnedBytes.contentEquals(Base64.getDecoder().decode(prepared.wire.getString("end_image"))))
+                    val result = JSONObject().put("type","SHOT_COMPLETE").put("version",1)
+                        .put("project_id",shot.getString("project_id")).put("shot_id",shot.getString("shot_id"))
+                        .put("revision",1).put("clip_uri","phone://calendar/" + shot.getString("shot_id"))
+                        .put("ending_frames",JSONArray().put("end.png"))
+                    session.sendRenderStatus(shot.getString("project_id"),"rendering",shot.getString("shot_id"),50,1)
+                    assertEquals("RECEIVED",session.submitRenderedShot(result,listOf(returned),fixture,outputs).getString("type"))
+                    lease.clear(shot)
+                    assertNull(lease.load())
+                }
+                val assembly = next()
+                assertEquals("PROJECT_ASSEMBLE",assembly.getJSONObject("payload").getString("type"))
+                val final = session.finishAssembly(assembly,session.workerClient()) { request, _ ->
+                    val parts = DirectorMediaTransfer.assemblyParts(outputs,request)
+                    assertEquals(listOf(false,true),parts.map { it.continuous })
+                    assertEquals(listOf(55,56),DirectorMediaTransfer.spans(parts,listOf(56,56),24).map { it.frames })
+                    // The actual Android MediaCodec/MediaMuxer requires a device.
+                    // Generate a real fixture film with ffmpeg to exercise the
+                    // live completion handshake, not certify Android encoding.
+                    val film = File(directory,"calendar.mp4")
+                    val ff = ProcessBuilder("ffmpeg","-v","error","-y","-i",parts[0].file.absolutePath,
+                        "-i",parts[1].file.absolutePath,"-filter_complex",
+                        "[0:v]trim=end_frame=55,setpts=PTS-STARTPTS[a];[1:v]setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0[v]",
+                        "-map","[v]","-c:v","mpeg4",film.absolutePath).redirectErrorStream(true).start()
+                    val report = ff.inputStream.bufferedReader().readText()
+                    assertEquals(report,0,ff.waitFor())
+                    film
+                }
+                waitFor("DIRECTOR_CALENDAR_COMPLETE " + DirectorMediaTransfer.hash(final))
+                assertTrue(final.length() > 0)
+            }
+            assertEquals(0,process.waitFor())
+        } finally {
+            process.destroyForcibly().waitFor()
+            logger.join(1000)
+            directory.deleteRecursively()
+        }
+    }
+
 }
