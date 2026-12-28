@@ -30,6 +30,13 @@ internal object DirectorFilmPlayback {
             retriever.setDataSource(film.absolutePath)
             require((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L) > 0L) { "Director film has no playable duration" }
+            require(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes" &&
+                (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                    ?.toIntOrNull() ?: 0) > 0 &&
+                (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                    ?.toIntOrNull() ?: 0) > 0) {
+                "Director film has no valid video track"
+            }
         } finally {
             retriever.release()
         }
