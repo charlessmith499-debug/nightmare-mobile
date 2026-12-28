@@ -60,7 +60,13 @@ internal object DirectorAbi113Bundle {
      */
     @Synchronized
     fun recoverInterruptedActivation(context: Context): Boolean {
-        val runtime = BackendProcess.runtimeDir(context)
+        val recovered = recoverInterruptedFiles(BackendProcess.runtimeDir(context))
+        BackendProcess.forgetRuntime()
+        return recovered
+    }
+
+    /** File-only recovery entry point also exercised by JVM crash regressions. */
+    internal fun recoverInterruptedFiles(runtime: File): Boolean {
         val rollback = File(runtime, ".director-abi113-rollback")
         if (!rollback.exists()) return true
         // A successful activation removes its backup directory only after
@@ -108,7 +114,6 @@ internal object DirectorAbi113Bundle {
             }
         }
         if (restored && rollback.listFiles().orEmpty().isEmpty()) rollback.deleteRecursively()
-        BackendProcess.forgetRuntime()
         return restored
     }
 
