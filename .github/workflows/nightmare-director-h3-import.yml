@@ -31,6 +31,7 @@ on:
       - 'tools/foxlet-overrides.patch'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorShotArchiveTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorPendingLeaseTest.kt'
+      - 'app/src/test/java/com/abrah/nightmare/DirectorAbi113RecoveryTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorQueuePreflightTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt'
@@ -61,4 +62,4 @@ jobs:
           bash tools/build_foxlet.sh
           test -s app/libs/foxlet-release.aar
       - name: Compile Nightmare Mobile Kotlin importer
-        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests com.abrah.nightmare.canvas.DirectorShotArchiveTest --tests com.abrah.nightmare.canvas.DirectorQueuePreflightTest --tests com.abrah.nightmare.canvas.DirectorPendingLeaseTest --tests com.abrah.nightmare.canvas.DirectorBridgeClientTest --tests com.abrah.nightmare.canvas.DirectorMediaTransferTest -PdirectorImporterOnly --no-daemon --stacktrace
+        run: bash ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests com.abrah.nightmare.canvas.DirectorShotArchiveTest --tests com.abrah.nightmare.canvas.DirectorQueuePreflightTest --tests com.abrah.nightmare.canvas.DirectorPendingLeaseTest --tests com.abrah.nightmare.canvas.DirectorBridgeClientTest --tests com.abrah.nightmare.canvas.DirectorMediaTransferTest --tests com.abrah.nightmare.DirectorAbi113RecoveryTest -PdirectorImporterOnly --no-daemon --stacktrace
