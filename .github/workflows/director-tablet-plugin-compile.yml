@@ -1,0 +1,30 @@
+name: Director Android tablet plugin source verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'NightmareDirector/android_wifi_direct_plugin/**'
+      - '.github/workflows/director-tablet-plugin-compile.yml'
+permissions:
+  contents: read
+jobs:
+  tablet-plugin-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Install compile-only Android SDK
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile pinned Godot Android plugin without assembling an APK
+        run: gradle -p NightmareDirector/android_wifi_direct_plugin compileDebugKotlin -PGODOT_ANDROID_VERSION=4.4.1.stable --no-daemon --stacktrace

@@ -38,6 +38,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun pick_android_file(role: String) {
         if (pendingRole != null || pendingExport != null) {
+            emitSignal("android_file_cancelled")
             emitSignal("operation_error", "Finish or cancel the active Android file picker first")
             return
         }
@@ -45,7 +46,8 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         val mime = when (role) {
             "soundtrack" -> "audio/*"
             "object" -> "*/*"
-            "result", "project" -> "application/json"
+            "result" -> "application/json"
+            "project" -> "*/*"
             else -> "image/*"
         }
         // Android system Photo Picker for character and background images.
@@ -63,6 +65,8 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = mime
+                if (role == "project") putExtra(Intent.EXTRA_MIME_TYPES,
+                    arrayOf("application/json", "application/zip", "application/x-zip-compressed", "application/octet-stream"))
             }
         }
         try {
@@ -104,10 +108,8 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         if (requestCode != pickRequest && requestCode != saveRequest) return
         if (resultCode != Activity.RESULT_OK || data?.data == null) {
             if (requestCode == saveRequest) pendingExport = null
-            if (requestCode == pickRequest) {
-                pendingRole = null
-                emitSignal("android_file_cancelled")
-            }
+            if (requestCode == pickRequest) pendingRole = null
+            emitSignal("android_file_cancelled")
             return
         }
         val uri: Uri = data.data ?: return
@@ -120,39 +122,53 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 }
                 val originalExt = displayName.substringAfterLast('.', "").lowercase()
                 val ext = when {
-                    originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav", "json") -> ".$originalExt"
+                    originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav", "json", "zip") -> ".$originalExt"
                     name.contains("png") -> ".png"
                     name.contains("webp") -> ".webp"
                     name.contains("jpeg") -> ".jpg"
                     name.contains("mpeg") -> ".mp3"
                     name.contains("wav") -> ".wav"
                     name.contains("gltf-binary") -> ".glb"
+                    name.contains("zip") -> ".zip"
+                    name.contains("json") -> ".json"
                     else -> ".bin"
                 }
                 val role = pendingRole ?: error("File picker request expired")
                 val allowed = when (role) {
                     "object" -> setOf(".glb")
-                    "result", "project" -> setOf(".json")
+                    "result" -> setOf(".json")
+                    "project" -> setOf(".json", ".zip")
                     "soundtrack" -> setOf(".mp3", ".wav")
                     else -> setOf(".png", ".jpg", ".jpeg", ".webp")
                 }
                 require(ext in allowed) { "Unsupported $role file type: $ext" }
                 val dir = File(context.cacheDir, "director_imports").apply { mkdirs() }
                 val dest = File.createTempFile("selected_", ext, dir)
-                context.contentResolver.openInputStream(uri).use { input ->
-                    requireNotNull(input) { "Cannot read selected file" }
-                    FileOutputStream(dest).use { output ->
-                        val buffer = ByteArray(65536)
-                        val maxBytes = if (role == "object") 33_554_432L else if (role == "soundtrack") 200_000_000L else 33_554_432L
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            require(total <= maxBytes) { "Selected file is too large" }
-                            output.write(buffer, 0, count)
+                try {
+                    context.contentResolver.openInputStream(uri).use { input ->
+                        requireNotNull(input) { "Cannot read selected file" }
+                        FileOutputStream(dest).use { output ->
+                            val buffer = ByteArray(65536)
+                            val maxBytes = when {
+                                role == "project" && ext == ".zip" -> 603_979_776L
+                                role == "soundtrack" -> 200_000_000L
+                                else -> 33_554_432L
+                            }
+                            var total = 0L
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                require(total <= maxBytes) { "Selected file is too large" }
+                                output.write(buffer, 0, count)
+                            }
+                            require(total > 0L) { "Selected file is empty" }
+                            output.fd.sync()
                         }
                     }
+                } catch (failure: Exception) {
+                    dest.delete()
+                    throw failure
                 }
                 emitSignal("android_file_selected", dest.absolutePath)
             } else {
@@ -164,6 +180,9 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                 emitSignal("android_file_saved")
             }
         } catch (e: Exception) {
+            // Clear Godot's outstanding picker role even on provider/import
+            // failures, not just when the user presses Android Back.
+            emitSignal("android_file_cancelled")
             emitSignal("operation_error", "Android file operation failed: ${e.message}")
         } finally {
             if (requestCode == saveRequest) pendingExport = null

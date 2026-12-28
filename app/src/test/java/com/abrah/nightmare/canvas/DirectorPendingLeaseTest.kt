@@ -33,6 +33,20 @@ class DirectorPendingLeaseTest {
         }
     }
 
+    @Test fun godotJsonNumericVersionCanBeJournaledWithoutAcceptingCoercions() {
+        val root = kotlin.io.path.createTempDirectory("director-lease-wire").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            val godot = shot(2).put("version", 1.0).put("revision", 2.0)
+            lease.save(godot)
+            assertEquals(2, lease.load()!!.getInt("revision"))
+            lease.clear(lease.load()!!)
+            for (bad in listOf("1", 1.5, 2, true)) {
+                assertThrows(IllegalArgumentException::class.java) { lease.save(shot().put("version", bad)) }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun damagedJournalFailsClosedRatherThanPullingAnotherShot() {
         val root = kotlin.io.path.createTempDirectory("director-lease-damage").toFile()
         try {

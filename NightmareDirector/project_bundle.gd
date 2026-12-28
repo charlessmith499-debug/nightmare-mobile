@@ -127,3 +127,190 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
     if DirAccess.rename_absolute(tmp,destination)!=OK:
         DirAccess.remove_absolute(tmp);return "Export failed: cannot commit destination."
     return "Director project exported. Per-shot H3 importer required."+(" Missing rendered guides: "+str(missing_guides.size())+"." if not missing_guides.is_empty() else "")+(" ABI114 guide limit exceeded in shots "+str(abi.overflow_shots)+"; split or edit explicitly before H3 render." if not abi.overflow_shots.is_empty() else "")
+
+# An editable backup is intentionally a different profile from the H3 render
+# interchange. It accepts empty calendars and missing guides, preserves raw
+# edits, and contains actual asset bytes rather than private Android paths.
+const BACKUP_PROFILE="Director.EditableBackup.1"
+const BACKUP_MAX_BYTES=536870912
+const BACKUP_MAX_METADATA=33554432
+const BACKUP_EXTENSIONS=["png","jpg","jpeg","webp","glb","mp3","wav"]
+
+static func _digest(bytes: PackedByteArray) -> String:
+    var h=HashingContext.new()
+    h.start(HashingContext.HASH_SHA256)
+    h.update(bytes)
+    return h.finish().hex_encode()
+
+static func _map_backup_timeline(data: Dictionary,mapping: Dictionary,assets: Dictionary) -> bool:
+    for shot in data.shots:
+        for side in ["start","end"]:
+            if not _map_scene(shot[side],mapping,assets):return false
+            var key=side+"_guide"
+            var guide: String=shot[key]
+            if not _add_asset(guide,mapping,assets):return false
+            if guide!="":shot[key]=mapping[guide]
+        for frame in shot.keyframes:
+            if not _map_scene(frame.scene,mapping,assets):return false
+            var guide: String=frame.guide
+            if not _add_asset(guide,mapping,assets):return false
+            if guide!="":frame.guide=mapping[guide]
+    return true
+
+static func write_backup(path: String,project: Dictionary) -> String:
+    var Timeline=preload("res://shot_timeline.gd")
+    var timeline=Timeline.new()
+    if project.get("schema")!=3 or not project.get("timeline") is Dictionary or not timeline.from_dict(project.timeline) or not project.get("scene") is Dictionary or not timeline.valid_capture(project.scene):return "Backup failed: invalid editable project."
+    var mapped=project.duplicate(true)
+    var mapping={}
+    var assets={}
+    if not _map_scene(mapped.scene,mapping,assets) or not _map_backup_timeline(mapped.timeline,mapping,assets):return "Backup failed: a project asset is missing."
+    var soundtrack: String=mapped.get("soundtrack","")
+    if not _add_asset(soundtrack,mapping,assets):return "Backup failed: soundtrack missing."
+    mapped.soundtrack=mapping.get(soundtrack,"")
+    var project_bytes=JSON.stringify(mapped).to_utf8_buffer()
+    if project_bytes.size()>BACKUP_MAX_METADATA:return "Backup failed: project metadata exceeds 32 MB."
+    var asset_entries={}
+    var total=project_bytes.size()
+    for name in assets:
+        var asset=assets[name]
+        if name.get_extension() not in BACKUP_EXTENSIONS:return "Backup failed: unsupported asset format."
+        total+=int(asset.bytes)
+        if total>BACKUP_MAX_BYTES:return "Backup failed: editable project exceeds 512 MB."
+        asset_entries[name]={"sha256":asset.sha256,"bytes":asset.bytes}
+    var manifest={"profile":BACKUP_PROFILE,"schema":1,"project":{"bytes":project_bytes.size(),"sha256":_digest(project_bytes)},"assets":asset_entries}
+    var manifest_bytes=JSON.stringify(manifest).to_utf8_buffer()
+    if manifest_bytes.size()>BACKUP_MAX_METADATA:return "Backup failed: asset manifest too large."
+    var destination=ProjectSettings.globalize_path(path)
+    var temporary=destination+".part"
+    var zip=ZIPPacker.new()
+    if zip.open(temporary)!=OK:return "Backup failed: cannot write ZIP."
+    var ok=_zip_entry(zip,"Metadata/manifest.json",manifest_bytes) and _zip_entry(zip,"Metadata/project.json",project_bytes)
+    for name in assets:
+        if not ok:break
+        var bytes=FileAccess.get_file_as_bytes(assets[name].source)
+        ok=bytes.size()==assets[name].bytes and _digest(bytes)==assets[name].sha256 and _zip_entry(zip,name,bytes)
+    var closed=zip.close()
+    if not ok or closed!=OK or DirAccess.rename_absolute(temporary,destination)!=OK:
+        DirAccess.remove_absolute(temporary)
+        return "Backup failed: ZIP was not committed."
+    return "Editable backup saved."
+
+static func _backup_hash(value: Variant) -> bool:
+    if not value is String or value.length()!=64:return false
+    for c in value:
+        if not "0123456789abcdef".contains(c):return false
+    return true
+
+static func _backup_size(value: Variant,maximum: int) -> bool:
+    return (value is int or value is float) and is_finite(float(value)) and value==floor(value) and value>0 and value<=maximum
+
+static func _restore_path(value: Variant,mapping: Dictionary) -> Variant:
+    if not value is String:return null
+    if value.is_empty():return ""
+    return mapping.get(value,null)
+
+static func _restore_scene_paths(scene: Variant,mapping: Dictionary) -> bool:
+    if not scene is Dictionary or not scene.get("items") is Array:return false
+    var background=_restore_path(scene.get("background",""),mapping)
+    if background==null:return false
+    scene.background=background
+    for item in scene.items:
+        if not item is Dictionary:return false
+        for key in ["reference","asset"]:
+            var path=_restore_path(item.get(key,""),mapping)
+            if path==null:return false
+            if item.has(key) or path!="":item[key]=path
+    return true
+
+static func _restore_project_paths(project: Variant,mapping: Dictionary) -> bool:
+    if not project is Dictionary or project.get("schema")!=3 or not project.get("timeline") is Dictionary or not project.timeline.get("shots") is Array:return false
+    if not _restore_scene_paths(project.get("scene"),mapping):return false
+    var soundtrack=_restore_path(project.get("soundtrack",""),mapping)
+    if soundtrack==null:return false
+    project.soundtrack=soundtrack
+    for shot in project.timeline.shots:
+        if not shot is Dictionary or not shot.get("keyframes") is Array:return false
+        for side in ["start","end"]:
+            if not _restore_scene_paths(shot.get(side),mapping):return false
+            var key=side+"_guide"
+            var guide=_restore_path(shot.get(key),mapping)
+            if guide==null:return false
+            shot[key]=guide
+        for frame in shot.keyframes:
+            if not frame is Dictionary or not _restore_scene_paths(frame.get("scene"),mapping):return false
+            var guide=_restore_path(frame.get("guide"),mapping)
+            if guide==null:return false
+            frame.guide=guide
+    return true
+
+static func _read_backup_archive(zip: ZIPReader,asset_dir: String) -> Dictionary:
+    var files: Array[String]=[]
+    var directories={}
+    for name in zip.get_files():
+        # Godot's ZIPPacker adds explicit directory records. Only these
+        # archive-owned folders are allowed, and never extract directories.
+        if name.ends_with("/"):
+            if name not in ["Metadata/","Assets/"] or directories.has(name):return {}
+            directories[name]=true
+        else:files.append(name)
+    if files.size()>10002:return {}
+    if not "Metadata/manifest.json" in files or not "Metadata/project.json" in files:return {}
+    var manifest_bytes=zip.read_file("Metadata/manifest.json")
+    if manifest_bytes.size()>BACKUP_MAX_METADATA:return {}
+    var manifest=JSON.parse_string(manifest_bytes.get_string_from_utf8())
+    if not manifest is Dictionary or manifest.get("profile")!=BACKUP_PROFILE or manifest.get("schema")!=1 or not manifest.get("project") is Dictionary or not manifest.get("assets") is Dictionary:return {}
+    var meta=manifest.project
+    if not _backup_size(meta.get("bytes"),BACKUP_MAX_METADATA) or not _backup_hash(meta.get("sha256")):return {}
+    var project_bytes=zip.read_file("Metadata/project.json")
+    if project_bytes.size()!=meta.bytes or _digest(project_bytes)!=meta.sha256:return {}
+    var project=JSON.parse_string(project_bytes.get_string_from_utf8())
+    var mapping={}
+    var total=int(meta.bytes)
+    var expected={"Metadata/manifest.json":true,"Metadata/project.json":true}
+    for name in manifest.assets:
+        var descriptor=manifest.assets[name]
+        if not name is String or not descriptor is Dictionary or not _backup_hash(descriptor.get("sha256")) or not _backup_size(descriptor.get("bytes"),200000000):return {}
+        var ext=name.get_extension()
+        if ext not in BACKUP_EXTENSIONS or name!="Assets/"+descriptor.sha256+"."+ext:return {}
+        if not name in files:return {}
+        total+=int(descriptor.bytes)
+        if total>BACKUP_MAX_BYTES:return {}
+        expected[name]=true
+        mapping[name]=asset_dir.path_join(name.get_file())
+    if files.size()!=expected.size():return {}
+    for name in files:
+        if not expected.has(name):return {}
+        expected.erase(name) # duplicate names are invalid
+    if not _restore_project_paths(project,mapping):return {}
+    var timeline=preload("res://shot_timeline.gd").new()
+    if not timeline.from_dict(project.timeline) or not timeline.valid_capture(project.scene):return {}
+    if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(asset_dir))!=OK:return {}
+    # Extract only declared, verified content-addressed files. A pre-existing
+    # asset must match the declared hash; never overwrite it with foreign data.
+    for name in manifest.assets:
+        var descriptor=manifest.assets[name]
+        var bytes=zip.read_file(name)
+        if bytes.size()!=descriptor.bytes or _digest(bytes)!=descriptor.sha256:return {}
+        var destination: String=mapping[name]
+        if FileAccess.file_exists(destination):
+            if FileAccess.get_sha256(destination)!=descriptor.sha256:return {}
+        else:
+            var temporary=destination+".part"
+            var f=FileAccess.open(temporary,FileAccess.WRITE)
+            if f==null:return {}
+            f.store_buffer(bytes);f.flush();f.close()
+            if FileAccess.get_sha256(temporary)!=descriptor.sha256 or DirAccess.rename_absolute(ProjectSettings.globalize_path(temporary),ProjectSettings.globalize_path(destination))!=OK:
+                DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary))
+                return {}
+    return project
+
+static func read_backup(path: String,asset_dir: String) -> Dictionary:
+    var source=FileAccess.open(path,FileAccess.READ)
+    if source==null or source.get_length()<=0 or source.get_length()>BACKUP_MAX_BYTES+2*BACKUP_MAX_METADATA:return {}
+    source.close()
+    var zip=ZIPReader.new()
+    if zip.open(path)!=OK:return {}
+    var project=_read_backup_archive(zip,asset_dir)
+    zip.close()
+    return project

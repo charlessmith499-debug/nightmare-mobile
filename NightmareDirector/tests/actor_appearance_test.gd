@@ -163,6 +163,19 @@ func _run():
     assert(duplicate_id!=a and editor._find(duplicate_id).wardrobe==editor._find(a).wardrobe)
     assert(editor._set_actor_wardrobe(duplicate_id,{"top":"red shirt"}))
     assert(editor._find(a).wardrobe.top=="plain white hoodie")
+    # Open a real portable editable backup through the editor, retaining
+    # identities and wardrobe while isolating the new copy's render journal.
+    var portable="user://appearance_backup_"+str(Time.get_ticks_usec())+".zip"
+    var saved={"schema":3,"project_id":project,"scene":editor.snapshot(),"timeline":editor.timeline.to_dict(),"soundtrack":""}
+    assert(Bundle.write_backup(portable,saved)=="Editable backup saved.")
+    editor._load_project_path(portable)
+    assert(editor.project_id!=project and editor.exchange_manifest.is_empty())
+    assert(editor._find(a).reference==ref_a and editor._find(a).wardrobe.top=="plain white hoodie")
+    assert(editor._find(duplicate_id).wardrobe.top=="red shirt")
+    assert(editor.timeline.shots[0].keyframes[0].note=="clothing change")
+    assert(editor.timeline.shots[0].action=="Walk across the park.")
+    assert(FileAccess.file_exists(editor._project_save_path()))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(portable))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(destination))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(red))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(green))

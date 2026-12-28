@@ -107,7 +107,7 @@ class DirectorQueuePreflightTest {
         try {
             val lease = DirectorPendingLease(File(root, "lease.json"))
             val assembly = queued(JSONObject().put("type", "PROJECT_ASSEMBLE")
-                .put("version", 1).put("project_id", "film"))
+                .put("version", 1.0).put("project_id", "film"))
             assertEquals("QUEUED", DirectorQueuePreflight.accept(assembly, lease)!!.getString("type"))
             assertNull(lease.load())
             lease.save(shot())

@@ -38,6 +38,15 @@ class DirectorMediaTransferTest {
             fun assemble() = DirectorMediaTransfer.assemblyParts(root,JSONObject(request.toString()))
             val parts = assemble()
             assertEquals(listOf(false,true),parts.map { it.continuous })
+            // Godot queue JSON can serialize its integral protocol version
+            // as 1.0, including on the final assembly request.
+            request.put("version", 1.0)
+            assertEquals(parts, DirectorMediaTransfer.assemblyParts(root,request))
+            for (bad in listOf("1",1.5,2,true)) {
+                request.put("version",bad)
+                assertThrows(IllegalArgumentException::class.java) { DirectorMediaTransfer.assemblyParts(root,request) }
+            }
+            request.put("version",1)
             val spans = DirectorMediaTransfer.spans(parts + parts.first(),listOf(56,73,39),24)
             assertEquals(listOf(55,73,39),spans.map { it.frames })
             assertEquals(listOf(0,55,128),spans.map { it.first })

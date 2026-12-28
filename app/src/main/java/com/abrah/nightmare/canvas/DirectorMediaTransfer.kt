@@ -208,7 +208,8 @@ internal object DirectorMediaTransfer {
 
     /** Resolve only the ordered revisions that the tablet independently verified. */
     fun assemblyParts(root: File, request: JSONObject): List<Part> {
-        require(request.opt("type") == "PROJECT_ASSEMBLE" && request.opt("version") == 1)
+        require(request.opt("type") == "PROJECT_ASSEMBLE")
+        integer(request.opt("version"), 1, 1)
         val clips = request.getJSONArray("clips")
         require(clips.length() in 1..256)
         return (0 until clips.length()).map { i ->

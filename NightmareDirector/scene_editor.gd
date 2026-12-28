@@ -436,12 +436,12 @@ func _create_ui():
     top.add_child(title)
     var project_row = HFlowContainer.new()
     top.add_child(project_row)
-    _button(project_row,"New",_new_project)
+    _button(project_row,"New",_new_project_from_toolbar)
     _button(project_row,"Quick start",_quick_start_prototype)
     _button(project_row,"Open",func(): _pick_file("project"))
     _button(project_row,"Recover",load_scene)
-    _button(project_row,"Save",save_scene)
-    _button(project_row,"Save as",_save_project_as)
+    _button(project_row,"Save",_save_project_as)
+    _button(project_row,"Backup ZIP",_save_editable_backup)
     _button(project_row,"Add actor",_add_actor_from_toolbar)
     _button(project_row,"Add scene",_add_scene_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
@@ -708,10 +708,35 @@ func _add_actor_from_toolbar() -> void:
     _show_panel(false)
     _message("Actor added. Select and pose the new model.")
 
+func _new_project_from_toolbar() -> void:
+    if exchange_manifest.get("schedule","")=="running":
+        _message("Pause the active render before starting another project.")
+        return
+    if capturing or guide_batch_active:
+        _message("Finish capturing the current pose first.")
+        return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="New project"
+    dialog.dialog_text="Save the current project to recovery, then create a new project and choose where to save it."
+    dialog.ok_button_text="Create project"
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active:
+            _message("Finish or pause the current render before creating a project.")
+        elif save_scene():
+            _new_project()
+            _save_project_as()
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(.8)
+
 func _new_project() -> void:
     _set_render_camera_selected(false)
     for entry in items.duplicate():
-        if is_instance_valid(entry.node): entry.node.queue_free()
+        if is_instance_valid(entry.node):
+            entry.node.get_parent().remove_child(entry.node)
+            entry.node.queue_free()
     items.clear()
     selected_id = ""
     next_id = 1
@@ -1470,10 +1495,72 @@ func _save_project_as():
         return
     if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
         wifi_direct.save_android_file(ProjectSettings.globalize_path(path),"NightmareDirector-%s.json" % project_id)
+        _message("Choose the project location in Android Files.")
     else:
-        _message("Project saved locally; native Save as requires Android")
+        var dialog=FileDialog.new()
+        dialog.title="Save Director project"
+        dialog.access=FileDialog.ACCESS_FILESYSTEM
+        dialog.file_mode=FileDialog.FILE_MODE_SAVE_FILE
+        dialog.filters=PackedStringArray(["*.json ; Director project"])
+        dialog.current_file="NightmareDirector-%s.json" % project_id
+        add_child(dialog)
+        dialog.canceled.connect(dialog.queue_free)
+        dialog.file_selected.connect(func(selected_path):
+            if DirAccess.copy_absolute(ProjectSettings.globalize_path(path),ProjectSettings.globalize_path(selected_path))==OK:
+                _message("Project saved.")
+            else:_message("Could not write selected project location; local recovery copy retained.")
+            dialog.queue_free()
+        )
+        dialog.popup_centered_ratio(.9)
+
+func _save_editable_backup() -> void:
+    if capturing or guide_batch_active:
+        _message("Finish capturing poses before creating a backup.")
+        return
+    if not save_scene():return
+    var payload=_read_saved_project(_project_save_path())
+    if payload.is_empty():return
+    var bundle=preload("res://project_bundle.gd")
+    var filename="NightmareDirector-%s-backup.zip" % project_id
+    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
+        var path="user://"+filename
+        var result=bundle.write_backup(path,payload)
+        if result!="Editable backup saved.":
+            _message(result)
+            return
+        wifi_direct.save_android_file(ProjectSettings.globalize_path(path),filename)
+        _message("Choose the editable backup location in Android Files.")
+        return
+    var dialog=FileDialog.new()
+    dialog.title="Save editable project backup"
+    dialog.access=FileDialog.ACCESS_FILESYSTEM
+    dialog.file_mode=FileDialog.FILE_MODE_SAVE_FILE
+    dialog.filters=PackedStringArray(["*.zip ; Director editable backup"])
+    dialog.current_file=filename
+    add_child(dialog)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.file_selected.connect(func(selected_path):
+        _message(bundle.write_backup(selected_path,payload))
+        dialog.queue_free()
+    )
+    dialog.popup_centered_ratio(.9)
 
 func _load_project_path(path: String):
+    if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active:
+        _message("Pause the current render and finish capturing before opening a project.")
+        return
+    if path.get_extension().to_lower()=="zip":
+        var data=preload("res://project_bundle.gd").read_backup(path,ASSET_DIR)
+        if data.is_empty():
+            _message("Invalid editable backup ZIP; current project unchanged.")
+            return
+        # Portable archives are editable copies, not phone render journals.
+        # Assign a new ID to prevent collision with a previous phone lease.
+        data.project_id=_new_project_id()
+        if _apply_loaded_project(data,false):
+            save_scene()
+            _message("Editable backup opened as a new project copy. Original render checkpoints remain separate.")
+        return
     var data=_read_saved_project(path)
     if data.is_empty():
         _message("Selected file is not a valid Director project")
@@ -1481,6 +1568,9 @@ func _load_project_path(path: String):
     _apply_loaded_project(data,false)
 
 func load_scene():
+    if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active:
+        _message("Pause the current render and finish capturing before recovering a project.")
+        return
     var data=_read_saved_project(SAVE_FILE)
     var recovered=false
     if data.is_empty():
@@ -1491,13 +1581,19 @@ func load_scene():
         return
     _apply_loaded_project(data,recovered)
 
-func _apply_loaded_project(data: Dictionary,recovered: bool):
-    if not restore_snapshot(data.scene):
-        _message("Saved project scene invalid")
-        return
-    if not timeline.from_dict(data.timeline):
+func _apply_loaded_project(data: Dictionary,recovered: bool) -> bool:
+    var candidate=Timeline.new()
+    if not candidate.from_dict(data.timeline):
         _message("Saved project timeline invalid")
-        return
+        return false
+    var previous=snapshot()
+    if not restore_snapshot(data.scene):
+        # A damaged GLB may fail after scene replacement has begun. Restore
+        # the previous editable scene rather than leaving it half-loaded.
+        restore_snapshot(previous)
+        _message("Saved project scene invalid")
+        return false
+    timeline=candidate
     soundtrack_path=str(data.get("soundtrack",""))
     # Legacy saves did not have a project identity; allocate a fresh one rather
     # than associating them with another project's render manifest.
@@ -1510,6 +1606,7 @@ func _apply_loaded_project(data: Dictionary,recovered: bool):
     _refresh_shots()
     _message("Project recovered from backup" if recovered else "Project loaded")
     if exchange_manifest.get("schedule")=="running":call_deferred("_resume_loaded_schedule",project_id)
+    return true
 
 func _resume_loaded_schedule(loaded_project: String) -> void:
     if project_id!=loaded_project:return
@@ -1598,7 +1695,8 @@ func _pick_file(role: String):
     dialog.access=FileDialog.ACCESS_FILESYSTEM
     dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
     dialog.title="Select "+role
-    if role=="result" or role=="project":dialog.filters=PackedStringArray(["*.json ; Director JSON"])
+    if role=="project":dialog.filters=PackedStringArray(["*.json, *.zip ; Director project or editable backup"])
+    elif role=="result":dialog.filters=PackedStringArray(["*.json ; Director JSON"])
     elif role=="object":dialog.filters=PackedStringArray(["*.glb ; Self-contained 3D object"])
     elif role=="soundtrack":dialog.filters=PackedStringArray(["*.wav ; WAV audio","*.mp3 ; MP3 audio"])
     else:dialog.filters=PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Images"])

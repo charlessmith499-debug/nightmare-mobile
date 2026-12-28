@@ -59,7 +59,8 @@ internal object DirectorQueuePreflight {
                 require(lease.load() == null) {
                     "Cannot assemble while an unacknowledged shot is leased"
                 }
-                require(payload.opt("version") == 1)
+                val version = payload.opt("version")
+                require(version is Number && version.toDouble() == 1.0)
                 require(payload.optString("project_id").matches(Regex("[A-Za-z0-9_-]{1,128}")))
             }
             else -> throw IllegalArgumentException("Unsupported Director queue request")

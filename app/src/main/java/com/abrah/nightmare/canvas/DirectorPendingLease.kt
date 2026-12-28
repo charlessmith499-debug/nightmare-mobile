@@ -13,8 +13,11 @@ internal class DirectorPendingLease(private val file: File) {
     private val safeId = Regex("[A-Za-z0-9_-]{1,128}")
 
     private fun validate(request: JSONObject) {
-        require(request.optString("type") == "SHOT_READY" && request.opt("version") == 1 &&
-            request.opt("require_clip") == true)
+        val version = request.opt("version")
+        // Godot parses and re-serializes JSON numbers as doubles. Accept
+        // exactly 1.0, not strings, fractions, or another protocol version.
+        require(request.optString("type") == "SHOT_READY" && version is Number &&
+            version.toDouble() == 1.0 && request.opt("require_clip") == true)
         val project = request.optString("project_id")
         val shot = request.optString("shot_id")
         val revision = request.opt("revision")
