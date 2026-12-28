@@ -1715,6 +1715,15 @@ func load_scene():
         data=_read_saved_project(SAVE_FILE+".bak")
         recovered=true
     if data.is_empty():
+        # The shared latest-project slot can be damaged independently of the
+        # per-project recovery copies. Never discard a known project simply
+        # because its shared slot and backup are both unreadable.
+        for candidate_path in [_project_save_path(),_project_save_path()+".bak"]:
+            data=_read_saved_project(candidate_path)
+            if not data.is_empty():
+                recovered=true
+                break
+    if data.is_empty():
         _message("No valid saved project or backup")
         return
     _apply_loaded_project(data,recovered)
