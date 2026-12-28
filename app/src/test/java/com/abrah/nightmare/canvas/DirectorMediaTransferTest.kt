@@ -215,6 +215,37 @@ class DirectorMediaTransferTest {
         } finally { directory.deleteRecursively() }
     }
 
+
+    @Test fun resumedMediaTransferRejectsCrossRevisionChunkAndPreservesVerifiedPrefix() {
+        val directory = java.nio.file.Files.createTempDirectory("director-cross-revision").toFile()
+        try {
+            var reads = 0
+            assertThrows(java.io.EOFException::class.java) {
+                DirectorMediaTransfer.download(payload(), directory) { request ->
+                    if (++reads == 2) throw java.io.EOFException("connection interrupted")
+                    reply(request)
+                }
+            }
+            val partial = File(directory, "$hash.png.part")
+            assertEquals(DirectorMediaTransfer.CHUNK_BYTES.toLong(), partial.length())
+            val prefix = partial.readBytes()
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorMediaTransfer.download(payload(), directory) { request ->
+                    reply(request).put("revision", 3)
+                }
+            }
+            assertArrayEquals(prefix, partial.readBytes())
+            val offsets = mutableListOf<Int>()
+            val recovered = DirectorMediaTransfer.download(payload(), directory) { request ->
+                offsets.add(request.getInt("offset"))
+                reply(request)
+            }
+            assertEquals(listOf(32768,65536), offsets)
+            assertArrayEquals(bytes, recovered.getValue(source).readBytes())
+            assertEquals(hash, DirectorMediaTransfer.hash(recovered.getValue(source)))
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun damagedCompletedMediaCacheIsDownloadedAgain() {
         val directory = java.nio.file.Files.createTempDirectory("director-media-repair").toFile()
         try {
