@@ -3530,13 +3530,16 @@ func _new_shot(new_scene: bool):
     if shot_index<0:return
     _refresh_shots()
     _load_boundary("start")
+    # Persist the scene and shot-calendar entry before awaiting a GPU guide
+    # capture. Android can suspend or kill the tablet during the await, and
+    # the shot must remain editable after restart even without its PNG guide.
+    if not save_scene():
+        _message("New scene could not be saved; check project storage.")
+        return
     if shot_index==0 or new_scene:
         await _capture_boundary("start")
-    # A newly added shot must survive an Android process death even when
-    # the user has not pressed Render or manually saved the project.
-    if not save_scene():
-        _message("New shot created but automatic project save failed.")
-        return
+    # _capture_boundary persists its guide when available. A missing guide
+    # can be regenerated later by Render without losing the saved scene.
     _message("Shot "+str(shot_index+1)+" · "+("new scene start captured." if new_scene or shot_index==0 else "start inherits previous end.")+" Edit scene, then Set end.")
 
 func _load_boundary(side: String):
