@@ -143,11 +143,34 @@ func _run() -> void:
     assert(media_bytes.size()>media.CHUNK_BYTES*2)
     DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(outgoing))
     var assembly={"type":"PROJECT_ASSEMBLE","version":1,"project_id":"p","clips":[{"shot_id":"shot_0001","revision":3,"clip_uri":"phone://one","sha256":"a".repeat(64),"transition":"cut"}]}
+    # Continuous audio belongs to the immutable assembly, not an H3 shot.
+    var music_path="user://director_bridge_soundtrack_%s.wav" % suffix
+    var music=PackedByteArray()
+    music.resize(70000)
+    for n in range(music.size()):music[n]=n%251
+    var music_file=FileAccess.open(music_path,FileAccess.WRITE)
+    music_file.store_buffer(music)
+    music_file.close()
+    assembly.soundtrack_uri=music_path
+    assembly.soundtrack_sha256=FileAccess.get_sha256(music_path)
     var key=Bridge.Exchange.assembly_key(assembly)
     var assembly_path=outgoing.path_join("PROJECT_ASSEMBLE_%s.json" % key)
     var assembly_file=FileAccess.open(assembly_path,FileAccess.WRITE)
     assembly_file.store_string(JSON.stringify(assembly,"  "))
     assembly_file.close()
+    var audio_identity={"project_id":"p","assembly_id":key,"sha256":assembly.soundtrack_sha256,"offset":0}
+    var first_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
+    assert(first_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK" and first_audio.get("bytes")==music.size())
+    assert(Marshalls.base64_to_raw(first_audio.base64)==music.slice(0,Bridge.Media.CHUNK_BYTES))
+    audio_identity.offset=Bridge.Media.CHUNK_BYTES
+    var second_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
+    assert(second_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK")
+    assert(Marshalls.base64_to_raw(second_audio.base64)==music.slice(Bridge.Media.CHUNK_BYTES,Bridge.Media.CHUNK_BYTES*2))
+    audio_identity.sha256="f".repeat(64)
+    assert((await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)).get("type")=="ERROR")
+    audio_identity.sha256=assembly.soundtrack_sha256
+    audio_identity.assembly_id="e".repeat(64)
+    assert((await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)).get("type")=="ERROR")
     var delivered=await request(bridge,client,token,"PULL",{})
     assert(Bridge.Exchange.same_wire_payload(delivered.payload,assembly))
     var film={"assembly_id":key,"project_id":"wrong","sha256":"b".repeat(64),"bytes":2000}
