@@ -32,6 +32,7 @@ const EXCHANGE_ASSETS = EXCHANGE_QUEUE + "/assets"
 var exchange_poll: Timer
 var director_bridge = DirectorTCPBridge.new()
 var bridge_token = ""
+var bridge_pairing_requested = false
 var android_pick_role = ""
 var android_pick_target = ""
 var android_pick_project = ""
@@ -248,7 +249,9 @@ func _wifi_direct_error(message: String) -> void:
     _message("Wi-Fi Direct: " + message)
 
 func _wifi_direct_group_ready(owner_address: String, is_owner: bool) -> void:
+    if not bridge_wanted or not wifi_direct_wanted:return
     wifi_direct_ready=is_owner and not owner_address.is_empty()
+    if wifi_direct_address!=owner_address:director_bridge.stop()
     wifi_direct_address=owner_address if wifi_direct_ready else ""
     if not is_owner:
         _message("Wi-Fi Direct connected, but Director must be group owner to receive shots")
@@ -260,7 +263,7 @@ func _wifi_direct_group_lost() -> void:
     wifi_direct_ready=false
     wifi_direct_address=""
     director_bridge.stop()
-    _message("Wi-Fi Direct disconnected; saved shots are preserved. Waiting for recovery")
+    if bridge_wanted:_message("Wi-Fi Direct disconnected; saved shots are preserved. Waiting for recovery")
 
 func _wifi_direct_create_group() -> void:
     if wifi_direct==null:
@@ -270,19 +273,26 @@ func _wifi_direct_create_group() -> void:
     wifi_direct.create_group()
 
 func _wifi_direct_retry_bridge() -> void:
-    if not bridge_wanted or not wifi_direct_ready or director_bridge.server.is_listening():return
-    if bridge_token.is_empty():bridge_token=Marshalls.raw_to_base64(Crypto.new().generate_random_bytes(24))
+    if not bridge_wanted or not wifi_direct_ready:return
+    if director_bridge.server.is_listening():
+        if bridge_pairing_requested:_wifi_direct_copy_pairing()
+        return
+    # The phone accepts URL-safe ASCII tokens; standard Base64 may contain
+    # '+' or '/'. Hex preserves all 192 random bits without incompatible chars.
+    if bridge_token.is_empty():bridge_token=Crypto.new().generate_random_bytes(24).hex_encode()
     var error=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,wifi_direct_address,EXCHANGE_PROCESSED)
     if error!=OK:
         _message("Wi-Fi Direct bridge retry failed: " + str(error))
     else:
         _message("Wi-Fi Direct shot bridge listening on " + wifi_direct_address + ":47651")
+        if bridge_pairing_requested:_wifi_direct_copy_pairing()
 
 func _wifi_direct_copy_pairing() -> void:
     if not wifi_direct_ready or not director_bridge.server.is_listening():
         _message("Start the Wi-Fi Direct group and shot bridge before copying pairing details")
         return
     var pairing=JSON.stringify({"bridge_version":DirectorTCPBridge.PROTOCOL_VERSION,"host":wifi_direct_address,"port":47651,"token":bridge_token,"transport":"wifi_direct"})
+    bridge_pairing_requested=false
     DisplayServer.clipboard_set(pairing)
     _message("Wi-Fi Direct pairing details copied. Share only with your trusted Nightmare Mobile device")
 
@@ -478,7 +488,8 @@ func _create_ui():
     _button(project_row,"Props",_choose_prop_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
-    _button(project_row,"Pairing",_wifi_direct_copy_pairing)
+    _button(project_row,"Transmit",_render_project)
+    _button(project_row,"Receive",_exchange_poll_incoming)
     # Compact shot controls remain usable with the detailed inspector closed,
     # leaving the 3D stage visible while editing a multi-shot film.
     var quick_row=VBoxContainer.new()
@@ -908,8 +919,11 @@ func _quick_start_prototype() -> void:
 
 func _connect_bridge() -> void:
     bridge_wanted = true
+    wifi_direct_wanted = true
+    # Connect also provides the pairing details, avoiding a separate toolbar
+    # action. Recovery is automatic but never copies the secret unsolicited.
+    bridge_pairing_requested = true
     if not wifi_direct_ready:
-        wifi_direct_wanted = true
         # Android permission result is asynchronous. The permissions_ready
         # callback owns group creation; calling create_group here races the
         # permission dialog and can fail before the user approves it.
@@ -921,12 +935,13 @@ func _connect_bridge() -> void:
 func _disconnect_bridge() -> void:
     bridge_wanted = false
     wifi_direct_wanted = false
-    # Explicit Disconnect must also cancel native group recovery. Otherwise
-    # an outstanding retry may recreate the group after the user disconnected.
-    if wifi_direct != null and wifi_direct.has_method("stop_group_recovery"):
-        wifi_direct.stop_group_recovery()
+    bridge_pairing_requested = false
+    wifi_direct_ready = false
+    wifi_direct_address = ""
+    bridge_token = ""
     director_bridge.stop()
-    _message("Bridge disconnected.")
+    if wifi_direct != null: wifi_direct.disconnect_group()
+    _message("Bridge disconnected. Connect again for fresh pairing details; saved shots are preserved.")
 
 func _toggle_controls() -> void:
     controls_expanded = not controls_expanded

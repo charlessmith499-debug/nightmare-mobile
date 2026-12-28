@@ -8,6 +8,20 @@ import java.net.ServerSocket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 class DirectorBridgeClientTest {
+    private fun answerPair(reader: java.io.BufferedReader, writer: java.io.BufferedWriter,
+                           token: String = "1234567890123456") {
+        val pair = JSONObject(reader.readLine())
+        assertEquals("PAIR", pair.getString("type"))
+        assertEquals(false, pair.has("token"))
+        val nonce = pair.getString("nonce")
+        assertEquals(64, nonce.length)
+        assertEquals(DirectorBridgeClient.pairingProof(token, "phone", nonce), pair.getString("proof"))
+        writer.write(JSONObject().put("type", "ACK").put("for", "PAIR").put("nonce", nonce)
+            .put("proof", DirectorBridgeClient.pairingProof(token, "tablet", nonce)).toString())
+        writer.newLine()
+        writer.flush()
+    }
+
     @Test fun rejectsMalformedPairingBeforeOpeningSocket() {
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(
@@ -68,6 +82,7 @@ class DirectorBridgeClientTest {
                     socket.soTimeout = 5000
                     val reader = socket.getInputStream().bufferedReader()
                     val writer = socket.getOutputStream().bufferedWriter()
+                    answerPair(reader, writer)
                     val requests = mutableListOf<JSONObject>()
                     for (reply in listOf("EMPTY", "ACK", "ACK", "ACK")) {
                         val request = JSONObject(reader.readLine())
@@ -371,6 +386,7 @@ class DirectorBridgeClientTest {
                         socket.soTimeout = 5000
                         val reader = socket.getInputStream().bufferedReader()
                         val writer = socket.getOutputStream().bufferedWriter()
+                        answerPair(reader, writer)
                         requests.add(JSONObject(reader.readLine()))
                         if (index == 1) {
                             writer.write(JSONObject().put("type", "EMPTY").toString())
@@ -418,6 +434,7 @@ class DirectorBridgeClientTest {
                     socket.soTimeout = 5000
                     val reader = socket.getInputStream().bufferedReader()
                     val writer = socket.getOutputStream().bufferedWriter()
+                    answerPair(reader, writer)
                     val requests = mutableListOf<JSONObject>()
                     repeat(2) {
                         requests.add(JSONObject(reader.readLine()))
@@ -745,11 +762,16 @@ class DirectorBridgeClientTest {
             val served = executor.submit<Boolean> {
                 server.accept().use { first ->
                     first.soTimeout = 5000
-                    val closedByReplacement = first.getInputStream().read() == -1
+                    val firstReader = first.getInputStream().bufferedReader()
+                    answerPair(firstReader, first.getOutputStream().bufferedWriter())
+                    val closedByReplacement = firstReader.read() == -1
                     server.accept().use { second ->
                         second.soTimeout = 5000
-                        val request = JSONObject(second.getInputStream().bufferedReader().readLine())
-                        second.getOutputStream().bufferedWriter().apply {
+                        val reader = second.getInputStream().bufferedReader()
+                        val writer = second.getOutputStream().bufferedWriter()
+                        answerPair(reader, writer)
+                        val request = JSONObject(reader.readLine())
+                        writer.apply {
                             write(JSONObject().put("type", "EMPTY").toString())
                             newLine()
                             flush()
@@ -920,6 +942,7 @@ class DirectorBridgeClientTest {
                 server.accept().use { sock ->
                     sock.soTimeout = 4000
                     val reader = sock.getInputStream().bufferedReader()
+                    answerPair(reader, sock.getOutputStream().bufferedWriter())
                     val request = JSONObject(reader.readLine())
                     requestStarted.countDown()
                     // Deliberately never reply. Revocation must close the socket.
@@ -936,6 +959,40 @@ class DirectorBridgeClientTest {
             assertThrows(IllegalStateException::class.java) { session.pull() }
         } finally {
             session.close()
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun sessionRejectsTabletWithWrongPairingProof() {
+        val server = ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val served = executor.submit<Boolean> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val pair = JSONObject(reader.readLine())
+                    val nonce = pair.getString("nonce")
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    writer.write(JSONObject().put("type","ACK").put("for","PAIR").put("nonce",nonce)
+                        .put("proof",DirectorBridgeClient.pairingProof("wrong-secret-123456","tablet",nonce)).toString())
+                    writer.newLine()
+                    writer.flush()
+                    !pair.has("token") && reader.read() == -1
+                }
+            }
+            val states = mutableListOf<String>()
+            DirectorBridgeSession { states.add(it) }.use { session ->
+                session.setPairing("""{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}""")
+                session.onGroupOwner("127.0.0.1")
+                assertEquals(false, states.contains("connected"))
+                assertEquals("disconnected", states.last())
+                assertThrows(IllegalStateException::class.java) { session.pull() }
+                assertEquals(true, served.get(8, TimeUnit.SECONDS))
+            }
+        } finally {
             server.close()
             executor.shutdownNow()
         }

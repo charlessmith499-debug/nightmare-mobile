@@ -28,6 +28,13 @@ class DirectorBridgeClient private constructor(
                 "Incompatible Director bridge version. Update both applications and pair again."
             }
         }
+        internal fun pairingProof(token: String, role: String, nonce: String): String {
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(token.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            return mac.doFinal("nightmare-director-pair-v1:$role:$nonce".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
+
         const val PORT = 47651
         private const val MAX_CONTROL_REPLY_CHARS = 65_536
         private const val MAX_QUEUED_REPLY_CHARS = 1_048_576
@@ -61,6 +68,21 @@ class DirectorBridgeClient private constructor(
         }
     }
 
+    /** Verify both peers know the copied pairing secret before reporting ready. */
+    @Synchronized
+    internal fun authenticate() {
+        val nonce = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val request = JSONObject().put("bridge_version", PROTOCOL_VERSION).put("type", "PAIR")
+            .put("nonce", nonce).put("proof", pairingProof(token, "phone", nonce))
+        val reply = sendRequest(request, MAX_CONTROL_REPLY_CHARS)
+        val expected = pairingProof(token, "tablet", nonce)
+        require(reply.optString("type") == "ACK" && reply.optString("for") == "PAIR" &&
+            reply.optString("nonce") == nonce && java.security.MessageDigest.isEqual(
+                expected.toByteArray(Charsets.US_ASCII), reply.optString("proof").toByteArray(Charsets.US_ASCII)
+            )) { "Director pairing authentication failed" }
+    }
+
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
         require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "FRAME_CHUNK", "SHOT_LEASE_STATE", "CANCEL_POLL", "SHOT_CANCEL_ACK")) {
@@ -73,11 +95,14 @@ class DirectorBridgeClient private constructor(
                 request.put("images", payload.getJSONArray("images"))
             } else request.put("payload", payload)
         }
+        return sendRequest(request, if (type == "PULL") MAX_QUEUED_REPLY_CHARS else MAX_CONTROL_REPLY_CHARS)
+    }
+
+    private fun sendRequest(request: JSONObject, maxReplyChars: Int): JSONObject {
         output.write(request.toString())
         output.newLine()
         output.flush()
         // Bound memory while reading, not after readLine has already buffered an untrusted reply.
-        val maxReplyChars = if (type == "PULL") MAX_QUEUED_REPLY_CHARS else MAX_CONTROL_REPLY_CHARS
         val replyBytes = java.io.ByteArrayOutputStream()
         while (true) {
             val next = input.read()

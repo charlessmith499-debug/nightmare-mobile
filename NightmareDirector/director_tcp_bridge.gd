@@ -13,6 +13,9 @@ var server: TCPServer = TCPServer.new()
 var peer: StreamPeerTCP
 var buffer: PackedByteArray = PackedByteArray()
 var secret = ""
+var peer_authenticated = false
+var peer_opened_ms = 0
+const PAIR_TIMEOUT_MS = 5000
 var incoming_dir = ""
 var outgoing_dir = ""
 var processed_dir = ""
@@ -51,6 +54,7 @@ func start(token: String, incoming: String, outgoing: String, bind_address: Stri
 func stop() -> void:
     if peer != null:peer.disconnect_from_host()
     peer=null
+    peer_authenticated=false
     server.stop()
     buffer.clear()
     leases.clear()
@@ -61,11 +65,18 @@ func poll() -> void:
     if not server.is_listening():return
     if peer == null and server.is_connection_available():
         peer=server.take_connection()
+        peer_authenticated=false
+        peer_opened_ms=Time.get_ticks_msec()
         control_reports.clear()
         buffer.clear()
     if peer == null:return
     peer.poll()
     if peer.get_status()!=StreamPeerTCP.STATUS_CONNECTED:
+        peer=null
+        buffer.clear()
+        return
+    if not peer_authenticated and Time.get_ticks_msec()-peer_opened_ms>PAIR_TIMEOUT_MS:
+        peer.disconnect_from_host()
         peer=null
         buffer.clear()
         return
@@ -91,7 +102,18 @@ func poll() -> void:
         var line=buffer.slice(0,newline).get_string_from_utf8()
         buffer=buffer.slice(newline+1)
         var message=JSON.parse_string(line)
-        if not message is Dictionary or message.get("token","")!=secret:
+        # Pairing is a mutual challenge: neither proof contains the pairing
+        # secret. Existing per-message authentication remains required for
+        # every subsequent transfer and control operation.
+        if message is Dictionary and message.get("type")=="PAIR" and message.get("bridge_version")==PROTOCOL_VERSION:
+            var nonce=message.get("nonce")
+            var proof=message.get("proof")
+            if _ascii_token(nonce,"0123456789abcdef",64) and nonce.length()==64 and _ascii_token(proof,"0123456789abcdef",64) and proof.length()==64 and Crypto.new().constant_time_compare(proof.hex_decode(),_pair_proof("phone",nonce)):
+                _mark_authenticated()
+                _reply({"type":"ACK","for":"PAIR","nonce":nonce,"proof":_pair_proof("tablet",nonce).hex_encode()})
+                newline=buffer.find(10)
+                continue
+        if not message is Dictionary or message.get("token","")!=secret or message.get("type")=="PAIR":
             _reply({"type":"ERROR","reason":"unauthorized or malformed"})
             # Do not allow an unauthenticated peer to monopolize the bridge.
             peer.disconnect_from_host()
@@ -106,6 +128,7 @@ func poll() -> void:
             buffer.clear()
             return
         compatibility_error=""
+        _mark_authenticated()
         if message.get("type")=="PULL":
             _pull()
         elif message.get("type")=="ASSET_CHUNK":
@@ -129,6 +152,17 @@ func poll() -> void:
         else:
             _reply({"type":"ERROR","reason":"unsupported message"})
         newline=buffer.find(10)
+
+func _mark_authenticated() -> void:
+    if peer_authenticated:return
+    # A lease throttles repeated pulls on one live socket, not a durable
+    # acknowledgement. On the next authenticated connection reoffer the
+    # immutable queue entry; receipts still suppress completed work.
+    leases.clear()
+    peer_authenticated=true
+
+func _pair_proof(role: String,nonce: String) -> PackedByteArray:
+    return Crypto.new().hmac_digest(HashingContext.HASH_SHA256,secret.to_utf8_buffer(),("nightmare-director-pair-v1:"+role+":"+nonce).to_utf8_buffer())
 
 func _reply(payload: Dictionary) -> void:
     if peer!=null and peer.get_status()==StreamPeerTCP.STATUS_CONNECTED:

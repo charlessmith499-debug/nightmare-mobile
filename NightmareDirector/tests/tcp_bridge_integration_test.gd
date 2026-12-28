@@ -5,7 +5,7 @@ func _initialize() -> void:
     call_deferred("_run")
 func request(bridge, client: StreamPeerTCP, token: String, kind: String, payload: Dictionary) -> Dictionary:
     var message={"bridge_version":1,"token":token,"type":kind,"payload":payload}
-    if kind=="SHOT_COMPLETE":message=payload
+    if kind in ["SHOT_COMPLETE","PAIR"]:message=payload
     client.put_data((JSON.stringify(message)+"\n").to_utf8_buffer())
     var response=""
     for i in range(120):
@@ -17,6 +17,16 @@ func request(bridge, client: StreamPeerTCP, token: String, kind: String, payload
         await process_frame
     var parsed=JSON.parse_string(response.strip_edges())
     return parsed if parsed is Dictionary else {}
+
+func pair(bridge,client: StreamPeerTCP,token: String) -> Dictionary:
+    var nonce=Crypto.new().generate_random_bytes(32).hex_encode()
+    var crypto=Crypto.new()
+    var phone_proof=crypto.hmac_digest(HashingContext.HASH_SHA256,token.to_utf8_buffer(),("nightmare-director-pair-v1:phone:"+nonce).to_utf8_buffer()).hex_encode()
+    var reply=await request(bridge,client,token,"PAIR",{"type":"PAIR","bridge_version":1,"nonce":nonce,"proof":phone_proof})
+    if reply.get("type")=="ACK":
+        assert(reply.get("for")=="PAIR" and reply.get("nonce")==nonce)
+        assert(reply.get("proof")==crypto.hmac_digest(HashingContext.HASH_SHA256,token.to_utf8_buffer(),("nightmare-director-pair-v1:tablet:"+nonce).to_utf8_buffer()).hex_encode())
+    return reply
 
 func _run() -> void:
     var bridge=Bridge.new()
@@ -36,6 +46,8 @@ func _run() -> void:
         if client.get_status()==StreamPeerTCP.STATUS_CONNECTED:break
         await process_frame
     assert(client.get_status()==StreamPeerTCP.STATUS_CONNECTED)
+    assert((await pair(bridge,client,token)).get("type")=="ACK")
+    assert(bridge.peer_authenticated)
     client.put_data((JSON.stringify({"bridge_version":1,"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
     var response=""
     for i in range(120):
@@ -195,6 +207,7 @@ func _run() -> void:
         await process_frame
     assert(resumed.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null)
     client=resumed
+    assert((await pair(bridge,client,token)).get("type")=="ACK")
     assert((await request(bridge,client,token,"PULL",{})).get("payload",{}).get("media_manifest",{}).assets[0].sha256==media_asset.sha256)
     for offset in range(media.CHUNK_BYTES,media_bytes.size(),media.CHUNK_BYTES):
         chunk_request.offset=offset
@@ -407,5 +420,28 @@ func _run() -> void:
     restarted.disconnect_from_host()
     bridge.stop()
     assert(not bridge.server.is_listening())
+    var fresh_token=Crypto.new().generate_random_bytes(24).hex_encode()
+    assert(bridge.start(fresh_token,incoming,outgoing,"127.0.0.1",processed)==OK)
+    var obsolete=StreamPeerTCP.new()
+    assert(obsolete.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(120):
+        obsolete.poll()
+        bridge.poll()
+        if obsolete.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    assert((await pair(bridge,obsolete,token)).get("type","ERROR")=="ERROR")
+    assert(bridge.peer==null and bridge.buffer.is_empty())
+    var fresh=StreamPeerTCP.new()
+    assert(fresh.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(120):
+        fresh.poll()
+        bridge.poll()
+        if fresh.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    assert((await pair(bridge,fresh,fresh_token)).get("type")=="ACK")
+    assert((await self.request(bridge,fresh,fresh_token,"SHOT_LEASE_STATE",finished_id)).state=="completed")
+    assert(FileAccess.get_file_as_bytes(asset)==png)
+    bridge.stop()
+    print("DIRECTOR_AUTHENTICATED_RECONNECT_AND_DURABLE_DELIVERY_PASSED")
     print("DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED")
     quit(0)

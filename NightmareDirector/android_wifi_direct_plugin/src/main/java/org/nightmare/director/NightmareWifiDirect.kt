@@ -197,6 +197,9 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     private var discoveryActive = false
     private var wantsGroup = false
     private var creatingGroup = false
+    private var removingGroup = false
+    private var removePending = false
+    private var groupGeneration = 0L
     private var retryAttempt = 0
     private val handler = Handler(Looper.getMainLooper())
     private val retryRunnable = Runnable { if (wantsGroup) ensureGroup() }
@@ -332,14 +335,47 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     }
     @UsedByGodot
     fun create_group() {
-        wantsGroup = true
-        retryAttempt = 0
-        ensureGroup()
+        handler.post {
+            wantsGroup = true
+            retryAttempt = 0
+            ensureGroup()
+        }
     }
     @UsedByGodot
-    fun stop_group_recovery() {
-        wantsGroup = false
-        handler.removeCallbacks(retryRunnable)
+    fun stop_group_recovery() = disconnect_group()
+
+    /** Revoke callbacks before actually removing the Android group. A create
+     * operation in progress must finish and be removed before reconnecting. */
+    @UsedByGodot
+    fun disconnect_group() {
+        handler.post {
+            wantsGroup = false
+            groupGeneration++
+            handler.removeCallbacks(retryRunnable)
+            removePending = true
+            if (!creatingGroup) removeCurrentGroup()
+        }
+    }
+
+    private fun removeCurrentGroup() {
+        if (removingGroup || creatingGroup || !removePending) return
+        removingGroup = true
+        fun finish(reason: Int? = null) {
+            removingGroup = false
+            removePending = false
+            if (reason != null) emitSignal("operation_error", "Wi-Fi Direct group removal failed: $reason")
+            if (wantsGroup) ensureGroup()
+        }
+        try {
+            manager.removeGroup(channel, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() = finish()
+                override fun onFailure(reason: Int) = finish(reason)
+            })
+        } catch (e: SecurityException) {
+            removingGroup = false
+            removePending = false
+            emitSignal("operation_error", "Wi-Fi Direct permission denied during disconnect")
+        }
     }
     @UsedByGodot
     fun refresh_group() = refreshGroup()
@@ -351,37 +387,51 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         handler.postDelayed(retryRunnable, delay)
     }
     private fun ensureGroup() {
-        if (!wantsGroup || creatingGroup || !permitted()) return
+        if (!wantsGroup || creatingGroup || removingGroup || removePending || !permitted()) return
+        val generation = groupGeneration
+        creatingGroup = true
+        fun complete() {
+            creatingGroup = false
+            if (removePending) removeCurrentGroup()
+        }
         try {
             manager.requestGroupInfo(channel) { group ->
-                if (group != null && group.isGroupOwner) {
+                if (generation != groupGeneration || !wantsGroup) {
+                    complete()
+                } else if (group != null && group.isGroupOwner) {
+                    complete()
                     retryAttempt = 0
                     refreshGroup()
                 } else {
-                    creatingGroup = true
                     manager.createGroup(channel, object : WifiP2pManager.ActionListener {
                         override fun onSuccess() {
-                            creatingGroup = false
-                            retryAttempt = 0
-                            refreshGroup()
+                            complete()
+                            if (generation == groupGeneration && wantsGroup) {
+                                retryAttempt = 0
+                                refreshGroup()
+                            }
                         }
                         override fun onFailure(reason: Int) {
-                            creatingGroup = false
-                            emitSignal("operation_error", "createGroup failed: $reason; will retry")
-                            scheduleRetry()
+                            complete()
+                            if (generation == groupGeneration && wantsGroup) {
+                                emitSignal("operation_error", "createGroup failed: $reason; will retry")
+                                scheduleRetry()
+                            }
                         }
                     })
                 }
             }
         } catch (e: SecurityException) {
-            creatingGroup = false
+            complete()
             emitSignal("operation_error", "Permission denied: ${e.message}")
         }
     }
     private fun refreshGroup() {
-        if (!permitted()) return
+        if (!wantsGroup || removingGroup || removePending || !permitted()) return
+        val generation = groupGeneration
         try {
             manager.requestConnectionInfo(channel) { info ->
+                if (generation != groupGeneration || !wantsGroup || removingGroup || removePending) return@requestConnectionInfo
                 val address = info.groupOwnerAddress?.hostAddress ?: ""
                 if (info.groupFormed && address.isNotEmpty())
                     emitSignal("group_ready", address, info.isGroupOwner)

@@ -100,7 +100,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Backup ZIP","Add actor","Add scene","Connect","Disconnect","Pairing","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera","Character wardrobe","Paste pose instruction"]
+    var required=["New","Open","Recover","Save","Backup ZIP","Add actor","Add scene","Connect","Disconnect","Transmit","Receive","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera","Character wardrobe","Paste pose instruction"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=button
@@ -110,7 +110,7 @@ func _run() -> void:
     # not trapped in a second 70px scroll viewport.
     assert(editor.actor_menu.get_parent()==editor.prop_menu.get_parent())
     assert(editor.actor_menu.get_parent().get_parent() is VBoxContainer)
-    for obsolete in ["Prepare exchange","Send shot file","Read result file","Check incoming","Preview ending","Assembly file","Start/stop shot bridge"]:
+    for obsolete in ["Pairing","Prepare exchange","Send shot file","Read result file","Check incoming","Preview ending","Assembly file","Start/stop shot bridge"]:
         assert(not labels.has(obsolete))
     # Exercise the actual toolbar callback, not just the add_actor helper.
     assert(editor.actor_menu.item_count>=3)

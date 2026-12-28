@@ -56,7 +56,12 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
             if (pending.generation != generation || !connecting) return
         }
         // No lock around the socket connect; group loss/re-pair can revoke it.
-        val opened = try { DirectorBridgeClient.connect(pending.config) } catch (error: Exception) {
+        val opened = try {
+            DirectorBridgeClient.connect(pending.config).let { candidate ->
+                try { candidate.authenticate(); candidate }
+                catch (error: Exception) { candidate.close(); throw error }
+            }
+        } catch (error: Exception) {
             synchronized(this) {
                 if (pending.generation == generation && connecting) {
                     connecting = false
