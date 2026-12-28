@@ -68,7 +68,7 @@ static func instruction(text: String,current: Dictionary) -> Dictionary:
             if alias in words:
                 if expression!="" and expression!=key:return {}
                 expression=key
-    var jaw_command="open mouth" in words or "mouth open" in words or "open jaw" in words or "jaw open" in words or "close mouth" in words or "mouth closed" in words or "close jaw" in words
+    var jaw_command="open mouth" in words or "opens her mouth" in words or "opens his mouth" in words or "opens their mouth" in words or "open her mouth" in words or "open his mouth" in words or "mouth open" in words or "open jaw" in words or "jaw open" in words or "close mouth" in words or "closes her mouth" in words or "closes his mouth" in words or "mouth closed" in words or "close jaw" in words
     var tongue_command="tongue out" in words or "stick out tongue" in words or "retract tongue" in words or "tongue inside" in words
     if expression=="" and not jaw_command and not tongue_command:return {}
     var next=expanded(current)
