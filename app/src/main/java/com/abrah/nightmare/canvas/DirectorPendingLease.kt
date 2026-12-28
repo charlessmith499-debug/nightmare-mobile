@@ -31,6 +31,27 @@ internal class DirectorPendingLease(private val file: File) {
     }
 
     @Synchronized fun load(): JSONObject? {
+        // A process may die after fsync of the new lease but before rename.
+        // Never pull a different shot while an orphaned pending journal exists.
+        // The operator must reconcile this durable evidence rather than
+        // silently treating it as an empty queue.
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        if (temporary.exists()) {
+            require(temporary.isFile && temporary.length() in 1..1_048_576L) {
+                "Damaged Director pending lease transaction"
+            }
+            if (!file.exists()) {
+                val interrupted = JSONObject(temporary.readText(Charsets.UTF_8))
+                validate(interrupted)
+                check(temporary.renameTo(file)) { "Cannot recover interrupted Director lease" }
+            } else {
+                // The committed journal wins; a leftover transaction cannot
+                // replace a revision that may already have been rendered.
+                val committed = JSONObject(file.readText(Charsets.UTF_8))
+                validate(committed)
+                check(temporary.delete()) { "Cannot discard stale Director lease transaction" }
+            }
+        }
         if (!file.exists()) return null
         require(file.isFile && file.length() in 1..1_048_576L) {
             "Damaged Director pending lease; do not pull another revision"
