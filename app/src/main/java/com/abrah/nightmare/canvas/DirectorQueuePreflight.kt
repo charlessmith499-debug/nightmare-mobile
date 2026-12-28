@@ -15,6 +15,15 @@ internal object DirectorQueuePreflight {
     fun shouldPoll(connected: Boolean, busy: Boolean, paused: Boolean): Boolean =
         connected && !busy && !paused
 
+    /** Final assembly is authenticated queue work, not native H3 generation. */
+    fun dispatch(envelope: JSONObject?, renderReady: Boolean): String? = when (
+        envelope?.optJSONObject("payload")?.optString("type")
+    ) {
+        "PROJECT_ASSEMBLE" -> "film"
+        "SHOT_READY" -> if (renderReady) "shot" else null
+        else -> null
+    }
+
     /**
      * Only the idle generation owner may settle a tablet stop request.
      * The phone's durable lease is removed strictly after the matching tablet
