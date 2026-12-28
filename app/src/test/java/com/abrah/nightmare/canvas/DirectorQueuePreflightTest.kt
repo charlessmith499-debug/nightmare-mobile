@@ -6,6 +6,16 @@ import org.junit.Test
 import java.io.File
 
 class DirectorQueuePreflightTest {
+    @Test fun filmFinalizationDoesNotRequireH3Readiness() {
+        val film = queued(JSONObject().put("type", "PROJECT_ASSEMBLE").put("project_id", "film"))
+        val shot = queued(shot())
+        assertEquals("film", DirectorQueuePreflight.dispatch(film, false))
+        assertEquals("film", DirectorQueuePreflight.dispatch(film, true))
+        assertNull(DirectorQueuePreflight.dispatch(shot, false))
+        assertEquals("shot", DirectorQueuePreflight.dispatch(shot, true))
+        assertNull(DirectorQueuePreflight.dispatch(null, true))
+    }
+
     private fun shot(revision: Int = 1) = JSONObject()
         .put("type", "SHOT_READY").put("version", 1).put("require_clip", true)
         .put("project_id", "film").put("shot_id", "shot_0001")
