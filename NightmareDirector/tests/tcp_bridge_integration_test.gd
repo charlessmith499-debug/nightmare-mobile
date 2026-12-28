@@ -173,6 +173,13 @@ func _run() -> void:
     assert((await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)).get("type")=="ERROR")
     var delivered=await request(bridge,client,token,"PULL",{})
     assert(Bridge.Exchange.same_wire_payload(delivered.payload,assembly))
+    # Production downloads audio after PULL; it must not consume or release
+    # the leased assembly and must still allow the exact completion receipt.
+    audio_identity.assembly_id=key
+    audio_identity.offset=0
+    var replay_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
+    assert(replay_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK")
+    assert((await request(bridge,client,token,"PULL",{})).get("type")=="EMPTY")
     var film={"assembly_id":key,"project_id":"wrong","sha256":"b".repeat(64),"bytes":2000}
     assert((await request(bridge,client,token,"PROJECT_COMPLETE",film)).type=="ERROR")
     film.project_id="p"
