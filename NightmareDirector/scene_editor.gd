@@ -426,13 +426,14 @@ func _create_ui():
     ui.add_child(top_panel)
     top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
     var top_outer=ScrollContainer.new()
-    top_outer.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+    top_outer.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
     top_panel.add_child(top_outer)
     var top = VBoxContainer.new()
+    top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
     top_outer.add_child(top)
     var title = Label.new()
     title.text = "NIGHTMARE DIRECTOR"
-    title.add_theme_font_size_override("font_size",20)
+    title.add_theme_font_size_override("font_size",16)
     top.add_child(title)
     var project_row = HFlowContainer.new()
     top.add_child(project_row)
@@ -639,45 +640,59 @@ func _refresh_render_viewport_size() -> void:
     if render_viewport.size!=spec.size:render_viewport.size=spec.size
     if is_instance_valid(render_preview_label) and render_preview_label.text!=spec.title:render_preview_label.text=spec.title
 
+func _edge_layout(safe: Rect2,expanded: bool) -> Dictionary:
+    var margin=8.0
+    var width=maxf(1.0,safe.size.x-2.0*margin)
+    var height=maxf(1.0,safe.size.y-2.0*margin)
+    var leading: Rect2
+    var trailing: Rect2
+    var stage_rect: Rect2
+    if safe.size.y>safe.size.x:
+        # In portrait, use top and bottom strips. Two side rails otherwise
+        # consume most of the narrow dimension and obstruct joint dragging.
+        var top_height=minf(150.0,height*.17)
+        var bottom_height=minf(230.0,height*.27) if expanded else minf(110.0,height*.16)
+        leading=Rect2(safe.position+Vector2(margin,margin),Vector2(width,top_height))
+        trailing=Rect2(Vector2(leading.position.x,safe.end.y-margin-bottom_height),Vector2(width,bottom_height))
+        stage_rect=Rect2(Vector2(leading.position.x,leading.end.y+margin),Vector2(width,maxf(1.0,trailing.position.y-leading.end.y-2.0*margin)))
+    else:
+        var rail_width=minf(230.0,maxf(1.0,(safe.size.x-4.0*margin)*.23))
+        leading=Rect2(safe.position+Vector2(margin,margin),Vector2(rail_width,height))
+        trailing=Rect2(Vector2(safe.end.x-margin-rail_width,leading.position.y),Vector2(rail_width,height))
+        stage_rect=Rect2(Vector2(leading.end.x+margin,leading.position.y),Vector2(maxf(1.0,trailing.position.x-leading.end.x-2.0*margin),height))
+    var preview_size=Vector2(minf(340.0,stage_rect.size.x),minf(240.0,stage_rect.size.y*.4))
+    var preview=Rect2(Vector2(stage_rect.get_center().x-preview_size.x*.5,stage_rect.end.y-preview_size.y),preview_size)
+    return {"leading":leading,"trailing":trailing,"stage":stage_rect,"preview":preview}
+
 func _fit_ui():
-    # Two independently scrolling edge rails; the 3D stage remains visible
-    # between them. Avoid status/navigation system bars on Android.
+    # Keep actual controls within the Android safe area and retain a majority
+    # of the screen for the 3D stage in either orientation.
     var size=get_viewport().get_visible_rect().size
     var safe=Rect2(Vector2.ZERO,size)
     if OS.has_feature("android"):
         var pixel_safe=DisplayServer.get_display_safe_area()
         var screen=DisplayServer.screen_get_size()
-        if screen.x>0 and screen.y>0:
+        if screen.x>0 and screen.y>0 and pixel_safe.size.x>0 and pixel_safe.size.y>0:
             safe=Rect2(Vector2(pixel_safe.position.x*size.x/screen.x,pixel_safe.position.y*size.y/screen.y),Vector2(pixel_safe.size.x*size.x/screen.x,pixel_safe.size.y*size.y/screen.y))
-    # Portrait must not be forced into two 150px rails that cover the
-    # entire viewport on smaller tablets. Reserve at least 38% of the safe
-    # screen for unobstructed 3D manipulation in either orientation.
-    var margin=8.0
-    var usable_width=maxf(1.0,safe.size.x-4.0*margin)
-    var rail_width=minf(230.0,usable_width*0.29)
-    var rail_height=maxf(1.0,safe.size.y-2.0*margin)
+    var layout=_edge_layout(safe,controls_expanded)
     top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-    top_panel.position=safe.position+Vector2(margin,margin)
-    top_panel.size=Vector2(rail_width,rail_height)
     bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-    bottom_panel.position=safe.position+Vector2(safe.size.x-rail_width-margin,margin)
-    bottom_panel.size=Vector2(rail_width,rail_height)
     top_panel.custom_minimum_size=Vector2.ZERO
     bottom_panel.custom_minimum_size=Vector2.ZERO
     var top_scroll=top_panel.get_child(0) as ScrollContainer
     if top_scroll!=null:
         top_scroll.custom_minimum_size=Vector2.ZERO
-        top_scroll.size=Vector2(rail_width,rail_height)
     for child in bottom_panel.get_child(0).get_children():
         if child is ScrollContainer:
             child.custom_minimum_size=Vector2.ZERO
             child.visible=controls_expanded
+    top_panel.position=layout.leading.position
+    top_panel.size=layout.leading.size
+    bottom_panel.position=layout.trailing.position
+    bottom_panel.size=layout.trailing.size
     if is_instance_valid(render_preview_panel):
-        var gap=maxf(1.0,safe.size.x-2.0*rail_width-4.0*margin)
-        var preview_width=minf(340.0,gap)
-        var preview_height=minf(240.0,maxf(1.0,safe.size.y*.34))
-        render_preview_panel.position=safe.position+Vector2((safe.size.x-preview_width)*.5,safe.size.y-preview_height-margin)
-        render_preview_panel.size=Vector2(preview_width,preview_height)
+        render_preview_panel.position=layout.preview.position
+        render_preview_panel.size=layout.preview.size
         if not capturing:_refresh_render_viewport_size()
 
 func _add_selected_object() -> void:
@@ -796,7 +811,7 @@ func _toggle_controls() -> void:
 func _button(parent: Container, text: String, action: Callable):
     var b = Button.new()
     b.text = text
-    b.custom_minimum_size = Vector2(90,48)
+    b.custom_minimum_size = Vector2(0,44)
     b.pressed.connect(action)
     parent.add_child(b)
     return b

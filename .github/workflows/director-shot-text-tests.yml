@@ -18,6 +18,7 @@ on:
       - 'NightmareDirector/shot_exchange.gd'
       - 'NightmareDirector/shot_scheduler.gd'
       - 'NightmareDirector/scene_editor.gd'
+      - 'NightmareDirector/project.godot'
       - 'NightmareDirector/director_tcp_bridge.gd'
       - 'NightmareDirector/tests/**'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt'

@@ -257,5 +257,35 @@ func _run():
     assert(editor.render_camera.global_position.is_equal_approx(Vector3(0,2,5)))
     assert(is_equal_approx(editor.render_camera.fov,39))
     assert(not editor.selection_marker.visible and editor.items.is_empty())
+    # The actual Godot project previously defaulted to fixed landscape
+    # orientation and letterboxing. Test the approved sensor orientation
+    # and the actual compact controls at landscape and portrait sizes.
+    assert(ProjectSettings.get_setting("display/window/handheld/orientation")==DisplayServer.SCREEN_SENSOR)
+    assert(ProjectSettings.get_setting("display/window/stretch/aspect")=="expand")
+    for dimensions in [Vector2(1100,750),Vector2(540,900),Vector2(420,780),Vector2(900,540)]:
+        var safe=Rect2(Vector2.ZERO,dimensions)
+        var layout=editor._edge_layout(safe,true)
+        assert(safe.encloses(layout.leading) and safe.encloses(layout.trailing))
+        assert(not layout.leading.intersects(layout.trailing))
+        assert(not layout.stage.intersects(layout.leading) and not layout.stage.intersects(layout.trailing))
+        assert(layout.stage.get_area()>safe.get_area()*.5)
+        assert(layout.stage.encloses(layout.preview))
+    if DisplayServer.get_name()=="headless":
+        root.content_scale_mode=Window.CONTENT_SCALE_MODE_DISABLED
+        for dimensions in [Vector2i(540,900),Vector2i(420,780),Vector2i(900,540)]:
+            root.size=dimensions
+            await process_frame
+            editor._fit_ui()
+            await process_frame
+            await process_frame
+            var safe=Rect2(Vector2.ZERO,Vector2(dimensions))
+            var leading=editor.top_panel.get_rect()
+            var trailing=editor.bottom_panel.get_rect()
+            assert(safe.encloses(leading) and safe.encloses(trailing))
+            assert(not leading.intersects(trailing))
+            assert(not editor.render_preview_panel.get_rect().intersects(leading))
+            assert(not editor.render_preview_panel.get_rect().intersects(trailing))
+            assert(safe.get_area()-leading.get_area()-trailing.get_area()>safe.get_area()*.5)
+    print("DIRECTOR_RESPONSIVE_EDGE_LAYOUT_PASSED")
     print("DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED")
     quit(0)

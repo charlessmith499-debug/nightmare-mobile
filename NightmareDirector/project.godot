@@ -8,6 +8,8 @@ run/main_scene="res://main.tscn"
 window/size/viewport_width=1100
 window/size/viewport_height=750
 window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=6
 
 [rendering]
 textures/vram_compression/import_etc2_astc=true
