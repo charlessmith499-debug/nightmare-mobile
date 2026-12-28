@@ -101,7 +101,7 @@ func _run() -> void:
     assert(editor.wifi_direct==null)
     assert(not editor.wifi_direct_ready)
     assert(editor.director_bridge!=null)
-    var required=["New","Open","Recover","Save","Backup ZIP","Add actor","Add scene","Connect","Disconnect","Transmit","Receive","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera","Character wardrobe","Paste pose instruction"]
+    var required=["New","Open","Recover","Save","Backup ZIP","Add actor","Add scene","Connect","Disconnect","Transmit","Receive","Revise checkpoint","Map dialogue speakers","Facial expression","Attach hand grip","Release hand grip","Release support","Edit support marker","Select shot camera","Character wardrobe","Paste pose instruction","H3 prompts","Soundtrack","Import text"]
     var labels={}
     for button in editor.find_children("*","Button",true,false):
         labels[button.text]=button
@@ -113,6 +113,19 @@ func _run() -> void:
     assert(editor.actor_menu.get_parent().get_parent() is VBoxContainer)
     for obsolete in ["Pairing","Prepare exchange","Send shot file","Read result file","Check incoming","Preview ending","Assembly file","Start/stop shot bridge"]:
         assert(not labels.has(obsolete))
+    # The approved complete prompt workspace must remain available with the
+    # large inspector collapsed, and all three editors must be reachable.
+    editor.controls_expanded=false
+    labels["H3 prompts"].pressed.emit()
+    var prompt_menu=editor.find_child("H3PromptWorkspace",true,false)
+    assert(prompt_menu is PopupMenu)
+    assert(prompt_menu.item_count==3)
+    assert(prompt_menu.get_item_text(0).contains("six-section"))
+    assert(prompt_menu.get_item_text(1).contains("individual H3"))
+    assert(prompt_menu.get_item_text(2).contains("numbered shot"))
+    assert(not editor.controls_expanded)
+    prompt_menu.hide()
+    prompt_menu.queue_free()
     # Exercise the actual toolbar callback, not just the add_actor helper.
     assert(editor.actor_menu.item_count>=3)
     editor.actor_menu.select(1)
