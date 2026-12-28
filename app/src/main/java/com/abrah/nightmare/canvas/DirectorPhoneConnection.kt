@@ -141,6 +141,7 @@ class DirectorPhoneConnection(
     internal fun assembleProject(envelope: org.json.JSONObject, settings: DirectorH3WireRequest.Settings,
                                  expected: DirectorBridgeClient, cancelled: () -> Boolean): java.io.File {
         check(!closed)
+        session.stageAssemblySoundtrack(envelope, expected, java.io.File(appContext.cacheDir, "director-media-v1"))
         return session.finishAssembly(envelope, expected) { request, key ->
             DirectorAssembly.assemble(outputs, java.io.File(appContext.cacheDir, "director-media-v1"),
                 request, key, settings.fps) { closed || cancelled() }
