@@ -9997,12 +9997,15 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             val uri = withContext(Dispatchers.IO) {
                 com.abrah.nightmare.canvas.DirectorFilmPlayback.publish(app, film)
             }
-            withContext(Dispatchers.Main) {
-                com.abrah.nightmare.canvas.DirectorFilmPlayback.play(app, uri)
-            }
+            // Gallery publication is the durable completion boundary. A
+            // missing player must never replay an already-published assembly.
             withContext(Dispatchers.IO) {
                 com.abrah.nightmare.canvas.DirectorPendingAssembly.inDirectory(app.noBackupFilesDir)
                     .clearForFilm(film.name)
+            }
+            withContext(Dispatchers.Main) {
+                runCatching { com.abrah.nightmare.canvas.DirectorFilmPlayback.play(app, uri) }
+                    .onFailure { say("Director film saved; player unavailable: ${it.message}") }
             }
             say("Director completed project: ${film.name}; saved video: $uri")
         } finally {
@@ -10028,15 +10031,17 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                         getApplication<Application>(), result
                     )
                 }
-                withContext(Dispatchers.Main) {
-                    com.abrah.nightmare.canvas.DirectorFilmPlayback.play(
-                        getApplication<Application>(), uri
-                    )
-                }
                 withContext(Dispatchers.IO) {
                     com.abrah.nightmare.canvas.DirectorPendingAssembly.inDirectory(
                         getApplication<Application>().noBackupFilesDir
                     ).clearForFilm(result.name)
+                }
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        com.abrah.nightmare.canvas.DirectorFilmPlayback.play(
+                            getApplication<Application>(), uri
+                        )
+                    }.onFailure { say("Director film saved; player unavailable: ${it.message}") }
                 }
                 say("Director completed project: ${result.name}; saved video: $uri")
             }
