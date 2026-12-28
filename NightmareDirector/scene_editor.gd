@@ -2908,10 +2908,12 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
         if closest_id.is_empty():
             _message("Add a "+support_type.to_lower()+" to the scene before applying this pose.")
             return
-        if not pose_on_support(selected_id,closest_id):
+        # Use the actor scoped by the instruction, not the UI selection:
+        # a pasted multi-actor shot may be applied while another actor is selected.
+        if not pose_on_support(item.id,closest_id):
             _message("Could not apply the requested furniture pose.")
             return
-        item=_find(selected_id)
+        item=_find(item.id)
         rig=_rig(item)
         if rig==null:return
     var applied=0
