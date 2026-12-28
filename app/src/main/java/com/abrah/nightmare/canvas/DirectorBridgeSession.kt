@@ -92,19 +92,7 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         }
         val result = try { block(active) } catch (error: Exception) {
             synchronized(this) {
-                if (client === active) {
-                    if (error is java.io.IOException && ownerAddress != null) {
-                        // A dropped TCP stream is not proof the Wi-Fi Direct
-                        // group disappeared. Preserve its owner for the worker's
-                        // authenticated socket retry; never reuse the bad client.
-                        client = null
-                        connecting = false
-                        generation++
-                        runCatching { active.close() }
-                    } else {
-                        onGroupLost()
-                    }
-                }
+                if (client === active) onGroupLost()
             }
             throw error
         }
