@@ -333,6 +333,10 @@ func _run() -> void:
     editor._apply_bones(first_actor,pose_before_a)
     editor._apply_bones(second_actor,pose_before_b)
     editor._select(second_actor.id)
+    # Selection can reload the stored shot boundary; compare against the
+    # actual post-selection pose rather than a stale pre-selection snapshot.
+    pose_before_a=editor._bone_snapshot(editor._find(str(scoped_actors[0].id)))
+    pose_before_b=editor._bone_snapshot(editor._find(str(scoped_actors[1].id)))
     editor.action_field.text="S1 raise left arm"
     editor._pose_from_shot_text()
     assert(editor._bone_snapshot(first_actor)!=pose_before_a)
