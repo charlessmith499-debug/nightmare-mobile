@@ -469,7 +469,7 @@ fun HarnessScreen(
                     }
                     val manual = if (!vm.busy) directorBridge.takeReceiveRequest() else null
                     val renderReady = settingsAccepted && directorH3 != null && runtimeVerified
-                    val automatic = renderReady && com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
+                    val automatic = com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
                         directorBridge.connected, vm.busy, vm.directorAutoPaused)
                     if (manual != null || automatic) {
                         try {
@@ -496,9 +496,11 @@ fun HarnessScreen(
                                 }
                                 directorBridge.finishReceive(manual, description)
                             }
-                            if (renderReady && !vm.directorAutoPaused && !vm.busy &&
-                                directorBridge.connected && accepted != null) {
-                                vm.runDirectorQueue(connection, accepted)
+                            if (!vm.directorAutoPaused && !vm.busy && directorBridge.connected && accepted != null) {
+                                when (accepted.optJSONObject("payload")?.optString("type")) {
+                                    "PROJECT_ASSEMBLE" -> vm.finishDirectorFilm(connection, accepted)
+                                    "SHOT_READY" -> if (renderReady) vm.runDirectorQueue(connection, accepted)
+                                }
                             }
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             manual?.let { directorBridge.finishReceive(it, "Receive interrupted; retained media can resume.") }
