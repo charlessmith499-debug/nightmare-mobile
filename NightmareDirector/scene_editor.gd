@@ -459,7 +459,9 @@ func _create_ui():
     title.text = "NIGHTMARE DIRECTOR"
     title.add_theme_font_size_override("font_size",16)
     top.add_child(title)
-    var project_row = HFlowContainer.new()
+    # Use a single-column action rail in landscape. HFlowContainer wraps
+    # actions into narrow fragments and clips them inside the scroll area.
+    var project_row = VBoxContainer.new()
     top.add_child(project_row)
     _button(project_row,"New",_new_project_from_toolbar)
     _button(project_row,"Quick start",_quick_start_prototype)
@@ -478,7 +480,7 @@ func _create_ui():
     _button(project_row,"Pairing",_wifi_direct_copy_pairing)
     # Compact shot controls remain usable with the detailed inspector closed,
     # leaving the 3D stage visible while editing a multi-shot film.
-    var quick_row=HFlowContainer.new()
+    var quick_row=VBoxContainer.new()
     top.add_child(quick_row)
     quick_shot_menu=OptionButton.new()
     quick_shot_menu.custom_minimum_size=Vector2(150,40)
@@ -493,8 +495,8 @@ func _create_ui():
     quick_render_status=Label.new()
     quick_render_status.text="No shots"
     quick_row.add_child(quick_render_status)
-    var addrow = HFlowContainer.new()
-    addrow.add_theme_constant_override("h_separation",8)
+    var addrow = VBoxContainer.new()
+    addrow.add_theme_constant_override("separation",4)
     var top_scroll = ScrollContainer.new()
     top_scroll.custom_minimum_size = Vector2(0, 70)
     top_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
