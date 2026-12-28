@@ -54,6 +54,21 @@ internal object DirectorAssembly {
         count
     }
 
+    /** Finalization can resume without a loaded H3 graph. Derive the frame rate
+     * from the immutable retained clip instead of the current model settings. */
+    fun retainedFps(root: File, request: JSONObject): Int {
+        val parts = DirectorMediaTransfer.assemblyParts(root, request)
+        val video = requireNotNull(track(parts.first().file, "video/"))
+        val fps = video.format.getInteger(MediaFormat.KEY_FRAME_RATE)
+        require(fps in 1..120) { "Invalid retained Director clip frame rate" }
+        require(parts.all { part ->
+            val format = requireNotNull(track(part.file, "video/")).format
+            format.containsKey(MediaFormat.KEY_FRAME_RATE) &&
+                format.getInteger(MediaFormat.KEY_FRAME_RATE) == fps
+        }) { "Retained Director clips have inconsistent frame rates" }
+        return fps
+    }
+
     @Synchronized
     fun assemble(root: File, cache: File, request: JSONObject, key: String, fps: Int, cancelled: () -> Boolean): File {
         require(fps > 0 && fps <= 120)
