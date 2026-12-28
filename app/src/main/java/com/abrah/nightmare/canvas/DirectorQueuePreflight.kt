@@ -15,6 +15,29 @@ internal object DirectorQueuePreflight {
     fun shouldPoll(connected: Boolean, busy: Boolean, paused: Boolean): Boolean =
         connected && !busy && !paused
 
+    /**
+     * Only the idle generation owner may settle a tablet stop request.
+     * The phone's durable lease is removed strictly after the matching tablet
+     * cancellation ACK. A completed receipt wins instead and retains the lease
+     * so that the verified output can be retried normally.
+     */
+    fun reconcileCancellation(client: DirectorBridgeClient, lease: DirectorPendingLease): Boolean {
+        val pending = lease.load()
+        if (pending != null) {
+            val state = client.leaseState(pending)
+            if (state == "cancel_requested" || state == "cancelled") {
+                if (client.acknowledgeCancellation(pending) == "cancelled") {
+                    lease.clear(pending)
+                    return true
+                }
+            }
+            return false
+        }
+        val request = client.pollCancellation() ?: return false
+        client.acknowledgeCancellation(request)
+        return true
+    }
+
     fun accept(envelope: JSONObject?, lease: DirectorPendingLease): JSONObject? {
         if (envelope == null || envelope.optString("type") == "EMPTY") return null
         require(envelope.optString("type") == "QUEUED") {

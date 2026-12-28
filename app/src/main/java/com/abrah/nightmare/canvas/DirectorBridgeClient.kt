@@ -63,7 +63,7 @@ class DirectorBridgeClient private constructor(
 
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
-        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "FRAME_CHUNK")) {
+        require(type in setOf("PULL", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "FRAME_CHUNK", "SHOT_LEASE_STATE", "CANCEL_POLL", "SHOT_CANCEL_ACK")) {
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("bridge_version", PROTOCOL_VERSION).put("token", token).put("type", type)
@@ -95,6 +95,49 @@ class DirectorBridgeClient private constructor(
     }
 
     fun pull(): JSONObject = exchange("PULL")
+    private fun leaseIdentity(request: JSONObject): JSONObject {
+        val safeId = Regex("[A-Za-z0-9_-]{1,128}")
+        val project = request.optString("project_id")
+        val shot = request.optString("shot_id")
+        val revision = request.opt("revision")
+        require(safeId.matches(project) && safeId.matches(shot) && revision is Number &&
+            revision.toDouble().isFinite() && revision.toDouble() in 1.0..Int.MAX_VALUE.toDouble() &&
+            revision.toDouble() == kotlin.math.floor(revision.toDouble()))
+        return JSONObject().put("project_id", project).put("shot_id", shot).put("revision", revision.toInt())
+    }
+
+    private fun leaseReply(kind: String, request: JSONObject, allowed: Set<String>): String {
+        val identity = leaseIdentity(request)
+        val reply = exchange(kind, identity)
+        val revision = reply.opt("revision")
+        val state = reply.optString("state")
+        require(reply.optString("type") == "ACK" && reply.optString("for") == kind &&
+            reply.optString("project_id") == identity.getString("project_id") &&
+            reply.optString("shot_id") == identity.getString("shot_id") &&
+            revision is Number && revision.toDouble() == identity.getInt("revision").toDouble() &&
+            state in allowed) { "Invalid Director lease acknowledgement" }
+        return state
+    }
+
+    fun leaseState(request: JSONObject): String = leaseReply("SHOT_LEASE_STATE", request,
+        setOf("active", "completed", "cancel_requested", "cancelled", "unknown"))
+
+    /** Call only after the generation owner has stopped. The tablet must
+     * persist the exact terminal receipt before the phone releases its lease. */
+    fun acknowledgeCancellation(request: JSONObject): String = leaseReply("SHOT_CANCEL_ACK", request,
+        setOf("cancelled", "completed"))
+
+    fun pollCancellation(): JSONObject? {
+        val reply = exchange("CANCEL_POLL")
+        if (reply.optString("type") == "EMPTY") return null
+        require(reply.optString("type") == "QUEUED")
+        val request = reply.getJSONObject("payload")
+        val version = request.opt("version")
+        require(request.optString("type") == "SHOT_CANCEL_REQUEST" && version is Number && version.toDouble() == 1.0)
+        leaseIdentity(request)
+        return request
+    }
+
     private fun settingsAcknowledgement(reply: JSONObject): JSONObject {
         require(reply.opt("type") == "ACK" && reply.opt("for") == "H3_SETTINGS") {
             "Director did not acknowledge phone H3 settings"

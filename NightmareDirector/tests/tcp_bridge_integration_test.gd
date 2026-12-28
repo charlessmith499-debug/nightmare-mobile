@@ -338,6 +338,44 @@ func _run() -> void:
         await process_frame
     assert(JSON.parse_string(response.strip_edges()).get("type")=="ERROR")
     assert(FileAccess.get_file_as_bytes(asset)==png)
+    # Cancellation is an authenticated two-phase handoff. Requesting it
+    # pauses delivery but does not claim that the active renderer has stopped.
+    var stop_id={"project_id":"correction_project","shot_id":"shot_0002","revision":4}
+    var stop_queue=outgoing.path_join("correction_shot.json")
+    var stop_payload={"type":"SHOT_READY","version":1,"require_clip":true,"shot":{},"references":{}}
+    stop_payload.merge(stop_id)
+    assert(bridge._write_bytes(stop_queue,JSON.stringify(stop_payload).to_utf8_buffer()))
+    assert((await self.request(bridge,restarted,token,"SHOT_LEASE_STATE",stop_id)).state=="active")
+    assert((await self.request(bridge,restarted,token,"SHOT_CANCEL_ACK",stop_id)).type=="ERROR")
+    var marker=stop_id.duplicate(true)
+    marker.merge({"type":"SHOT_CANCEL_REQUEST","version":1})
+    var marker_path=outgoing.path_join(Bridge.Exchange.cancellation_name(marker.project_id,marker.shot_id,4))
+    assert(bridge._write_bytes(marker_path,JSON.stringify(marker).to_utf8_buffer()))
+    assert((await self.request(bridge,restarted,token,"SHOT_LEASE_STATE",stop_id)).state=="cancel_requested")
+    assert((await self.request(bridge,restarted,token,"PULL",{})).type=="EMPTY")
+    assert(Bridge.Exchange.same_wire_payload((await self.request(bridge,restarted,token,"CANCEL_POLL",{})).payload,marker))
+    var stopping=stop_id.duplicate(true)
+    stopping.merge({"status":"generating","progress_percent":20})
+    assert((await self.request(bridge,restarted,token,"RENDER_STATUS",stopping)).cancel_requested)
+    var wrong_stop=stop_id.duplicate(true)
+    wrong_stop.revision=5
+    assert((await self.request(bridge,restarted,token,"SHOT_CANCEL_ACK",wrong_stop)).type=="ERROR")
+    assert(FileAccess.file_exists(stop_queue))
+    assert((await self.request(bridge,restarted,token,"SHOT_CANCEL_ACK",stop_id)).state=="cancelled")
+    assert(not FileAccess.file_exists(stop_queue) and not FileAccess.file_exists(marker_path))
+    var stopped_receipt=bridge._receipt(stop_id.project_id,stop_id.shot_id,4)
+    assert(JSON.parse_string(FileAccess.get_file_as_string(stopped_receipt)).type=="SHOT_CANCELLED")
+    assert(DirAccess.rename_absolute(ProjectSettings.globalize_path(stopped_receipt),ProjectSettings.globalize_path(processed.path_join(stopped_receipt.get_file())))==OK)
+    # Lost ACK after tablet archives the receipt: the phone may retry safely.
+    assert((await self.request(bridge,restarted,token,"SHOT_LEASE_STATE",stop_id)).state=="cancelled")
+    assert((await self.request(bridge,restarted,token,"SHOT_CANCEL_ACK",stop_id)).state=="cancelled")
+    var late=request.duplicate(true)
+    late.result.merge(stop_id,true)
+    assert((await self.request(bridge,restarted,token,"SHOT_COMPLETE",late)).type=="ERROR")
+    # Existing successful results can never be overwritten by a stop request.
+    var finished_id={"project_id":completion.project_id,"shot_id":completion.shot_id,"revision":completion.revision}
+    assert((await self.request(bridge,restarted,token,"SHOT_CANCEL_ACK",finished_id)).state=="completed")
+    assert(FileAccess.get_file_as_bytes(asset)==png)
     restarted.put_data((JSON.stringify({"token":token,"bridge_version":2,"type":"PULL"})+"\n").to_utf8_buffer())
     for i in range(120):
         bridge.poll()

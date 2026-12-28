@@ -2905,6 +2905,7 @@ func _build_shot_ui():
     shot_controls.add_child(exchange_row)
     _button(exchange_row,"Render",_render_project)
     _button(exchange_row,"Pause queue",_pause_schedule)
+    _button(exchange_row,"Stop shot for correction",_request_shot_correction)
     _button(exchange_row,"Wi-Fi Direct permission",_wifi_direct_request_permissions)
     _button(exchange_row,"Create Wi-Fi Direct group",_wifi_direct_create_group)
     _button(exchange_row,"Start/stop shot bridge",_exchange_toggle_bridge)
@@ -3749,6 +3750,22 @@ func _exchange_poll_incoming():
         var path=EXCHANGE_INCOMING.path_join(filename)
         var response=JSON.parse_string(FileAccess.get_file_as_string(path))
         if not response is Dictionary:continue
+        if response.get("type")=="SHOT_CANCELLED":
+            if response.get("project_id")!=project_id or not ShotExchange.valid_revision(response.get("revision")):continue
+            if exchange_manifest.is_empty():exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
+            var candidate=exchange_manifest.duplicate(true)
+            if not ShotExchange.accept_cancelled(candidate,response):continue
+            if not _save_schedule(candidate):return
+            # Archive the durable terminal receipt before accepting a new
+            # revision. The bridge uses it to answer a lost phone ACK.
+            var archived=EXCHANGE_PROCESSED.path_join(filename)
+            if FileAccess.file_exists(archived):
+                if FileAccess.get_file_as_bytes(archived)==FileAccess.get_file_as_bytes(path):dir.remove(filename)
+            elif DirAccess.rename_absolute(ProjectSettings.globalize_path(path),ProjectSettings.globalize_path(archived))!=OK:
+                _message("Cancellation saved; receipt retained for retry.")
+                continue
+            _message("Phone stopped this revision. Edit the shot, choose Revise checkpoint, then Render.")
+            continue
         if response.get("type")=="PROJECT_COMPLETE":
             if response.get("project_id")!=project_id:continue
             if exchange_manifest.is_empty():exchange_manifest=ShotExchange.load_manifest(_project_manifest_path())
@@ -4033,6 +4050,7 @@ func _save_schedule(candidate: Dictionary) -> bool:
     return true
 
 func _render_project() -> void:
+    _exchange_poll_incoming()
     var reason=_render_block_reason()
     if reason!="":
         _message(reason)
@@ -4072,6 +4090,10 @@ func _render_project() -> void:
     exchange_manifest={}
     _exchange_prepare()
     if exchange_manifest.is_empty() or not _exchange_require_manifest():return
+    for record in exchange_manifest.shots:
+        if record.status=="generating" and FileAccess.file_exists(EXCHANGE_OUTGOING.path_join(ShotExchange.cancellation_name(project_id,record.shot_id,int(record.revision)))):
+            _message("Wait for the phone to acknowledge the stopped shot, then revise it.")
+            return
     if exchange_manifest.get("assembly_status")=="completed":
         _message("This revision is already assembled on the phone.")
         return
@@ -4097,6 +4119,53 @@ func _pause_schedule() -> void:
     var candidate=exchange_manifest.duplicate(true)
     candidate.schedule="paused"
     if _save_schedule(candidate):_message("Queue paused. Active phone work may finish. Press Render to resume.")
+
+func _request_shot_correction() -> void:
+    _exchange_poll_incoming()
+    if exchange_manifest.is_empty() or exchange_manifest.get("project_id")!=project_id or shot_index<0 or shot_index>=exchange_manifest.shots.size():
+        _message("Select the active shot first.")
+        return
+    var record=exchange_manifest.shots[shot_index]
+    if record.status!="generating":
+        _message("Select a generating shot, or use Revise checkpoint for a stopped/completed shot.")
+        return
+    var shot_id: String=record.shot_id
+    var revision=int(record.revision)
+    var requested_project=project_id
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Stop shot for correction"
+    dialog.dialog_text="Stop this shot only and pause the queue. Already completed shots are retained. Wait for the phone to acknowledge before editing and revising this checkpoint."
+    dialog.ok_button_text="Stop shot"
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        _exchange_poll_incoming()
+        if project_id!=requested_project:
+            _message("Project changed. Select the shot again.")
+        else:
+            _queue_shot_correction(shot_id,revision)
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered_ratio(0.75)
+
+func _queue_shot_correction(shot_id: String,revision: int) -> bool:
+    if exchange_manifest.get("project_id")!=project_id:return false
+    var active=false
+    for record in exchange_manifest.get("shots",[]):
+        if record.shot_id==shot_id and record.revision==revision and record.status=="generating":active=true
+    if not active:
+        _message("Shot is no longer generating. Revise the completed checkpoint instead.")
+        return false
+    var candidate=exchange_manifest.duplicate(true)
+    candidate.schedule="paused"
+    if not _save_schedule(candidate):return false
+    var marker={"type":"SHOT_CANCEL_REQUEST","version":ShotExchange.VERSION,"project_id":project_id,"shot_id":shot_id,"revision":revision}
+    var path=EXCHANGE_OUTGOING.path_join(ShotExchange.cancellation_name(project_id,shot_id,revision))
+    if not _exchange_save_original(path,marker):
+        _message("Queue paused, but stop request could not be saved. Retry Stop shot for correction.")
+        return false
+    _message("Stop requested. Waiting for phone acknowledgement; if needed, press Stop on the phone.")
+    return true
 
 func _advance_schedule(recover: bool=false) -> void:
     if capturing or guide_batch_active:return
@@ -4171,6 +4240,15 @@ func _dispatch_shot(index: int):
         return
     var record=exchange_manifest.shots[index]
     if record.status=="generating":
+        if FileAccess.file_exists(EXCHANGE_OUTGOING.path_join(ShotExchange.cancellation_name(project_id,record.shot_id,int(record.revision)))):
+            _message("Stop requested; wait for the phone to acknowledge before resuming.")
+            return
+        var receipt_name="bridge_%s_%s_r%d.json" % [project_id,record.shot_id,int(record.revision)]
+        for folder in [EXCHANGE_INCOMING,EXCHANGE_PROCESSED]:
+            var receipt_path=folder.path_join(receipt_name)
+            if FileAccess.file_exists(receipt_path):
+                _message("A terminal receipt exists. Check incoming before retrying this revision.")
+                return
         # Recover a lost queue file after a crash or interrupted transfer.
         # Reuse the exact same revision; never change a completed result.
         # Requeue only the durable original request. Rebuilding from a

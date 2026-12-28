@@ -120,6 +120,12 @@ func poll() -> void:
             _receive_control_state(message, "RENDER_STATUS")
         elif message.get("type")=="H3_SETTINGS":
             _receive_control_state(message, "H3_SETTINGS")
+        elif message.get("type")=="SHOT_LEASE_STATE":
+            _reply(_shot_lease_state(message.get("payload")))
+        elif message.get("type")=="CANCEL_POLL":
+            _reply(_poll_cancellation())
+        elif message.get("type")=="SHOT_CANCEL_ACK":
+            _reply(_ack_cancellation(message.get("payload")))
         else:
             _reply({"type":"ERROR","reason":"unsupported message"})
         newline=buffer.find(10)
@@ -243,7 +249,8 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
     control_reports[kind+":"+project]=Time.get_ticks_msec()
     if kind=="RENDER_STATUS":
         _reply({"type":"ACK","for":kind,"project_id":project,
-            "shot_id":payload.shot_id,"revision":int(payload.revision)})
+            "shot_id":payload.shot_id,"revision":int(payload.revision),
+            "cancel_requested":_lease_state(project,payload.shot_id,int(payload.revision))=="cancel_requested"})
     else:
         _reply({"type":"ACK","for":kind})
 
@@ -254,6 +261,78 @@ func _receipt(project: String, shot: String, revision: int) -> String:
     if processed_dir!="" and FileAccess.file_exists(processed_dir.path_join(name)):
         return processed_dir.path_join(name)
     return incoming_dir.path_join(name)
+
+# A request is written only by the tablet UI. The phone may acknowledge it
+# only after its generation owner is idle. The same receipt slot as completion
+# serializes these terminal outcomes; a completed result can win the race.
+func _cancel_path(project: String,shot: String,revision: int) -> String:
+    return outgoing_dir.path_join(Exchange.cancellation_name(project,shot,revision))
+
+func _valid_lease_identity(value: Variant) -> bool:
+    return value is Dictionary and _ascii_token(value.get("project_id"),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128) and _ascii_token(value.get("shot_id"),"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",128) and _valid_revision(value.get("revision"))
+
+func _cancel_requested(project: String,shot: String,revision: int) -> bool:
+    var path=_cancel_path(project,shot,revision)
+    if not FileAccess.file_exists(path):return false
+    var request=JSON.parse_string(FileAccess.get_file_as_string(path))
+    return _valid_lease_identity(request) and request.get("type")=="SHOT_CANCEL_REQUEST" and request.get("version")==Exchange.VERSION and request.project_id==project and request.shot_id==shot and request.revision==revision
+
+func _lease_state(project: String,shot: String,revision: int) -> String:
+    var path=_receipt(project,shot,revision)
+    if FileAccess.file_exists(path):
+        var result=JSON.parse_string(FileAccess.get_file_as_string(path))
+        if not _valid_lease_identity(result) or result.get("version")!=Exchange.VERSION or result.project_id!=project or result.shot_id!=shot or result.revision!=revision:return "unknown"
+        if result.get("type")=="SHOT_CANCELLED":return "cancelled"
+        if result.get("type")=="SHOT_COMPLETE":return "completed"
+        return "unknown"
+    if _cancel_requested(project,shot,revision):return "cancel_requested"
+    return "active" if _result_matches_outgoing(project,shot,revision) else "unknown"
+
+func _shot_lease_state(payload: Variant) -> Dictionary:
+    if not _valid_lease_identity(payload):return {"type":"ERROR","reason":"invalid shot lease identity"}
+    return {"type":"ACK","for":"SHOT_LEASE_STATE","project_id":payload.project_id,"shot_id":payload.shot_id,
+        "revision":int(payload.revision),"state":_lease_state(payload.project_id,payload.shot_id,int(payload.revision))}
+
+func _poll_cancellation() -> Dictionary:
+    var dir=DirAccess.open(outgoing_dir)
+    if dir==null:return {"type":"EMPTY"}
+    for name in dir.get_files():
+        if not name.begins_with("CANCEL_REQUEST_") or not name.ends_with(".json"):continue
+        var request=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(name)))
+        if not _valid_lease_identity(request):continue
+        if name!=Exchange.cancellation_name(request.project_id,request.shot_id,int(request.revision)):continue
+        if _lease_state(request.project_id,request.shot_id,int(request.revision)) in ["cancel_requested","cancelled"]:
+            return {"type":"QUEUED","payload":request}
+    return {"type":"EMPTY"}
+
+func _ack_cancellation(payload: Variant) -> Dictionary:
+    var error={"type":"ERROR","reason":"cancellation not requested or receipt could not be committed"}
+    if not _valid_lease_identity(payload):return error
+    var project: String=payload.project_id
+    var shot: String=payload.shot_id
+    var revision=int(payload.revision)
+    var state=_lease_state(project,shot,revision)
+    if state=="cancel_requested":
+        var destination=_receipt(project,shot,revision)
+        var receipt={"type":"SHOT_CANCELLED","version":Exchange.VERSION,"project_id":project,"shot_id":shot,"revision":revision}
+        var temporary=destination+".part"
+        if not _write_bytes(temporary,JSON.stringify(receipt).to_utf8_buffer()) or not _rename_file(temporary,destination):return error
+        state="cancelled"
+    if state not in ["cancelled","completed"]:return error
+    if state=="cancelled":
+        _remove_matching_outgoing(project,shot,revision)
+        # Do not ACK until the old request is no longer deliverable.
+        if _result_matches_outgoing(project,shot,revision):return error
+        for i in range(MAX_FRAMES+1):
+            var slot=_frame_slot(project,shot,revision,i)
+            for path in [slot,slot+".meta"]:
+                if FileAccess.file_exists(path):DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+    _remove_cancellation_marker(project,shot,revision)
+    return {"type":"ACK","for":"SHOT_CANCEL_ACK","project_id":project,"shot_id":shot,"revision":revision,"state":state}
+
+func _remove_cancellation_marker(project: String,shot: String,revision: int) -> void:
+    var marker=_cancel_path(project,shot,revision)
+    if FileAccess.file_exists(marker):DirAccess.remove_absolute(ProjectSettings.globalize_path(marker))
 
 # The film stays on the phone. This receipt records its verified digest,
 # never a tablet-local file or a URI to download.
@@ -306,6 +385,7 @@ func _pull() -> void:
             if not _safe_id(str(parsed.get("shot_id",""))):continue
             if not _valid_revision(parsed.get("revision")):continue
             if FileAccess.file_exists(_receipt(str(parsed.project_id),str(parsed.shot_id),int(parsed.revision))):continue
+            if _cancel_requested(str(parsed.project_id),str(parsed.shot_id),int(parsed.revision)):continue
             if not parsed.get("shot") is Dictionary:continue
             if not parsed.get("references") is Dictionary:continue
         elif message_type=="PROJECT_ASSEMBLE":
@@ -444,6 +524,9 @@ func _receive(message: Dictionary) -> void:
         _reply({"type":"ERROR","reason":"invalid shot identity"})
         return
     var destination=_receipt(project,shot,revision)
+    if _lease_state(project,shot,int(revision))=="cancelled":
+        _reply({"type":"ERROR","reason":"shot revision was cancelled"})
+        return
     if not FileAccess.file_exists(destination):
         var queued=_matching_outgoing(project,shot,revision)
         if queued.is_empty():
@@ -556,6 +639,7 @@ func _receive(message: Dictionary) -> void:
                 _reply({"type":"ERROR","reason":"conflicting or missing stored frame"})
                 return
         _remove_matching_outgoing(project,shot,revision)
+        _remove_cancellation_marker(project,shot,int(revision))
         _reply({"type":"RECEIVED","project_id":project,"shot_id":shot,"revision":revision,"duplicate":true})
         return
     # Stage files under private names. A dropped connection leaves no accepted
@@ -584,6 +668,7 @@ func _receive(message: Dictionary) -> void:
         if FileAccess.file_exists(slot+".meta"):DirAccess.remove_absolute(ProjectSettings.globalize_path(slot+".meta"))
     # The result and all images are durable before the outgoing instruction is removed.
     _remove_matching_outgoing(project,shot,revision)
+    _remove_cancellation_marker(project,shot,int(revision))
     _reply({"type":"RECEIVED","project_id":project,"shot_id":shot,"revision":revision})
 
 func _valid_revision(value: Variant) -> bool:

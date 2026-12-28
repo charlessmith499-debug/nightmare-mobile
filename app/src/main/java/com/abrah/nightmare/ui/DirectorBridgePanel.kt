@@ -115,6 +115,8 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 
     fun permissionDenied() { message = "Nearby devices permission is required for Wi-Fi Direct." }
 
+    fun reportQueueIssue(issue: String) { message = issue }
+
     var nativeBundleMessage by mutableStateOf("")
         private set
     // An activation may finish after the tablet is already paired. The
@@ -254,9 +256,10 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             else if (eligible == null) "Director acknowledged that no unique H3 node is selected."
             else "Director acknowledged current H3 settings."
         }
-        // A stale ACK from a previous connection must never authorize
-        // automatic execution on a replacement authenticated socket.
-        return accepted && ticket == generation && connected && eligible != null
+        // A stale ACK cannot authorize anything on a replacement socket.
+        // ACK of unavailable settings also permits idle cancellation control;
+        // the caller separately gates generation on verified H3 settings.
+        return accepted && ticket == generation && connected
     }
 
     // Explicit transport-only diagnostic while native guide rendering is blocked.

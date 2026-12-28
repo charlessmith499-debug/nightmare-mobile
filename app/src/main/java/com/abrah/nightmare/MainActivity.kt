@@ -411,7 +411,7 @@ fun HarnessScreen(
     val directorAndroidContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     // Stop pauses automatic pickup on this connection. The durable lease is
     // retained; reconnecting or explicitly pressing Render resumes it.
-    var directorAutoPaused by androidx.compose.runtime.remember {
+    var directorAutoPaused by androidx.compose.runtime.saveable.rememberSaveable {
         androidx.compose.runtime.mutableStateOf(false)
     }
     var directorMonitorRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -425,7 +425,7 @@ fun HarnessScreen(
                 com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(directorAndroidContext)
             }
             val settingsAccepted = directorBridge.publishSettings(directorH3, runtimeVerified)
-            if (settingsAccepted && directorH3 != null && runtimeVerified) {
+            if (settingsAccepted) {
                 // The authenticated socket is monitored without occupying the
                 // phone generation owner, backend, or wake lock while idle.
                 // A leased shot is fsync-persisted BEFORE handing off to the
@@ -435,7 +435,35 @@ fun HarnessScreen(
                     java.io.File(directorAndroidContext.noBackupFilesDir, "director-pending-v1.json")
                 )
                 while (directorBridge.connected) {
-                    if (com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
+                    // Handle cancellation even when automatic pickup is
+                    // paused or the H3 runtime is not currently available.
+                    // Never release a lease while the generation owner is busy.
+                    if (!vm.busy) {
+                        try {
+                            val reconciled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.abrah.nightmare.canvas.DirectorQueuePreflight.reconcileCancellation(
+                                    connection.workerClient(), lease)
+                            }
+                            if (reconciled) {
+                                kotlinx.coroutines.delay(1500)
+                                continue
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (lost: java.io.IOException) {
+                            val restored = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { connection.retryAuthenticatedSocket() }.getOrDefault(false)
+                            }
+                            if (!restored) break
+                            kotlinx.coroutines.delay(500)
+                            continue
+                        } catch (rejected: Exception) {
+                            directorBridge.reportQueueIssue("Cannot reconcile stopped shot: " + rejected.message.orEmpty().take(120))
+                            kotlinx.coroutines.delay(1500)
+                            continue
+                        }
+                    }
+                    if (directorH3 != null && runtimeVerified && com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
                         directorBridge.connected, vm.busy, directorAutoPaused
                     )) {
                         val pending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

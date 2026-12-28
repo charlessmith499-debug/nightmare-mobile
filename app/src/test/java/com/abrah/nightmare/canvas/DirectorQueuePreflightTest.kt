@@ -14,6 +14,70 @@ class DirectorQueuePreflightTest {
     private fun queued(payload: JSONObject) =
         JSONObject().put("type", "QUEUED").put("payload", payload)
 
+    private fun withCancellationPeer(states: List<Pair<String,Int>>, block: (DirectorBridgeClient) -> Unit) {
+        val server = java.net.ServerSocket(DirectorBridgeClient.PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        server.soTimeout = 5000
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val handled = executor.submit<Int> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    for ((state, revision) in states) {
+                        val request = JSONObject(reader.readLine())
+                        assertEquals("1234567890123456", request.getString("token"))
+                        val payload = request.getJSONObject("payload")
+                        assertEquals("film", payload.getString("project_id"))
+                        assertEquals("shot_0001", payload.getString("shot_id"))
+                        val reply = JSONObject().put("type", "ACK").put("for", request.getString("type"))
+                            .put("project_id", "film").put("shot_id", "shot_0001")
+                            .put("revision", revision).put("state", state)
+                        writer.write(reply.toString())
+                        writer.newLine()
+                        writer.flush()
+                    }
+                    states.size
+                }
+            }
+            val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+            DirectorBridgeClient.connect(pairing).use(block)
+            assertEquals(states.size, handled.get(8, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun cancellationRequiresMatchingDurableAckBeforeRelease() {
+        val root = kotlin.io.path.createTempDirectory("preflight-cancel").toFile()
+        try {
+            val file = File(root, "lease.json")
+            val lease = DirectorPendingLease(file)
+            lease.save(shot(4))
+            withCancellationPeer(listOf("cancel_requested" to 4, "cancelled" to 5)) { client ->
+                assertThrows(IllegalArgumentException::class.java) {
+                    DirectorQueuePreflight.reconcileCancellation(client, lease)
+                }
+            }
+            assertEquals(4, DirectorPendingLease(file).load()!!.getInt("revision"))
+            // A completed receipt wins the race; retain the exact lease for
+            // normal retry rather than abandoning an already accepted clip.
+            withCancellationPeer(listOf("cancel_requested" to 4, "completed" to 4)) { client ->
+                assertFalse(DirectorQueuePreflight.reconcileCancellation(client, lease))
+            }
+            assertEquals(4, DirectorPendingLease(file).load()!!.getInt("revision"))
+            // Simulate process death after tablet committed cancellation but
+            // before the phone received its acknowledgement.
+            withCancellationPeer(listOf("cancelled" to 4, "cancelled" to 4)) { client ->
+                assertTrue(DirectorQueuePreflight.reconcileCancellation(client, DirectorPendingLease(file)))
+            }
+            assertNull(DirectorPendingLease(file).load())
+            DirectorQueuePreflight.accept(queued(shot(5)), lease)
+            assertEquals(5, lease.load()!!.getInt("revision"))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun emptyQueueNeverStartsGenerationOwner() {
         val root = kotlin.io.path.createTempDirectory("preflight-empty").toFile()
         try {

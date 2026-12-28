@@ -121,6 +121,16 @@ internal object DirectorQueueWorker {
             // worker resumes this revision and cannot skip to the next shot.
             lease.save(request)
             pendingShot = JSONObject(request.toString())
+            fun stopForCorrection() {
+                // Match the normal Run/Stop ordering: interrupt the backend
+                // SSE before unwinding the generation coroutine. The idle
+                // monitor acknowledges cancellation only after this owner ends.
+                com.abrah.nightmare.Backend.abortInFlight()
+                throw kotlinx.coroutines.CancellationException("Director tablet requested shot correction")
+            }
+            // A correction may have been requested after idle preflight
+            // durably saved this lease, but before loading the H3 model.
+            if (peer.leaseState(request) in setOf("cancel_requested", "cancelled")) stopForCorrection()
             fun status(state: String, percent: Int) {
                 val ack = peer.sendRenderStatus(projectId, state, request.getString("shot_id"),
                     percent, request.getInt("revision"))
@@ -131,6 +141,7 @@ internal object DirectorQueueWorker {
                     (ack.get("revision") as Number).toDouble() == request.getInt("revision").toDouble()) {
                     "Director status acknowledgement does not match the active shot revision"
                 }
+                if (ack.opt("cancel_requested") == true) stopForCorrection()
             }
             // Telemetry is optional, but coroutine cancellation is not. A Stop
             // request must interrupt the worker even if status delivery fails.
@@ -209,6 +220,9 @@ internal object DirectorQueueWorker {
                 } finally { png.delete() }
             }
             job.ensureActive()
+            // Check again before sending a finished clip; the phone may have
+            // received a correction request between sampler progress events.
+            if (peer.leaseState(request) in setOf("cancel_requested", "cancelled")) stopForCorrection()
             // Validate the retained artifact again before transmitting any
             // bytes. A damaged checkpoint must never be acknowledged as a
             // completed render, even when it was valid when first saved.

@@ -37,6 +37,17 @@ func _initialize():
     check(not Exchange.accept_complete(m,stale),"stale completion rejected")
     var active=m.duplicate(true)
     check(not Exchange.revise_shot(m,0,timeline) and m==active,"active affected revision rejected without mutation")
+    var cancelled=active.duplicate(true)
+    var cancel_receipt={"type":"SHOT_CANCELLED","version":1,"project_id":m.project_id,"shot_id":"shot_0001","revision":2}
+    var wrong=cancel_receipt.duplicate(true)
+    wrong.revision=1
+    check(not Exchange.accept_cancelled(cancelled,wrong) and cancelled==active,"stale cancellation cannot change active revision")
+    check(Exchange.accept_cancelled(cancelled,cancel_receipt) and cancelled.schedule=="paused","matching cancellation pauses active revision")
+    check(Exchange.accept_cancelled(cancelled,cancel_receipt),"duplicate cancellation is idempotent")
+    check(Exchange.revise_shot(cancelled,0,timeline),"stopped revision can be corrected")
+    check(cancelled.shots[0].revision==3 and cancelled.shots[0].history.back().status=="failed","preserve stopped source history")
+    check(cancelled.shots[2]==active.shots[2],"unrelated completed scene preserved")
+    check(not Exchange.accept_cancelled(cancelled,cancel_receipt),"late cancellation cannot change corrected revision")
     check(Exchange.revise_shot(m,2,timeline),"independent future scene editable during earlier generation")
     check(m.shots[0]==active.shots[0],"earlier active revision untouched")
     # Changing a cut to continuous expands the revision scope to previously

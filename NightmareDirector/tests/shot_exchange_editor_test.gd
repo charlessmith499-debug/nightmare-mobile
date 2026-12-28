@@ -56,6 +56,34 @@ func _initialize() -> void:
     editor._exchange_poll_incoming()
     check(editor.exchange_manifest.shots[0].status=="completed","consume accepted result")
     check(not FileAccess.file_exists(inbox) and FileAccess.file_exists(editor.EXCHANGE_PROCESSED.path_join(receipt)),"archive consumed receipt outside inbox")
+    # A stopped-shot correction is never eligible until the matching phone
+    # receipt is durable. The old request and unrelated output remain intact.
+    var stopped=editor.exchange_manifest.duplicate(true)
+    stopped.shots[0].revision=2
+    stopped.shots[0].status="generating"
+    stopped.shots[0].result_revision=0
+    stopped.shots[0].clip_uri=""
+    stopped.shots[0].ending_frames=[]
+    stopped.schedule="running"
+    editor.exchange_manifest=stopped
+    var original=Exchange.shot_ready(stopped,editor.timeline.wire_dict(),0,{})
+    check(editor._exchange_save_original(editor._exchange_original_request_path(stopped.shots[0]),original),"save stopped revision source")
+    check(editor._exchange_queue_outgoing(original),"queue stopped revision")
+    check(editor._queue_shot_correction("shot_0001",2),"request exact stopped revision")
+    check(editor.exchange_manifest.schedule=="paused","pause queue before requesting cancellation")
+    check(editor._exchange_revision_plan(0).is_empty(),"cannot revise before stop acknowledgement")
+    var bridge=editor.director_bridge
+    bridge.incoming_dir=editor.EXCHANGE_INCOMING
+    bridge.outgoing_dir=editor.EXCHANGE_OUTGOING
+    bridge.processed_dir=editor.EXCHANGE_PROCESSED
+    var id={"project_id":editor.project_id,"shot_id":"shot_0001","revision":2}
+    check(bridge._ack_cancellation(id).get("state")=="cancelled","commit stopped revision receipt")
+    editor._exchange_poll_incoming()
+    check(editor.exchange_manifest.shots[0].status=="failed","consume exact cancelled revision")
+    var corrected=editor._exchange_revision_plan(0)
+    check(not corrected.is_empty() and corrected.candidate.shots[0].revision==3,"plan corrected revision after ACK")
+    check(corrected.candidate.shots[0].history.back().status=="failed","retain stopped revision history")
+    check(FileAccess.file_exists(path),"retain earlier request")
     response["revision"]=1.5
     check(editor._exchange_ingest_frames(response).is_empty(),"reject fractional result revision")
     editor.free()

@@ -11,6 +11,8 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorBridgeClient.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorMediaTransfer.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorPendingLease.kt'
+      - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorQueuePreflight.kt'
+      - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorQueuePreflightTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorPendingLeaseTest.kt'
       - 'app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorWifiDirectPeer.kt'
@@ -50,12 +52,12 @@ jobs:
           src=app/src/main/java/com/abrah/nightmare/canvas
           dest=tools/director-bridge-verification/src/main/java/com/abrah/nightmare/canvas
           mkdir -p "$dest"
-          for name in DirectorAssembly DirectorAudioMix DirectorBridgeClient DirectorMediaTransfer DirectorPendingLease DirectorBridgeSession DirectorWifiDirectPeer DirectorWifiDirectCallbackGate DirectorWifiDirectBroadcastPolicy DirectorPhoneConnection; do
+          for name in DirectorAssembly DirectorAudioMix DirectorBridgeClient DirectorMediaTransfer DirectorPendingLease DirectorQueuePreflight DirectorBridgeSession DirectorWifiDirectPeer DirectorWifiDirectCallbackGate DirectorWifiDirectBroadcastPolicy DirectorPhoneConnection; do
             cp "$src/$name.kt" "$dest/$name.kt"
           done
           test_dest=tools/director-bridge-verification/src/test/java/com/abrah/nightmare/canvas
           mkdir -p "$test_dest"
-          cp app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt app/src/test/java/com/abrah/nightmare/canvas/DirectorPendingLeaseTest.kt "$test_dest/"
+          cp app/src/test/java/com/abrah/nightmare/canvas/DirectorBridgeClientTest.kt app/src/test/java/com/abrah/nightmare/canvas/DirectorMediaTransferTest.kt app/src/test/java/com/abrah/nightmare/canvas/DirectorPendingLeaseTest.kt app/src/test/java/com/abrah/nightmare/canvas/DirectorQueuePreflightTest.kt "$test_dest/"
           # Compile and execute the real staged H3 wire encoder and archive
           # without loading the heavyweight on-device inference implementation.
           cp "$src/DirectorH3WireRequest.kt" "$src/DirectorShotArchive.kt" "$dest/"

@@ -86,6 +86,22 @@ static func accept_complete(manifest: Dictionary, response: Dictionary) -> bool:
         return true
     return false
 
+# A stopped revision is only replaceable after the authenticated phone has
+# relinquished it. An exact durable receipt makes retries safe after restart.
+static func cancellation_name(project: String, shot: String, revision: int) -> String:
+    return "CANCEL_REQUEST_%s_%s_r%d.json" % [project,shot,revision]
+
+static func accept_cancelled(manifest: Dictionary, response: Dictionary) -> bool:
+    if response.get("type")!="SHOT_CANCELLED" or response.get("version")!=VERSION or response.get("project_id")!=manifest.get("project_id") or not valid_revision(response.get("revision")):return false
+    for record in manifest.get("shots",[]):
+        if record.shot_id!=response.get("shot_id") or record.revision!=response.get("revision"):continue
+        if record.status=="failed":return true
+        if record.status!="generating" or record.result_revision!=0 or not record.clip_uri.is_empty() or not record.ending_frames.is_empty():return false
+        record.status="failed"
+        manifest.schedule="paused"
+        return true
+    return false
+
 # Build the dependency graph from the currently edited timeline. The first
 # shot has no predecessor, even when its authored transition is continuous.
 static func _timeline_dependencies(manifest: Dictionary, timeline: Dictionary) -> Array[String]:

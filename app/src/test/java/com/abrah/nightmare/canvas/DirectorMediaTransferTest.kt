@@ -319,6 +319,38 @@ class DirectorMediaTransferTest {
                 val stored = directory.walk().single { it.name == "p_shot_0001_r2_000.png" }
                 assertArrayEquals(frames.single().readBytes(),stored.readBytes())
                 assertArrayEquals(clip.readBytes(),directory.walk().single { it.name=="clip.mp4" }.readBytes())
+                // Exercise the actual Kotlin -> Godot stop handshake after a
+                // phone process restart. The previous clip remains intact.
+                val outgoing = directory.walk().single { it.isDirectory && it.name == "outgoing" }
+                val journal = File(directory, "stop-lease.json")
+                val lease = DirectorPendingLease(journal)
+                val active = JSONObject().put("type", "SHOT_READY").put("version", 1)
+                    .put("require_clip", true).put("project_id", "p").put("shot_id", "shot_0002")
+                    .put("revision", 1).put("shot", JSONObject()).put("references", JSONObject())
+                    .put("media_manifest", JSONObject())
+                val queue = File(outgoing, "next-shot.json")
+                queue.writeText(active.toString())
+                val pulled = client.pull().getJSONObject("payload")
+                lease.save(pulled)
+                val marker = JSONObject().put("type", "SHOT_CANCEL_REQUEST").put("version", 1)
+                    .put("project_id", "p").put("shot_id", "shot_0002").put("revision", 1)
+                File(outgoing, "CANCEL_REQUEST_p_shot_0002_r1.json").writeText(marker.toString())
+                assertEquals("cancel_requested", client.leaseState(pulled))
+                assertTrue(DirectorQueuePreflight.reconcileCancellation(client, DirectorPendingLease(journal)))
+                assertNull(lease.load())
+                assertFalse(queue.exists())
+                assertEquals("cancelled", client.leaseState(pulled))
+                assertEquals("cancelled", client.acknowledgeCancellation(pulled))
+                assertArrayEquals(clip.readBytes(),directory.walk().single { it.name=="clip.mp4" }.readBytes())
+                // Cancellation requested before the phone obtained any lease.
+                active.put("revision", 2)
+                marker.put("revision", 2)
+                queue.writeText(active.toString())
+                File(outgoing, "CANCEL_REQUEST_p_shot_0002_r2.json").writeText(marker.toString())
+                assertTrue(DirectorQueuePreflight.reconcileCancellation(client, lease))
+                assertNull(lease.load())
+                assertFalse(queue.exists())
+                assertEquals("cancelled", client.leaseState(active))
             }
         } finally {
             process.destroyForcibly().waitFor()
