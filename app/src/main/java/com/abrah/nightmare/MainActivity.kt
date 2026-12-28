@@ -160,6 +160,16 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        com.abrah.nightmare.canvas.DirectorFilmPlayback.foregroundActivity(this)
+    }
+
+    override fun onPause() {
+        com.abrah.nightmare.canvas.DirectorFilmPlayback.foregroundActivity(null)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // ⭐ First: a Java crash's stack for the next launch's report ([CrashReport.installHandler]).
