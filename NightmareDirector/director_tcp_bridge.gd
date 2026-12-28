@@ -473,7 +473,6 @@ func _assembly_audio_chunk(request: Variant) -> Dictionary:
     file.seek(offset)
     var bytes=file.get_buffer(mini(Media.CHUNK_BYTES,size-offset))
     if bytes.is_empty():return error
-    leases[name]=Time.get_unix_time_from_system()
     return {"type":"ASSEMBLY_AUDIO_CHUNK","project_id":request.project_id,"assembly_id":request.assembly_id,"sha256":request.sha256,"bytes":size,"offset":offset,"eof":offset+bytes.size()==size,"base64":Marshalls.raw_to_base64(bytes)}
 
 ## Only an exact, still-queued shot revision may authorize a content hash.
