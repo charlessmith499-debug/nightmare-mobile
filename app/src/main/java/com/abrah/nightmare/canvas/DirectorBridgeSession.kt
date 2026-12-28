@@ -128,6 +128,22 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     fun submitShotResult(result: JSONObject, images: org.json.JSONArray): JSONObject =
         exchangeActive { it.submitShotResult(result, images) }
 
+    internal fun stageAssemblySoundtrack(envelope: JSONObject, expected: DirectorBridgeClient,
+                                         cache: java.io.File) {
+        exchangeActive { active ->
+            check(active === expected) { "Director socket changed" }
+            require(envelope.optString("type") == "QUEUED")
+            val filename = envelope.getString("filename")
+            require(Regex("PROJECT_ASSEMBLE_[a-f0-9]{64}[.]json").matches(filename))
+            val key = filename.removePrefix("PROJECT_ASSEMBLE_").removeSuffix(".json")
+            val request = envelope.getJSONObject("payload")
+            require(request.optString("type") == "PROJECT_ASSEMBLE")
+            DirectorMediaTransfer.downloadAssemblySoundtrack(cache, request, key) {
+                active.exchange("ASSEMBLY_AUDIO_CHUNK", it)
+            }
+        }
+    }
+
     internal fun finishAssembly(envelope: JSONObject, expected: DirectorBridgeClient, assemble: (JSONObject, String) -> java.io.File): java.io.File =
         exchangeActive { active ->
             check(active === expected) { "Director socket changed" }
