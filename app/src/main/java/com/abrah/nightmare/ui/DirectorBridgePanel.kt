@@ -345,9 +345,6 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 fun DirectorBridgePanel(
     bridge: DirectorBridgeViewModel,
     settings: DirectorPhoneSettings?,
-    onStartRendering: () -> Unit,
-    onStopRendering: () -> Unit,
-    rendering: Boolean,
     onDismiss: () -> Unit,
 ) {
     // Pairing credentials remain only in this dialog and the active session.
