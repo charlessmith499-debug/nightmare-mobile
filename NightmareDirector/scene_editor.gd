@@ -149,13 +149,17 @@ func _ready():
     # sample scene is only a first-run fallback, never a replacement for a
     # render interrupted by Android process death.
     var restored=false
-    var saved=_read_saved_project(SAVE_FILE)
-    var from_backup=false
-    if saved.is_empty():
-        saved=_read_saved_project(SAVE_FILE+".bak")
-        from_backup=true
-    if not saved.is_empty():
-        restored=_apply_loaded_project(saved,from_backup)
+    # Headless integration fixtures must start from a clean scene, not the
+    # persistent last-project slot left by another test in the same workspace.
+    # Android and interactive desktop sessions still recover real projects.
+    if not DisplayServer.get_name()=="headless":
+        var saved=_read_saved_project(SAVE_FILE)
+        var from_backup=false
+        if saved.is_empty():
+            saved=_read_saved_project(SAVE_FILE+".bak")
+            from_backup=true
+        if not saved.is_empty():
+            restored=_apply_loaded_project(saved,from_backup)
     if not restored:
         add_actor("slim_man",Vector3(-0.65,0,0))
         add_actor("slim_woman",Vector3(0.65,0,0))
