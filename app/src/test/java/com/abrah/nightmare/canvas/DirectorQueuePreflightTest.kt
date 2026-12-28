@@ -78,6 +78,43 @@ class DirectorQueuePreflightTest {
         } finally { root.deleteRecursively() }
     }
 
+
+    @Test fun authenticatedCalendarCannotAdvanceUntilEveryShotReceiptIsCommitted() {
+        val root = kotlin.io.path.createTempDirectory("director-calendar-lease").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            val assembly = DirectorPendingAssembly.inDirectory(root)
+            val first = shot(1)
+            val second = shot(1).put("shot_id", "shot_0002")
+            val finalDigest = "e".repeat(64)
+            val film = queued(JSONObject().put("type", "PROJECT_ASSEMBLE")
+                .put("version", 1).put("project_id", "film"))
+                .put("filename", "PROJECT_ASSEMBLE_$finalDigest.json")
+            assertEquals("QUEUED", DirectorQueuePreflight.accept(queued(first), lease, assembly)!!.getString("type"))
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(queued(second), lease, assembly)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(film, lease, assembly)
+            }
+            assertEquals("shot_0001", DirectorPendingLease(File(root, "lease.json")).load()!!.getString("shot_id"))
+            lease.clear(first)
+            DirectorQueuePreflight.accept(queued(second), lease, assembly)
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(film, lease, assembly)
+            }
+            lease.clear(second)
+            DirectorQueuePreflight.accept(film, lease, assembly)
+            assertNull(lease.load())
+            assertEquals(film.toString(), DirectorQueuePreflight.pendingEnvelope(lease, assembly)!!.toString())
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(queued(first), lease, assembly)
+            }
+            DirectorPendingAssembly.inDirectory(root).clearForFilm("film-$finalDigest.mp4")
+            assertNull(DirectorQueuePreflight.pendingEnvelope(lease, assembly))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun emptyQueueNeverStartsGenerationOwner() {
         val root = kotlin.io.path.createTempDirectory("preflight-empty").toFile()
         try {
