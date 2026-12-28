@@ -535,10 +535,13 @@ func _run() -> void:
     # the terminal film command. Synthetic frames replace native H3 inference
     # in this host-only integration test; phone MP4 publication is tested by
     # Android integration separately.
+    # Host-only transport simulation has no native MP4 to upload. The real
+    # production queue requires clip_media and remains fail-closed; exercise
+    # the authentic result/receipt protocol here without weakening that guard.
     var sequence_project="sequence_"+suffix
     var sequence_ids=["shot_0001","shot_0002"]
     for shot_name in sequence_ids:
-        var queued_shot={"type":"SHOT_READY","version":1,"require_clip":true,
+        var queued_shot={"type":"SHOT_READY","version":1,"require_clip":false,
             "project_id":sequence_project,"shot_id":shot_name,"revision":1,
             "shot":{},"references":{}}
         var queue_file=outgoing.path_join("sequence_"+shot_name+".json")
