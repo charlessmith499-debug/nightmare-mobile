@@ -2746,17 +2746,35 @@ func _pose_on_one_foot(item: Dictionary,requested_side: String) -> bool:
     return true
 
 func _pose_from_shot_text() -> void:
-    # Match whole phrases, not isolated words, to avoid accidental limb poses.
-    # Only the explicitly selected actor is changed.
-    var item=_find(selected_id)
-    if item.is_empty() or item.kind!="actor":
-        _message("Select an actor to pose.")
-        return
     if shot_index<0 or shot_index>=timeline.shots.size():
         _message("Select a shot containing pose instructions.")
         return
-    # Read the current editor text, including edits not yet saved to the timeline.
+    # Apply a numbered multi-character shot to each explicitly addressed
+    # mannequin. The selected-actor path remains available for unscoped text.
     var instruction=action_field.text if action_field!=null else str(timeline.shots[shot_index].action)
+    var actors=_pose_actor_scope()
+    var addressed=[]
+    for actor in actors:
+        var code=str(actor.code)
+        var matcher=RegEx.new()
+        matcher.compile("(?i)(?<![a-z0-9])"+code+"(?![a-z0-9])")
+        if matcher.search(instruction)!=null:
+            addressed.append(actor)
+    if addressed.size()>1:
+        # Require the established PoseText scoping parser to disambiguate
+        # each actor. Never apply the entire multi-actor prompt to one body.
+        for actor in addressed:
+            var item=_find(str(actor.id))
+            if item.is_empty() or item.kind!="actor":continue
+            var scoped=PoseText.selected(instruction,actors,item.id)
+            if not str(scoped.text).strip_edges().is_empty():
+                _apply_pose_instruction(item,instruction)
+        _message("Applied individually scoped shot instructions to "+str(addressed.size())+" actors. Refine poses manually.")
+        return
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":
+        _message("Select an actor to pose, or address multiple actors as S1 and S2.")
+        return
     _apply_pose_instruction(item,instruction)
 
 # A two-link arm solve in skeleton space. The second link ends at the
