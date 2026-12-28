@@ -2774,9 +2774,16 @@ func _pose_from_shot_text() -> void:
             applied+=1
         _message("Processed separately scoped pose instructions for "+str(applied)+" actors. Refine manually.")
         return
+    # A single explicitly named subject must not silently target whichever
+    # different mannequin happens to be selected in the editor.
+    if addressed.size()==1:
+        var named=_find(str(addressed[0].id))
+        if not named.is_empty() and named.kind=="actor":
+            _apply_pose_instruction(named,instruction)
+        return
     var item=_find(selected_id)
     if item.is_empty() or item.kind!="actor":
-        _message("Select an actor to pose, or address multiple actors as S1 and S2.")
+        _message("Select an actor to pose, or address actors as S1 and S2.")
         return
     _apply_pose_instruction(item,instruction)
 
