@@ -118,4 +118,48 @@ class DirectorPendingLeaseTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun multiShotCheckpointRequiresExactReceiptBeforeNextShot() {
+        val root = kotlin.io.path.createTempDirectory("director-multishot-checkpoint").toFile()
+        try {
+            val journal = File(root, "pending.json")
+            val first = shot(1)
+            val second = shot(1).put("shot_id", "shot_0002")
+            val third = shot(2).put("shot_id", "shot_0003")
+            DirectorPendingLease(journal).save(first)
+            assertThrows(IllegalArgumentException::class.java) { DirectorPendingLease(journal).save(second) }
+            assertThrows(IllegalArgumentException::class.java) { DirectorPendingLease(journal).clear(second) }
+            assertEquals("shot_0001", DirectorPendingLease(journal).load()!!.getString("shot_id"))
+            DirectorPendingLease(journal).clear(first)
+            DirectorPendingLease(journal).save(second)
+            assertThrows(IllegalArgumentException::class.java) { DirectorPendingLease(journal).save(third) }
+            DirectorPendingLease(journal).clear(second)
+            DirectorPendingLease(journal).save(third)
+            assertEquals("shot_0003", DirectorPendingLease(journal).load()!!.getString("shot_id"))
+            assertEquals(2, DirectorPendingLease(journal).load()!!.getInt("revision"))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun terminalFilmAssemblySurvivesRestartAndRejectsWrongPublication() {
+        val root = kotlin.io.path.createTempDirectory("director-film-checkpoint").toFile()
+        try {
+            val digest = "a".repeat(64)
+            val filename = "PROJECT_ASSEMBLE_${digest}.json"
+            val envelope = JSONObject().put("type", "QUEUED").put("filename", filename)
+                .put("payload", JSONObject().put("type", "PROJECT_ASSEMBLE")
+                    .put("version", 1).put("project_id", "project"))
+            val journal = DirectorPendingAssembly.inDirectory(root)
+            journal.save(envelope)
+            assertEquals(filename, DirectorPendingAssembly.inDirectory(root).load()!!.getString("filename"))
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorPendingAssembly.inDirectory(root).clearForFilm("film-${"b".repeat(64)}.mp4")
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                journal.save(JSONObject(envelope.toString()).put("filename", "PROJECT_ASSEMBLE_${"b".repeat(64)}.json"))
+            }
+            assertEquals(filename, journal.load()!!.getString("filename"))
+            DirectorPendingAssembly.inDirectory(root).clearForFilm("film-${digest}.mp4")
+            assertNull(DirectorPendingAssembly.inDirectory(root).load())
+        } finally { root.deleteRecursively() }
+    }
+
 }
