@@ -110,11 +110,25 @@ class DirectorPhoneConnection(
     @Synchronized fun refreshGroup() { if (!closed) peer.refresh() }
     /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
     @Synchronized fun groupDisconnected() { if (!closed) peer.disconnect() }
-    @Synchronized fun retryAuthenticatedSocket(): Boolean {
+    @Synchronized fun retryAuthenticatedSocket(expected: DirectorBridgeClient? = null): Boolean {
         if (closed) return false
-        val pending = session.reserveRetry() ?: return false
+        val pending = session.reserveRetry(expected)
+            ?: return session.retryAlreadyActive(expected)
         openOnWorker(pending)
         return true
+    }
+
+    // Reconnect on the IO worker before returning a failed exchange to the
+    // Compose monitor. Its connected-state update may cancel that monitor,
+    // but the independent socket worker will publish a fresh connection epoch.
+    private fun <T> recoverOnIo(block: () -> T): T {
+        val expected = runCatching { session.workerClient() }.getOrNull()
+        return try {
+            block()
+        } catch (lost: java.io.IOException) {
+            retryAuthenticatedSocket(expected)
+            throw lost
+        }
     }
     internal fun workerClient(): DirectorBridgeClient {
         check(!closed)
@@ -146,7 +160,7 @@ class DirectorPhoneConnection(
 
     fun pull(): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
-        return session.pull()
+        return recoverOnIo { session.pull() }
     }
 
     /** Call from a worker. Only private, hash-verified media files are returned. */
@@ -254,13 +268,13 @@ class DirectorPhoneConnection(
     /** Publish the actual current phone settings; does not launch a render. */
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
-        return session.sendSettings(width, height, frames, fps)
+        return recoverOnIo { session.sendSettings(width, height, frames, fps) }
     }
 
     /** Clear the tablet's current settings when the graph has no unique H3 node. */
     fun sendSettingsUnavailable(): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }
-        return session.sendSettingsUnavailable()
+        return recoverOnIo { session.sendSettingsUnavailable() }
     }
 
     /** Report only an explicitly identified shot revision. */

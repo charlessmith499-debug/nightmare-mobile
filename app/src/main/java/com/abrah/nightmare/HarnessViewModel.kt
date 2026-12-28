@@ -9837,6 +9837,11 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     private var runStartsOn: String? = null
 
     fun runCanvasOrBatch() {
+        if (directorRunGate.handleRunButton()) {
+            directorAutoPaused = directorRunGate.paused
+            say("Director automatic pickup resumed. Waiting for the tablet's next shot.")
+            return
+        }
         // ⭐ Run from Chat goes to the Default view's OUTPUT page — what the run is making
         // (the user's call, 2026-10-10). Elsewhere a sweep shows the canvas — [runCanvas]'s rule.
         // ⭐ …and a Default view run focuses its output page too, where the run's frame is drawn
@@ -9964,11 +9969,22 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
     private var retryAfterLearning = false
     private var autoRetry = false
 
+    private val directorRunGate = com.abrah.nightmare.canvas.DirectorRunGate()
+    var directorAutoPaused by mutableStateOf(false)
+        private set
+    fun setDirectorBridgeConnected(ready: Boolean) { directorRunGate.connectionChanged(ready) }
+
+    /** Import/activation runs under the same phone owner and API RunLock as
+     * inference; neither can replace native libraries during a render. */
+    fun runDirectorRuntimeSetup(action: suspend () -> Unit): String? =
+        run("director runtime setup") { action() }
+
     /** Start the complete authenticated Director shot calendar in the existing
      * phone generation owner. The ordinary Run/Stop lifecycle owns cancellation.
      */
-    fun runDirectorQueue(connection: com.abrah.nightmare.canvas.DirectorPhoneConnection, initialQueue: org.json.JSONObject? = null) =
-        run("director queue") {
+    fun runDirectorQueue(connection: com.abrah.nightmare.canvas.DirectorPhoneConnection, initialQueue: org.json.JSONObject? = null): String? {
+        if (directorRunGate.paused) return "Director pickup paused; press Run to resume"
+        return run("director queue") {
             val h3 = canvas.workflow.graph.nodes.singleOrNull {
                 it.type == com.abrah.nightmare.npu.H3Node.name
             } ?: throw IllegalStateException("Select a workflow with exactly one H3 node")
@@ -9989,10 +10005,16 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                         getApplication<Application>(), uri
                     )
                 }
+                withContext(Dispatchers.IO) {
+                    com.abrah.nightmare.canvas.DirectorPendingAssembly.inDirectory(
+                        getApplication<Application>().noBackupFilesDir
+                    ).clearForFilm(result.name)
+                }
                 say("Director completed project: ${result.name}; saved video: $uri")
             }
             else say("Director shot committed; waiting for next tablet queue item")
         }
+    }
 
     fun runCanvas() = runCanvas(auto = false)
 
@@ -10550,6 +10572,8 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun cancelRun() {
         if (!busy) return
+        directorRunGate.userStop()
+        directorAutoPaused = directorRunGate.paused
         say("cancelling…")
         Backend.abortInFlight()
         runJob?.cancel()
@@ -10614,6 +10638,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
             return runError
         }
         busy = true
+        if (label == "director queue") directorRunGate.started()
         // ⚠ Both ends, for the same reason [applyNodeModel] does it: the
         // readout must stop saying "idle" the moment Run is pressed, not up to
         // two seconds later.
@@ -10666,6 +10691,13 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 // all -- indistinguishable from one that never started. This
                 // project has already lost a session to an op that failed in
                 // silence (`notes/HANDOFF.md` §5).
+                if (label == "director queue" && e !is java.io.IOException) {
+                    // Do not repeatedly launch the same failing H3 shot every
+                    // monitor tick (e.g. missing model or invalid guide).
+                    directorRunGate.failed()
+                    directorAutoPaused = directorRunGate.paused
+                    runError = e.message ?: "Director render failed; press Run to retry"
+                }
                 say("$label threw ${e.javaClass.simpleName}: ${e.message}", bad = true)
             } finally {
                 // ⚠ FIRST in the finally: every other line here can throw, and a
@@ -10674,6 +10706,7 @@ class HarnessViewModel(app: Application) : AndroidViewModel(app) {
                 CrashReport.clear(getApplication())
                 RunLock.release("canvas")
                 settleRunLog()
+                if (label == "director queue") directorRunGate.finished()
                 busy = false
                 runJob = null
                 refreshLoad()

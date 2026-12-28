@@ -5,7 +5,7 @@ import org.json.JSONObject
 /**
  * Authenticated queue handoff policy. EMPTY never starts the generation owner.
  * A shot lease must be durably journaled before the owner receives it.
- * Assembly is terminal and is never written into the shot lease journal.
+ * Assembly is terminal and has its own publication journal.
  */
 internal object DirectorQueuePreflight {
     /** A durable lease supersedes a potentially stale preflight envelope. */
@@ -38,7 +38,14 @@ internal object DirectorQueuePreflight {
         return true
     }
 
-    fun accept(envelope: JSONObject?, lease: DirectorPendingLease): JSONObject? {
+    fun pendingEnvelope(lease: DirectorPendingLease, assembly: DirectorPendingAssembly): JSONObject? {
+        val shot = lease.load()
+        val film = assembly.load()
+        check(shot == null || film == null) { "Conflicting Director recovery journals" }
+        return film ?: shot?.let { JSONObject().put("type", "QUEUED").put("payload", it) }
+    }
+
+    fun accept(envelope: JSONObject?, lease: DirectorPendingLease, assembly: DirectorPendingAssembly? = null): JSONObject? {
         if (envelope == null || envelope.optString("type") == "EMPTY") return null
         require(envelope.optString("type") == "QUEUED") {
             "Unexpected Director queue envelope"
@@ -46,6 +53,7 @@ internal object DirectorQueuePreflight {
         val payload = envelope.getJSONObject("payload")
         when (payload.optString("type")) {
             "SHOT_READY" -> {
+                require(assembly?.load() == null) { "A Director film is still pending publication" }
                 val existing = lease.load()
                 require(existing == null || (
                     existing.optString("project_id") == payload.optString("project_id") &&
@@ -62,9 +70,38 @@ internal object DirectorQueuePreflight {
                 val version = payload.opt("version")
                 require(version is Number && version.toDouble() == 1.0)
                 require(payload.optString("project_id").matches(Regex("[A-Za-z0-9_-]{1,128}")))
+                assembly?.save(envelope)
             }
             else -> throw IllegalArgumentException("Unsupported Director queue request")
         }
         return envelope
+    }
+}
+
+
+/** The normal phone Run/Stop controls own automatic Director pickup.
+ * A tablet correction cancels the generation without calling userStop(),
+ * so it can advance to the corrected revision after the cancellation ACK.
+ * A user Stop survives a transient disconnect and is only cleared by Run.
+ */
+internal class DirectorRunGate {
+    var connected = false
+        private set
+    var paused = false
+        private set
+    var ownsRun = false
+        private set
+
+    fun connectionChanged(ready: Boolean) { connected = ready }
+    fun started() { ownsRun = true }
+    fun finished() { ownsRun = false }
+    fun userStop() { if (ownsRun) paused = true }
+    fun failed() { if (ownsRun) paused = true }
+
+    /** true means Run belongs to the paired tablet, not a separate canvas job. */
+    fun handleRunButton(): Boolean {
+        if (!connected) return false
+        paused = false
+        return true
     }
 }

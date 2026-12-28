@@ -124,22 +124,20 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
     var nativeActivationEpoch by mutableStateOf(0L)
         private set
 
-    fun importPairedNativeBundle(uri: Uri) {
+    suspend fun importPairedNativeBundle(uri: Uri) {
         nativeBundleMessage = "Verifying paired ABI 113 runtime…"
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DirectorAbi113Bundle.importArtifactZip(getApplication<Application>(), uri)
                     DirectorAbi113Bundle.matchingApkBackend(getApplication<Application>())
                 }
             }
-            nativeBundleMessage = result.fold(
+        nativeBundleMessage = result.fold(
                 onSuccess = { matches -> if (matches)
                     "ABI 113 bundle verified and staged. Matching APK backend present; activation requires stopped backend."
                 else "ABI 113 bundle verified and staged. This phone APK does not contain the matching native backend; activation blocked." },
                 onFailure = { "ABI 113 import rejected: ${it.message.orEmpty().take(160)}" },
-            )
-        }
+        )
     }
 
     /**
@@ -147,14 +145,13 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
      * the phone backend is alive; the next normal model launch loads the
      * verified runtime. Import alone does not activate a candidate.
      */
-    fun activatePairedNativeBundle() {
+    suspend fun activatePairedNativeBundle() {
         if (BackendProcess.isRunning) {
             nativeBundleMessage = "Stop the active phone generation/backend before activating ABI 113."
             return
         }
         nativeBundleMessage = "Activating verified ABI 113 engine…"
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val app = getApplication<Application>()
                     check(!BackendProcess.isRunning) { "Backend started while activation was pending" }
@@ -169,12 +166,11 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                     }
                 }
             }
-            nativeBundleMessage = result.fold(
+        nativeBundleMessage = result.fold(
                 onSuccess = { "ABI 113 engine installed and verified. Restart the H3 backend to load it; live Director capabilities must still pass." },
                 onFailure = { "ABI 113 activation blocked: ${it.message.orEmpty().take(160)}" },
-            )
-            nativeActivationEpoch++
-        }
+        )
+        nativeActivationEpoch++
     }
 
     fun discover() {
@@ -345,6 +341,9 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 fun DirectorBridgePanel(
     bridge: DirectorBridgeViewModel,
     settings: DirectorPhoneSettings?,
+    onReceive: () -> Unit,
+    receivingAllowed: Boolean,
+    pickupPaused: Boolean,
     onDismiss: () -> Unit,
 ) {
     // Pairing credentials remain only in this dialog and the active session.
@@ -381,11 +380,14 @@ fun DirectorBridgePanel(
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
                 if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
                 StudioOutlinedButton(
-                    onClick = { bridge.receiveQueuedMedia(settings) },
-                    enabled = bridge.connected && !bridge.mediaBusy,
+                    // Receive nudges the same durable automatic queue owner;
+                    // it cannot independently pull and hide an active lease.
+                    onClick = onReceive,
+                    enabled = bridge.connected && receivingAllowed && !pickupPaused,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Receive") }
-                Text("The tablet owns the shot calendar and starts rendering automatically. Stop generation using the phone's normal Run controls.")
+                Text(if (pickupPaused) "Director pickup paused. Use the phone's normal Run control to resume."
+                    else "The tablet owns the shot calendar and starts rendering automatically. Stop generation using the phone's normal Run controls.")
                 OutlinedTextField(
                     value = pairing,
                     onValueChange = { pairing = it },
@@ -426,6 +428,46 @@ fun DirectorBridgePanel(
                 StudioOutlinedButton(onClick = bridge::disconnect, modifier = Modifier.fillMaxWidth()) {
                     Text("Disconnect")
                 }
+            }
+        },
+        confirmButton = { StudioButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+
+/** Runtime installation is deliberately separate from the bridge controls. */
+@Composable
+fun DirectorRuntimeSetupDialog(
+    bridge: DirectorBridgeViewModel,
+    busy: Boolean,
+    onImport: (Uri) -> Unit,
+    onActivate: () -> Unit,
+    onStopBackend: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy && !bridge.connected) onImport(uri)
+    }
+    val allowed = !busy && !bridge.connected
+    val backendRunning = BackendProcess.isRunning
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Director runtime setup") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Install the matching ABI 113 runtime ZIP supplied with this phone APK. The ZIP is verified against the APK before activation.")
+                if (bridge.connected) Text("Disconnect the Director bridge before changing its runtime.")
+                if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
+                StudioOutlinedButton(
+                    onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+                    enabled = allowed, modifier = Modifier.fillMaxWidth(),
+                ) { Text("Import runtime ZIP") }
+                StudioOutlinedButton(
+                    onClick = onStopBackend, enabled = allowed && backendRunning, modifier = Modifier.fillMaxWidth(),
+                ) { Text("Stop backend") }
+                StudioButton(
+                    onClick = onActivate, enabled = allowed && !backendRunning, modifier = Modifier.fillMaxWidth(),
+                ) { Text("Activate verified runtime") }
             }
         },
         confirmButton = { StudioButton(onClick = onDismiss) { Text("Close") } },

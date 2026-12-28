@@ -110,6 +110,7 @@ fun ShellDrawer(
     onSettings: () -> Unit,
     onAbout: () -> Unit,
     onDirectorBridge: (() -> Unit)? = null,
+    onDirectorRuntime: (() -> Unit)? = null,
 ) {
     BackHandler(enabled = open, onBack = onClose)
     // ⚠⚠ The canvas lets go of its text focus as the sidebar opens: a focused prompt's caret HANDLE
@@ -228,6 +229,7 @@ fun ShellDrawer(
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     DrawerRow(Icons.Filled.Settings, stringResource(R.string.cd_settings), go(onSettings))
+                    onDirectorRuntime?.let { DrawerRow(Icons.Filled.Settings, "Director runtime setup", go(it)) }
                     DrawerRow(Icons.Filled.Info, stringResource(R.string.drawer_about), go(onAbout))
                     // ⭐ Support (the user, 2026-10-14): Buy Me a Coffee, with why, and the other two apps.
                     DrawerLabel(stringResource(R.string.drawer_support))

@@ -373,7 +373,7 @@ class DirectorBridgeClientTest {
         }
     }
 
-    @Test fun disconnectRequiresConfirmedOwnerBeforeAuthenticatedReconnect() {
+    @Test fun tcpLossRetriesWithPreviouslyConfirmedOwnerAndFreshAuthentication() {
         val server = ServerSocket(DirectorBridgeClient.PORT, 2,
             java.net.InetAddress.getByName("127.0.0.1"))
         server.soTimeout = 5000
@@ -405,9 +405,9 @@ class DirectorBridgeClientTest {
                 assertEquals("connected", states.last())
                 assertThrows(java.io.EOFException::class.java) { session.pull() }
                 assertEquals("disconnected", states.last())
+                // No Wi-Fi Direct group-loss callback occurred. Reuse its
+                // confirmed owner, but perform a fresh authenticated handshake.
                 session.retryConnection()
-                assertThrows(IllegalStateException::class.java) { session.pull() }
-                session.onGroupOwner("127.0.0.1")
                 assertEquals("connected", states.last())
                 assertEquals("EMPTY", session.pull().getString("type"))
                 val requests = received.get(8, TimeUnit.SECONDS)

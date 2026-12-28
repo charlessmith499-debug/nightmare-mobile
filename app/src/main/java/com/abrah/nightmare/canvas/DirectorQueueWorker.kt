@@ -59,17 +59,39 @@ internal object DirectorQueueWorker {
         // leasing any shot. A rejected/missing ACK is not a successful sync.
         requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
         val job = currentCoroutineContext()
+        suspend fun reconnect(lost: IOException) {
+            if (!connection.retryAuthenticatedSocket(peer)) throw lost
+            var restored: DirectorBridgeClient? = null
+            for (attempt in 0 until 30) {
+                job.ensureActive()
+                restored = runCatching { connection.workerClient() }.getOrNull()
+                if (restored != null) break
+                delay(500)
+            }
+            peer = restored ?: throw lost
+            requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+        }
+        suspend fun <T> recoverExchange(block: (DirectorBridgeClient) -> T): T {
+            return try { block(peer) } catch (lost: IOException) {
+                reconnect(lost)
+                job.ensureActive()
+                block(peer)
+            }
+        }
         var project: String? = null
         // Preserve the active tablet lease across socket replacement. A reconnect
         // must retransmit the same revision, never pull and skip an unacked clip.
         // The tablet owns the lease, but the phone must remember its exact
         // revision across process death before consuming media or rendering.
         val lease = DirectorPendingLease(File(android.noBackupFilesDir, "director-pending-v1.json"))
+        val assembly = DirectorPendingAssembly.inDirectory(android.noBackupFilesDir)
         var pendingShot: JSONObject? = lease.load()
+        val pendingAssembly = assembly.load()
+        check(pendingShot == null || pendingAssembly == null) { "Conflicting Director recovery journals" }
         // The fsync-persisted lease takes priority over any preflight envelope.
         // Never replay that stale envelope after the tablet acknowledges the
         // recovered revision; the next request must be pulled afresh.
-        var firstReply = DirectorQueuePreflight.initialEnvelope(pendingShot != null, initialQueue)
+        var firstReply = pendingAssembly ?: DirectorQueuePreflight.initialEnvelope(pendingShot != null, initialQueue)
         while (true) {
             job.ensureActive()
             // A broken TCP socket must not discard a completed local checkpoint.
@@ -81,16 +103,7 @@ internal object DirectorQueueWorker {
                     ?: firstReply?.also { firstReply = null }
                     ?: peer.pull()
             } catch (lost: IOException) {
-                if (!connection.retryAuthenticatedSocket()) throw lost
-                var restored: DirectorBridgeClient? = null
-                for (attempt in 0 until 30) {
-                    job.ensureActive()
-                    restored = runCatching { connection.workerClient() }.getOrNull()
-                    if (restored != null) break
-                    delay(500)
-                }
-                peer = restored ?: throw lost
-                requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+                reconnect(lost)
                 continue
             }
             if (reply.opt("type") == "EMPTY") {
@@ -114,22 +127,14 @@ internal object DirectorQueueWorker {
                 check(pendingShot == null && lease.load() == null) {
                     "Cannot assemble while a shot revision is still leased"
                 }
+                assembly.save(reply)
                 try {
                     return connection.assembleProject(reply, settings, peer) { !job[kotlinx.coroutines.Job]!!.isActive }
                 } catch (lost: IOException) {
                     // The finished film is content-addressed on disk. Recover
                     // the authenticated socket and retry this exact assembly
                     // envelope instead of waiting for a new user Render press.
-                    if (!connection.retryAuthenticatedSocket()) throw lost
-                    var restored: DirectorBridgeClient? = null
-                    for (attempt in 0 until 30) {
-                        job.ensureActive()
-                        restored = runCatching { connection.workerClient() }.getOrNull()
-                        if (restored != null) break
-                        delay(500)
-                    }
-                    peer = restored ?: throw lost
-                    requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+                    reconnect(lost)
                     firstReply = reply
                     continue
                 }
@@ -137,6 +142,7 @@ internal object DirectorQueueWorker {
             require(request.opt("type") == "SHOT_READY" && request.opt("require_clip") == true)
             // Durable before the first media byte is requested. A restarted
             // worker resumes this revision and cannot skip to the next shot.
+            require(assembly.load() == null) { "A Director film is still pending publication" }
             lease.save(request)
             pendingShot = JSONObject(request.toString())
             fun stopForCorrection() {
@@ -148,7 +154,11 @@ internal object DirectorQueueWorker {
             }
             // A correction may have been requested after idle preflight
             // durably saved this lease, but before loading the H3 model.
-            if (peer.leaseState(request) in setOf("cancel_requested", "cancelled")) stopForCorrection()
+            val initialLeaseState = recoverExchange { it.leaseState(request) }
+            if (initialLeaseState in setOf("cancel_requested", "cancelled")) stopForCorrection()
+            check(initialLeaseState in setOf("active", "completed")) {
+                "Tablet no longer recognizes the durable Director shot revision"
+            }
             fun status(state: String, percent: Int) {
                 val ack = peer.sendRenderStatus(projectId, state, request.getString("shot_id"),
                     percent, request.getInt("revision"))
@@ -176,6 +186,9 @@ internal object DirectorQueueWorker {
             // On retry, deliver its retained bytes directly: the tablet may
             // already have revoked asset downloads after committing a receipt.
             val retained = DirectorMediaTransfer.recoverOutput(outputs, request)
+            check(initialLeaseState != "completed" || retained != null) {
+                "Tablet already accepted this revision, but its retained phone output is missing"
+            }
             val saved = retained ?: run {
                 // Status is best-effort telemetry. The authenticated asset
                 // exchange and the final revision receipt, not progress ACKs,
@@ -188,16 +201,7 @@ internal object DirectorQueueWorker {
                     // remains pinned to this exact revision. Keep verified
                     // partial media in the content-addressed cache; reconnect
                     // and resume rather than pulling a different shot.
-                    if (!connection.retryAuthenticatedSocket()) throw lost
-                    var restored: DirectorBridgeClient? = null
-                    for (attempt in 0 until 30) {
-                        job.ensureActive()
-                        restored = runCatching { connection.workerClient() }.getOrNull()
-                        if (restored != null) break
-                        delay(500)
-                    }
-                    peer = restored ?: throw lost
-                    requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+                    reconnect(lost)
                     peer.downloadQueuedMedia(request, cache)
                 }
                 bestEffortStatus("media_ready", 0)
@@ -240,7 +244,11 @@ internal object DirectorQueueWorker {
             job.ensureActive()
             // Check again before sending a finished clip; the phone may have
             // received a correction request between sampler progress events.
-            if (peer.leaseState(request) in setOf("cancel_requested", "cancelled")) stopForCorrection()
+            val deliveryState = recoverExchange { it.leaseState(request) }
+            if (deliveryState in setOf("cancel_requested", "cancelled")) stopForCorrection()
+            check(deliveryState in setOf("active", "completed")) {
+                "Tablet no longer recognizes this Director result revision"
+            }
             // Validate the retained artifact again before transmitting any
             // bytes. A damaged checkpoint must never be acknowledged as a
             // completed render, even when it was valid when first saved.
@@ -254,16 +262,7 @@ internal object DirectorQueueWorker {
             } catch (lost: IOException) {
                 // The verified clip and ending frame are already durable. The
                 // next authenticated lease will retransmit, not regenerate.
-                if (!connection.retryAuthenticatedSocket()) throw lost
-                var restored: DirectorBridgeClient? = null
-                for (attempt in 0 until 30) {
-                    job.ensureActive()
-                    restored = runCatching { connection.workerClient() }.getOrNull()
-                    if (restored != null) break
-                    delay(500)
-                }
-                peer = restored ?: throw lost
-                requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+                reconnect(lost)
                 continue
             }
             require(receipt.opt("type") == "RECEIVED" &&

@@ -95,3 +95,71 @@ internal class DirectorPendingLease(private val file: File) {
         check(file.delete()) { "Cannot clear acknowledged Director lease" }
     }
 }
+
+/** Keep the terminal assembly request until the acknowledged film has been
+ * published on the phone. A restart after PROJECT_COMPLETE must not lose it. */
+internal class DirectorPendingAssembly(private val file: File) {
+    companion object {
+        fun inDirectory(root: File) = DirectorPendingAssembly(File(root, "director-pending-assembly-v1.json"))
+    }
+
+    private fun key(envelope: JSONObject): String {
+        require(envelope.optString("type") == "QUEUED")
+        val name = envelope.getString("filename")
+        require(Regex("PROJECT_ASSEMBLE_[a-f0-9]{64}[.]json").matches(name))
+        val payload = envelope.getJSONObject("payload")
+        val version = payload.opt("version")
+        require(payload.optString("type") == "PROJECT_ASSEMBLE" &&
+            version is Number && version.toDouble() == 1.0 &&
+            Regex("[A-Za-z0-9_-]{1,128}").matches(payload.optString("project_id")))
+        return name.removePrefix("PROJECT_ASSEMBLE_").removeSuffix(".json")
+    }
+
+    private fun read(path: File): JSONObject {
+        require(path.isFile && path.length() in 1..1_048_576L) {
+            "Damaged Director assembly journal"
+        }
+        return JSONObject(path.readText(Charsets.UTF_8)).also { key(it) }
+    }
+
+    @Synchronized fun load(): JSONObject? {
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        if (temporary.exists()) {
+            read(temporary)
+            if (!file.exists()) check(temporary.renameTo(file)) { "Cannot recover Director assembly" }
+            else {
+                read(file)
+                check(temporary.delete()) { "Cannot discard stale Director assembly transaction" }
+            }
+        }
+        return if (file.exists()) read(file) else null
+    }
+
+    @Synchronized fun save(envelope: JSONObject) {
+        key(envelope)
+        val existing = load()
+        if (existing != null) {
+            require(existing.toString() == envelope.toString()) { "Another Director film is pending publication" }
+            return
+        }
+        val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size in 1..1_048_576)
+        check(file.parentFile?.mkdirs() == true || file.parentFile?.isDirectory == true)
+        val temporary = File(file.parentFile, file.name + ".tmp")
+        try {
+            temporary.outputStream().use {
+                it.write(bytes)
+                it.fd.sync()
+            }
+            check(temporary.renameTo(file)) { "Cannot commit Director assembly journal" }
+        } finally {
+            if (temporary.exists()) temporary.delete()
+        }
+    }
+
+    @Synchronized fun clearForFilm(filename: String) {
+        val pending = load() ?: throw IOException("Director assembly journal disappeared before publication")
+        require(filename == "film-${key(pending)}.mp4") { "Cannot settle a different Director film" }
+        check(file.delete()) { "Cannot release published Director assembly" }
+    }
+}

@@ -165,4 +165,52 @@ class DirectorQueuePreflightTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun normalStopAndRunControlTheDirectorGenerationOwner() {
+        val gate = DirectorRunGate()
+        assertFalse(gate.handleRunButton()) // ordinary disconnected Run
+        gate.connectionChanged(true)
+        gate.started()
+        gate.userStop()
+        assertTrue(gate.paused)
+        gate.finished()
+        gate.connectionChanged(false)
+        assertFalse(gate.handleRunButton()) // normal canvas is still usable offline
+        assertTrue(gate.paused)
+        gate.connectionChanged(true)
+        assertFalse(DirectorQueuePreflight.shouldPoll(gate.connected, false, gate.paused))
+        assertTrue(gate.handleRunButton())  // paired Run resumes tablet pickup
+        assertFalse(gate.paused)
+        gate.started()
+        gate.finished() // tablet correction, not a phone user Stop
+        assertTrue(DirectorQueuePreflight.shouldPoll(gate.connected, false, gate.paused))
+        gate.started()
+        gate.failed() // e.g. missing H3 model must not retry every 1.5s
+        gate.finished()
+        assertTrue(gate.paused)
+        assertTrue(gate.handleRunButton())
+        assertFalse(gate.paused)
+    }
+    @Test fun acknowledgedAssemblySurvivesRestartUntilMatchingFilmPublication() {
+        val root = kotlin.io.path.createTempDirectory("preflight-film").toFile()
+        try {
+            val lease = DirectorPendingLease(File(root, "lease.json"))
+            val key = "a".repeat(64)
+            val filename = "PROJECT_ASSEMBLE_$key.json"
+            val envelope = queued(JSONObject().put("type", "PROJECT_ASSEMBLE")
+                .put("version", 1).put("project_id", "film")).put("filename", filename)
+            DirectorQueuePreflight.accept(envelope, lease, DirectorPendingAssembly.inDirectory(root))
+            val reopened = DirectorPendingAssembly.inDirectory(root)
+            assertEquals(envelope.toString(), DirectorQueuePreflight.pendingEnvelope(lease, reopened)!!.toString())
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorQueuePreflight.accept(queued(shot()), lease, reopened)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                reopened.clearForFilm("film-${"b".repeat(64)}.mp4")
+            }
+            assertEquals(envelope.toString(), reopened.load()!!.toString())
+            reopened.clearForFilm("film-$key.mp4")
+            assertNull(DirectorQueuePreflight.pendingEnvelope(lease, reopened))
+        } finally { root.deleteRecursively() }
+    }
+
 }

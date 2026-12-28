@@ -61,7 +61,7 @@ Only then does it emit an artifact containing the signed phone APK, the
 flat Android-importable runtime ZIP, source commit, manifest and SHA256s.
 
 The pair is not automatically active merely because the APK installs.
-On the phone, import the matching runtime ZIP via the Director panel and
+On the phone, open **Director runtime setup** from the sidebar (separate from the minimal bridge), import the matching runtime ZIP and
 activate it with the app's backend stopped. The phone's existing runtime
 validation, authenticated capability report and H3 settings must succeed
 before the tablet sends an automatic render. No downloaded backend

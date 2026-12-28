@@ -97,7 +97,14 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         }
         val result = try { block(active) } catch (error: Exception) {
             synchronized(this) {
-                if (client === active) onGroupLost()
+                if (client === active) {
+                    if (error is java.io.IOException) {
+                        // A lost TCP reply is not evidence that Android's
+                        // confirmed Wi-Fi Direct group has disappeared.
+                        revokeSocket(keepOwner = true)
+                        onState("disconnected")
+                    } else onGroupLost()
+                }
             }
             throw error
         }
@@ -165,8 +172,11 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
     }
 
     @Synchronized
-    internal fun reserveRetry(): PendingOwner? {
+    internal fun reserveRetry(expected: DirectorBridgeClient? = null): PendingOwner? {
         val host = ownerAddress ?: return null
+        // A redundant retry cannot revoke a newly authenticated replacement
+        // or invalidate a socket-open operation already queued on the worker.
+        if (connecting || (expected != null && client != null && client !== expected)) return null
         // A transport read/write may fail while the stale socket is still
         // registered as active. Revoke that socket generation without revoking
         // the authenticated pairing or Android Wi-Fi Direct group owner.
@@ -182,12 +192,15 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         reserveRetry()?.let(::openReservedOwner)
     }
 
-    private fun revokeSocket() {
+    @Synchronized internal fun retryAlreadyActive(expected: DirectorBridgeClient?): Boolean =
+        ownerAddress != null && (connecting || (expected != null && client != null && client !== expected))
+
+    private fun revokeSocket(keepOwner: Boolean = false) {
         generation++
         connecting = false
         val old = client
         client = null
-        ownerAddress = null
+        if (!keepOwner) ownerAddress = null
         runCatching { old?.close() }
     }
 

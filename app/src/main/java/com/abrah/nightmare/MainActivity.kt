@@ -399,6 +399,8 @@ fun HarnessScreen(
         ),
     )
     var directorBridgeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var directorRuntimeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var directorMonitorRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val directorH3 = vm.canvas.workflow.graph.nodes.singleOrNull {
         it.type == com.abrah.nightmare.npu.H3Node.name
     }?.let { node ->
@@ -409,12 +411,11 @@ fun HarnessScreen(
         )
     }
     val directorAndroidContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    // Stop pauses automatic pickup on this connection. The durable lease is
-    // retained; reconnecting or explicitly pressing Render resumes it.
-    var directorAutoPaused by androidx.compose.runtime.saveable.rememberSaveable {
-        androidx.compose.runtime.mutableStateOf(false)
+    // Hold Stop in the process-scoped generation owner, not in this
+    // composition. Reconnecting and rotating the phone cannot undo Stop.
+    LaunchedEffect(directorBridge.connected) {
+        vm.setDirectorBridgeConnected(directorBridge.connected)
     }
-    var directorMonitorRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3,
         directorBridge.nativeActivationEpoch, directorMonitorRetry) {
         if (directorBridge.connected) {
@@ -434,6 +435,8 @@ fun HarnessScreen(
                 val lease = com.abrah.nightmare.canvas.DirectorPendingLease(
                     java.io.File(directorAndroidContext.noBackupFilesDir, "director-pending-v1.json")
                 )
+                val assembly = com.abrah.nightmare.canvas.DirectorPendingAssembly.inDirectory(
+                    directorAndroidContext.noBackupFilesDir)
                 while (directorBridge.connected) {
                     // Handle cancellation even when automatic pickup is
                     // paused or the H3 runtime is not currently available.
@@ -464,40 +467,27 @@ fun HarnessScreen(
                         }
                     }
                     if (directorH3 != null && runtimeVerified && com.abrah.nightmare.canvas.DirectorQueuePreflight.shouldPoll(
-                        directorBridge.connected, vm.busy, directorAutoPaused
+                        directorBridge.connected, vm.busy, vm.directorAutoPaused
                     )) {
-                        val pending = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            lease.load()
-                        }
-                        val queued = if (pending != null) {
-                            org.json.JSONObject().put("type", "QUEUED").put("payload", pending)
-                        } else {
-                            try {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    connection.pull()
-                                }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (lost: java.io.IOException) {
-                                // Preserve the durable lease and retry the authenticated
-                                // transport without killing the Compose monitor. A failed
-                                // reconnect exits this monitor; the next connection epoch
-                                // starts a new one. Never treat I/O loss as EMPTY.
-                                val restored = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    runCatching { connection.retryAuthenticatedSocket() }.getOrDefault(false)
-                                }
-                                if (restored) {
-                                    kotlinx.coroutines.delay(500)
-                                    continue
-                                }
-                                break
+                        try {
+                            // PULL and its durable journal commit are one uncancellable
+                            // handoff. A changed Compose epoch cannot interrupt them.
+                            val accepted = kotlinx.coroutines.withContext(
+                                kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable
+                            ) {
+                                val queued = com.abrah.nightmare.canvas.DirectorQueuePreflight.pendingEnvelope(
+                                    lease, assembly) ?: connection.pull()
+                                com.abrah.nightmare.canvas.DirectorQueuePreflight.accept(queued, lease, assembly)
                             }
-                        }
-                        if (!vm.busy) {
-                            val accepted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                com.abrah.nightmare.canvas.DirectorQueuePreflight.accept(queued, lease)
-                            }
-                            if (accepted != null) vm.runDirectorQueue(connection, accepted)
+                            if (!vm.busy && accepted != null) vm.runDirectorQueue(connection, accepted)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (lost: java.io.IOException) {
+                            // pull() reserves a new authenticated socket if the
+                            // group remains intact. A new epoch restarts monitoring.
+                            break
+                        } catch (rejected: Exception) {
+                            directorBridge.reportQueueIssue("Director queue blocked: " + rejected.message.orEmpty().take(120))
                         }
                     }
                     kotlinx.coroutines.delay(1500)
@@ -508,7 +498,26 @@ fun HarnessScreen(
     if (directorBridgeOpen) {
         com.abrah.nightmare.ui.DirectorBridgePanel(
             directorBridge, directorH3,
+            onReceive = { directorMonitorRetry++ },
+            receivingAllowed = !vm.busy,
+            pickupPaused = vm.directorAutoPaused,
             onDismiss = { directorBridgeOpen = false },
+        )
+    }
+    if (directorRuntimeOpen) {
+        com.abrah.nightmare.ui.DirectorRuntimeSetupDialog(
+            bridge = directorBridge,
+            busy = vm.busy,
+            onImport = { uri -> vm.runDirectorRuntimeSetup {
+                check(!directorBridge.connected) { "Disconnect Director before importing runtime" }
+                directorBridge.importPairedNativeBundle(uri)
+            } },
+            onActivate = { vm.runDirectorRuntimeSetup {
+                check(!directorBridge.connected) { "Disconnect Director before activation" }
+                directorBridge.activatePairedNativeBundle()
+            } },
+            onStopBackend = { vm.stopBackend() },
+            onDismiss = { directorRuntimeOpen = false },
         )
     }
     // ⭐ …and the "Save, then open" answer of the unsaved-flow dialog raises the same one.
@@ -969,6 +978,7 @@ fun HarnessScreen(
             onSettings = { vm.closeLibrary(); openLater { vm.setCanvasVisible(false) } },
             onAbout = { vm.setDeviceInfoVisible(true) },
             onDirectorBridge = { openLater { directorBridgeOpen = true } },
+            onDirectorRuntime = { openLater { directorRuntimeOpen = true } },
         )
     }
     // ⭐⭐ Models / Flows / Results are SHEETS over the canvas again, like Settings (the user's call
