@@ -4194,6 +4194,12 @@ func _dispatch_shot(index: int):
             return
     var payload=ShotExchange.shot_ready(exchange_manifest,timeline.wire_dict(),index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
     if payload.is_empty():return
+    # The phone can change shot length between unpublished shots. Once a
+    # revision is dispatched, preserve the actual sampling settings with it
+    # so reconnect/retry does not silently render different motion timing.
+    var settings=director_bridge.phone_settings()
+    if not settings.is_empty():
+        payload.h3_settings={"width":int(settings.width),"height":int(settings.height),"frames":int(settings.frames),"fps":float(settings.fps)}
     # Save the immutable request by shot and revision before any state change.
     # Do not overwrite an existing revision with different instructions.
     var original_path=_exchange_original_request_path(record)

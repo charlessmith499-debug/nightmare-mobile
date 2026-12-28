@@ -61,6 +61,8 @@ func _test_preparation():
     assert(editor.exchange_manifest.shots[0].status=="generating")
     assert(editor.timeline.guide_readiness_report(false,Vector2i(384,640)).ready)
     var original=FileAccess.get_file_as_string(editor._exchange_original_request_path(editor.exchange_manifest.shots[0]))
+    var original_payload=JSON.parse_string(original)
+    assert(original_payload.h3_settings.frames==56 and original_payload.h3_settings.width==384 and original_payload.h3_settings.fps==24)
     var current_start=editor.timeline.shots[0].start_guide
     var current_end=editor.timeline.shots[0].end_guide
     # Changing phone dimensions must not silently rewrite the dispatched shot.

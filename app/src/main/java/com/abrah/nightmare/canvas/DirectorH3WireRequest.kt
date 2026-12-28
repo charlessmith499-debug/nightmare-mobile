@@ -95,6 +95,20 @@ object DirectorH3WireRequest {
         val snapshot = JSONObject(payload.toString())
         require(snapshot.opt("type") == "SHOT_READY")
         snapshot.integer("version", 1..1)
+        // Old archives have no settings field. Every new live tablet request
+        // pins its sampled duration and resolution to its immutable revision.
+        // A retained clip may still be delivered without executing this path.
+        if (snapshot.has("h3_settings")) {
+            val saved = snapshot.getJSONObject("h3_settings")
+            require(saved.length() == 4)
+            val width = saved.integer("width",256..4096)
+            val height = saved.integer("height",256..4096)
+            val frames = saved.integer("frames",2..1000)
+            val fps = saved.integer("fps",1..120)
+            require(Settings(width,height,frames,fps) == settings) {
+                "Restore the phone's H3 settings to ${width}x${height}, ${frames} frames at ${fps} fps before retrying this shot revision"
+            }
+        }
         val project = snapshot.text("project_id")
         require(project.matches(Regex("[A-Za-z0-9_-]{1,128}")))
         val index = snapshot.integer("index", 0..999)

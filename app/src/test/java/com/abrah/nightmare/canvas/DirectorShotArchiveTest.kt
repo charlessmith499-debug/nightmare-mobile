@@ -488,6 +488,13 @@ class DirectorShotArchiveTest {
             key.put("frame",50)
             val shortest = prepare(22).wire
             assertEquals(19, shortest.getJSONArray("timed_guides").getJSONObject(0).getInt("frame"))
+            val pinned = JSONObject().put("width",384).put("height",384).put("frames",39).put("fps",24.0)
+            queued.put("h3_settings",pinned)
+            assertEquals(39,prepare(39).wire.getInt("frames"))
+            assertThrows(IllegalArgumentException::class.java) { prepare(56) }
+            pinned.put("frames",39.5)
+            assertThrows(IllegalArgumentException::class.java) { prepare(39) }
+            queued.remove("h3_settings")
             key.put("frame",27)
             // The transport-only fixture stands in for selected music bytes.
             // Native sound decoding is independently exercised on Android.
