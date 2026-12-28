@@ -447,7 +447,10 @@ func _create_ui():
     ui.add_child(top_panel)
     top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
     var top_outer=ScrollContainer.new()
-    top_outer.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
+    # A narrow landscape rail must scroll vertically; horizontal scrolling
+    # hid controls beyond the screen edge instead of exposing them.
+    top_outer.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+    top_outer.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
     top_panel.add_child(top_outer)
     var top = VBoxContainer.new()
     top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
@@ -466,6 +469,10 @@ func _create_ui():
     _button(project_row,"Backup ZIP",_save_editable_backup)
     _button(project_row,"Add actor",_add_actor_from_toolbar)
     _button(project_row,"Add scene",_add_scene_from_toolbar)
+    _button(project_row,"Character image",func(): _pick_file("character"))
+    _button(project_row,"Import text",_paste_shot_text)
+    _button(project_row,"Camera",_toggle_render_camera_preview)
+    _button(project_row,"Props",func(): _show_panel(false))
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Pairing",_wifi_direct_copy_pairing)
@@ -849,7 +856,9 @@ func _toggle_controls() -> void:
 func _button(parent: Container, text: String, action: Callable):
     var b = Button.new()
     b.text = text
-    b.custom_minimum_size = Vector2(0,44)
+    # Keep edge-rail actions compact so the 3D canvas stays usable.
+    b.custom_minimum_size = Vector2(0,34)
+    b.add_theme_font_size_override("font_size",13)
     b.pressed.connect(action)
     parent.add_child(b)
     return b
