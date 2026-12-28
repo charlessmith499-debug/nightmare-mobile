@@ -117,6 +117,10 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 
     var nativeBundleMessage by mutableStateOf("")
         private set
+    // An activation may finish after the tablet is already paired. The
+    // Compose monitor must re-establish readiness without a reconnect.
+    var nativeActivationEpoch by mutableStateOf(0L)
+        private set
 
     fun importPairedNativeBundle(uri: Uri) {
         nativeBundleMessage = "Verifying paired ABI 113 runtime…"
@@ -167,6 +171,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                 onSuccess = { "ABI 113 engine installed and verified. Restart the H3 backend to load it; live Director capabilities must still pass." },
                 onFailure = { "ABI 113 activation blocked: ${it.message.orEmpty().take(160)}" },
             )
+            nativeActivationEpoch++
         }
     }
 
@@ -230,26 +235,28 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 
     // The graph supplies only real current H3 settings. An ACK authenticates
     // that message. Sending settings never pulls, creates, or executes a job.
-    suspend fun publishSettings(settings: DirectorPhoneSettings?): Boolean {
+    suspend fun publishSettings(settings: DirectorPhoneSettings?, runtimeVerified: Boolean): Boolean {
+        val eligible = settings.takeIf { runtimeVerified }
         val active = link ?: return false
         val ticket = generation
         if (!connected) return false
         settingsMessage = "Synchronizing current H3 sampling settings…"
         val accepted = withContext(Dispatchers.IO) {
             runCatching {
-                val reply = if (settings == null) active.sendSettingsUnavailable()
-                else active.sendSettings(settings.width, settings.height, settings.frames, settings.fps)
+                val reply = if (eligible == null) active.sendSettingsUnavailable()
+                else active.sendSettings(eligible.width, eligible.height, eligible.frames, eligible.fps)
                 reply.optString("type") == "ACK" && reply.optString("for") == "H3_SETTINGS"
             }.getOrDefault(false)
         }
         if (ticket == generation && connected) {
             settingsMessage = if (!accepted) "Director did not acknowledge the settings."
-            else if (settings == null) "Director acknowledged that no unique H3 node is selected."
+            else if (!runtimeVerified) "Director is waiting for the verified paired ABI 113 runtime."
+            else if (eligible == null) "Director acknowledged that no unique H3 node is selected."
             else "Director acknowledged current H3 settings."
         }
         // A stale ACK from a previous connection must never authorize
         // automatic execution on a replacement authenticated socket.
-        return accepted && ticket == generation && connected && settings != null
+        return accepted && ticket == generation && connected && eligible != null
     }
 
     // Explicit transport-only diagnostic while native guide rendering is blocked.

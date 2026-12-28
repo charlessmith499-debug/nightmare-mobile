@@ -414,12 +414,18 @@ fun HarnessScreen(
     var directorAutoPaused by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(false)
     }
-    LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3) {
+    var directorMonitorRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(directorBridge.connected, directorBridge.connectionEpoch, directorH3,
+        directorBridge.nativeActivationEpoch, directorMonitorRetry) {
         if (directorBridge.connected) {
-            val settingsAccepted = directorBridge.publishSettings(directorH3)
-            if (settingsAccepted && directorH3 != null &&
+            // The runtime check hashes the installed native bundle; keep it
+            // off the UI thread. Don't advertise the H3 settings as render
+            // readiness when only a socket or an unactivated bundle exists.
+            val runtimeVerified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 com.abrah.nightmare.DirectorAbi113Bundle.activeRuntimeVerified(directorAndroidContext)
-            ) {
+            }
+            val settingsAccepted = directorBridge.publishSettings(directorH3, runtimeVerified)
+            if (settingsAccepted && directorH3 != null && runtimeVerified) {
                 // The authenticated socket is monitored without occupying the
                 // phone generation owner, backend, or wake lock while idle.
                 // A leased shot is fsync-persisted BEFORE handing off to the
@@ -478,6 +484,7 @@ fun HarnessScreen(
                 // Resume the authenticated idle monitor. Do not acquire the
                 // generation owner while the tablet queue is empty.
                 directorAutoPaused = false
+                directorMonitorRetry++
             },
             onStopRendering = {
                 directorAutoPaused = true
