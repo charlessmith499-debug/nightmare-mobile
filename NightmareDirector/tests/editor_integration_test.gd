@@ -341,6 +341,12 @@ func _run() -> void:
     assert(editor.timeline.to_dict()==expected_timeline)
     assert(editor.snapshot()==expected_scene)
     assert(editor.soundtrack_path==expected_music)
+    # Opening a saved project via the native picker must update the latest
+    # recovery slot; otherwise Android restart reopens the previous project.
+    editor._load_project_path(independent)
+    assert(not editor._read_saved_project(editor.SAVE_FILE).is_empty())
+    assert(editor._read_saved_project(editor.SAVE_FILE).timeline==expected_timeline)
+    assert(editor._read_saved_project(editor._project_save_path()).timeline==expected_timeline)
     assert(editor.restore_snapshot(before))
     assert(editor.items.size()==count+1)
     assert(editor._find(actor_id).size()>0)
