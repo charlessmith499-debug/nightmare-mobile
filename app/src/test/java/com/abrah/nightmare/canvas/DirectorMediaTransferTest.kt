@@ -43,6 +43,13 @@ class DirectorMediaTransferTest {
                 throw AssertionError("verified soundtrack must not download twice")
             })
             file.delete()
+            partial.writeBytes(content)
+            val recovered = requireNotNull(DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key) {
+                throw AssertionError("complete fsynced soundtrack must recover without requesting offset == length")
+            })
+            assertArrayEquals(content, recovered.readBytes())
+            assertFalse(partial.exists())
+            recovered.delete()
             partial.delete()
             assertThrows(IllegalArgumentException::class.java) {
                 DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key) { query ->
