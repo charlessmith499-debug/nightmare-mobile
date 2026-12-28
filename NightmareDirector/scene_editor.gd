@@ -3925,6 +3925,9 @@ func _capture_keyframe():
     var guide=await _capture_guide()
     if timeline.set_keyframe(index,frame,state,guide,note):
         _refresh_shots()
+        if not save_scene():
+            _message("Intermediate pose captured, but project recovery save failed.")
+            return
         _message("Saved shot "+str(index+1)+", pose frame "+str(frame)+". "+str(timeline.shots[index].keyframes.size())+" intermediate poses.")
 func _load_keyframe():
     if guide_batch_active:return
@@ -3940,7 +3943,13 @@ func _remove_keyframe():
     var keys=timeline.shots[shot_index].keyframes
     for i in range(keys.size()):
         if int(keys[i].frame)==int(pose_frame.value):
-            keys.remove_at(i);_refresh_shots();_message("Removed intermediate pose.");return
+            keys.remove_at(i)
+            _refresh_shots()
+            if not save_scene():
+                _message("Intermediate pose removed, but project recovery save failed.")
+            else:
+                _message("Removed intermediate pose.")
+            return
     _message("No pose at that frame.")
 
 func _refresh_keys():
