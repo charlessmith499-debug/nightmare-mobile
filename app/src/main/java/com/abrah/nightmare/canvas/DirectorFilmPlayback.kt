@@ -137,9 +137,19 @@ internal object DirectorFilmPlayback {
      * do not retain it across rotation or when the phone is backgrounded.
      */
     @Volatile private var foreground: java.lang.ref.WeakReference<android.app.Activity>? = null
+    @Volatile private var deferredPlayback: Uri? = null
 
     fun foregroundActivity(activity: android.app.Activity?) {
         foreground = activity?.let { java.lang.ref.WeakReference(it) }
+        if (activity != null) {
+            // Assembly can complete while the user is in another app.
+            // Android prohibits background launches; open the completed
+            // film on return rather than silently losing auto-playback.
+            deferredPlayback?.let { uri ->
+                deferredPlayback = null
+                play(activity, uri)
+            }
+        }
     }
 
     /** Open the published movie from the actual foreground phone activity. */
@@ -147,7 +157,10 @@ internal object DirectorFilmPlayback {
         val activity = foreground?.get()?.takeIf {
             !it.isFinishing && !it.isDestroyed
         }
-        if (activity == null) return // Published film remains in Movies.
+        if (activity == null) {
+            deferredPlayback = uri
+            return // Published film remains in Movies.
+        }
         val launchContext: Context = activity
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "video/mp4")
