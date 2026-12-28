@@ -62,6 +62,9 @@ var stage_env: Environment
 var floor_parts: Array[Node3D]=[]
 var ui_layer: CanvasLayer
 var shot_menu: OptionButton
+var quick_shot_menu: OptionButton
+var quick_render_status: Label
+var quick_shot_updating=false
 var action_field: TextEdit
 var camera_field: LineEdit
 var dialogue_field: LineEdit
@@ -460,6 +463,23 @@ func _create_ui():
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Pairing",_wifi_direct_copy_pairing)
+    # Compact shot controls remain usable with the detailed inspector closed,
+    # leaving the 3D stage visible while editing a multi-shot film.
+    var quick_row=HFlowContainer.new()
+    top.add_child(quick_row)
+    quick_shot_menu=OptionButton.new()
+    quick_shot_menu.custom_minimum_size=Vector2(150,40)
+    quick_shot_menu.tooltip_text="Choose the active shot without opening the inspector"
+    quick_row.add_child(quick_shot_menu)
+    quick_shot_menu.item_selected.connect(_quick_select_shot)
+    _button(quick_row,"New shot",func():_new_shot(false))
+    _button(quick_row,"Set start",func():_capture_boundary("start"))
+    _button(quick_row,"Set end",func():_capture_boundary("end"))
+    _button(quick_row,"Render film",_render_project)
+    _button(quick_row,"Pause",_pause_schedule)
+    quick_render_status=Label.new()
+    quick_render_status.text="No shots"
+    quick_row.add_child(quick_render_status)
     var addrow = HFlowContainer.new()
     addrow.add_theme_constant_override("h_separation",8)
     var top_scroll = ScrollContainer.new()
@@ -2960,6 +2980,30 @@ func _reset_pose():
     item.node.rotation=Vector3.ZERO;item.node.position.y=0
     _sync_contacts()
     _select(selected_id)
+
+func _quick_select_shot(index: int) -> void:
+    if quick_shot_updating or index<0 or index>=timeline.shots.size():return
+    _switch_shot(index)
+
+func _sync_quick_shots() -> void:
+    if quick_shot_menu==null:return
+    quick_shot_updating=true
+    quick_shot_menu.clear()
+    for i in range(timeline.shots.size()):
+        var name="Shot %d" % (i+1)
+        var record=exchange_manifest.get("shots",[])
+        if record is Array and i<record.size():
+            name+=" — "+str(record[i].get("status","pending"))
+        quick_shot_menu.add_item(name)
+    if shot_index>=0 and shot_index<quick_shot_menu.item_count:
+        quick_shot_menu.select(shot_index)
+    quick_shot_updating=false
+    if quick_render_status!=null:
+        var count=timeline.shots.size()
+        var done=0
+        for record in exchange_manifest.get("shots",[]):
+            if record.get("status","") in ["completed","approved"]:done+=1
+        quick_render_status.text="%d/%d shots ready" % [done,count] if count>0 else "No shots"
 
 func _show_panel(shots: bool):
     if not controls_expanded:
