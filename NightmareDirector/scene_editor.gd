@@ -498,11 +498,9 @@ func _create_ui():
     quick_row.add_child(quick_render_status)
     var addrow = VBoxContainer.new()
     addrow.add_theme_constant_override("separation",4)
-    var top_scroll = ScrollContainer.new()
-    top_scroll.custom_minimum_size = Vector2(0, 70)
-    top_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-    top.add_child(top_scroll)
-    top_scroll.add_child(addrow)
+    # The primary edge rail already scrolls. A nested 70-pixel scroll area
+    # traps the actor/prop selectors and hides their actions on touch devices.
+    top.add_child(addrow)
     actor_menu = OptionButton.new()
     actor_menu.custom_minimum_size = Vector2(154,48)
     for label in PRESETS: actor_menu.add_item(label)
@@ -3186,19 +3184,10 @@ func _build_shot_ui():
     _button(exchange_row,"Render",_render_project)
     _button(exchange_row,"Pause queue",_pause_schedule)
     _button(exchange_row,"Stop shot for correction",_request_shot_correction)
-    _button(exchange_row,"Wi-Fi Direct permission",_wifi_direct_request_permissions)
-    _button(exchange_row,"Create Wi-Fi Direct group",_wifi_direct_create_group)
-    _button(exchange_row,"Start/stop shot bridge",_exchange_toggle_bridge)
-    _button(exchange_row,"Copy Wi-Fi Direct pairing details",_wifi_direct_copy_pairing)
-    _button(exchange_row,"Prepare exchange",_exchange_prepare)
-    _button(exchange_row,"Send shot file",_exchange_send_shot)
-    _button(exchange_row,"Read result file",_exchange_read_result)
-    _button(exchange_row,"Check incoming",_exchange_poll_incoming)
-    _button(exchange_row,"Preview ending",_exchange_preview_ending)
-    _button(exchange_row,"Import result JSON",_exchange_pick_result)
-    _button(exchange_row,"Approve clip",_exchange_approve)
+    # Pairing and transfer are handled by the existing Connect/Disconnect
+    # edge actions and authenticated bridge. Keep manual file-queue and
+    # phone-playback controls out of the tablet's shot-design interface.
     _button(exchange_row,"Revise checkpoint",_exchange_revise_selected)
-    _button(exchange_row,"Assembly file",_exchange_assemble)
 
 func _line(parent: Container,hint: String) -> LineEdit:
     var f=LineEdit.new();f.placeholder_text=hint;f.custom_minimum_size=Vector2(190,44)
