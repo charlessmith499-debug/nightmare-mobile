@@ -920,6 +920,11 @@ func _connect_bridge() -> void:
 
 func _disconnect_bridge() -> void:
     bridge_wanted = false
+    wifi_direct_wanted = false
+    # Explicit Disconnect must also cancel native group recovery. Otherwise
+    # an outstanding retry may recreate the group after the user disconnected.
+    if wifi_direct != null and wifi_direct.has_method("stop_group_recovery"):
+        wifi_direct.stop_group_recovery()
     director_bridge.stop()
     _message("Bridge disconnected.")
 
