@@ -131,6 +131,8 @@ var selection_marker: MeshInstance3D
 var support_marker_preview: Node3D
 var actor_reference_thumbnails: Dictionary={}
 var loaded_assets: Dictionary = {}
+# Tests can request a clean first-run scene without changing Android recovery.
+var skip_project_restore = false
 var stage: Node3D
 var mat_cache: Dictionary = {}
 
@@ -152,7 +154,7 @@ func _ready():
     # A test-provided rig fixture must not be replaced by a persisted project,
     # whether Godot uses a headless or graphical display. Ordinary launches
     # (including headless integration of the real assets) still restore work.
-    if loaded_assets.is_empty():
+    if not skip_project_restore and loaded_assets.is_empty():
         var saved=_read_saved_project(SAVE_FILE)
         var from_backup=false
         if saved.is_empty():
