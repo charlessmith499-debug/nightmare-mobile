@@ -4363,7 +4363,17 @@ func _queue_shot_correction(shot_id: String,revision: int) -> bool:
 
 func _advance_schedule(recover: bool=false) -> void:
     if capturing or guide_batch_active:return
-    if exchange_manifest.get("schedule")!="running" or exchange_manifest.get("project_id")!=project_id:return
+    if exchange_manifest.get("project_id")!=project_id:return
+    # The assembly checkpoint is durable before transport. Recover a failed
+    # enqueue after restart or disconnection without regenerating any shot.
+    if exchange_manifest.get("assembly_status")=="queued":
+        var request=ShotExchange.assemble_request(exchange_manifest)
+        if not request.is_empty() and ShotExchange.assembly_key(request)==exchange_manifest.get("assembly_id",""):
+            var receipt="PROJECT_COMPLETE_%s.json" % exchange_manifest.assembly_id
+            if not FileAccess.file_exists(EXCHANGE_INCOMING.path_join(receipt)) and not FileAccess.file_exists(EXCHANGE_PROCESSED.path_join(receipt)):
+                _exchange_queue_outgoing(request)
+        return
+    if exchange_manifest.get("schedule")!="running":return
     var reason=_render_block_reason()
     if reason!="":
         if not _render_format_reason(exchange_manifest).is_empty() and not director_bridge.phone_settings().is_empty():_message(reason)
