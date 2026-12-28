@@ -86,8 +86,11 @@ internal object DirectorAbi113Bundle {
                 // looking like an ordinary pre-existing runtime file.
                 val absent = File(rollback, name + ".original-absent")
                 val target = File(runtime, name)
-                if (!absent.isFile || orphan.exists() ||
-                    (target.exists() && !target.delete())) {
+                if (!absent.isFile || orphan.exists()) {
+                    // Missing backup and missing absence record are ambiguous:
+                    // never claim a fully recovered ordinary runtime.
+                    restored = false
+                } else if (target.exists() && !target.delete()) {
                     restored = false
                 } else if (!absent.delete()) {
                     restored = false
