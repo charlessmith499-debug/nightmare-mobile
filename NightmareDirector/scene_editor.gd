@@ -2797,6 +2797,14 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
     if instruction.strip_edges().is_empty():
         _message("No unambiguous instruction for the selected actor; nothing changed.")
         return
+    var facial=FacePose.instruction(instruction,item.get("face",{}))
+    if not facial.is_empty():
+        if _set_actor_face(item,facial):
+            if not save_scene():
+                _message("Facial expression changed, but project recovery save failed.")
+            else:
+                _message("Facial expression changed for "+item.label+" only. Body, wardrobe and identity preserved.")
+        return
     if _reach_instruction(item,instruction):return
     var ground=RegEx.new()
     ground.compile("\\b(kneel(?:s|ing)?(?: down)?|stand(?:s|ing)? up|rise(?:s)? to (?:her|his|their) feet)\\s*$")
