@@ -3247,9 +3247,13 @@ func _shot_menu_label(i: int) -> String:
 # Status updates must not reload the action/dialogue fields: the user may be
 # editing a future shot while the phone reports an earlier result.
 func _refresh_shot_status_labels() -> void:
-    if not is_instance_valid(shot_menu) or shot_menu.item_count!=timeline.shots.size():return
-    for i in range(timeline.shots.size()):
-        shot_menu.set_item_text(i,_shot_menu_label(i))
+    if is_instance_valid(shot_menu) and shot_menu.item_count==timeline.shots.size():
+        for i in range(timeline.shots.size()):
+            shot_menu.set_item_text(i,_shot_menu_label(i))
+    # Phone receipts change the status of a shot without changing the
+    # selected shot. Keep the compact editor controls synchronized with the
+    # durable checkpoint as soon as a result arrives.
+    _sync_quick_shots()
 
 func _refresh_shots():
     if not is_instance_valid(shot_menu):return
