@@ -1013,7 +1013,7 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 # topology overlay. Only materials change; GLB geometry, skeleton and skinning stay intact.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled, depth_draw_never; void fragment() { ALBEDO = vec3(0.84, 0.91, 0.96); ALPHA = 0.85; }"
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled, depth_draw_never; void fragment() { ALBEDO = vec3(0.749, 0.843, 0.898); ALPHA = 0.85; }"
     var wire_material=ShaderMaterial.new()
     wire_material.shader=shader
     var body_material=StandardMaterial3D.new()
@@ -1039,27 +1039,12 @@ func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radi
     mat.roughness = 0.82
     mesh_node.material_override = mat
     pivot.add_child(mesh_node)
-    # The approved mannequin is a solid slate-gray anatomical body with a
-    # separate silver-blue wire mesh, not a wire-only skeleton or a beige doll.
-    # Share the exact same capsule geometry so every limb and joint remains
-    # aligned during posing, locking, and shot-keyframe playback.
-    var overlay = MeshInstance3D.new()
-    overlay.name = "WireMeshOverlay"
-    overlay.mesh = mesh
-    var wire = StandardMaterial3D.new()
-    wire.albedo_color = Color("#bfd7e5")
-    wire.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-    wire.wireframe = true
-    wire.grow = true
-    wire.grow_amount = 0.003
-    overlay.material_override = wire
-    pivot.add_child(overlay)
     return pivot
 
 func _build_anatomical_mannequin(root: Node3D, preset: String) -> void:
     var female = preset == "slim_woman"
     var muscular = preset == "muscular_man"
-    var tone = Color("#687D89")
+    var tone = Color("#b9b9b3") if female else Color("#a5b2bd")
     var shoulder = 0.205 if female else (0.31 if muscular else 0.255)
     var waist = 0.15 if female else (0.22 if muscular else 0.185)
     var hip = 0.245 if female else 0.21
