@@ -225,6 +225,53 @@ func _run() -> void:
     assert((await request(bridge,client,token,"ASSET_CHUNK",chunk_request)).get("type")=="ERROR")
     DirAccess.remove_absolute(ProjectSettings.globalize_path(outgoing.path_join("media").path_join(media_asset.sha256+".png")))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(outgoing.path_join("media")))
+    # Phone-to-tablet return path: persist an actual PNG prefix, lose the
+    # socket, authenticate a new connection, retry a lost chunk ACK, and
+    # commit exactly once. None of the incomplete bytes are a shot result.
+    var return_id={"project_id":"return_"+suffix,"shot_id":"shot_0001","revision":7}
+    var return_queue=outgoing.path_join("return_request.json")
+    var return_payload={"type":"SHOT_READY","shot":{},"references":{}}
+    return_payload.merge(return_id)
+    assert(bridge._write_bytes(return_queue,JSON.stringify(return_payload).to_utf8_buffer()))
+    var return_chunk=return_id.duplicate(true)
+    return_chunk.merge({"index":0,"bytes":media_bytes.size(),"sha256":media_asset.sha256,"offset":0,
+        "base64":Marshalls.raw_to_base64(media_bytes.slice(0,media.CHUNK_BYTES))})
+    var return_reply=await request(bridge,client,token,"FRAME_CHUNK",return_chunk)
+    assert(return_reply.get("type")=="ACK" and return_reply.next_offset==media.CHUNK_BYTES)
+    assert(not FileAccess.file_exists(bridge._receipt(return_id.project_id,return_id.shot_id,7)))
+    client.disconnect_from_host()
+    for i in range(120):
+        bridge.poll()
+        if bridge.peer==null:break
+        await process_frame
+    var return_client=StreamPeerTCP.new()
+    assert(return_client.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(120):
+        return_client.poll()
+        bridge.poll()
+        if return_client.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    client=return_client
+    assert((await pair(bridge,client,token)).get("type")=="ACK")
+    var conflicting_chunk=return_chunk.duplicate(true)
+    conflicting_chunk.sha256="f".repeat(64)
+    assert((await request(bridge,client,token,"FRAME_CHUNK",conflicting_chunk)).get("type")=="ERROR")
+    assert((await request(bridge,client,token,"FRAME_CHUNK",return_chunk)).next_offset==media.CHUNK_BYTES)
+    for offset in range(media.CHUNK_BYTES,media_bytes.size(),media.CHUNK_BYTES):
+        return_chunk.offset=offset
+        return_chunk.base64=Marshalls.raw_to_base64(media_bytes.slice(offset,mini(offset+media.CHUNK_BYTES,media_bytes.size())))
+        return_reply=await request(bridge,client,token,"FRAME_CHUNK",return_chunk)
+        assert(return_reply.get("type")=="ACK" and return_reply.next_offset==mini(offset+media.CHUNK_BYTES,media_bytes.size()))
+    var return_result={"type":"SHOT_COMPLETE","version":1,"clip_uri":"phone://returned.mp4","ending_frames":["returned.png"]}
+    return_result.merge(return_id)
+    var return_request={"type":"SHOT_COMPLETE","bridge_version":1,"token":token,"result":return_result,
+        "images":[{"name":"returned.png","sha256":media_asset.sha256,"bytes":media_bytes.size()}]}
+    assert((await request(bridge,client,token,"SHOT_COMPLETE",return_request)).get("type")=="RECEIVED")
+    assert(not FileAccess.file_exists(return_queue))
+    var returned_path=incoming.path_join("assets/%s_%s_r7_000.png" % [return_id.project_id,return_id.shot_id])
+    assert(FileAccess.get_file_as_bytes(returned_path)==media_bytes)
+    assert((await request(bridge,client,token,"SHOT_COMPLETE",return_request)).get("duplicate",false))
+    print("DIRECTOR_BIDIRECTIONAL_MEDIA_RESUME_PASSED")
     # A disconnected client with an incomplete SHOT_COMPLETE line must not commit a result.
     var partial=StreamPeerTCP.new()
     assert(partial.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
@@ -262,7 +309,7 @@ func _run() -> void:
     var in_dir=DirAccess.open(incoming)
     assert(in_dir!=null)
     for filename in in_dir.get_files():
-        assert(not filename.begins_with("bridge_") or filename=="bridge_control_state.json")
+        assert(not filename.begins_with("bridge_") or filename=="bridge_control_state.json" or filename==bridge._receipt(return_id.project_id,return_id.shot_id,7).get_file())
     # The authenticated bridge must accept a fresh client after interrupted input.
     var recovered=StreamPeerTCP.new()
     assert(recovered.connect_to_host("127.0.0.1",Bridge.PORT)==OK)

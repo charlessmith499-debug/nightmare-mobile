@@ -122,6 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/tcp_bridge_integration_test.gd 2>&1 | tee /tmp/director_bridge.log
+          grep -F DIRECTOR_BIDIRECTIONAL_MEDIA_RESUME_PASSED /tmp/director_bridge.log
           grep -F DIRECTOR_AUTHENTICATED_RECONNECT_AND_DURABLE_DELIVERY_PASSED /tmp/director_bridge.log
           grep -F DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED /tmp/director_bridge.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_bridge.log; then exit 1; fi
