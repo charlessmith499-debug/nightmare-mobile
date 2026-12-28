@@ -3555,7 +3555,14 @@ func _capture_boundary(side: String):
     _commit_fields()
     var state=snapshot()
     var index=shot_index
+    var captured_project=project_id
+    var captured_shot=timeline.shots[index].duplicate(true)
     var guide=await _capture_guide()
+    # The viewport capture yields to Android. Never write a delayed PNG or
+    # pose into another project, reordered shot, or revised checkpoint.
+    if project_id!=captured_project or index>=timeline.shots.size() or timeline.shots[index]!=captured_shot:
+        _message("Pose guide capture was superseded by a project or shot edit. Capture again.")
+        return
     if not timeline.set_boundary(index,side,state,guide):
         _message("Shot boundary was not accepted.")
         return
