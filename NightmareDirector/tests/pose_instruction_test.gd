@@ -85,6 +85,26 @@ func _run():
     var actual=(test_rig.get_bone_global_pose(1).origin-test_rig.get_bone_global_pose(0).origin).normalized()
     assert(actual.dot(Vector3.UP)>.999)
     test_rig.queue_free()
+    # The actual editor route must change only the selected actor's face,
+    # preserving both skeletons, transforms, appearance and the other actor.
+    var man_face_before=man.get("face",{}).duplicate(true)
+    var man_pose_before=editor._bone_snapshot(man)
+    var woman_pose_before=editor._bone_snapshot(woman)
+    var woman_transform_before=woman.node.global_transform
+    woman.reference="character-reference.png"
+    woman.wardrobe={"top":"white hoodie","bottom":"blue jeans"}
+    editor._apply_pose_instruction(woman,"Candy changes her facial expression to angry")
+    assert(woman.get("face",{}).get("expression","")=="anger")
+    assert(woman.reference=="character-reference.png")
+    assert(woman.wardrobe=={"top":"white hoodie","bottom":"blue jeans"})
+    assert(editor._bone_snapshot(woman)==woman_pose_before)
+    assert(woman.node.global_transform==woman_transform_before)
+    assert(editor._bone_snapshot(man)==man_pose_before and man.get("face",{})==man_face_before)
+    editor._apply_pose_instruction(woman,"Candy opens her mouth")
+    assert(woman.face.expression=="anger" and woman.face.jaw_open==1.0)
+    assert(editor._bone_snapshot(woman)==woman_pose_before)
+    woman.erase("reference")
+    woman.erase("wardrobe")
     var man_before=editor._bone_snapshot(man)
     var woman_before=editor._bone_snapshot(woman)
     editor._select(woman.id)
