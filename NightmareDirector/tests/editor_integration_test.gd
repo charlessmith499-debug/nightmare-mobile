@@ -323,6 +323,24 @@ func _run() -> void:
     editor.load_scene()
     assert(editor._read_saved_project(backup).size()>0)
     assert(editor.items.size()==count+1)
+    # Both shared recovery slots can fail independently of the per-project
+    # copy. Recover the same actors, timeline and soundtrack from that copy.
+    var independent=editor._project_save_path()
+    assert(not editor._read_saved_project(independent).is_empty())
+    var expected_timeline=editor.timeline.to_dict()
+    var expected_scene=editor.snapshot()
+    var expected_music=editor.soundtrack_path
+    for broken_path in [editor.SAVE_FILE,backup]:
+        var broken=FileAccess.open(broken_path,FileAccess.WRITE)
+        assert(broken!=null)
+        broken.store_string("{invalid director json")
+        broken.close()
+    assert(editor._read_saved_project(editor.SAVE_FILE).is_empty())
+    assert(editor._read_saved_project(backup).is_empty())
+    editor.load_scene()
+    assert(editor.timeline.to_dict()==expected_timeline)
+    assert(editor.snapshot()==expected_scene)
+    assert(editor.soundtrack_path==expected_music)
     assert(editor.restore_snapshot(before))
     assert(editor.items.size()==count+1)
     assert(editor._find(actor_id).size()>0)
