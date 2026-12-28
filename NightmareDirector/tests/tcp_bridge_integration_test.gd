@@ -173,8 +173,30 @@ func _run() -> void:
     DirAccess.remove_absolute(ProjectSettings.globalize_path(media_source))
     assert(media.stage(media_queued,outgoing.path_join("media")).is_empty())
     var chunk_request={"project_id":media_queued.project_id,"shot_id":media_queued.shot_id,"revision":3,"sha256":media_asset.sha256,"offset":0}
-    var downloaded=PackedByteArray()
-    for offset in range(0,media_bytes.size(),media.CHUNK_BYTES):
+    # Transfer interruption is not a lease completion. The phone can resume
+    # from the next chunk on a new authenticated socket without re-staging
+    # the immutable snapshot or changing its content hash.
+    var first_chunk=await request(bridge,client,token,"ASSET_CHUNK",chunk_request)
+    assert(first_chunk.get("type")=="ASSET_CHUNK" and first_chunk.offset==0)
+    var downloaded=Marshalls.base64_to_raw(first_chunk.base64)
+    assert(downloaded==media_bytes.slice(0,mini(media.CHUNK_BYTES,media_bytes.size())))
+    client.disconnect_from_host()
+    for i in range(120):
+        bridge.poll()
+        if bridge.peer==null:break
+        await process_frame
+    assert(bridge.peer==null and bridge.buffer.is_empty())
+    var resumed=StreamPeerTCP.new()
+    assert(resumed.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(120):
+        resumed.poll()
+        bridge.poll()
+        if resumed.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null:break
+        await process_frame
+    assert(resumed.get_status()==StreamPeerTCP.STATUS_CONNECTED and bridge.peer!=null)
+    client=resumed
+    assert((await request(bridge,client,token,"PULL",{})).get("payload",{}).get("media_manifest",{}).assets[0].sha256==media_asset.sha256)
+    for offset in range(media.CHUNK_BYTES,media_bytes.size(),media.CHUNK_BYTES):
         chunk_request.offset=offset
         var part=await request(bridge,client,token,"ASSET_CHUNK",chunk_request)
         assert(part.get("type")=="ASSET_CHUNK" and part.offset==offset and part.sha256==media_asset.sha256)
