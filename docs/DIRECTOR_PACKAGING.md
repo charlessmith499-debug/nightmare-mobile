@@ -37,8 +37,8 @@ generate a replacement. The tablet package ID remains
 
 `.github/workflows/nightmare-director-phone-android.yml` is manual-only.
 Supply the approved commit, matching successful backend and engine run IDs,
-successful importer and phone bridge run IDs, the installed phone version
-code, a strictly higher new version code and three-part version name,
+successful importer and phone bridge run IDs, the installed phone application
+ID and version code, a strictly higher new version code and three-part version name,
 and the installed phone signing certificate SHA-256. The CI runner needs
 the original phone signing key in configured repository secrets:
 
@@ -46,6 +46,19 @@ the original phone signing key in configured repository secrets:
 - `NIGHTMARE_KEYSTORE_STORE_PASSWORD`
 - `NIGHTMARE_KEYSTORE_KEY_ALIAS`
 - `NIGHTMARE_KEYSTORE_KEY_PASSWORD`
+
+**Phone application identity blocker:** This Director branch builds the
+standard Nightmare Mobile application (`com.abrah.nightmare`). The saved H3
+development handoff and the separate `h3-studio-av` branch specify
+`com.abrah.nightmare.h3studioav`. They are not interchangeable Android updates;
+matching the signer alone cannot preserve the other application's sandbox or
+models. Confirm the exact installed phone APK identity and signer from that
+APK before packaging. If the phone is on H3 Studio AV, integrate Director
+against the actual installed H3 Studio AV source baseline and run all
+verification there; merely changing the Gradle application ID would not
+establish feature or data compatibility. The manual workflow now blocks an
+ID mismatch before downloading runtimes, accessing signing material, or
+starting an APK build. Do not uninstall either application to work around it.
 
 Never post private signing material in chat or commit it. If the key or
 GitHub workflow dispatch is unavailable, run the equivalent approved

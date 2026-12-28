@@ -8,6 +8,38 @@ import zipfile
 import director_package_preflight as p
 
 
+class UpgradeIdentityTests(unittest.TestCase):
+    def check(self, source, installed):
+        with tempfile.TemporaryDirectory() as temp:
+            gradle = Path(temp) / "build.gradle.kts"
+            gradle.write_text(source)
+            return p.verify_upgrade_identity(gradle, installed)
+
+    def test_same_application(self):
+        self.assertEqual(self.check('android {\n  defaultConfig {\n    applicationId = "com.abrah.nightmare"\n  }\n}', "com.abrah.nightmare"),
+                         "com.abrah.nightmare")
+
+    def test_h3_studio_av_is_not_standard_nightmare(self):
+        with self.assertRaisesRegex(ValueError, "Upgrade blocked"):
+            self.check('applicationId = "com.abrah.nightmare"', "com.abrah.nightmare.h3studioav")
+
+    def test_explicit_h3_studio_source(self):
+        self.assertEqual(self.check('applicationId = "com.abrah.nightmare.h3studioav"', "com.abrah.nightmare.h3studioav"),
+                         "com.abrah.nightmare.h3studioav")
+
+    def test_ambiguous_or_dynamic_variants_rejected(self):
+        for source in ('applicationId = getInstalledId()',
+                       'applicationId = "com.abrah.nightmare"\napplicationIdSuffix = ".dev"',
+                       'applicationId = "com.abrah.nightmare"\napplicationId = "com.abrah.nightmare.h3studioav"'):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.check(source, "com.abrah.nightmare")
+
+    def test_invalid_installed_id(self):
+        for identity in ("", "com.abrah.nightmare h3", "com.abrah.nightmare;"):
+            with self.subTest(identity=identity), self.assertRaises(ValueError):
+                self.check('applicationId = "com.abrah.nightmare"', identity)
+
+
 class PairingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

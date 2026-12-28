@@ -26,6 +26,29 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def verify_upgrade_identity(gradle, installed_id):
+    """Fail before build if the checked-out source targets another installed app."""
+    pattern = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+"
+    require(re.fullmatch(pattern, installed_id) is not None,
+            "Supply the installed phone APK application ID")
+    # Accept only the unambiguous literal default ID used by this project.
+    # If Gradle later computes IDs or adds variant suffixes, fail closed until
+    # the release gate understands those variants.
+    source = Path(gradle).read_text()
+    declarations = re.findall(r"(?m)^\s*applicationId\s*=\s*([^\n]+)", source)
+    require(len(declarations) == 1 and
+            not re.search(r"(?m)^\s*applicationIdSuffix\b", source),
+            "Ambiguous phone application ID in Gradle source")
+    match = re.fullmatch(r'\s*"(' + pattern + r')"\s*(?://[^\n]*)?', declarations[0])
+    require(match is not None, "Phone application ID must be a verified literal")
+    built_id = match.group(1)
+    require(built_id == installed_id,
+            f"Upgrade blocked: source targets {built_id}, installed app is {installed_id}. "
+            "Integrate the correct phone baseline before packaging; do not uninstall the existing app.")
+    print(f"Phone source and installed application ID agree: {built_id}")
+    return built_id
+
+
 def digest(stream):
     result = hashlib.sha256()
     for chunk in iter(lambda: stream.read(65536), b""):
@@ -133,6 +156,9 @@ def verify_apk(root, app, apk, runtime):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    identity = sub.add_parser("check-upgrade-identity")
+    identity.add_argument("gradle", type=Path)
+    identity.add_argument("installed_id")
     check = sub.add_parser("check")
     check.add_argument("pair", type=Path)
     st = sub.add_parser("stage")
@@ -144,7 +170,9 @@ if __name__ == "__main__":
     apk.add_argument("apk", type=Path)
     apk.add_argument("runtime", type=Path)
     args = parser.parse_args()
-    if args.command == "check":
+    if args.command == "check-upgrade-identity":
+        verify_upgrade_identity(args.gradle, args.installed_id)
+    elif args.command == "check":
         validate(args.pair)
     elif args.command == "stage":
         stage(args.pair, args.app)

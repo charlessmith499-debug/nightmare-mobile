@@ -24,6 +24,9 @@ on:
       version_code:
         description: New versionCode greater than the installed phone version
         required: true
+      installed_application_id:
+        description: Application ID from the existing installed phone APK
+        required: true
       installed_version_code:
         description: Existing Nightmare Mobile versionCode from the phone
         required: true
@@ -55,10 +58,12 @@ jobs:
           BRIDGE_RUN: ${{ inputs.bridge_run }}
           VERSION_CODE: ${{ inputs.version_code }}
           INSTALLED_VERSION: ${{ inputs.installed_version_code }}
+          INSTALLED_APPLICATION_ID: ${{ inputs.installed_application_id }}
           VERSION_NAME: ${{ inputs.version_name }}
           EXPECTED_SIGNER: ${{ inputs.expected_signer }}
         run: |
           set -euo pipefail
+          python3 tools/director_package_preflight.py check-upgrade-identity app/build.gradle.kts "$INSTALLED_APPLICATION_ID"
           bash tools/director_package_gate.sh phone
           python3 - <<'PY'
           import os,re
@@ -136,6 +141,7 @@ jobs:
           bash ./gradlew :app:assembleDev -PdirectorVersionCode="$VERSION_CODE" -PdirectorVersionName="$VERSION_NAME" --no-daemon --stacktrace
       - name: Verify signature, upgrade version, and actual APK/runtime contents
         env:
+          INSTALLED_APPLICATION_ID: ${{ inputs.installed_application_id }}
           VERSION_CODE: ${{ inputs.version_code }}
           VERSION_NAME: ${{ inputs.version_name }}
           EXPECTED_SIGNER: ${{ inputs.expected_signer }}
@@ -147,7 +153,7 @@ jobs:
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
           test "$actual" = "${EXPECTED_SIGNER,,}"
           badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
-          grep -F "package: name='com.abrah.nightmare' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<<"$badging"
+          grep -F "package: name='$INSTALLED_APPLICATION_ID' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<<"$badging"
           mkdir -p verified-phone
           cp "$apk" verified-phone/NightmareMobile-Director.apk
           python3 tools/director_package_preflight.py verify-apk "$RUNNER_TEMP/director-pair" app verified-phone/NightmareMobile-Director.apk verified-phone/Director-ABI113-Runtime.zip
