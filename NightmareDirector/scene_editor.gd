@@ -3663,6 +3663,13 @@ func _paste_shot_text():
         timeline.original_pasted_text=source
         shot_index=timeline.shots.size()-entries.size()
         _refresh_shots()
+        # Imported shot instructions are editable project state. Persist the
+        # full numbered calendar and original text immediately, not only when
+        # the user later captures a pose or explicitly saves.
+        if not save_scene():
+            _message("Shot text imported, but automatic project recovery save failed.")
+            dialog.queue_free()
+            return
         _message("Imported "+str(entries.size())+" shots. Select a shot to edit text, camera and poses. Save start/end and intermediate guides before export.")
         dialog.queue_free()
     )
