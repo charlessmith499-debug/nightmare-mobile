@@ -170,6 +170,10 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                     dest.delete()
                     throw failure
                 }
+                // Release the completed request before notifying Godot. The
+                // editor may immediately launch another native picker from
+                // this callback; leaving pendingRole set rejects that action.
+                pendingRole = null
                 emitSignal("android_file_selected", dest.absolutePath)
             } else {
                 val source = pendingExport ?: return
@@ -177,6 +181,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
                     requireNotNull(output) { "Cannot write selected destination" }
                     File(source).inputStream().use { input -> input.copyTo(output) }
                 }
+                pendingExport = null
                 emitSignal("android_file_saved")
             }
         } catch (e: Exception) {
