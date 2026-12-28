@@ -514,6 +514,7 @@ func _create_ui():
     _button(quick_row,"New shot",func():_new_shot(false))
     _button(quick_row,"Set start",func():_capture_boundary("start"))
     _button(quick_row,"Set end",func():_capture_boundary("end"))
+    _button(quick_row,"Dialogue",_map_dialogue_speakers)
     _button(quick_row,"Render film",_render_project)
     _button(quick_row,"Pause",_pause_schedule)
     quick_render_status=Label.new()
