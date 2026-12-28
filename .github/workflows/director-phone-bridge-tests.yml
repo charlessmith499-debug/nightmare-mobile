@@ -8,6 +8,7 @@ on:
       - 'NightmareDirector/shot_exchange.gd'
       - 'NightmareDirector/director_media_transfer.gd'
       - 'NightmareDirector/tests/phone_loopback.gd'
+      - 'NightmareDirector/tests/tcp_bridge_integration_test.gd'
       - 'NightmareDirector/tests/phone_calendar_loopback.gd'
       - 'NightmareDirector/scene_editor.gd'
       - 'NightmareDirector/shot_scheduler.gd'
