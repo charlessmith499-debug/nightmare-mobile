@@ -3265,6 +3265,7 @@ func _refresh_shots():
         shot_index=-1;action_field.text="";camera_field.text="";dialogue_field.text="";sound_field.text=""
     music_field.text=timeline.music
     _refresh_keys()
+    _sync_quick_shots()
 
 func _move_selected_shot(delta: int) -> void:
     if capturing or guide_batch_active or not spin_preview_base.is_empty():
@@ -4216,6 +4217,7 @@ func _save_schedule(candidate: Dictionary) -> bool:
         return false
     exchange_manifest=candidate
     _refresh_shot_status_labels()
+    _sync_quick_shots()
     return true
 
 func _render_project() -> void:
