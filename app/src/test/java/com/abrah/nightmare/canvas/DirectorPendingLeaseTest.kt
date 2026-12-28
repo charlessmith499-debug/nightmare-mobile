@@ -162,4 +162,38 @@ class DirectorPendingLeaseTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun interruptedAssemblyTransactionRecoversBeforeAnyNewQueueLease() {
+        val root = kotlin.io.path.createTempDirectory("director-assembly-interrupted").toFile()
+        try {
+            val digest = "c".repeat(64)
+            val filename = "PROJECT_ASSEMBLE_${digest}.json"
+            val envelope = JSONObject().put("type", "QUEUED").put("filename", filename)
+                .put("payload", JSONObject().put("type", "PROJECT_ASSEMBLE")
+                    .put("version", 1).put("project_id", "project"))
+            val journal = File(root, "director-pending-assembly-v1.json")
+            val temporary = File(root, journal.name + ".tmp")
+            temporary.writeText(envelope.toString())
+            val restored = DirectorPendingAssembly.inDirectory(root).load()
+            assertEquals(filename, restored!!.getString("filename"))
+            assertTrue(journal.isFile)
+            assertFalse(temporary.exists())
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorPendingAssembly.inDirectory(root).save(
+                    JSONObject(envelope.toString()).put("filename", "PROJECT_ASSEMBLE_${"d".repeat(64)}.json"))
+            }
+            DirectorPendingAssembly.inDirectory(root).clearForFilm("film-${digest}.mp4")
+            assertNull(DirectorPendingAssembly.inDirectory(root).load())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun damagedAssemblyJournalNeverDisappearsSilentlyOnRestart() {
+        val root = kotlin.io.path.createTempDirectory("director-assembly-damaged").toFile()
+        try {
+            val journal = File(root, "director-pending-assembly-v1.json")
+            journal.writeText("{")
+            assertThrows(Exception::class.java) { DirectorPendingAssembly.inDirectory(root).load() }
+            assertEquals("{", journal.readText())
+        } finally { root.deleteRecursively() }
+    }
+
 }
