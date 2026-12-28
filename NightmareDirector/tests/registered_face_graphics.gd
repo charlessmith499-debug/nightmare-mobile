@@ -6,6 +6,8 @@ func _initialize() -> void:
 
 func _run() -> void:
     var editor=load("res://main.tscn").instantiate()
+    # Exercise the first-run mannequin assets independently of saved projects.
+    editor.skip_project_restore=true
     root.add_child(editor)
     await process_frame
     var pattern=Image.create_empty(128,128,false,Image.FORMAT_RGB8)
