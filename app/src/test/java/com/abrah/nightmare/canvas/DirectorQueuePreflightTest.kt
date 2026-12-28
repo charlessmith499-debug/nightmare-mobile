@@ -310,4 +310,17 @@ class DirectorQueuePreflightTest {
         assertEquals(1, aborts.get())
     }
 
+    @Test fun continuationWaitsOnlyAfterReceiptAndIsBounded() {
+        val grace = DirectorQueueContinuation(maxWaitPolls = 3)
+        assertFalse(grace.waitAfterEmpty())
+        grace.receiptCommitted()
+        assertTrue(grace.waitAfterEmpty())
+        grace.requestReceived()
+        assertFalse(grace.waitAfterEmpty())
+        grace.receiptCommitted()
+        repeat(3) { assertTrue(grace.waitAfterEmpty()) }
+        assertFalse(grace.waitAfterEmpty())
+        assertFalse(grace.waitAfterEmpty())
+    }
+
 }

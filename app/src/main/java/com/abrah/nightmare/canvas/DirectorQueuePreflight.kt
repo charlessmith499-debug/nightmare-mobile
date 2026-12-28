@@ -129,3 +129,21 @@ internal class DirectorRunGate {
         return true
     }
 }
+
+/** The real tablet schedules its next immutable request asynchronously after
+ * committing a receipt. Keep the generation owner awake across that short
+ * handoff, but never hold it indefinitely when the tablet pauses or goes idle.
+ * An initial EMPTY still releases the owner immediately.
+ */
+internal class DirectorQueueContinuation(private val maxWaitPolls: Int = 16) {
+    init { require(maxWaitPolls > 0) }
+    private var remaining = 0
+    fun receiptCommitted() { remaining = maxWaitPolls }
+    fun requestReceived() { remaining = 0 }
+    fun waitAfterEmpty(): Boolean {
+        if (remaining == 0) return false
+        remaining--
+        return true
+    }
+    companion object { const val POLL_MS = 750L }
+}

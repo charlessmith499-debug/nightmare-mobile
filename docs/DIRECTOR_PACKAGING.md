@@ -73,7 +73,10 @@ runtime is unavailable. The existing phone heat-pause preference and thresholds
 apply before model loading, before each new native render, and during
 sampling. Director also honors Android's low-battery signal without a second
 percentage setting. Both holds must clear before sampling resumes. The tablet
-receives cooling or battery-hold status and can request correction.
+receives cooling or battery-hold status and can request correction. A
+receipt opens a bounded 12-second next-request handoff; initial empty queues
+do not hold the generation owner, and the existing capped wake lock renews
+only at real shot/assembly boundaries.
 No downloaded backend
 executable is launched from writable app storage.
 

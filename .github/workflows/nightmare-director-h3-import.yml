@@ -25,6 +25,7 @@ on:
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorQueueWorker.kt'
       - 'app/src/main/java/com/abrah/nightmare/canvas/DirectorRenderHeartbeat.kt'
       - 'app/src/main/java/com/abrah/nightmare/BatteryHeat.kt'
+      - 'app/src/main/java/com/abrah/nightmare/RunWakeLock.kt'
       - 'app/src/main/java/com/abrah/nightmare/npu/WanVideoNode.kt'
       - 'app/src/main/java/com/abrah/nightmare/Backend.kt'
       - 'app/src/main/java/com/abrah/nightmare/BackendProcess.kt'

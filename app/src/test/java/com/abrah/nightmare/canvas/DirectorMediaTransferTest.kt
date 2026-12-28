@@ -448,17 +448,24 @@ class DirectorMediaTransferTest {
                 session.onGroupOwner("127.0.0.1")
                 assertEquals("connected", states.last())
                 session.sendSettings(256,256,56,24.0)
-                fun next(): JSONObject {
+                val continuation = DirectorQueueContinuation()
+                fun next(followingReceipt: Boolean = false): JSONObject {
                     val deadline = System.nanoTime() + 15_000_000_000L
                     while (System.nanoTime() < deadline) {
-                        DirectorQueuePreflight.accept(session.pull(),lease)?.let { return it }
-                        Thread.sleep(50)
+                        DirectorQueuePreflight.accept(session.pull(),lease)?.let {
+                            continuation.requestReceived()
+                            return it
+                        }
+                        if (followingReceipt) {
+                            check(continuation.waitAfterEmpty()) { "Production calendar handoff grace exhausted" }
+                            Thread.sleep(DirectorQueueContinuation.POLL_MS)
+                        } else Thread.sleep(50)
                     }
                     error("Tablet did not advance its real calendar: " + transcript.readText())
                 }
                 var previousFrame: ByteArray? = null
                 for (index in 0..1) {
-                    val shot = next().getJSONObject("payload")
+                    val shot = next(followingReceipt = index > 0).getJSONObject("payload")
                     assertEquals("shot_000" + (index+1), shot.getString("shot_id"))
                     assertEquals(1,shot.getInt("revision"))
                     assertNotNull(lease.load())
@@ -490,8 +497,9 @@ class DirectorMediaTransferTest {
                     assertEquals("RECEIVED",session.submitRenderedShot(result,listOf(returned),fixture,outputs).getString("type"))
                     lease.clear(shot)
                     assertNull(lease.load())
+                    continuation.receiptCommitted()
                 }
-                val assembly = next()
+                val assembly = next(followingReceipt = true)
                 assertEquals("PROJECT_ASSEMBLE",assembly.getJSONObject("payload").getString("type"))
                 val final = session.finishAssembly(assembly,session.workerClient()) { request, _ ->
                     val parts = DirectorMediaTransfer.assemblyParts(outputs,request)

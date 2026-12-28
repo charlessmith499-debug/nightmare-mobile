@@ -57,7 +57,6 @@ internal object DirectorQueueWorker {
         val settings = DirectorH3WireRequest.Settings(w, h, H3Node.framesOf(node.params), WanVideoNode.H3.fps)
         // The tablet must know the actual selected phone engine settings before
         // leasing any shot. A rejected/missing ACK is not a successful sync.
-        requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
         val job = currentCoroutineContext()
         suspend fun reconnect(lost: IOException) {
             if (!connection.retryAuthenticatedSocket(peer)) throw lost
@@ -78,7 +77,13 @@ internal object DirectorQueueWorker {
                 block(peer)
             }
         }
+        try {
+            requireSettingsAck(peer.sendSettings(settings.width, settings.height, settings.frames, settings.fps.toDouble()))
+        } catch (lost: IOException) {
+            reconnect(lost)
+        }
         var project: String? = null
+        val continuation = DirectorQueueContinuation()
         // Preserve the active tablet lease across socket replacement. A reconnect
         // must retransmit the same revision, never pull and skip an unacked clip.
         // The tablet owns the lease, but the phone must remember its exact
@@ -98,7 +103,8 @@ internal object DirectorQueueWorker {
             // Reconnect only on I/O failure; the tablet remains the lease owner.
             // Re-pulling the same revision lets recoverOutput() resend its bytes.
             val reply = try {
-                check(connection.workerClient() === peer)
+                if (runCatching { connection.workerClient() }.getOrNull() !== peer)
+                    throw IOException("Director socket was replaced")
                 pendingShot?.let { JSONObject().put("type", "QUEUED").put("payload", it) }
                     ?: firstReply?.also { firstReply = null }
                     ?: peer.pull()
@@ -107,15 +113,18 @@ internal object DirectorQueueWorker {
                 continue
             }
             if (reply.opt("type") == "EMPTY") {
-                // Once a shot is acknowledged, release the generation owner.
-                // The authenticated idle monitor will pick up the next shot
-                // or final assembly without holding backend resources.
-                // The idle monitor already owns polling. Even if a leased
-                // queue entry disappears between preflight and worker pull,
-                // never retain the backend owner waiting for future work.
+                // Give the tablet's durable scheduler time to dispatch the next
+                // shot or assembly while the run still owns its wake lock.
+                // Only a real receipt arms this grace period.
+                if (continuation.waitAfterEmpty()) {
+                    delay(DirectorQueueContinuation.POLL_MS)
+                    continue
+                }
                 return null
             }
             check(reply.opt("type") == "QUEUED")
+            continuation.requestReceived()
+            com.abrah.nightmare.RunWakeLock.renew()
             val request = reply.getJSONObject("payload")
             val projectId = request.getString("project_id")
             require(project == null || projectId == project) { "Director project changed during generation" }
@@ -286,6 +295,7 @@ internal object DirectorQueueWorker {
             // worker lease the next shot in the automatic sequence.
             lease.clear(request)
             pendingShot = null
+            continuation.receiptCommitted()
             // Completion is reported only after the tablet has committed the
             // exact shot revision. A telemetry failure must not rerender it.
             bestEffortStatus("completed", 100)

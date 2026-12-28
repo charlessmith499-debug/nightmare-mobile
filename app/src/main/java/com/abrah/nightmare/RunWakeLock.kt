@@ -33,6 +33,12 @@ object RunWakeLock {
         }
     }
 
+    /** Renew only an already-owned run, at a real shot boundary. */
+    @Synchronized
+    fun renew() {
+        if (holders > 0) runCatching { lock?.acquire(MAX_MS) }
+    }
+
     @Synchronized
     fun end() {
         if (holders == 0) return
