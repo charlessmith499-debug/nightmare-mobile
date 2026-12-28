@@ -2965,6 +2965,18 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
         var plural=joint_type+"s"
         for phrase in ["bend both "+plural,"flex both "+plural,"both "+plural+" bent","both "+plural+" flexed","bend "+plural,"flex "+plural,plural+" bent",plural+" flexed"]:
             if instruction.contains(phrase):bend_requested=true
+        var straighten_requested=false
+        for phrase in ["straighten "+label,"extend "+label,label+" straight",label+" straightened",label+" extended"]:
+            if instruction.contains(phrase):straighten_requested=true
+        for phrase in ["straighten both "+plural,"extend both "+plural,"both "+plural+" straight","straighten "+plural,"extend "+plural,plural+" straight"]:
+            if instruction.contains(phrase):straighten_requested=true
+        # A lower-joint extension must not reset the shoulder/hip or any
+        # unrelated bone. An ambiguous bend+straighten command is rejected.
+        if bend_requested and straighten_requested:continue
+        if straighten_requested:
+            rig.set_bone_pose_rotation(index,rig.get_bone_rest(index).basis.get_rotation_quaternion())
+            applied+=1
+            continue
         if not bend_requested:continue
         # Use an explicitly requested bend angle when present, rather than
         # always imposing a fixed 60-degree bend. Limit to anatomical range.
