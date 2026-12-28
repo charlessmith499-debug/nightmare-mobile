@@ -10,6 +10,13 @@ import java.nio.ByteBuffer
 
 /** Remux compatible H3 clips without another encode. Never modify the source clips. */
 internal object DirectorAssembly {
+    /** Multi-shot AAC packets cannot represent a gap-free shared dialogue clock. */
+    internal fun requiresContinuousMix(
+        shotCount: Int, hasShotAudio: Boolean, hasSoundtrack: Boolean,
+        compatibleAac: Boolean, everyShotHasAudio: Boolean
+    ): Boolean = hasSoundtrack || (hasShotAudio &&
+        (shotCount > 1 || !compatibleAac || !everyShotHasAudio))
+
     private data class Track(val file: File, val index: Int, val format: MediaFormat) {
         fun matches(other: Track): Boolean {
             fun MediaFormat.int(key: String) = if (containsKey(key)) getInteger(key) else null
@@ -137,10 +144,12 @@ internal object DirectorAssembly {
         // the selected soundtrack across the entire film.
         // Single-shot compatible AAC without external music can still be
         // remuxed losslessly.
-        val needsMix = selectedSoundtrack != null || (firstAudio != null &&
-            (parts.size > 1 ||
-                firstAudio.format.getString(MediaFormat.KEY_MIME) != "audio/mp4a-latm" ||
-                audio.any { it == null } || audio.filterNotNull().any { !it.matches(firstAudio) }))
+        val needsMix = requiresContinuousMix(
+            parts.size, firstAudio != null, selectedSoundtrack != null,
+            firstAudio != null && firstAudio.format.getString(MediaFormat.KEY_MIME) == "audio/mp4a-latm" &&
+                audio.filterNotNull().all { it.matches(firstAudio) },
+            audio.all { it != null }
+        )
         val total = spans.last().endUs
         val temp = File.createTempFile("assembly-", ".part", root)
         var mixed: File? = null
