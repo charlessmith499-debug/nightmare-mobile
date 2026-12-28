@@ -245,7 +245,10 @@ internal object DirectorAudioMix {
                 music = StereoReader(musicPcm, true)
             }
             val voicePcm = File(work, "shot.pcm")
-            val hasShotAudio = shots.any { it != null }
+            // Duck music only during a shot with an actual audio track.
+            // A project-wide flag incorrectly reduced soundtrack volume
+            // throughout silent shots whenever any other shot had dialogue.
+            var currentShotHasAudio = false
             var spanIndex = -1
             var nextBoundary = 0L
             var fed = 0L
@@ -255,6 +258,7 @@ internal object DirectorAudioMix {
                 spanIndex++
                 val span = spans[spanIndex]
                 nextBoundary = sampleFrames(span.first + span.frames, fps)
+                currentShotHasAudio = shots[spanIndex] != null
                 shots[spanIndex]?.let {
                     normalize(it, voicePcm, nextBoundary - fed, cancelled)
                     voice = StereoReader(voicePcm, false)
@@ -291,8 +295,8 @@ internal object DirectorAudioMix {
                             if (fed == nextBoundary) enterSpan()
                             val v = voice?.next() ?: 0
                             val m = music?.next() ?: 0
-                            buffer.putShort(mixSample(v.toShort().toInt(), m.toShort().toInt(), hasShotAudio, soundtrack != null))
-                            buffer.putShort(mixSample((v shr 16).toShort().toInt(), (m shr 16).toShort().toInt(), hasShotAudio, soundtrack != null))
+                            buffer.putShort(mixSample(v.toShort().toInt(), m.toShort().toInt(), currentShotHasAudio, soundtrack != null))
+                            buffer.putShort(mixSample((v shr 16).toShort().toInt(), (m shr 16).toShort().toInt(), currentShotHasAudio, soundtrack != null))
                             fed++
                         }
                         inputDone = count == 0
