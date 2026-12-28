@@ -78,7 +78,11 @@ jobs:
       - name: Run real editor wire queue and result-ingestion regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_exchange_editor_test.gd
       - name: Run timeline integrity and rejected-import regressions
-        run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/timeline_integrity_test.gd
+        run: |
+          set -euo pipefail
+          timeout 90s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/timeline_integrity_test.gd 2>&1 | tee /tmp/director_timeline.log
+          grep -F TIMELINE_INTEGRITY_TESTS_PASSED /tmp/director_timeline.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_timeline.log; then exit 1; fi
       - name: Headless Director scene startup and native-independent UI smoke
         run: |
           set -euo pipefail
