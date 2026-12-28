@@ -354,7 +354,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                 runCatching {
                     val directory = java.io.File(context.noBackupFilesDir, "director-output-v1")
                     val latest = directory.listFiles()
-                        ?.filter { it.isFile && Regex("film-[a-f0-9]{64}\\\\.mp4").matches(it.name) }
+                        ?.filter { it.isFile && Regex("film-[a-f0-9]{64}\\.mp4").matches(it.name) }
                         ?.maxByOrNull { it.lastModified() }
                         ?: error("No completed Director MP4 is stored on this phone")
                     com.abrah.nightmare.canvas.DirectorFilmPlayback.publish(context, latest)
