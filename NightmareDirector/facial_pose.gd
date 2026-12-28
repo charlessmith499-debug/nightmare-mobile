@@ -60,7 +60,7 @@ static func instruction(text: String,current: Dictionary) -> Dictionary:
         var aliases=[key]
         match key:
             "neutral":aliases.append_array(["relaxed face","blank expression","expressionless"])
-            "smile":aliases.append_array(["happy","smiling","grin"])
+            "smile":aliases.append_array(["happy","smiling","smiles","grin","grins"])
             "fear":aliases.append_array(["afraid","scared","frightened","fearful"])
             "anger":aliases.append_array(["angry","mad","furious"])
             "surprise":aliases.append_array(["surprised","shocked","astonished"])
