@@ -73,7 +73,19 @@ internal object DirectorFilmPlayback {
                         hash.digest().joinToString("") { "%02x".format(it) }
                     }
                 }.getOrNull()
-                if (actual == digest) return candidate
+                if (actual == digest) {
+                    // A crash can leave an otherwise byte-identical gallery
+                    // export hidden with IS_PENDING=1. Finalize it before
+                    // returning the reused URI to the phone playback UI.
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        check(resolver.update(candidate, ContentValues().apply {
+                            put(MediaStore.Video.Media.IS_PENDING, 0)
+                        }, null, null) == 1) {
+                            "Director gallery recovery could not finalize existing film"
+                        }
+                    }
+                    return candidate
+                }
             }
         }
         val uri = requireNotNull(resolver.insert(collection, values)) {
