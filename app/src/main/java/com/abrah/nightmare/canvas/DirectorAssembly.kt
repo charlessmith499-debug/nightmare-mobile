@@ -62,6 +62,7 @@ internal object DirectorAssembly {
         val final = File(root, "film-$key.mp4")
         val checksum = File(root, "film-$key.sha256")
         if (final.exists()) {
+            if (cancelled()) throw java.util.concurrent.CancellationException("Director assembly cancelled")
             // The final MP4 may have been atomically renamed just before a
             // process crash, leaving its sidecar unwritten. Recover the sidecar
             // from the verified finalized media rather than rerendering shots.
