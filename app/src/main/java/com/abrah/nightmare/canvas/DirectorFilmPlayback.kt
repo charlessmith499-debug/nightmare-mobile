@@ -131,14 +131,30 @@ internal object DirectorFilmPlayback {
         }
         return uri
     }
-    /** Launch only from a foreground UI callback, never the IO export worker. */
+    /**
+     * Android 10+ restricts activity launches from an Application context even
+     * on the main thread. Keep only a weak reference to the visible activity;
+     * do not retain it across rotation or when the phone is backgrounded.
+     */
+    @Volatile private var foreground: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    fun foregroundActivity(activity: android.app.Activity?) {
+        foreground = activity?.let { java.lang.ref.WeakReference(it) }
+    }
+
+    /** Open the published movie from the actual foreground phone activity. */
     fun play(context: Context, uri: Uri) {
+        val activity = foreground?.get()?.takeIf {
+            !it.isFinishing && !it.isDestroyed
+        }
+        if (activity == null) return // Published film remains in Movies.
+        val launchContext: Context = activity
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "video/mp4")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            context.startActivity(intent)
+            launchContext.startActivity(intent)
         } catch (_: android.content.ActivityNotFoundException) {
             // The completed MP4 remains in Movies for later playback.
         }
