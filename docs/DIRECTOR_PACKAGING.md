@@ -131,3 +131,27 @@ Confirm automatic phone rendering, returned end frames, continued next
 shot, pause/stop/revise/recovery, battery/thermal safeguards, completed MP4
 with original dialogue/sound and selected continuous soundtrack, and
 playback on the phone. Passing fixture CI is not a substitute for this.
+
+### H3 Studio AV ABI114 integration path (source-only)
+
+`.github/workflows/director-h3-studio-integration.yml` reconstructs the
+verified H3 Studio 710 source at its pinned native checkout and original
+package workflow commit, then composes Director's Android code into that
+tree. No APK assembly, signing, or release operation exists in the workflow.
+It keeps the H3 Studio Android application identity, production native/core
+and model source, pre-existing Studio features and power controls. The
+Director queue uses that same generation owner and the native ABI114
+`av_references` transport: untimed, ordered identity photos are separate
+from local-frame timed guides. When no identity photo is supplied, the
+ABI114-required untimed reference is explicitly a composition-only opening
+image; its mannequin appearance is not an identity instruction. The
+existing ABI114 pixel budget is enforced before starting inference.
+
+The H3 Studio runtime is sourced from the exact previously verified engine,
+DSP and core artifacts. A generated manifest binds the APK's future bundled
+assets to their hashes; the runtime import/activation UI for ABI113 is not
+carried into the H3 variant. The historical native source is left unchanged.
+The ordinary Director app remains intact for its existing regression suite.
+Passing this source workflow is required before preparing a separate,
+explicitly authorized H3 Studio-compatible phone packaging gate. It is not
+authorization to assemble an APK, and it is not proof of device inference.
