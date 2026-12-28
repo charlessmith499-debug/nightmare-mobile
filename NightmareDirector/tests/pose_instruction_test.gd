@@ -1,6 +1,7 @@
 extends SceneTree
 const Contact=preload("res://contact_pose.gd")
 const PoseText=preload("res://pose_text_scope.gd")
+const FacePose=preload("res://facial_pose.gd")
 func _initialize():
     call_deferred("_run")
 
@@ -46,6 +47,16 @@ func _foot_height(editor,item: Dictionary,side: String) -> float:
     return minf(foot.y,toe.y)
 
 func _run():
+    var previous={"expression":"smile","strength":0.7,"jaw_open":0.0,"tongue_out":0.0}
+    var angry=FacePose.instruction("Change her facial expression to angry",previous)
+    assert(angry.expression=="anger" and angry.strength==1.0)
+    assert(angry.jaw_open==0.0 and angry.tongue_out==0.0)
+    assert(FacePose.instruction("She spins while smiling",previous).is_empty())
+    assert(FacePose.instruction("Raise her right arm",previous).is_empty())
+    var mouth=FacePose.instruction("Open mouth",previous)
+    assert(mouth.expression=="smile" and mouth.strength==0.7 and mouth.jaw_open==1.0)
+    assert(FacePose.instruction("Close mouth",mouth).jaw_open==0.0)
+    assert(FacePose.instruction("Make her look surprised",previous).expression=="surprise")
     var editor=load("res://main.tscn").instantiate()
     var fixture=_fixture()
     editor.loaded_assets={"slim_man":fixture,"slim_woman":fixture}
