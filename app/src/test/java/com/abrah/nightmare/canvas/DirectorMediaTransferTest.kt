@@ -13,6 +13,45 @@ import java.security.MessageDigest
 import java.util.Base64
 
 class DirectorMediaTransferTest {
+    @Test fun authenticatedAssemblyAudioResumesAndRejectsMismatchedChunks() {
+        val root = kotlin.io.path.createTempDirectory("director-audio").toFile()
+        try {
+            val content = ByteArray(90017) { (it % 239).toByte() }
+            val digest = MessageDigest.getInstance("SHA-256").digest(content)
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            val key = "a".repeat(64)
+            val request = JSONObject().put("type", "PROJECT_ASSEMBLE").put("project_id", "project")
+                .put("soundtrack_uri", "user://music/score.wav").put("soundtrack_sha256", digest)
+            var calls = 0
+            val fetch: (JSONObject) -> JSONObject = { query ->
+                calls++
+                val offset = query.getInt("offset")
+                assertEquals(key, query.getString("assembly_id"))
+                assertEquals(digest, query.getString("sha256"))
+                val part = content.copyOfRange(offset, minOf(content.size, offset + 32768))
+                JSONObject().put("type", "ASSEMBLY_AUDIO_CHUNK").put("project_id", "project")
+                    .put("assembly_id", key).put("sha256", digest).put("offset", offset)
+                    .put("bytes", content.size).put("eof", offset + part.size == content.size)
+                    .put("base64", Base64.getEncoder().encodeToString(part))
+            }
+            val partial = File(root, "$"+"{digest}.wav.part")
+            partial.writeBytes(content.copyOfRange(0, 32768))
+            val file = requireNotNull(DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key, fetch))
+            assertArrayEquals(content, file.readBytes())
+            assertEquals(2, calls)
+            assertEquals(file, DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key) {
+                throw AssertionError("verified soundtrack must not download twice")
+            })
+            file.delete()
+            partial.delete()
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorMediaTransfer.downloadAssemblySoundtrack(root, request, key) { query ->
+                    fetch(query).put("assembly_id", "wrong")
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     private val bytes = ByteArray(80011) { (it % 251).toByte() }
     private val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
     private val source = "user://director_assets_v3/reference.png"
