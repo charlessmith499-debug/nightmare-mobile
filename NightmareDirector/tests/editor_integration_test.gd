@@ -91,6 +91,8 @@ func _run() -> void:
     var packed=load("res://main.tscn")
     assert(packed is PackedScene)
     var editor=packed.instantiate()
+    # Exercise first-run real models, not another test's persisted project.
+    editor.skip_project_restore=true
     root.add_child(editor)
     await process_frame
     await process_frame
