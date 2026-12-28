@@ -44,6 +44,25 @@ internal object DirectorAssembly {
         tracks.singleOrNull()?.let { Track(file, it, ex.getTrackFormat(it)) }
     }
 
+    /** Reject MP4s whose actual AAC sample stream ends before the video. */
+    private fun requireAudioCoversFilm(file: File, expectedEndUs: Long) {
+        val sound = requireNotNull(track(file, "audio/")) { "Director film lost its audio track" }
+        read(sound.file) { ex ->
+            ex.selectTrack(sound.index)
+            var last = -1L
+            var count = 0
+            while (ex.sampleTime >= 0) {
+                require(ex.sampleTime >= last) { "Director film audio timestamps are out of order" }
+                last = ex.sampleTime
+                count++
+                ex.advance()
+            }
+            require(count > 0 && last + 250_000L >= expectedEndUs) {
+                "Director film audio ends before the final shot"
+            }
+        }
+    }
+
     private fun countFrames(track: Track, fps: Int): Int = read(track.file) { ex ->
         ex.selectTrack(track.index)
         require(ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) { "Clip does not start at a keyframe" }
@@ -113,9 +132,7 @@ internal object DirectorAssembly {
             val sourceHasAudio = parts.any { track(it.file, "audio/") != null }
             val soundtrackRequested = DirectorMediaTransfer.soundtrack(cache, request) != null
             if (sourceHasAudio || soundtrackRequested) {
-                require(track(final, "audio/") != null) {
-                    "Recovered Director film lost its required audio track"
-                }
+                requireAudioCoversFilm(final, expectedFrames * 1_000_000L / fps)
             }
             val actual = DirectorMediaTransfer.hash(final)
             if (!checksum.isFile) {
@@ -202,7 +219,7 @@ internal object DirectorAssembly {
             } finally { muxer.release() }
             if (cancelled()) throw java.util.concurrent.CancellationException("Director assembly cancelled")
             check(countFrames(checkNotNull(track(temp, "video/")), fps) == spans.sumOf { it.frames })
-            if (sound != null) check(track(temp, "audio/") != null)
+            if (sound != null) requireAudioCoversFilm(temp, total)
             // Publish the complete movie first. If interrupted before the
             // checksum is durable, the next attempt repairs the sidecar.
             val digest = DirectorMediaTransfer.hash(temp)
