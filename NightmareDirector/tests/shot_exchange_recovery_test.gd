@@ -96,5 +96,19 @@ func _initialize():
     check(DirAccess.copy_absolute(ProjectSettings.globalize_path(clip_path),ProjectSettings.globalize_path(durable_result.clip_path))==OK,"restore clip bytes")
     check(DirAccess.remove_absolute(ProjectSettings.globalize_path(frame_path))==OK,"simulate missing ending frame")
     check(not Exchange.accept_complete(durable,durable_result),"reject duplicate after ending frame loss")
+    # A selected soundtrack is mandatory: never silently drop continuous music.
+    var final_manifest={"project_id":"project-recovery","shots":[{"status":"approved","revision":1,"result_revision":1,"shot_id":"shot_0001","clip_uri":"phone://clip1","depends_on":""}],"soundtrack_uri":"user://missing-score.wav"}
+    check(Exchange.assemble_request(final_manifest).is_empty(),"missing soundtrack blocks final assembly")
+    var soundtrack=root.path_join("score.wav")
+    var music_file=FileAccess.open(soundtrack,FileAccess.WRITE)
+    music_file.store_buffer(PackedByteArray([82,73,70,70,1,2,3,4]))
+    music_file.close()
+    final_manifest.soundtrack_uri=soundtrack
+    var audio_request=Exchange.assemble_request(final_manifest)
+    check(not audio_request.is_empty() and audio_request.get("soundtrack_sha256","")==FileAccess.get_sha256(soundtrack),"assembly binds existing soundtrack digest")
+    final_manifest.soundtrack_uri=root.path_join("empty.wav")
+    var empty_file=FileAccess.open(final_manifest.soundtrack_uri,FileAccess.WRITE)
+    empty_file.close()
+    check(Exchange.assemble_request(final_manifest).is_empty(),"empty soundtrack cannot silently disappear")
     print("Director checkpoint recovery regression: ", "PASS" if failures==0 else "FAIL ("+str(failures)+")")
     quit(0 if failures==0 else 1)
