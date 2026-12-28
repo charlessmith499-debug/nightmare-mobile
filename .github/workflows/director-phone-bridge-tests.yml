@@ -86,6 +86,15 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=256x256:rate=24 -frames:v 56 -c:v mpeg4 -q:v 2 /tmp/fixture.mp4
+      - name: Run authenticated Godot TCP bridge and soundtrack loopback
+        run: |
+          set -euo pipefail
+          timeout 120s /tmp/Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/tcp_bridge_integration_test.gd > /tmp/director-tcp-loopback.log 2>&1 || {
+            cat /tmp/director-tcp-loopback.log
+            exit 1
+          }
+          cat /tmp/director-tcp-loopback.log
+          grep -Fq 'DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED' /tmp/director-tcp-loopback.log
       - name: Compile and run Android JVM and live Godot loopback tests
         env:
           DIRECTOR_GODOT: /tmp/Godot_v4.4.1-stable_linux.x86_64
