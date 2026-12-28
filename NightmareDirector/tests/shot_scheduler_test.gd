@@ -186,6 +186,22 @@ func _initialize():
     var final=Exchange.load_manifest(editor._project_manifest_path())
     assert(final.assembly_status=="queued" and final.schedule=="idle")
     assert(final.assembly_id==Exchange.assembly_key(Exchange.assemble_request(final)))
+    # Simulate a crash after the durable assembly checkpoint but before the
+    # outgoing request survives. Recovery must recreate the identical request
+    # without reopening a completed shot or changing the assembly digest.
+    var assembly_queue=editor.EXCHANGE_OUTGOING.path_join("PROJECT_ASSEMBLE_%s.json" % final.assembly_id)
+    assert(FileAccess.file_exists(assembly_queue))
+    var assembly_bytes=FileAccess.get_file_as_bytes(assembly_queue)
+    assert(DirAccess.remove_absolute(ProjectSettings.globalize_path(assembly_queue))==OK)
+    assert(not FileAccess.file_exists(assembly_queue))
+    editor._advance_schedule(true)
+    assert(FileAccess.file_exists(assembly_queue))
+    assert(FileAccess.get_file_as_bytes(assembly_queue)==assembly_bytes)
+    assert(editor.exchange_manifest.assembly_id==final.assembly_id)
+    assert(editor.exchange_manifest.shots[0].status=="approved")
+    # A second recovery is idempotent and cannot change the phone request.
+    editor._advance_schedule(true)
+    assert(FileAccess.get_file_as_bytes(assembly_queue)==assembly_bytes)
     var report=editor.EXCHANGE_INCOMING.path_join("PROJECT_COMPLETE_%s.json" % final.assembly_id)
     assert(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(editor.EXCHANGE_INCOMING))==OK)
     assert(editor._exchange_write_json(report,{"type":"PROJECT_COMPLETE","assembly_id":final.assembly_id,"project_id":final.project_id,"sha256":"b".repeat(64),"bytes":2000}))
