@@ -2191,6 +2191,10 @@ func _apply_joint_rotation() -> void:
     joint.rig.set_bone_pose_rotation(joint.index,Basis.from_euler(angles).get_rotation_quaternion())
     joint.rig.force_update_all_bone_transforms()
     _sync_contacts()
+    # A manually adjusted joint is project state, not a transient preview.
+    # Preserve it before Android can reclaim the editor process.
+    if not save_scene():
+        _message("Joint pose changed, but project autosave failed.")
 
 func _toggle_joint_lock() -> void:
     var joint=_selected_joint()
@@ -2200,6 +2204,8 @@ func _toggle_joint_lock() -> void:
     else:locks[joint.name]=true
     joint.item["locked_joints"]=locks
     _refresh_joint_controls()
+    if not save_scene():
+        _message("Joint lock changed, but project autosave failed.")
 
 func _rig(item: Dictionary) -> Skeleton3D:
     if item.get("kind")!="actor":return null
