@@ -65,6 +65,17 @@ internal object DirectorQueuePreflight {
         val files = client.downloadQueuedMedia(shot, cache)
         val ack = client.sendRenderStatus(shot.getString("project_id"), "media_ready",
             shot.getString("shot_id"), 0, shot.getInt("revision"))
+        // A forged or stale status ACK must not mark media ready for a
+        // different shot. The automatic render worker enforces this same
+        // exact-revision contract; manual Receive must not bypass it.
+        require(ack.optString("type") == "ACK" &&
+            ack.optString("for") == "RENDER_STATUS" &&
+            ack.optString("project_id") == shot.getString("project_id") &&
+            ack.optString("shot_id") == shot.getString("shot_id") &&
+            ack.opt("revision") is Number &&
+            (ack.get("revision") as Number).toLong() == shot.getInt("revision").toLong()) {
+            "Director media-ready acknowledgement does not match the active shot revision"
+        }
         require(!ack.optBoolean("cancel_requested")) { "Tablet requested shot correction; wait for cancellation" }
         return files.values.toSet().size
     }
