@@ -474,6 +474,7 @@ func _create_ui():
     _button(project_row,"Character image",func(): _pick_file("character"))
     _button(project_row,"Import text",_paste_shot_text)
     _button(project_row,"Camera",_toggle_render_camera_preview)
+    _button(project_row,"Lock joint",_choose_joint_lock_from_toolbar)
     _button(project_row,"Props",_choose_prop_from_toolbar)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
@@ -741,6 +742,46 @@ func _fit_ui():
         render_preview_panel.position=layout.preview.position
         render_preview_panel.size=layout.preview.size
         if not capturing:_refresh_render_viewport_size()
+
+func _choose_joint_lock_from_toolbar() -> void:
+    # The edge action selects the joint and toggles its lock without making
+    # the user locate the secondary pose inspector first.
+    var item=_find(selected_id)
+    if item.is_empty() or item.get("kind")!="actor":
+        _message("Select a mannequin before locking a joint.")
+        return
+    var rig=_rig(item)
+    if rig==null:
+        _message("Selected mannequin has no poseable skeleton.")
+        return
+    var picker=PopupMenu.new()
+    picker.name="JointLockPicker"
+    add_child(picker)
+    var locks=item.get("locked_joints",{})
+    for i in range(rig.get_bone_count()):
+        var name=rig.get_bone_name(i)
+        picker.add_check_item(name,i)
+        picker.set_item_checked(i,locks.has(name))
+    picker.id_pressed.connect(func(id: int):
+        if id<0 or id>=rig.get_bone_count():
+            return
+        # The selected actor may change while the popup is open.
+        if _find(selected_id).get("node")!=item.node:
+            return
+        var name=rig.get_bone_name(id)
+        var updated=item.get("locked_joints",{}).duplicate()
+        if updated.has(name):
+            updated.erase(name)
+        else:
+            updated[name]=true
+        item["locked_joints"]=updated
+        _refresh_joint_controls()
+        _message(name+(" locked." if updated.has(name) else " unlocked."))
+        if not save_scene():
+            _message("Joint changed, but project autosave failed.")
+    )
+    picker.popup_hide.connect(picker.queue_free)
+    picker.popup(Rect2i(Vector2i(get_viewport().get_visible_rect().size/2.0)-Vector2i(130,180),Vector2i(260,360)))
 
 func _choose_prop_from_toolbar() -> void:
     # Choose and place a scene prop without hunting for the secondary
