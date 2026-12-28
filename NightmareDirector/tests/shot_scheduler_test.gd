@@ -208,6 +208,10 @@ func _initialize():
     editor._exchange_poll_incoming()
     final=Exchange.load_manifest(editor._project_manifest_path())
     assert(final.assembly_status=="completed" and final.film_sha256=="b".repeat(64))
+    # Recovery must never put an already completed film back on the phone.
+    assert(DirAccess.remove_absolute(ProjectSettings.globalize_path(assembly_queue))==OK)
+    editor._advance_schedule(true)
+    assert(not FileAccess.file_exists(assembly_queue))
     # Completion receipts are now archived after durable checkpointing.
     # A missing inbox file is expected; never delete the processed receipt.
     assert(not FileAccess.file_exists(report))
