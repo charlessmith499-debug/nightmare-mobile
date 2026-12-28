@@ -87,8 +87,13 @@ internal object DirectorMediaTransfer {
         var verified = false
         for (attempt in 0..1) {
             java.io.RandomAccessFile(part, "rw").use { file ->
+                // The tablet rejects offset == total. A crashed download may
+                // end exactly on a chunk boundary, including the final byte.
+                // Re-fetch one boundary chunk so the resume request is always
+                // inside the asset; the complete verified case was promoted
+                // above without network access.
                 val offset = if (attempt == 0 && file.length() <= MAX_ASSET_BYTES)
-                    file.length() / CHUNK_BYTES * CHUNK_BYTES else 0L
+                    ((file.length() - 1).coerceAtLeast(0) / CHUNK_BYTES) * CHUNK_BYTES else 0L
                 file.setLength(offset)
                 file.seek(offset)
                 var total = -1
