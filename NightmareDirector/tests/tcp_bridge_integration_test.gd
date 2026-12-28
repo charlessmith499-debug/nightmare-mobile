@@ -162,6 +162,11 @@ func _run() -> void:
     var first_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
     assert(first_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK" and first_audio.get("bytes")==music.size())
     assert(Marshalls.base64_to_raw(first_audio.base64)==music.slice(0,Bridge.Media.CHUNK_BYTES))
+    # Editing the selected music during a transfer must not splice new bytes
+    # into an immutable queued soundtrack revision.
+    var replaced=FileAccess.open(music_path,FileAccess.WRITE)
+    replaced.store_buffer(PackedByteArray([1,2,3,4]))
+    replaced.close()
     audio_identity.offset=Bridge.Media.CHUNK_BYTES
     var second_audio=await request(bridge,client,token,"ASSEMBLY_AUDIO_CHUNK",audio_identity)
     assert(second_audio.get("type")=="ASSEMBLY_AUDIO_CHUNK")
