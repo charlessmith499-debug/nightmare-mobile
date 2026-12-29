@@ -2,7 +2,7 @@ extends RefCounted
 ## A real independently skinned anatomical body and selected original quad
 ## edge loops. Garment meshes and the existing facial rig remain available.
 const SLATE=Color("#687D89")
-const WIRE=Color("#99AFBB")
+const WIRE=Color("#D0E2ED")
 const SOURCES={
     "slim_man":preload("res://assets/anatomy/slim_man.gd"),
     "slim_woman":preload("res://assets/anatomy/slim_woman.gd"),
@@ -22,7 +22,7 @@ static func head_wire() -> ShaderMaterial:
     # The face keeps the production facial deformers and import topology.
     # A low-opacity overlay avoids obscuring facial contours at normal zoom.
     var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_back, depth_draw_never; void fragment() { ALBEDO=vec3(0.749, 0.843, 0.898); ALPHA=0.15; }"
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_back, depth_draw_never; void fragment() { ALBEDO=vec3(0.749, 0.843, 0.898); ALPHA=0.28; }"
     var mat=ShaderMaterial.new()
     mat.shader=shader
     return mat
