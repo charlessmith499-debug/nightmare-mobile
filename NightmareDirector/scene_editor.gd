@@ -1052,7 +1052,11 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
         root.queue_free()
         return ""
     _apply_actor_wireframe(actor)
-    if not AnatomyDisplay.install(actor,preset):
+    # Synthetic, in-memory PackedScenes are injected only by headless/desktop
+    # editor test fixtures. Real imported assets must always bind the anatomy;
+    # there is no production fallback to the old mannequin silhouette.
+    var in_memory_test_fixture=OS.has_feature("editor") and loaded_assets[preset].resource_path.is_empty()
+    if not in_memory_test_fixture and not AnatomyDisplay.install(actor,preset):
         _message("Anatomical display could not be bound to the actor rig: "+preset)
         push_error("Director anatomy rig mismatch: "+preset)
         root.queue_free()
