@@ -4,6 +4,16 @@ const Timeline=preload("res://shot_timeline.gd")
 const Bundle=preload("res://project_bundle.gd")
 const Exchange=preload("res://shot_exchange.gd")
 
+class NativeFilePickerDouble extends RefCounted:
+    var picks: Array[String]=[]
+    var saves: Array[Dictionary]=[]
+    func pick_android_file(role: String):
+        picks.append(role)
+    func save_android_file(path: String,filename: String):
+        saves.append({"path":path,"filename":filename})
+    func stop_group_recovery():
+        pass
+
 func _initialize():
     call_deferred("_run")
 
@@ -50,18 +60,47 @@ func _run():
     editor._refresh_shots()
     var project: String=editor.project_id
     var instance_id: int=editor._find(a).node.get_instance_id()
-    # A Gallery result targets the originally selected actor, not the
-    # actor selected while the external chooser was open.
+    # Exercise the actual native picker dispatch, pending request and
+    # callback path, using a test double solely for the Android activity.
+    var native_picker=NativeFilePickerDouble.new()
+    editor.wifi_direct=native_picker
+    assert(editor._launch_native_pick("character",a,project,instance_id))
+    assert(native_picker.picks==["character"])
+    assert(not editor._launch_native_pick("background","",project,0))
+    assert(not editor._native_save_file(red,"project.json"))
+    assert(editor.android_pick_role=="character")
+    editor._android_file_error("Picker busy",false)
+    assert(editor.android_pick_role=="character")
     editor._select(b)
-    editor._accept_picked_file("character",a,red,project,instance_id)
+    editor._android_file_selected(red)
+    assert(not editor._native_picker_busy())
+    # A duplicate or late callback cannot change the currently selected actor.
+    editor._android_file_selected(green)
     var ref_a: String=editor._find(a).reference
     assert(not ref_a.is_empty() and FileAccess.file_exists(ref_a))
     assert(editor._find(b).get("reference","").is_empty())
     for shot in editor.timeline.shots:
         assert(_actor(shot.start,a).reference==ref_a and _actor(shot.end,a).reference==ref_a)
-    editor._accept_picked_file("character",b,green,"different_project",editor._find(b).node.get_instance_id())
+    assert(editor._launch_native_pick("character",b,"different_project",editor._find(b).node.get_instance_id()))
+    editor._android_file_selected(green)
     assert(editor._find(b).get("reference","").is_empty())
-    editor._accept_picked_file("character",b,green,project,editor._find(b).node.get_instance_id())
+    assert(editor._launch_native_pick("character",b,project,editor._find(b).node.get_instance_id()))
+    editor._android_file_cancelled()
+    assert(not editor._native_picker_busy())
+    editor._android_file_selected(green)
+    assert(editor._find(b).get("reference","").is_empty())
+    assert(editor._native_save_file(editor._project_save_path(),"project.json"))
+    assert(native_picker.saves.size()==1)
+    assert(not editor._launch_native_pick("character",b,project,editor._find(b).node.get_instance_id()))
+    editor._android_file_selected(green)
+    assert(editor.android_save_pending)
+    editor._android_file_error("File provider rejected save",true)
+    assert(not editor._native_picker_busy())
+    assert(editor._native_save_file(editor._project_save_path(),"project.json"))
+    editor._android_file_saved()
+    assert(not editor._native_picker_busy())
+    assert(editor._launch_native_pick("character",b,project,editor._find(b).node.get_instance_id()))
+    editor._android_file_selected(green)
     var ref_b: String=editor._find(b).reference
     assert(ref_b!=ref_a)
     for i in range(editor.items.size()):
@@ -168,7 +207,9 @@ func _run():
     var portable="user://appearance_backup_"+str(Time.get_ticks_usec())+".zip"
     var saved={"schema":3,"project_id":project,"scene":editor.snapshot(),"timeline":editor.timeline.to_dict(),"soundtrack":""}
     assert(Bundle.write_backup(portable,saved)=="Editable backup saved.")
-    editor._load_project_path(portable)
+    assert(editor._launch_native_pick("project","",project,0))
+    editor._android_file_selected(portable)
+    assert(not editor._native_picker_busy())
     assert(editor.project_id!=project and editor.exchange_manifest.is_empty())
     assert(editor._find(a).reference==ref_a and editor._find(a).wardrobe.top=="plain white hoodie")
     assert(editor._find(duplicate_id).wardrobe.top=="red shirt")
@@ -179,5 +220,8 @@ func _run():
     DirAccess.remove_absolute(ProjectSettings.globalize_path(destination))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(red))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(green))
+    # The native double must not remain installed during ordinary shutdown.
+    editor.wifi_direct=null
+    print("DIRECTOR_NATIVE_FILE_PICKER_REGRESSIONS_PASSED")
     print("DIRECTOR_ACTOR_APPEARANCE_REGRESSIONS_PASSED")
     quit(0)

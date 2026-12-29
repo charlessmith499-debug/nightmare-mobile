@@ -37,6 +37,7 @@ var android_pick_role = ""
 var android_pick_target = ""
 var android_pick_project = ""
 var android_pick_actor_instance = 0
+var android_save_pending = false
 var wifi_direct: Object
 var wifi_direct_address = ""
 var wifi_direct_ready = false
@@ -138,6 +139,8 @@ var stage: Node3D
 var mat_cache: Dictionary = {}
 
 func _android_file_saved():
+    if not android_save_pending:return
+    android_save_pending=false
     _message("File saved using Android Files.")
 
 func _ready():
@@ -240,6 +243,7 @@ func _wifi_direct_initialize() -> void:
     wifi_direct.android_file_selected.connect(_android_file_selected)
     wifi_direct.android_file_cancelled.connect(_android_file_cancelled)
     wifi_direct.android_file_saved.connect(_android_file_saved)
+    wifi_direct.android_file_error.connect(_android_file_error)
     wifi_direct.group_ready.connect(_wifi_direct_group_ready)
     wifi_direct.group_lost.connect(_wifi_direct_group_lost)
     wifi_direct.operation_error.connect(_wifi_direct_error)
@@ -869,6 +873,9 @@ func _insert_actor_preset(preset: String) -> void:
     _message("Actor added. Select and pose the new model.")
 
 func _new_project_from_toolbar() -> void:
+    if _native_picker_busy():
+        _message("Finish or cancel the active file selection first.")
+        return
     if exchange_manifest.get("schedule","")=="running":
         _message("Pause the active render before starting another project.")
         return
@@ -1656,7 +1663,24 @@ func _read_saved_project(path: String) -> Dictionary:
     if not candidate.from_dict(data.timeline):return {}
     return data
 
+func _native_picker_busy() -> bool:
+    return android_save_pending or not android_pick_role.is_empty()
+
+func _native_save_file(path: String, filename: String) -> bool:
+    if _native_picker_busy():
+        _message("Finish or cancel the active file selection first.")
+        return false
+    if wifi_direct==null or not wifi_direct.has_method("save_android_file"):
+        _message("Native Android file picker unavailable. Local recovery copy retained.")
+        return false
+    android_save_pending=true
+    wifi_direct.save_android_file(ProjectSettings.globalize_path(path),filename)
+    return true
+
 func _save_project_as():
+    if _native_picker_busy():
+        _message("Finish or cancel the active file selection first.")
+        return
     if not save_scene():
         _message("Save as cancelled because local project save failed")
         return
@@ -1664,9 +1688,9 @@ func _save_project_as():
     if not FileAccess.file_exists(path):
         _message("Save project locally before exporting")
         return
-    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
-        wifi_direct.save_android_file(ProjectSettings.globalize_path(path),"NightmareDirector-%s.json" % project_id)
-        _message("Choose the project location in Android Files.")
+    if OS.get_name()=="Android":
+        if _native_save_file(path,"NightmareDirector-%s.json" % project_id):
+            _message("Choose the project location in Android Files.")
     else:
         var dialog=FileDialog.new()
         dialog.title="Save Director project"
@@ -1685,6 +1709,9 @@ func _save_project_as():
         dialog.popup_centered_ratio(.9)
 
 func _save_editable_backup() -> void:
+    if _native_picker_busy():
+        _message("Finish or cancel the active file selection first.")
+        return
     if capturing or guide_batch_active:
         _message("Finish capturing poses before creating a backup.")
         return
@@ -1693,14 +1720,14 @@ func _save_editable_backup() -> void:
     if payload.is_empty():return
     var bundle=preload("res://project_bundle.gd")
     var filename="NightmareDirector-%s-backup.zip" % project_id
-    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
+    if OS.get_name()=="Android":
         var path="user://"+filename
         var result=bundle.write_backup(path,payload)
         if result!="Editable backup saved.":
             _message(result)
             return
-        wifi_direct.save_android_file(ProjectSettings.globalize_path(path),filename)
-        _message("Choose the editable backup location in Android Files.")
+        if _native_save_file(path,filename):
+            _message("Choose the editable backup location in Android Files.")
         return
     var dialog=FileDialog.new()
     dialog.title="Save editable project backup"
@@ -1868,15 +1895,8 @@ func _pick_file(role: String):
     var requested_project=project_id
     var target_instance=0
     if role=="character":target_instance=_find(target).node.get_instance_id()
-    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("pick_android_file"):
-        if not android_pick_role.is_empty():
-            _message("Finish or cancel the current Android file selection first.")
-            return
-        android_pick_role=role
-        android_pick_target=target
-        android_pick_project=requested_project
-        android_pick_actor_instance=target_instance
-        wifi_direct.pick_android_file(role)
+    if OS.get_name()=="Android":
+        _launch_native_pick(role,target,requested_project,target_instance)
         return
     var dialog=FileDialog.new()
     dialog.access=FileDialog.ACCESS_FILESYSTEM
@@ -1895,23 +1915,44 @@ func _pick_file(role: String):
     )
     dialog.popup_centered_ratio(.9)
 
-func _android_file_cancelled() -> void:
+func _launch_native_pick(role: String,target: String,requested_project: String,target_instance: int) -> bool:
+    if _native_picker_busy():
+        _message("Finish or cancel the active file selection first.")
+        return false
+    if wifi_direct==null or not wifi_direct.has_method("pick_android_file"):
+        _message("Native Android file picker unavailable. No file was selected.")
+        return false
+    android_pick_role=role
+    android_pick_target=target
+    android_pick_project=requested_project
+    android_pick_actor_instance=target_instance
+    wifi_direct.pick_android_file(role)
+    return true
+
+func _clear_android_file_request() -> void:
     android_pick_role=""
     android_pick_target=""
     android_pick_project=""
     android_pick_actor_instance=0
+    android_save_pending=false
+
+func _android_file_cancelled() -> void:
+    if not _native_picker_busy():return
+    _clear_android_file_request()
     _message("Android file selection cancelled.")
 
+func _android_file_error(message: String, terminal: bool) -> void:
+    if terminal:_clear_android_file_request()
+    _message("File picker: "+message)
+
 func _android_file_selected(path: String):
+    if android_pick_role.is_empty():return
     var role=android_pick_role
     var target=android_pick_target
     var requested_project=android_pick_project
     var target_instance=android_pick_actor_instance
-    android_pick_role=""
-    android_pick_target=""
-    android_pick_project=""
-    android_pick_actor_instance=0
-    if role!="" and not path.is_empty():_accept_picked_file(role,target,path,requested_project,target_instance)
+    _clear_android_file_request()
+    if not path.is_empty():_accept_picked_file(role,target,path,requested_project,target_instance)
 
 func _identity_edit_allowed(actor_id: String) -> bool:
     var manifest=exchange_manifest
@@ -3799,18 +3840,21 @@ func _preview_prompt():
     d.popup_centered_ratio(.9)
 
 func _export_project():
+    if _native_picker_busy():
+        _message("Finish or cancel the active file selection first.")
+        return
     _commit_fields()
     if timeline.shots.is_empty():_message("Create at least one shot first.");return
     for i in range(timeline.shots.size()):
         if timeline.shots[i].action.strip_edges().is_empty():_message("Add an action for shot "+str(i+1)+".");return
-    if OS.get_name()=="Android" and wifi_direct!=null and wifi_direct.has_method("save_android_file"):
+    if OS.get_name()=="Android":
         var path="user://NightmareDirector-Shots.zip"
         var result=preload("res://project_bundle.gd").write(path,timeline,snapshot(),soundtrack_path)
         if not result.begins_with("Director project exported"):
             _message(result)
             return
-        wifi_direct.save_android_file(ProjectSettings.globalize_path(path),"NightmareDirector-Shots.zip")
-        _message("Choose where to save the project ZIP in Android Files.")
+        if _native_save_file(path,"NightmareDirector-Shots.zip"):
+            _message("Choose where to save the project ZIP in Android Files.")
         return
     var dialog=FileDialog.new()
     dialog.title="Save Director project (requires new H3 importer for per-shot guides)"

@@ -57,8 +57,13 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_dialogue_test.gd
       - name: Run facial morph, actor-specific timed intent and H3 export regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/facial_pose_test.gd
-      - name: Run actor identity, wardrobe, picker and ZIP regressions
-        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/actor_appearance_test.gd
+      - name: Run actor identity, wardrobe, native picker and ZIP regressions
+        run: |
+          set -euo pipefail
+          timeout 60s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/actor_appearance_test.gd 2>&1 | tee /tmp/director_actor_picker.log
+          grep -F DIRECTOR_NATIVE_FILE_PICKER_REGRESSIONS_PASSED /tmp/director_actor_picker.log
+          grep -F DIRECTOR_ACTOR_APPEARANCE_REGRESSIONS_PASSED /tmp/director_actor_picker.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_actor_picker.log; then exit 1; fi
       - name: Run actor-scoped direct pose and one-foot stance regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/pose_instruction_test.gd
       - name: Run locked support and handheld contact regressions

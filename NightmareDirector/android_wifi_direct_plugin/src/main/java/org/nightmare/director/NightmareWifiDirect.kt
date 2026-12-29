@@ -5,12 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.app.Activity
-import android.net.Uri
-import android.provider.OpenableColumns
-import android.provider.MediaStore
-import java.io.File
-import java.io.FileOutputStream
 import android.content.pm.PackageManager
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
@@ -31,169 +25,30 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     private val manager by lazy { context.getSystemService(Context.WIFI_P2P_SERVICE) as WifiP2pManager }
     private val channel by lazy { manager.initialize(context, context.mainLooper, null) }
     private var registered = false
-    private val pickRequest = 47921
-    private val saveRequest = 47922
-    private var pendingExport: String? = null
-    private var pendingRole: String? = null
-    @UsedByGodot
-    fun pick_android_file(role: String) {
-        if (pendingRole != null || pendingExport != null) {
-            emitSignal("android_file_cancelled")
-            emitSignal("operation_error", "Finish or cancel the active Android file picker first")
-            return
-        }
-        pendingRole = role
-        val mime = when (role) {
-            "soundtrack" -> "audio/*"
-            "object" -> "*/*"
-            "result" -> "application/json"
-            "project" -> "*/*"
-            else -> "image/*"
-        }
-        // Android system Photo Picker for character and background images.
-        // Keep the document picker for GLB objects and audio files.
-        val intent = if (role == "character" || role == "background") {
-            if (Build.VERSION.SDK_INT >= 33) {
-                Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }
-            } else {
-                Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "image/*"
-                }
-            }
-        } else {
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = mime
-                if (role == "project") putExtra(Intent.EXTRA_MIME_TYPES,
-                    arrayOf("application/json", "application/zip", "application/x-zip-compressed", "application/octet-stream"))
-            }
-        }
-        try {
-            val host = activity ?: error("Android file picker unavailable")
-            host.startActivityForResult(intent, pickRequest)
-        } catch (failure: Exception) {
-            pendingRole = null
-            emitSignal("android_file_cancelled")
-            emitSignal("operation_error", failure.message ?: "Cannot launch Android file picker")
-        }
+    // File selection is an independent native Android component. Do not
+    // change any Wi-Fi Direct state when a Gallery/Files dialog is opened.
+    private val nativePickerDelegate = lazy {
+        DirectorNativeFilePicker(
+            activity = { activity },
+            selected = { path -> emitSignal("android_file_selected", path) },
+            cancelled = { emitSignal("android_file_cancelled") },
+            saved = { emitSignal("android_file_saved") },
+            onError = { message, terminal -> emitSignal("android_file_error", message, terminal) },
+        )
     }
+    private val nativePicker by nativePickerDelegate
+
     @UsedByGodot
-    fun save_android_file(path: String, filename: String) {
-        if (pendingRole != null || pendingExport != null) {
-            emitSignal("operation_error", "Finish or cancel the active Android file picker first")
-            return
-        }
-        val source = File(path)
-        if (!source.isFile) {
-            emitSignal("operation_error", "Export file missing")
-            return
-        }
-        pendingExport = source.absolutePath
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = if (filename.endsWith(".json", ignoreCase = true)) "application/json" else "application/zip"
-            putExtra(Intent.EXTRA_TITLE, filename)
-        }
-        try {
-            val host = activity ?: error("Android save picker unavailable")
-            host.startActivityForResult(intent, saveRequest)
-        } catch (failure: Exception) {
-            pendingExport = null
-            emitSignal("operation_error", failure.message ?: "Cannot launch Android save picker")
-        }
-    }
+    fun pick_android_file(role: String) = nativePicker.pick(role)
+
+    @UsedByGodot
+    fun save_android_file(path: String, filename: String) = nativePicker.save(path, filename)
+
     override fun onMainActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onMainActivityResult(requestCode, resultCode, data)
-        if (requestCode != pickRequest && requestCode != saveRequest) return
-        if (resultCode != Activity.RESULT_OK || data?.data == null) {
-            if (requestCode == saveRequest) pendingExport = null
-            if (requestCode == pickRequest) pendingRole = null
-            emitSignal("android_file_cancelled")
-            return
-        }
-        val uri: Uri = data.data ?: return
-        try {
-            if (requestCode == pickRequest) {
-                val name = context.contentResolver.getType(uri) ?: ""
-                var displayName = ""
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) displayName = cursor.getString(0) ?: ""
-                }
-                val originalExt = displayName.substringAfterLast('.', "").lowercase()
-                val ext = when {
-                    originalExt in setOf("png", "webp", "jpg", "jpeg", "glb", "mp3", "wav", "json", "zip") -> ".$originalExt"
-                    name.contains("png") -> ".png"
-                    name.contains("webp") -> ".webp"
-                    name.contains("jpeg") -> ".jpg"
-                    name.contains("mpeg") -> ".mp3"
-                    name.contains("wav") -> ".wav"
-                    name.contains("gltf-binary") -> ".glb"
-                    name.contains("zip") -> ".zip"
-                    name.contains("json") -> ".json"
-                    else -> ".bin"
-                }
-                val role = pendingRole ?: error("File picker request expired")
-                val allowed = when (role) {
-                    "object" -> setOf(".glb")
-                    "result" -> setOf(".json")
-                    "project" -> setOf(".json", ".zip")
-                    "soundtrack" -> setOf(".mp3", ".wav")
-                    else -> setOf(".png", ".jpg", ".jpeg", ".webp")
-                }
-                require(ext in allowed) { "Unsupported $role file type: $ext" }
-                val dir = File(context.cacheDir, "director_imports").apply { mkdirs() }
-                val dest = File.createTempFile("selected_", ext, dir)
-                try {
-                    context.contentResolver.openInputStream(uri).use { input ->
-                        requireNotNull(input) { "Cannot read selected file" }
-                        FileOutputStream(dest).use { output ->
-                            val buffer = ByteArray(65536)
-                            val maxBytes = when {
-                                role == "project" && ext == ".zip" -> 603_979_776L
-                                role == "soundtrack" -> 200_000_000L
-                                else -> 33_554_432L
-                            }
-                            var total = 0L
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                total += count
-                                require(total <= maxBytes) { "Selected file is too large" }
-                                output.write(buffer, 0, count)
-                            }
-                            require(total > 0L) { "Selected file is empty" }
-                            output.fd.sync()
-                        }
-                    }
-                } catch (failure: Exception) {
-                    dest.delete()
-                    throw failure
-                }
-                // Release the completed request before notifying Godot. The
-                // editor may immediately launch another native picker from
-                // this callback; leaving pendingRole set rejects that action.
-                pendingRole = null
-                emitSignal("android_file_selected", dest.absolutePath)
-            } else {
-                val source = pendingExport ?: return
-                context.contentResolver.openOutputStream(uri, "w").use { output ->
-                    requireNotNull(output) { "Cannot write selected destination" }
-                    File(source).inputStream().use { input -> input.copyTo(output) }
-                }
-                pendingExport = null
-                emitSignal("android_file_saved")
-            }
-        } catch (e: Exception) {
-            // Clear Godot's outstanding picker role even on provider/import
-            // failures, not just when the user presses Android Back.
-            emitSignal("android_file_cancelled")
-            emitSignal("operation_error", "Android file operation failed: ${e.message}")
-        } finally {
-            if (requestCode == saveRequest) pendingExport = null
-            if (requestCode == pickRequest) pendingRole = null
-        }
+        if (nativePickerDelegate.isInitialized()) nativePicker.activityResult(requestCode, resultCode, data)
     }
+
     private var discoveryActive = false
     private var wantsGroup = false
     private var creatingGroup = false
@@ -237,6 +92,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         SignalInfo("android_file_selected", String::class.java),
         SignalInfo("android_file_cancelled"),
         SignalInfo("android_file_saved"),
+        SignalInfo("android_file_error", String::class.java, Boolean::class.javaObjectType),
         SignalInfo("group_ready", String::class.java, Boolean::class.javaObjectType),
         SignalInfo("group_lost"),
         SignalInfo("permissions_ready"),
@@ -263,6 +119,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         return null
     }
     override fun onMainDestroy() {
+        if (nativePickerDelegate.isInitialized()) nativePicker.destroy()
         handler.removeCallbacks(retryRunnable)
         handler.removeCallbacks(permissionPoll)
         if (registered) { context.unregisterReceiver(receiver); registered = false }

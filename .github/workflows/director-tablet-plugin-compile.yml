@@ -26,5 +26,5 @@ jobs:
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
-      - name: Compile pinned Godot Android plugin without assembling an APK
-        run: gradle -p NightmareDirector/android_wifi_direct_plugin compileDebugKotlin -PGODOT_ANDROID_VERSION=4.4.1.stable --no-daemon --stacktrace
+      - name: Compile pinned Godot Android plugin and test native picker lifecycle without assembling an APK
+        run: gradle -p NightmareDirector/android_wifi_direct_plugin compileDebugKotlin testDebugUnitTest -PGODOT_ANDROID_VERSION=4.4.1.stable --no-daemon --stacktrace
