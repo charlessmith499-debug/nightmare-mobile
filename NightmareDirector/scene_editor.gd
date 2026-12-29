@@ -516,6 +516,8 @@ func _create_ui():
     # not an opaque inspector covering the 3D canvas.
     var project_row = VBoxContainer.new()
     top.add_child(project_row)
+    # Put the disclosure first: on short landscape screens a bottom-placed
+    # More tools button falls below the visible scroll viewport.
     _button(project_row,"New",_new_project_from_toolbar)
     _button(project_row,"Open",func(): _pick_file("project"))
     _button(project_row,"Save",_save_project_as)
@@ -531,8 +533,10 @@ func _create_ui():
     var extra_tools=VBoxContainer.new()
     extra_tools.name="AdditionalEditorTools"
     extra_tools.visible=false
-    _button(project_row,"More tools",func(): extra_tools.visible=not extra_tools.visible; call_deferred("_fit_ui"))
+
     top.add_child(extra_tools)
+    var more_tools_button=_button(project_row,"More tools",func(): extra_tools.visible=not extra_tools.visible; call_deferred("_fit_ui"))
+    project_row.move_child(more_tools_button,0)
     _button(extra_tools,"Quick start",_quick_start_prototype)
     _button(extra_tools,"Recover",load_scene)
     _button(extra_tools,"Backup ZIP",_save_editable_backup)
