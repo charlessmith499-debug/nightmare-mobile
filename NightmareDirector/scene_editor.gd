@@ -554,7 +554,6 @@ func _create_ui():
     _button(quick_row,"Set start",func():_capture_boundary("start"))
     _button(quick_row,"Set end",func():_capture_boundary("end"))
     _button(quick_row,"Dialogue",_map_dialogue_speakers)
-    _button(quick_row,"Render film",_render_project)
     _button(quick_row,"Pause",_pause_schedule)
     quick_render_status=Label.new()
     quick_render_status.text="No shots"
@@ -563,12 +562,11 @@ func _create_ui():
     addrow.add_theme_constant_override("separation",4)
     # The primary edge rail already scrolls. A nested 70-pixel scroll area
     # traps the actor/prop selectors and hides their actions on touch devices.
-    top.add_child(addrow)
+    extra_tools.add_child(addrow)
     actor_menu = OptionButton.new()
     actor_menu.custom_minimum_size = Vector2(154,48)
     for label in PRESETS: actor_menu.add_item(label)
     addrow.add_child(actor_menu)
-    _button(addrow,"Add actor",_add_actor_from_toolbar)
     prop_menu = OptionButton.new()
     prop_menu.custom_minimum_size = Vector2(135,48)
     for label in PROP_NAMES: prop_menu.add_item(label)
