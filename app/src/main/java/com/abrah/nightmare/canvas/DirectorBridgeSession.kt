@@ -57,7 +57,7 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         }
         // No lock around the socket connect; group loss/re-pair can revoke it.
         val opened = try {
-            DirectorBridgeClient.connect(pending.config).let { candidate ->
+            connectWhenListening(pending).let { candidate ->
                 try { candidate.authenticate(); candidate }
                 catch (error: Exception) { candidate.close(); throw error }
             }
@@ -78,6 +78,22 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
             connecting = false
             client = opened
             onState("connected")
+        }
+    }
+
+    // Retry only TCP rendezvous failures, never failed authentication.
+    private fun connectWhenListening(pending: PendingOwner): DirectorBridgeClient {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(45)
+        while (true) {
+            synchronized(this) {
+                check(pending.generation == generation && connecting) { "Director connection revoked" }
+            }
+            try {
+                return DirectorBridgeClient.connect(pending.config, 2000)
+            } catch (error: java.io.IOException) {
+                if (System.nanoTime() >= deadline) throw error
+                Thread.sleep(750)
+            }
         }
     }
 
