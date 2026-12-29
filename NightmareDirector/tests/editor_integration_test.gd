@@ -107,6 +107,23 @@ func _run() -> void:
         labels[button.text]=button
     for name in required:
         assert(labels.has(name))
+    # Verify the actual Godot layout math in landscape and portrait. Rails
+    # must remain within the safe area, never overlap, and leave a stage
+    # large enough for direct joint dragging in either orientation.
+    for safe_rect in [Rect2(0,0,1280,800),Rect2(0,0,800,1280),Rect2(20,32,1240,720),Rect2(16,36,720,1200)]:
+        for expanded in [false,true]:
+            var layout=editor._edge_layout(safe_rect,expanded)
+            for key in ["leading","trailing","stage"]:
+                var area: Rect2=layout[key]
+                assert(area.size.x>0 and area.size.y>0)
+                assert(safe_rect.encloses(area))
+            assert(not layout.leading.intersects(layout.trailing))
+            assert(not layout.stage.intersects(layout.leading))
+            assert(not layout.stage.intersects(layout.trailing))
+            if safe_rect.size.x>=safe_rect.size.y:
+                assert(layout.stage.size.x>=safe_rect.size.x*.45)
+            else:
+                assert(layout.stage.size.y>=safe_rect.size.y*.40)
     # Correction 7: everyday controls remain exposed while optional import
     # tools and selectors start collapsed and can be reached by touch.
     var extras=editor.find_child("AdditionalEditorTools",true,false)
