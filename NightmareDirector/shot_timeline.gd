@@ -4,6 +4,7 @@ const FPS=24
 const FacePose=preload("res://facial_pose.gd")
 const ContactPose=preload("res://contact_pose.gd")
 const Appearance=preload("res://actor_appearance.gd")
+const Studio=preload("res://studio_environment.gd")
 var shots: Array[Dictionary]=[]
 var actor_order: Array[String]=[]
 var original_pasted_text=""
@@ -35,7 +36,7 @@ static func valid_shot_camera(scene: Variant) -> bool:
     return (fov is int or fov is float) and is_finite(float(fov)) and float(fov)>=10.0 and float(fov)<=120.0
 
 func valid_capture(scene: Dictionary) -> bool:
-    return FacePose.valid_scene(scene) and ContactPose.valid_scene(scene) and Appearance.valid_scene(scene) and valid_shot_camera(scene)
+    return FacePose.valid_scene(scene) and ContactPose.valid_scene(scene) and Appearance.valid_scene(scene) and valid_shot_camera(scene) and Studio.valid_scene(scene)
 
 func append_shot(scene: Dictionary, new_scene=false) -> int:
     if shots.size()>=1000 or not valid_capture(scene):return -1
@@ -111,7 +112,7 @@ func from_dict(data: Dictionary) -> bool:
     for s in data.shots:
         if not s is Dictionary:return false
         for k in ["start","end"]:
-            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)) or not Appearance.valid_scene(s.get(k)) or not valid_shot_camera(s.get(k)):return false
+            if not FacePose.valid_scene(s.get(k)) or not ContactPose.valid_scene(s.get(k)) or not Appearance.valid_scene(s.get(k)) or not valid_shot_camera(s.get(k)) or not Studio.valid_scene(s.get(k)):return false
         for k in ["action","camera","dialogue","sound","start_guide","end_guide"]:
             if not s.get(k) is String:return false
         var copy=s.duplicate(true)
@@ -135,7 +136,7 @@ func from_dict(data: Dictionary) -> bool:
         if not replacement.is_empty() and copy.transition=="continuous" and replacement.back().end!=copy.start:return false
         var last=0
         for k in copy.keyframes:
-            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not Appearance.valid_scene(k.get("scene")) or not valid_shot_camera(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
+            if not k is Dictionary or not FacePose.valid_scene(k.get("scene")) or not ContactPose.valid_scene(k.get("scene")) or not Appearance.valid_scene(k.get("scene")) or not valid_shot_camera(k.get("scene")) or not Studio.valid_scene(k.get("scene")) or not k.get("guide") is String or not k.get("note") is String:return false
             var frame=k.get("frame")
             if not (frame is int or frame is float) or not is_finite(float(frame)) or frame!=floor(frame):return false
             if frame<=last or frame>=PART_FRAMES-1:return false

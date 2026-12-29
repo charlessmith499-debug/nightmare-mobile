@@ -13,6 +13,7 @@ const Timeline = preload("res://shot_timeline.gd")
 const FacePose = preload("res://facial_pose.gd")
 const ContactPose = preload("res://contact_pose.gd")
 const PhotoProp = preload("res://photo_prop.gd")
+const Studio = preload("res://studio_environment.gd")
 const FaceRegistration=preload("res://face_registration.gd")
 const Appearance = preload("res://actor_appearance.gd")
 const PoseText = preload("res://pose_text_scope.gd")
@@ -62,7 +63,8 @@ var background_path=""
 var soundtrack_path=""
 var background_rect: TextureRect
 var stage_env: Environment
-var floor_parts: Array[Node3D]=[]
+var studio_room
+var studio_options: Dictionary=Studio.defaults()
 var ui_layer: CanvasLayer
 var shot_menu: OptionButton
 var quick_shot_menu: OptionButton
@@ -184,6 +186,7 @@ func _ready():
     set_process(true)
 
 func _process(_delta):
+    if is_instance_valid(studio_room):studio_room.update_view()
     if not capturing:_update_tracking()
     director_bridge.poll()
     # Authentication and H3 settings arrive asynchronously after the Wi-Fi
@@ -359,39 +362,30 @@ func _create_stage():
     var env = WorldEnvironment.new()
     var e = Environment.new()
     e.background_mode = Environment.BG_COLOR
-    e.background_color = Color("#111821")
+    e.background_color = Color("#36383d")
     e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-    e.ambient_light_color = Color("#dce9f2")
-    e.ambient_light_energy = 1.35
+    e.ambient_light_color = Color("#e4e2df")
+    e.ambient_light_energy = .85
     stage_env=e
     var bg_layer=CanvasLayer.new()
     bg_layer.layer=-1
     add_child(bg_layer)
+    _background_backing(bg_layer)
     background_rect=TextureRect.new()
     bg_layer.add_child(background_rect)
     background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     background_rect.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
-    background_rect.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    background_rect.stretch_mode=TextureRect.STRETCH_SCALE
     background_rect.mouse_filter=Control.MOUSE_FILTER_IGNORE
     background_rect.hide()
     env.environment = e
     add_child(env)
-    var floor_mat = material(Color("#66717a"))
-    var floor_mesh = MeshInstance3D.new()
-    var plane = PlaneMesh.new()
-    plane.size = Vector2(30,30)
-    floor_mesh.mesh = plane
-    floor_mesh.material_override = floor_mat
-    add_child(floor_mesh)
-    floor_parts.append(floor_mesh)
-    # Muted meter grid helps spatial arrangement.
-    for i in range(-7,8):
-        floor_parts.append(box(self,Vector3(14,0.001,0.006),Vector3(0,0.003,i),Color("#87929a")))
-        floor_parts.append(box(self,Vector3(0.006,0.001,14),Vector3(i,0.003,0),Color("#485663")))
-    for entry in [[Vector3(-3,6,5),2.0],[Vector3(3,4,-4),1.35]]:
+    # Warm, diffuse key with a soft fill; no highly overexposed white floor.
+    for entry in [[Vector3(-3,6,5),1.10,Color("#fff1dd"),true],[Vector3(3,4,-4),.50,Color("#e2e9f2"),false]]:
         var light = DirectionalLight3D.new()
         light.light_energy = entry[1]
-        light.shadow_enabled = true
+        light.light_color = entry[2]
+        light.shadow_enabled = entry[3]
         add_child(light)
         light.position = entry[0]
         light.look_at(Vector3.ZERO)
@@ -411,11 +405,12 @@ func _create_stage():
     var shot_background=CanvasLayer.new()
     shot_background.layer=-1
     render_viewport.add_child(shot_background)
+    _background_backing(shot_background)
     render_background_rect=TextureRect.new()
     shot_background.add_child(render_background_rect)
     render_background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     render_background_rect.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
-    render_background_rect.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_COVERED
+    render_background_rect.stretch_mode=TextureRect.STRETCH_SCALE
     render_background_rect.mouse_filter=Control.MOUSE_FILTER_IGNORE
     render_background_rect.hide()
     render_camera = Camera3D.new()
@@ -426,6 +421,12 @@ func _create_stage():
     render_camera.current=true
     render_camera.position = Vector3(0, 2.0, 5.0)
     render_camera.look_at(Vector3(0, 1.0, 0))
+    studio_room=Studio.new()
+    studio_room.name="DanceStudio"
+    add_child(studio_room)
+    studio_room.build(camera,render_camera,get_world_3d())
+    get_viewport().size_changed.connect(_layout_backgrounds)
+    render_viewport.size_changed.connect(_layout_backgrounds)
     render_camera_marker = MeshInstance3D.new()
     render_camera_marker.name = "RenderCameraMarker"
     var marker_mesh = BoxMesh.new()
@@ -503,6 +504,7 @@ func _create_ui():
     _button(project_row,"Camera",_toggle_render_camera_preview)
     _button(project_row,"Lock joint",_choose_joint_lock_from_toolbar)
     _button(project_row,"Props",_choose_prop_from_toolbar)
+    _button(project_row,"Background",_background_menu)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Transmit",_render_project)
@@ -540,8 +542,6 @@ func _create_ui():
     for label in PROP_NAMES: prop_menu.add_item(label)
     addrow.add_child(prop_menu)
     _button(addrow,"Add object",_add_selected_object)
-    _button(addrow,"Background",func(): _pick_file("background"))
-    _button(addrow,"Clear background",func(): set_background(""))
     _button(addrow,"Import GLB",func(): _pick_file("object"))
     _button(addrow,"Import photo object",func(): _pick_file("object_image"))
     bottom_panel = PanelContainer.new()
@@ -714,7 +714,9 @@ func _render_viewport_spec() -> Dictionary:
 func _refresh_render_viewport_size() -> void:
     if not is_instance_valid(render_viewport):return
     var spec=_render_viewport_spec()
-    if render_viewport.size!=spec.size:render_viewport.size=spec.size
+    if render_viewport.size!=spec.size:
+        render_viewport.size=spec.size
+        _layout_backgrounds()
     if is_instance_valid(render_preview_label) and render_preview_label.text!=spec.title:render_preview_label.text=spec.title
 
 func _edge_layout(safe: Rect2,expanded: bool) -> Dictionary:
@@ -1551,11 +1553,12 @@ func snapshot() -> Dictionary:
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
         if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
     var scene={"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
+    scene.studio=studio_options.duplicate(true)
     if not tracked_subjects.is_empty():scene.shot_camera.track=tracked_subjects.duplicate()
     return scene
 
 func restore_snapshot(data: Dictionary) -> bool:
-    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Appearance.valid_scene(data) or not Timeline.valid_shot_camera(data) or data.items.size()>MAX_ITEMS:return false
+    if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Appearance.valid_scene(data) or not Timeline.valid_shot_camera(data) or not Studio.valid_scene(data) or data.items.size()>MAX_ITEMS:return false
     var ids={}
     for row in data.items:
         if not row is Dictionary:return false
@@ -1577,7 +1580,12 @@ func restore_snapshot(data: Dictionary) -> bool:
         if not row.get("bones",{}) is Dictionary:return false
         if not row.get("locked_joints",{}) is Dictionary:return false
         ids[id]=true
-    if data.get("background","")!="" and not FileAccess.file_exists(data.background):return false
+    # Validate the photo before replacing any objects in the current scene.
+    var restored_background: String=data.get("background","")
+    var background_image: Image=null
+    if not restored_background.is_empty():
+        background_image=_read_background_image(restored_background)
+        if background_image==null:return false
     for i in items:
         i.node.get_parent().remove_child(i.node)
         i.node.queue_free()
@@ -1602,7 +1610,7 @@ func restore_snapshot(data: Dictionary) -> bool:
     for i in items:
         if i.id.begins_with("item_") and i.id.substr(5).is_valid_int():
             next_id=max(next_id,int(i.id.substr(5))+1)
-    set_background(str(data.get("background","")))
+    _apply_background(restored_background,background_image,data.get("studio",Studio.defaults(not restored_background.is_empty())))
     var cam=data.get("camera",{})
     if cam.has("target"):
         camera_yaw=float(cam.yaw);camera_pitch=float(cam.pitch);camera_distance=float(cam.distance)
@@ -1887,20 +1895,135 @@ func import_photo(path: String) -> String:
         img.resize(maxi(1,roundi(img.get_width()*k)),maxi(1,roundi(img.get_height()*k)),Image.INTERPOLATE_LANCZOS)
     return _store_asset(img.save_png_to_buffer(),"png")
 
+func _background_backing(layer: CanvasLayer) -> void:
+    var backing=ColorRect.new()
+    backing.color=Color("#36383d")
+    backing.mouse_filter=Control.MOUSE_FILTER_IGNORE
+    layer.add_child(backing)
+    backing.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+func _read_background_image(path: String) -> Image:
+    var file=FileAccess.open(path,FileAccess.READ)
+    if file==null or file.get_length()==0 or file.get_length()>33554432:return null
+    file.close()
+    var image=Image.load_from_file(path)
+    if image==null or image.is_empty() or image.get_width()>2048 or image.get_height()>2048:return null
+    return image
+
 func set_background(path: String) -> bool:
-    if path!="":
-        var img=Image.load_from_file(path)
-        if img==null or img.is_empty():return false
-        background_rect.texture=ImageTexture.create_from_image(img)
-    else:background_rect.texture=null
-    background_path=path
-    background_rect.visible=path!=""
-    render_background_rect.texture=background_rect.texture
-    render_background_rect.visible=background_rect.visible
-    stage_env.background_mode=Environment.BG_CANVAS if path!="" else Environment.BG_COLOR
-    stage_env.background_canvas_max_layer=-1
-    for part in floor_parts:part.visible=path==""
+    var image: Image=null
+    if not path.is_empty():
+        image=_read_background_image(path)
+        if image==null:return false
+    _apply_background(path,image,Studio.defaults(not path.is_empty()))
     return true
+
+func _apply_background(path: String,image: Image,settings: Dictionary) -> void:
+    background_path=path
+    background_rect.texture=ImageTexture.create_from_image(image) if image!=null else null
+    render_background_rect.texture=background_rect.texture
+    background_rect.visible=not path.is_empty()
+    render_background_rect.visible=background_rect.visible
+    stage_env.background_mode=Environment.BG_CANVAS if not path.is_empty() else Environment.BG_COLOR
+    stage_env.background_canvas_max_layer=-1
+    apply_studio_options(settings)
+
+func apply_studio_options(settings: Dictionary) -> bool:
+    if not Studio.valid_options(settings):return false
+    studio_options=settings.duplicate(true)
+    studio_room.apply(studio_options,not background_path.is_empty())
+    _layout_backgrounds()
+    return true
+
+func _layout_backgrounds() -> void:
+    if not is_instance_valid(background_rect) or not is_instance_valid(render_background_rect):return
+    Studio.layout_photo(background_rect,get_viewport().get_visible_rect().size,studio_options)
+    Studio.layout_photo(render_background_rect,Vector2(render_viewport.size),studio_options)
+
+# Future-scene editing must never change a previously authored shot's
+# reference image. The start/end/keyframe captures retain their own framing.
+func _shot_dispatch_references(index: int) -> Dictionary:
+    var shot=timeline.shots[index]
+    return {"characters":timeline.characters(),"background":shot.start.get("background",""),"soundtrack":soundtrack_path}
+
+func _background_menu() -> void:
+    if capturing or guide_batch_active:
+        _message("Finish the current guide capture before changing the background.")
+        return
+    var menu=PopupMenu.new()
+    menu.name="BackgroundMenu"
+    add_child(menu)
+    menu.add_item("Import background from Gallery",0)
+    menu.add_item("Background and studio settings",1)
+    menu.add_item("Reset to dance studio",2)
+    menu.id_pressed.connect(func(choice: int):
+        match choice:
+            0:_pick_file("background")
+            1:_edit_studio()
+            2:
+                set_background("")
+                _message("Dance studio restored and saved." if save_scene() else "Dance studio restored; autosave failed.")
+    )
+    menu.popup_hide.connect(menu.queue_free)
+    menu.popup_centered(Vector2i(320,150))
+
+func _edit_studio() -> void:
+    if capturing or guide_batch_active:return
+    var initial=studio_options.duplicate(true)
+    var project: String=project_id
+    var image_path: String=background_path
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Background and studio"
+    dialog.ok_button_text="Apply"
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(310,220)
+    var floor=CheckBox.new()
+    floor.name="StudioFloor"
+    floor.text="Oak dance floor"
+    floor.button_pressed=initial.floor
+    layout.add_child(floor)
+    var grid=CheckBox.new()
+    grid.name="StudioGrid"
+    grid.text="Meter positioning grid (editor only)"
+    grid.button_pressed=initial.grid
+    layout.add_child(grid)
+    var mirror_option=CheckBox.new()
+    mirror_option.name="StudioMirror"
+    mirror_option.text="Full-length mirror (editor only)"
+    mirror_option.button_pressed=initial.mirror
+    mirror_option.disabled=not image_path.is_empty()
+    layout.add_child(mirror_option)
+    var fields=[]
+    var row=HFlowContainer.new()
+    layout.add_child(row)
+    for i in range(4):
+        var field=_spin(row,["Horizontal (%)","Vertical (%)","Zoom (%)","Rotation (°)"][i],[-100,-100,25,-180][i],[100,100,400,180][i],1)
+        field.name=["BackgroundX","BackgroundY","BackgroundZoom","BackgroundRotation"][i]
+        field.value=[initial.offset[0]*100,initial.offset[1]*100,initial.zoom*100,initial.rotation][i]
+        field.editable=not image_path.is_empty()
+        fields.append(field)
+    var hint=Label.new()
+    hint.text="Imported photo framing is shared by the editor and shot camera. The grid and mirror never appear in shot guides."
+    hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(hint)
+    var preview=func():
+        if project_id!=project or background_path!=image_path or capturing or guide_batch_active:return
+        apply_studio_options({"floor":floor.button_pressed,"grid":grid.button_pressed,"mirror":mirror_option.button_pressed,"offset":[fields[0].value/100.0,fields[1].value/100.0],"zoom":fields[2].value/100.0,"rotation":fields[3].value})
+    for field in fields:field.value_changed.connect(func(_value):preview.call())
+    for toggle in [floor,grid,mirror_option]:toggle.toggled.connect(func(_value):preview.call())
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.canceled.connect(func():
+        if project_id==project and background_path==image_path:apply_studio_options(initial)
+        dialog.queue_free()
+    )
+    dialog.confirmed.connect(func():
+        if project_id==project and background_path==image_path:
+            preview.call()
+            _message("Background and studio settings saved." if save_scene() else "Studio settings applied; autosave failed.")
+        dialog.queue_free()
+    )
+    dialog.popup_centered()
 
 func _set_name():
     var item=_find(selected_id)
@@ -2219,10 +2342,14 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
         "result":
             _exchange_read_result_path(path)
         "background":
+            if capturing or guide_batch_active:
+                _message("Finish guide capture before importing a background.")
+                return
             var p=import_photo(path)
             if p!="" and set_background(p):
-                if save_scene():_message("Background imported and saved. Adjust camera and objects to match.")
+                if save_scene():_message("Background imported and saved. Adjust framing and floor to match.")
                 else:_message("Background imported, but project autosave failed.")
+                _edit_studio()
             else:_message("Invalid background image.")
         "character":
             var item=_find(target)
@@ -3788,6 +3915,7 @@ func _capture_guide() -> String:
             _message("Unsupported H3 guide dimensions reported by phone.")
             return ""
         render_viewport.size=target
+        _layout_backgrounds()
         render_viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
         await RenderingServer.frame_post_draw
         var img=render_viewport.get_texture().get_image()
@@ -4898,7 +5026,7 @@ func _dispatch_shot(index: int):
         if issue.shot==index+1:
             _message("Correct shot speaker mapping before transfer: "+issue.reason)
             return
-    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.wire_dict(),index,{"characters":timeline.characters(),"background":background_path,"soundtrack":soundtrack_path})
+    var payload=ShotExchange.shot_ready(exchange_manifest,timeline.wire_dict(),index,_shot_dispatch_references(index))
     if payload.is_empty():return
     # The phone can change shot length between unpublished shots. Once a
     # revision is dispatched, preserve the actual sampling settings with it
