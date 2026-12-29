@@ -11,6 +11,8 @@ on:
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/facial_pose.gd'
       - 'NightmareDirector/actor_appearance.gd'
+      - 'NightmareDirector/anatomy_display.gd'
+      - 'NightmareDirector/assets/anatomy/**'
       - 'NightmareDirector/face_registration.gd'
       - 'NightmareDirector/pose_text_scope.gd'
       - 'NightmareDirector/contact_pose.gd'
@@ -62,6 +64,12 @@ jobs:
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_dialogue_test.gd
       - name: Run facial morph, actor-specific timed intent and H3 export regressions
         run: ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/facial_pose_test.gd
+      - name: Verify anatomical meshes, named joint weights and wardrobe switching
+        run: |
+          set -euo pipefail
+          timeout 60s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/anatomy_display_test.gd 2>&1 | tee /tmp/director_anatomy.log
+          grep -F DIRECTOR_ANATOMY_DISPLAY_PASSED /tmp/director_anatomy.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_anatomy.log; then exit 1; fi
       - name: Run actor identity, wardrobe, native picker and ZIP regressions
         run: |
           set -euo pipefail
@@ -137,11 +145,12 @@ jobs:
           grep -F DIRECTOR_PHOTO_PROP_PIXELS_PASSED /tmp/director_photo_prop.log
           grep -F DIRECTOR_PHOTO_PROP_INTERACTION_AND_PERSISTENCE_PASSED /tmp/director_photo_prop.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_photo_prop.log; then exit 1; fi
-      - name: Check actual yellow selection and black locks on rendered mannequins
+      - name: Check actual slate anatomy, quad edges, yellow selection and black locks
         run: |
           set -euo pipefail
           timeout 45s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/touch_pose_graphics_test.gd 2>&1 | tee /tmp/director_touch_graphics.log
           grep -F DIRECTOR_TOUCH_VISUAL_MARKERS_PASSED /tmp/director_touch_graphics.log
+          grep -F DIRECTOR_ANATOMY_VISUAL_PASSED /tmp/director_touch_graphics.log
           if grep -Ei 'SCRIPT ERROR|SHADER ERROR|Parse Error|Assertion failed' /tmp/director_touch_graphics.log; then exit 1; fi
       - name: Verify dance studio oak floor, live mirror and background photo guide pixels
         run: |
@@ -165,3 +174,4 @@ jobs:
           grep -F DIRECTOR_AUTHENTICATED_RECONNECT_AND_DURABLE_DELIVERY_PASSED /tmp/director_bridge.log
           grep -F DIRECTOR_TCP_BRIDGE_INTEGRATION_PASSED /tmp/director_bridge.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_bridge.log; then exit 1; fi
+

@@ -61,9 +61,15 @@ static func apply_garments(root: Node3D, wardrobe: Dictionary) -> void:
     elif "shirt" in top or "trouser" in bottom or "jeans" in bottom or "pants" in bottom or shoes!="":
         cut="shirt"
     var separates=cut in ["tee","shirt"]
-    var visible=["Skin_"+cut]
-    if separates:visible.append_array(["Top_"+cut,"Trousers","Shoes"])
-    else:visible.append("Outfit_"+cut)
+    var anatomical=parts.has("AnatomyBody") and wardrobe.is_empty()
+    if parts.has("AnatomyBody"):parts.AnatomyBody.visible=anatomical
+    if parts.has("Hair"):
+        var head=root.find_child("Body",true,false) as MeshInstance3D
+        parts.Hair.visible=not anatomical or (head!=null and head.has_meta("neutral_mesh") and head.mesh!=head.get_meta("neutral_mesh"))
+    var visible=[] if anatomical else ["Skin_"+cut]
+    if not anatomical:
+        if separates:visible.append_array(["Top_"+cut,"Trousers","Shoes"])
+        else:visible.append("Outfit_"+cut)
     for key in parts:
         var part: MeshInstance3D=parts[key]
         if key not in ["Outfit_formal","Outfit_original","Skin_formal","Skin_original","Skin_tee","Skin_shirt","Top_tee","Top_shirt","Trousers","Shoes"]:continue
@@ -87,3 +93,4 @@ static func _cloth_color(text: String,fallback: Color) -> Color:
         if word in ["black","white","gray","grey","brown","navy","red","blue","green","yellow","pink","purple","orange","teal","beige","tan","silver","gold","maroon","olive"]:
             return Color.from_string(word,fallback)
     return fallback
+

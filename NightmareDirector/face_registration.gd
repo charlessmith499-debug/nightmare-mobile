@@ -29,6 +29,9 @@ static func project(root: Node3D,points: Array,photo: Texture2D) -> bool:
             _replace_mesh(head,head.get_meta("neutral_mesh"))
             head.material_override=head.get_meta("neutral_material")
             head.material_overlay=head.get_meta("neutral_wire")
+        var anatomy=root.find_child("AnatomyBody",true,false) as MeshInstance3D
+        var hair=root.find_child("Hair",true,false) as MeshInstance3D
+        if hair!=null:hair.visible=anatomy==null or not anatomy.visible
         return true
     if photo==null or not valid(points):return false
     var rig=head.get_node_or_null(head.skeleton) as Skeleton3D
@@ -92,4 +95,7 @@ void fragment() {
     _replace_mesh(head,registered)
     head.material_override=material
     head.material_overlay=null
+    var hair=root.find_child("Hair",true,false) as MeshInstance3D
+    if hair!=null:hair.visible=true
     return true
+

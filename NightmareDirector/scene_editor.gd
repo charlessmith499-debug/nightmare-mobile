@@ -18,6 +18,7 @@ const PhotoProp = preload("res://photo_prop.gd")
 const Studio = preload("res://studio_environment.gd")
 const FaceRegistration=preload("res://face_registration.gd")
 const Appearance = preload("res://actor_appearance.gd")
+const AnatomyDisplay=preload("res://anatomy_display.gd")
 const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
@@ -390,7 +391,7 @@ func _create_stage():
     e.background_color = Color("#36383d")
     e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
     e.ambient_light_color = Color("#e4e2df")
-    e.ambient_light_energy = .85
+    e.ambient_light_energy = .48
     stage_env=e
     var bg_layer=CanvasLayer.new()
     bg_layer.layer=-1
@@ -406,7 +407,7 @@ func _create_stage():
     env.environment = e
     add_child(env)
     # Warm, diffuse key with a soft fill; no highly overexposed white floor.
-    for entry in [[Vector3(-3,6,5),1.10,Color("#fff1dd"),true],[Vector3(3,4,-4),.50,Color("#e2e9f2"),false]]:
+    for entry in [[Vector3(-3,5,4),1.12,Color("#fff1dd"),true],[Vector3(3,4,-4),.42,Color("#e2e9f2"),false]]:
         var light = DirectionalLight3D.new()
         light.light_energy = entry[1]
         light.light_color = entry[2]
@@ -480,7 +481,7 @@ func _create_stage():
     tor.inner_radius = 0.37
     tor.outer_radius = 0.39
     selection_marker.mesh = tor
-    var sm = material(Color("#52c6ae"))
+    var sm = material(Color("#f4d631"))
     sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     selection_marker.material_override = sm
     selection_marker.layers=EDITOR_GIZMO_LAYER
@@ -1051,6 +1052,11 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
         root.queue_free()
         return ""
     _apply_actor_wireframe(actor)
+    if not AnatomyDisplay.install(actor,preset):
+        _message("Anatomical display could not be bound to the actor rig: "+preset)
+        push_error("Director anatomy rig mismatch: "+preset)
+        root.queue_free()
+        return ""
     Appearance.apply_garments(actor,{})
     var title = str(preset).replace("_"," ").capitalize()
     return _register_item(root,"actor",preset,title,pos,id,label,Vector3(.95,1.78,.5),Vector3(0,.87,0))
@@ -1058,17 +1064,14 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 # Draw the actual imported anatomy as a slate-gray solid with a silver-blue
 # topology overlay. Only materials change; GLB geometry, skeleton and skinning stay intact.
 func _apply_actor_wireframe(actor: Node3D) -> void:
-    var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_back, depth_draw_never; void fragment() { ALBEDO = vec3(0.749, 0.843, 0.898); ALPHA = 0.85; }"
-    var wire_material=ShaderMaterial.new()
-    wire_material.shader=shader
-    var body_material=StandardMaterial3D.new()
-    body_material.albedo_color=Color("#687D89")
-    body_material.roughness=0.82
+    var body_material=AnatomyDisplay.body_material()
+    var fine_wire=AnatomyDisplay.head_wire()
     for mesh_node in actor.find_children("*","MeshInstance3D",true,false):
         if mesh_node.mesh!=null:
             mesh_node.material_override=body_material
-            mesh_node.material_overlay=wire_material
+            # Only the retained facial mesh uses its own fine original
+            # topology. The anatomical body has sparse actual quad edges.
+            mesh_node.material_overlay=fine_wire if str(mesh_node.name)=="Body" else null
 
 func _mannequin_segment(parent: Node3D, part_name: String, center: Vector3, radius: float, height: float, color: Color) -> Node3D:
     var pivot = Node3D.new()

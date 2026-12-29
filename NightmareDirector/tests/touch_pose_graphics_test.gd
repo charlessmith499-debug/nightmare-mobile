@@ -62,8 +62,41 @@ func _run():
     assert(_sample(guide,Vector2i(guide_joint),yellow)==0)
     # A software-rendered view of the real project models, rather than
     # a generated concept picture. No user photos or private data.
-    var factor=minf(1.0,840.0/maxi(screenshot.get_width(),screenshot.get_height()))
+    var factor=minf(1.0,1000.0/maxi(screenshot.get_width(),screenshot.get_height()))
     screenshot.resize(roundi(screenshot.get_width()*factor),roundi(screenshot.get_height()*factor),Image.INTERPOLATE_LANCZOS)
     print("DIRECTOR_TOUCH_PREVIEW_JPEG ",Marshalls.raw_to_base64(screenshot.save_jpg_to_buffer(.82)))
     print("DIRECTOR_TOUCH_VISUAL_MARKERS_PASSED")
+    # A second, high-resolution capture from the actual production shot
+    # viewport. No UI or synthetic concept image obscures the geometry.
+    editor.move_item(id,Vector3(-.67,0,0))
+    editor.move_item(other,Vector3(.67,0,0))
+    editor.render_camera.global_position=Vector3(.22,.99,3.65)
+    editor.render_camera.look_at(Vector3(0,.90,0))
+    editor.render_camera.fov=43
+    editor.render_viewport.size=Vector2i(1280,900)
+    editor._layout_backgrounds()
+    editor.render_viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
+    await RenderingServer.frame_post_draw
+    var anatomy=editor.render_viewport.get_texture().get_image()
+    assert(anatomy.get_width()==1280 and anatomy.get_height()==900)
+    var body=actor.node.find_child("AnatomyBody",true,false) as MeshInstance3D
+    assert(body!=null and body.visible)
+    var chest=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,"Spine2")).origin+Vector3(0,0,.1))
+    var center=Vector2i(editor.render_camera.unproject_position(chest))
+    var medium=0
+    var low=1.0
+    var high=0.0
+    for py in range(-12,13):
+        for px in range(-12,13):
+            var point=center+Vector2i(px,py)
+            if Rect2i(Vector2i.ZERO,anatomy.get_size()).has_point(point):
+                var c=anatomy.get_pixelv(point)
+                if c.r<.73 and c.b-c.r>.025 and c.r>.12:medium+=1
+                low=minf(low,c.get_luminance())
+                high=maxf(high,c.get_luminance())
+    print("DIRECTOR_ANATOMY_RENDERED_SLATE_PIXELS ",medium," contrast ",high-low)
+    assert(medium>20 and high-low>.035)
+    print("DIRECTOR_ANATOMY_PREVIEW_JPEG ",Marshalls.raw_to_base64(anatomy.save_jpg_to_buffer(.85)))
+    print("DIRECTOR_ANATOMY_VISUAL_PASSED")
     quit(0)
+

@@ -8,16 +8,16 @@ func _initialize() -> void:
     call_deferred("_run")
 
 func _assert_mannequin_material(item: Dictionary) -> void:
-    var meshes=0
-    for mesh_node in item.node.find_children("*","MeshInstance3D",true,false):
-        if mesh_node.mesh==null:continue
-        meshes+=1
-        assert(mesh_node.material_override is StandardMaterial3D)
-        assert(mesh_node.material_override.albedo_color.is_equal_approx(Color("#687D89")))
-        assert(mesh_node.material_overlay is ShaderMaterial)
-        assert(mesh_node.material_overlay.shader.code.contains("wireframe"))
-        assert(mesh_node.material_overlay.shader.code.contains("vec3(0.749, 0.843, 0.898)"))
-    assert(meshes>0)
+    var anatomy=item.node.find_child("AnatomyBody",true,false) as MeshInstance3D
+    var head=item.node.find_child("Body",true,false) as MeshInstance3D
+    assert(anatomy!=null and anatomy.visible and anatomy.skin!=null)
+    assert(anatomy.mesh.get_surface_count()==2)
+    assert(anatomy.mesh.surface_get_material(0).albedo_color.is_equal_approx(Color("#687D89")))
+    assert(anatomy.mesh.surface_get_primitive_type(1)==Mesh.PRIMITIVE_LINES)
+    assert(head.material_override is StandardMaterial3D)
+    assert(head.material_override.albedo_color.is_equal_approx(Color("#687D89")))
+    assert(head.material_overlay is ShaderMaterial)
+    assert(head.material_overlay.shader.code.contains("ALPHA=0.15"))
 
 func _check_reach(editor,actor: Dictionary) -> void:
     var rig=editor._rig(actor)
@@ -59,7 +59,7 @@ func _check_outfits(editor,item: Dictionary) -> void:
     var lookup={}
     for mesh in item.node.find_children("*","MeshInstance3D",true,false):
         lookup[str(mesh.name)]=mesh
-    assert(lookup.Outfit_original.visible and lookup.Skin_original.visible)
+    assert(lookup.AnatomyBody.visible and not lookup.Outfit_original.visible and not lookup.Skin_original.visible)
     assert(not lookup.Top_tee.visible and not lookup.Top_shirt.visible and not lookup.Shoes.visible)
     editor._select(item.id)
     editor._edit_wardrobe()
@@ -72,7 +72,7 @@ func _check_outfits(editor,item: Dictionary) -> void:
     dialog.find_child("Wardrobe_top",true,false).text="blue T-shirt"
     dialog.confirmed.emit()
     dialog.hide()
-    assert(lookup.Top_tee.visible and lookup.Skin_tee.visible and not lookup.Outfit_original.visible)
+    assert(lookup.Top_tee.visible and lookup.Skin_tee.visible and not lookup.Outfit_original.visible and not lookup.AnatomyBody.visible)
     assert(lookup.Top_tee.material_override.albedo_color.is_equal_approx(Color.BLUE))
     for mesh in [lookup.Top_tee,lookup.Trousers,lookup.Shoes]:
         assert(mesh.visible and mesh.skin!=null and mesh.get_node(mesh.skeleton)==rig)
@@ -83,7 +83,7 @@ func _check_outfits(editor,item: Dictionary) -> void:
         assert(editor._set_actor_wardrobe(item.id,{"top":"formal suit"}))
         assert(lookup.Outfit_formal.visible and lookup.Skin_formal.visible and not lookup.Trousers.visible)
     assert(editor._set_actor_wardrobe(item.id,{}))
-    assert(lookup.Outfit_original.visible and not lookup.Shoes.visible and not lookup.Top_shirt.visible)
+    assert(lookup.AnatomyBody.visible and not lookup.Outfit_original.visible and not lookup.Shoes.visible and not lookup.Top_shirt.visible)
     assert(editor._rig(item)==rig and editor._bone_snapshot(item)==original and item.get("reference","")==prior)
     _assert_mannequin_material(item)
     print("ACTUAL_SKINNED_WARDROBE_PASSED ",item.preset)
@@ -568,3 +568,4 @@ func _run() -> void:
     print("DIRECTOR_EDITOR_INTEGRATION_PASSED")
     editor.queue_free()
     quit(0)
+
