@@ -33,6 +33,7 @@ func _run():
     await process_frame
     var studio=editor.studio_room
     assert(studio.oak_floor.visible and studio.walls.visible)
+    assert(not editor.background_backing.visible and not editor.render_background_backing.visible)
     assert(not studio.grid.visible and not studio.mirror.visible)
     assert(studio.mirror_viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED)
     assert(editor.camera.cull_mask & Studio.GUIDE_LAYER==0)
@@ -45,6 +46,7 @@ func _run():
     await RenderingServer.frame_post_draw
     var room=root.get_texture().get_image()
     var oak=room.get_pixel(room.get_width()/2,room.get_height()/2)
+    print("Studio floor sample: ",oak)
     assert(oak.r>oak.g+.06 and oak.g>oak.b+.025 and oak.r<.88)
     print("DIRECTOR_STUDIO_OAK_PIXELS_PASSED ",oak)
     # Activate the real settings dialog and check both independent toggles.
@@ -82,8 +84,10 @@ func _run():
     assert(studio.mirror_camera.global_position.z<Studio.WALL_Z)
     var magenta=func(p: Color):return p.r>.60 and p.b>.60 and p.g<.3
     var reflected=studio.mirror_viewport.get_texture().get_image()
+    print("Mirror viewport magenta pixels: ",_pixels(reflected,magenta))
     assert(_pixels(reflected,magenta)>5)
     var reflected_room=root.get_texture().get_image()
+    print("Mirror main viewport magenta pixels: ",_pixels(reflected_room,magenta))
     assert(_pixels(reflected_room,magenta)>5)
     mirror_state.mirror=false
     assert(editor.apply_studio_options(mirror_state))
@@ -133,6 +137,7 @@ func _run():
     assert(rendered.get_size()==Vector2i(640,384))
     var left=rendered.get_pixel(80,192)
     var right=rendered.get_pixel(560,192)
+    print("Background samples: ",left," ",right)
     assert(left.b>.75 and left.g<.25 and right.g>.75 and right.b<.25)
     # Normalized offsets and zoom are recomputed after resizing a preview,
     # not accidentally fixed to the screen dimensions of the first import.
@@ -161,6 +166,7 @@ func _run():
     editor.render_camera.look_at(Vector3(5,0,0),Vector3.UP)
     var floor_guide=Image.load_from_file(await editor._capture_guide())
     var oak_shot=floor_guide.get_pixel(floor_guide.get_width()/2,floor_guide.get_height()/2)
+    print("Shot floor sample: ",oak_shot)
     assert(oak_shot.r>oak_shot.g+.06 and oak_shot.g>oak_shot.b+.025)
     assert(editor.restore_snapshot(authored))
     # Save individual backgrounds with each shot. Editing the next scene

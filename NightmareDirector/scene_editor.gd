@@ -62,6 +62,8 @@ var timeline=Timeline.new()
 var background_path=""
 var soundtrack_path=""
 var background_rect: TextureRect
+var background_backing: ColorRect
+var render_background_backing: ColorRect
 var stage_env: Environment
 var studio_room
 var studio_options: Dictionary=Studio.defaults()
@@ -370,7 +372,7 @@ func _create_stage():
     var bg_layer=CanvasLayer.new()
     bg_layer.layer=-1
     add_child(bg_layer)
-    _background_backing(bg_layer)
+    background_backing=_background_backing(bg_layer)
     background_rect=TextureRect.new()
     bg_layer.add_child(background_rect)
     background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -405,7 +407,7 @@ func _create_stage():
     var shot_background=CanvasLayer.new()
     shot_background.layer=-1
     render_viewport.add_child(shot_background)
-    _background_backing(shot_background)
+    render_background_backing=_background_backing(shot_background)
     render_background_rect=TextureRect.new()
     shot_background.add_child(render_background_rect)
     render_background_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1895,12 +1897,16 @@ func import_photo(path: String) -> String:
         img.resize(maxi(1,roundi(img.get_width()*k)),maxi(1,roundi(img.get_height()*k)),Image.INTERPOLATE_LANCZOS)
     return _store_asset(img.save_png_to_buffer(),"png")
 
-func _background_backing(layer: CanvasLayer) -> void:
+func _background_backing(layer: CanvasLayer) -> ColorRect:
     var backing=ColorRect.new()
     backing.color=Color("#36383d")
     backing.mouse_filter=Control.MOUSE_FILTER_IGNORE
     layer.add_child(backing)
     backing.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    # In BG_COLOR mode a CanvasLayer can cover the 3D view. The fill is
+    # needed only behind an imported photo, never in the default studio.
+    backing.hide()
+    return backing
 
 func _read_background_image(path: String) -> Image:
     var file=FileAccess.open(path,FileAccess.READ)
@@ -1924,6 +1930,8 @@ func _apply_background(path: String,image: Image,settings: Dictionary) -> void:
     render_background_rect.texture=background_rect.texture
     background_rect.visible=not path.is_empty()
     render_background_rect.visible=background_rect.visible
+    background_backing.visible=background_rect.visible
+    render_background_backing.visible=background_rect.visible
     stage_env.background_mode=Environment.BG_CANVAS if not path.is_empty() else Environment.BG_COLOR
     stage_env.background_canvas_max_layer=-1
     apply_studio_options(settings)
