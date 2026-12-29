@@ -2,7 +2,9 @@ extends RefCounted
 # Kinematic contact locks. These are explicit editor markers, not a physics
 # or collision solver; real rig landmarks define the attachment.
 const HANDS=["left","right"]
-const HANDHELD=["Ball","Baseball bat","Spatula","Custom"]
+const PhotoProp=preload("res://photo_prop.gd")
+const CUSTOM_SUPPORTS=["Custom",PhotoProp.PRESET]
+const HANDHELD=["Ball","Baseball bat","Spatula","Custom",PhotoProp.PRESET]
 const SUPPORTS=["Chair","Bed","Couch"]
 
 static func _number(v: Variant,limit: float) -> bool:
@@ -45,7 +47,7 @@ static func marker_anchor(marker: Dictionary) -> Vector3:
 
 static func support_mode(prop: Dictionary) -> String:
     if prop.get("kind")!="prop" or prop.has("grip"):return ""
-    if prop.get("preset")=="Custom":
+    if prop.get("preset") in CUSTOM_SUPPORTS:
         var marker=prop.get("support_marker")
         return marker.mode if valid_support_marker(marker) else ""
     if prop.get("preset") in SUPPORTS:return "lying" if prop.preset=="Bed" else "seated"
@@ -58,10 +60,10 @@ static func valid_scene(scene: Variant) -> bool:
     if not scene is Dictionary or not scene.get("items") is Array:return false
     var rows={}
     for item in scene.items:
-        if not item is Dictionary:return false
+        if not item is Dictionary or not PhotoProp.valid_row(item):return false
         if item.get("id") is String:rows[item.id]=item
         if item.has("support_marker"):
-            if item.get("kind")!="prop" or item.get("preset")!="Custom" or not valid_support_marker(item.support_marker):return false
+            if item.get("kind")!="prop" or item.get("preset") not in CUSTOM_SUPPORTS or not valid_support_marker(item.support_marker):return false
         var support=item.get("support",{})
         if not support is Dictionary:return false
         if support.has("locked") and not support.locked is bool:return false
@@ -82,7 +84,7 @@ static func valid_scene(scene: Variant) -> bool:
         if locked_support(support):
             var prop=rows.get(support.id,{})
             if support.mode!=support_mode(prop):return false
-            if prop.preset=="Custom" and point(support.anchor).distance_to(marker_anchor(prop.support_marker))>0.0001:return false
+            if prop.preset in CUSTOM_SUPPORTS and point(support.anchor).distance_to(marker_anchor(prop.support_marker))>0.0001:return false
     return true
 
 # GLTF/Godot may sanitize Mixamo's colon into an underscore or remove it.

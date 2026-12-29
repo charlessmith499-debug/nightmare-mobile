@@ -10,6 +10,11 @@ class DirectorFilePickerTest {
     @Test fun photoRolesUseGalleryAndProjectRolesUseDocuments() {
         assertTrue(DirectorFileRole.fromRole("character")!!.gallery)
         assertTrue(DirectorFileRole.fromRole("background")!!.gallery)
+        assertTrue(DirectorFileRole.fromRole("object_image")!!.gallery)
+        assertEquals("image/*", DirectorFileRole.OBJECT_IMAGE.mime)
+        assertEquals("png", DirectorFileRole.OBJECT_IMAGE.extension("chair.PNG", ""))
+        assertEquals("heic", DirectorFileRole.OBJECT_IMAGE.extension("", "image/heic"))
+        assertNull(DirectorFileRole.OBJECT_IMAGE.extension("chair.glb", "model/gltf-binary"))
         for (role in listOf("project", "result", "object", "soundtrack")) {
             assertFalse(DirectorFileRole.fromRole(role)!!.gallery)
         }

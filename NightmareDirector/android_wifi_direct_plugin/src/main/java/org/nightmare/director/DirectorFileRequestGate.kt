@@ -8,6 +8,7 @@ import java.util.Locale
 internal enum class DirectorFileRole(val gallery: Boolean, val mime: String, val filters: List<String> = emptyList()) {
     CHARACTER(true, "image/*"),
     BACKGROUND(true, "image/*"),
+    OBJECT_IMAGE(true, "image/*"),
     PROJECT(false, "*/*", listOf("application/json", "text/plain", "application/zip", "application/x-zip-compressed", "application/octet-stream")),
     RESULT(false, "*/*", listOf("application/json", "text/plain", "application/octet-stream")),
     OBJECT(false, "*/*", listOf("model/gltf-binary", "application/octet-stream")),
@@ -21,7 +22,7 @@ internal enum class DirectorFileRole(val gallery: Boolean, val mime: String, val
         val mimeType = contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
         val extension = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val allowed = when (this) {
-            CHARACTER, BACKGROUND -> setOf("png", "jpg", "jpeg", "webp", "heic", "heif")
+            CHARACTER, BACKGROUND, OBJECT_IMAGE -> setOf("png", "jpg", "jpeg", "webp", "heic", "heif")
             PROJECT -> setOf("json", "zip")
             RESULT -> setOf("json")
             OBJECT -> setOf("glb")

@@ -12,6 +12,7 @@ const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const FacePose = preload("res://facial_pose.gd")
 const ContactPose = preload("res://contact_pose.gd")
+const PhotoProp = preload("res://photo_prop.gd")
 const FaceRegistration=preload("res://face_registration.gd")
 const Appearance = preload("res://actor_appearance.gd")
 const PoseText = preload("res://pose_text_scope.gd")
@@ -542,6 +543,7 @@ func _create_ui():
     _button(addrow,"Background",func(): _pick_file("background"))
     _button(addrow,"Clear background",func(): set_background(""))
     _button(addrow,"Import GLB",func(): _pick_file("object"))
+    _button(addrow,"Import photo object",func(): _pick_file("object_image"))
     bottom_panel = PanelContainer.new()
     ui.add_child(bottom_panel)
     bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
@@ -570,6 +572,7 @@ func _create_ui():
     item_menu.custom_minimum_size = Vector2(220,48)
     itemrow.add_child(item_menu)
     item_menu.item_selected.connect(func(i): if i>=0 and i<items.size(): _select(items[i].id))
+    _button(itemrow,"Photo object settings",_edit_photo_prop)
     _button(itemrow,"Duplicate",duplicate_selected)
     _button(itemrow,"Remove",remove_selected)
     _button(itemrow,"Frame all",frame_all)
@@ -817,7 +820,12 @@ func _choose_prop_from_toolbar() -> void:
     add_child(picker)
     for i in range(PROP_NAMES.size()):
         picker.add_item(str(PROP_NAMES[i]),i)
+    picker.add_separator()
+    picker.add_item("Import photo object",PROP_NAMES.size())
     picker.id_pressed.connect(func(id: int):
+        if id==PROP_NAMES.size():
+            _pick_file("object_image")
+            return
         if id<0 or id>=PROP_NAMES.size():
             return
         var object_id=add_prop(str(PROP_NAMES[id]))
@@ -1095,8 +1103,8 @@ func _build_anatomical_mannequin(root: Node3D, preset: String) -> void:
         var foot = _mannequin_segment(ankle, "Foot", Vector3(0, -0.045, -0.09), 0.075, 0.20, tone)
         foot.rotation.x = PI / 2.0
 
-func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "") -> String:
-    if items.size()>=MAX_ITEMS or (not PROP_NAMES.has(kind) and kind!="Custom"): return ""
+func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "", photo_spec: Dictionary={}) -> String:
+    if items.size()>=MAX_ITEMS or (not PROP_NAMES.has(kind) and kind not in ContactPose.CUSTOM_SUPPORTS): return ""
     var root = Node3D.new(); stage.add_child(root)
     var wood = Color("#966649")
     var metal = Color("#abb7bc")
@@ -1115,6 +1123,14 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "") 
             box(root,Vector3(1.91,.55,.15),Vector3(0,.65,-.35),Color("#566e78"))
             for x in [-.855,.855]:box(root,Vector3(.20,.46,.78),Vector3(x,.42,0),Color("#566e78"))
             size=Vector3(1.96,.95,.84);center=Vector3(0,.475,0)
+        PhotoProp.PRESET:
+            var image=PhotoProp.load_image(custom_asset)
+            if image==null:root.free();return ""
+            if photo_spec.is_empty():photo_spec=PhotoProp.default_spec(image)
+            var geometry=PhotoProp.geometry(image,photo_spec)
+            if geometry==null:root.free();return ""
+            root.add_child(geometry)
+            size=PhotoProp.dimensions(photo_spec);center=Vector3(0,size.y/2,0)
         "Custom":
             if not FileAccess.file_exists(custom_asset):root.free();return ""
             var doc=GLTFDocument.new()
@@ -1165,7 +1181,10 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "") 
             cylinder(root,.28,.12,.25,Vector3(0,1.41,0),Color("#d7c1a1"))
             size=Vector3(.52,1.57,.52);center=Vector3(0,.785,0)
     var result=_register_item(root,"prop",kind,kind,pos,id,label,size,center)
-    if not result.is_empty() and kind=="Custom":_find(result)["asset"]=custom_asset
+    if not result.is_empty() and kind in ContactPose.CUSTOM_SUPPORTS:
+        _find(result)["asset"]=custom_asset
+        if kind==PhotoProp.PRESET:_find(result)["photo_prop"]=photo_spec.duplicate(true)
+        _refresh_items()
     return result
 
 func _register_item(root: Node3D, kind: String, preset: String, title: String, pos, id: String, label: String, size: Vector3, center: Vector3) -> String:
@@ -1199,7 +1218,7 @@ func _refresh_items():
     if not is_instance_valid(item_menu):return
     item_menu.clear()
     for e in items:
-        var thumb=_actor_reference_thumbnail(e.get("reference","")) if e.kind=="actor" else null
+        var thumb=_actor_reference_thumbnail(e.get("reference","")) if e.kind=="actor" else (_actor_reference_thumbnail(e.get("asset","")) if e.preset==PhotoProp.PRESET else null)
         if thumb!=null:item_menu.add_icon_item(thumb,e.label)
         else:item_menu.add_item(e.label)
         if e.id==selected_id:item_menu.select(item_menu.item_count-1)
@@ -1286,7 +1305,7 @@ func duplicate_selected():
     var q=_find(selected_id)
     if q.is_empty():return
     var p=q.node.position+Vector3(.6,0,.35)
-    var id=add_actor(q.preset,p) if q.kind=="actor" else add_prop(q.preset,p,"","",q.get("asset",""))
+    var id=add_actor(q.preset,p) if q.kind=="actor" else add_prop(q.preset,p,"",q.label+" copy" if q.preset==PhotoProp.PRESET else "",q.get("asset",""),q.get("photo_prop",{}))
     if id.is_empty():return
     var new_item=_find(id)
     new_item.node.rotation=q.node.rotation
@@ -1528,6 +1547,7 @@ func snapshot() -> Dictionary:
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
         if i.kind=="actor" and i.has("photo_points"):rows.back()["photo_points"]=i.photo_points.duplicate()
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
+        if i.kind=="prop" and i.has("photo_prop"):rows.back()["photo_prop"]=i.photo_prop.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
         if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
     var scene={"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
@@ -1541,7 +1561,7 @@ func restore_snapshot(data: Dictionary) -> bool:
         if not row is Dictionary:return false
         var id=str(row.get("id",""));var kind=str(row.get("kind","")); var preset=str(row.get("preset",""))
         if id.is_empty() or ids.has(id) or not row.get("label") is String or not row.get("position") is Array or row.position.size()!=3:return false
-        if (kind=="actor" and not PRESETS.values().has(preset)) or (kind=="prop" and not PROP_NAMES.has(preset) and preset!="Custom") or not ["actor","prop"].has(kind):return false
+        if (kind=="actor" and not PRESETS.values().has(preset)) or (kind=="prop" and not PROP_NAMES.has(preset) and preset not in ContactPose.CUSTOM_SUPPORTS) or not ["actor","prop"].has(kind):return false
         for v in row.position:
             if not v is float and not v is int:return false
             if not is_finite(float(v)) or abs(float(v))>100:return false
@@ -1552,6 +1572,7 @@ func restore_snapshot(data: Dictionary) -> bool:
             if (not a is int and not a is float) or not is_finite(float(a)):return false
         if not is_finite(scale) or scale<.25 or scale>3:return false
         if preset=="Custom" and not FileAccess.file_exists(row.get("asset","")):return false
+        if preset==PhotoProp.PRESET and PhotoProp.load_image(row.get("asset",""))==null:return false
         if row.get("reference","")!="" and not FileAccess.file_exists(row.reference):return false
         if not row.get("bones",{}) is Dictionary:return false
         if not row.get("locked_joints",{}) is Dictionary:return false
@@ -1563,7 +1584,7 @@ func restore_snapshot(data: Dictionary) -> bool:
     items.clear()
     for row in data.items:
         var pos=Vector3(row.position[0],row.position[1],row.position[2])
-        var id=add_actor(row.preset,pos,row.id,row.label) if row.kind=="actor" else add_prop(row.preset,pos,row.id,row.label,row.get("asset",""))
+        var id=add_actor(row.preset,pos,row.id,row.label) if row.kind=="actor" else add_prop(row.preset,pos,row.id,row.label,row.get("asset",""),row.get("photo_prop",{}))
         if id.is_empty():return false
         var q=_find(id)
         var angles=row.get("rotation",[0,row.get("rotation_y",0),0])
@@ -2218,6 +2239,16 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
                 _message("Character photo imported, but project autosave failed.")
             else:
                 _message("Character photo imported and saved.")
+        "object_image":
+            var p=import_photo(path)
+            var object_id=add_prop(PhotoProp.PRESET,null,"","",p) if not p.is_empty() else ""
+            if object_id.is_empty():
+                _message("Photo object not imported. Check image and scene item limit.")
+                return
+            _select(object_id)
+            _show_panel(false)
+            if not save_scene():_message("Photo object imported, but project autosave failed.")
+            _edit_photo_prop()
         "object":
             var p=_copy_asset(path,"glb")
             if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":
@@ -2346,7 +2377,7 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     if actor.is_empty() or actor.get("kind")!="actor" or prop.is_empty():return false
     var mode=ContactPose.support_mode(prop)
     if mode.is_empty():return false
-    if prop.preset=="Custom" and not _support_surface_matches(prop.node,prop.support_marker):return false
+    if prop.preset in ContactPose.CUSTOM_SUPPORTS and not _support_surface_matches(prop.node,prop.support_marker):return false
     var rig=_rig(actor)
     if rig==null:return false
     var root_bone=ContactPose.pelvis(rig)
@@ -2378,7 +2409,7 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     var support_basis=prop.node.global_basis.orthonormalized()
     var height=.54 if lying else (.505 if prop.preset=="Chair" else .48)
     var local_anchor=Vector3(0,height+.10,.12 if lying else -.07)
-    if prop.preset=="Custom":
+    if prop.preset in ContactPose.CUSTOM_SUPPORTS:
         support_basis*=Basis(ContactPose.rotation(prop.support_marker.rotation))
         local_anchor=ContactPose.marker_anchor(prop.support_marker)
     if lying:support_basis*=Basis(Vector3.RIGHT,-PI/2.0)
@@ -2465,7 +2496,7 @@ func _edit_grip() -> void:
     for item in items:
         if item.kind=="prop" and item.preset in ContactPose.HANDHELD and (not item.has("grip") or item.grip.actor_id==actor_id):choices.append(item)
     if choices.is_empty():
-        _message("Add a ball, bat, spatula or imported GLB first.")
+        _message("Add a ball, bat, spatula, imported GLB or photo object first.")
         return
     var dialog=ConfirmationDialog.new()
     dialog.title="Attach hand grip"
@@ -2561,7 +2592,7 @@ func _support_surface_matches(root: Node3D, marker: Dictionary) -> bool:
 
 func set_support_marker(prop_id: String, marker: Dictionary) -> bool:
     var prop=_find(prop_id)
-    if prop.is_empty() or prop.kind!="prop" or prop.preset!="Custom" or prop.has("grip") or _support_marker_in_use(prop_id):return false
+    if prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS or prop.has("grip") or _support_marker_in_use(prop_id):return false
     if marker.is_empty():
         prop.erase("support_marker")
     else:
@@ -2594,10 +2625,91 @@ func _refresh_support_marker_preview() -> void:
     var marker=prop.support_marker
     support_marker_preview.global_transform=Transform3D(prop.node.global_basis.orthonormalized()*Basis(ContactPose.rotation(marker.rotation)),prop.node.to_global(ContactPose.point(marker.surface)))
 
+# Change the proxy's dimensions without invalidating authored contact anchors.
+func set_photo_prop(prop_id: String,spec: Dictionary,label: String) -> bool:
+    var prop=_find(prop_id)
+    if prop.is_empty() or prop.preset!=PhotoProp.PRESET or not PhotoProp.valid_spec(spec) or label.strip_edges().is_empty():return false
+    if prop.photo_prop!=spec:
+        if prop.has("grip") or prop.has("support_marker") or _support_marker_in_use(prop_id):return false
+        var image=PhotoProp.load_image(prop.asset)
+        var geometry=PhotoProp.geometry(image,spec)
+        if geometry==null:return false
+        var prior=prop.node.get_node_or_null("PhotoGeometry")
+        var collider=prop.node.find_children("*","CollisionShape3D",true,false)
+        if prior==null or collider.size()!=1:geometry.free();return false
+        prop.node.remove_child(prior)
+        prior.queue_free()
+        prop.node.add_child(geometry)
+        var size=PhotoProp.dimensions(spec)
+        var shape=BoxShape3D.new()
+        shape.size=size
+        collider[0].shape=shape
+        collider[0].position=Vector3(0,size.y/2,0)
+        prop.photo_prop=spec.duplicate(true)
+    prop.label=label.strip_edges().left(80)
+    _refresh_items()
+    _select(prop_id)
+    return true
+
+func _edit_photo_prop() -> void:
+    var prop=_find(selected_id)
+    if prop.is_empty() or prop.preset!=PhotoProp.PRESET:
+        _message("Select an imported photo object first.")
+        return
+    var prop_id: String=prop.id
+    var instance: int=prop.node.get_instance_id()
+    var project: String=project_id
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Photo object settings"
+    dialog.ok_button_text="Apply"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    layout.custom_minimum_size=Vector2(320,250)
+    var caption=Label.new()
+    caption.text="Photo on an adjustable 3D proxy. Set real dimensions; use Furniture support or Hand grip to place an actor on or against it."
+    caption.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(caption)
+    var name_edit=LineEdit.new()
+    name_edit.name="PhotoObjectName"
+    name_edit.placeholder_text="Object name"
+    name_edit.max_length=80
+    name_edit.text=prop.label
+    layout.add_child(name_edit)
+    var face=OptionButton.new()
+    face.name="PhotoFace"
+    face.add_item("Upright photo (front and back)")
+    face.add_item("Horizontal photo (top)")
+    face.select(0 if prop.photo_prop.face=="front" else 1)
+    layout.add_child(face)
+    var fields=[]
+    var row=HFlowContainer.new()
+    layout.add_child(row)
+    for i in range(3):
+        var field=_spin(row,["Width (m)","Height (m)","Depth (m)"][i],PhotoProp.MIN_DIM,PhotoProp.MAX_DIM,.005)
+        field.name=["PhotoWidth","PhotoHeight","PhotoDepth"][i]
+        field.value=prop.photo_prop.dimensions[i]
+        fields.append(field)
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.confirmed.connect(func():
+        var current=_find(prop_id)
+        if project_id!=project or current.is_empty() or current.node.get_instance_id()!=instance:
+            dialog.queue_free()
+            return
+        var spec={"face":"front" if face.selected==0 else "top","dimensions":[fields[0].value,fields[1].value,fields[2].value]}
+        if not set_photo_prop(prop_id,spec,name_edit.text):
+            _message("Enter a name and valid dimensions. Release grips and remove the furniture marker before resizing.")
+            return
+        dialog.queue_free()
+        _message("Photo object updated and saved." if save_scene() else "Photo object updated, but project autosave failed.")
+    )
+    dialog.popup_centered()
+
 func _edit_support_marker() -> void:
     var prop=_find(selected_id)
-    if prop.is_empty() or prop.kind!="prop" or prop.preset!="Custom":
-        _message("Select an imported GLB furniture object.")
+    if prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS:
+        _message("Select an imported GLB or photo furniture object.")
         return
     if prop.has("grip") or _support_marker_in_use(prop.id):
         _message("Release the active support or hand grip before editing its marker.")
@@ -2895,7 +3007,7 @@ func _reach_instruction(item: Dictionary,instruction: String) -> bool:
     for prop in items:
         if prop.kind!="prop" or prop.preset not in ContactPose.HANDHELD:continue
         var label=PoseText.words(prop.label)
-        if (label.strip_edges()!="" and words.contains(label)) or (prop.preset!="Custom" and words.contains(PoseText.words(prop.preset))) or (prop.preset=="Baseball bat" and words.contains(" bat ")):
+        if (label.strip_edges()!="" and words.contains(label)) or (prop.preset not in ContactPose.CUSTOM_SUPPORTS and words.contains(PoseText.words(prop.preset))) or (prop.preset=="Baseball bat" and words.contains(" bat ")):
             matches.append(prop)
     var left=words.contains(" left hand ") or words.contains(" left arm ")
     var right=words.contains(" right hand ") or words.contains(" right arm ")

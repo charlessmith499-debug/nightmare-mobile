@@ -14,6 +14,7 @@ on:
       - 'NightmareDirector/face_registration.gd'
       - 'NightmareDirector/pose_text_scope.gd'
       - 'NightmareDirector/contact_pose.gd'
+      - 'NightmareDirector/photo_prop.gd'
       - 'NightmareDirector/project_bundle.gd'
       - 'NightmareDirector/shot_exchange.gd'
       - 'NightmareDirector/shot_scheduler.gd'
@@ -117,6 +118,13 @@ jobs:
           grep -F DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED /tmp/director_camera_graphics.log
           grep -F DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED /tmp/director_camera_graphics.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_camera_graphics.log; then exit 1; fi
+      - name: Verify photo-object import, guide pixels, real mannequin contacts and portable projects
+        run: |
+          set -euo pipefail
+          timeout 90s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/photo_prop_test.gd 2>&1 | tee /tmp/director_photo_prop.log
+          grep -F DIRECTOR_PHOTO_PROP_PIXELS_PASSED /tmp/director_photo_prop.log
+          grep -F DIRECTOR_PHOTO_PROP_INTERACTION_AND_PERSISTENCE_PASSED /tmp/director_photo_prop.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_photo_prop.log; then exit 1; fi
       - name: Verify registered photo pixels and rigged clothing on real mannequin assets
         run: |
           set -euo pipefail
