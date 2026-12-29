@@ -130,6 +130,9 @@ func _run() -> void:
     assert(extras is VBoxContainer)
     assert(not extras.visible)
     assert(labels.has("More tools"))
+    # The disclosure must be reachable without scrolling past a full rail
+    # of actions on a landscape tablet.
+    assert(labels["More tools"].get_index()==0)
     for action in ["New","Open","Save","Add actor","Add scene","Props","Camera","Lock joint","Connect","Disconnect","Transmit","Receive"]:
         assert(labels[action].is_visible_in_tree())
     labels["More tools"].pressed.emit()
