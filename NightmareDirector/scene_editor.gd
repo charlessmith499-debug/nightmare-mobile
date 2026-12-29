@@ -511,30 +511,36 @@ func _create_ui():
     title.text = "NIGHTMARE DIRECTOR"
     title.add_theme_font_size_override("font_size",16)
     top.add_child(title)
-    # Use a single-column action rail in landscape. HFlowContainer wraps
-    # actions into narrow fragments and clips them inside the scroll area.
+    # Keep everyday editing and transport controls visible. Less-frequent
+    # project/import tools live in an explicit, collapsible edge section,
+    # not an opaque inspector covering the 3D canvas.
     var project_row = VBoxContainer.new()
     top.add_child(project_row)
     _button(project_row,"New",_new_project_from_toolbar)
-    _button(project_row,"Quick start",_quick_start_prototype)
     _button(project_row,"Open",func(): _pick_file("project"))
-    _button(project_row,"Recover",load_scene)
     _button(project_row,"Save",_save_project_as)
-    _button(project_row,"Backup ZIP",_save_editable_backup)
     _button(project_row,"Add actor",_add_actor_from_toolbar)
     _button(project_row,"Add scene",_add_scene_from_toolbar)
-    _button(project_row,"Character image",func(): _pick_file("character"))
-    _button(project_row,"Import text",_paste_shot_text)
-    _button(project_row,"H3 prompts",_open_prompt_workspace)
-    _button(project_row,"Soundtrack",func(): _pick_file("soundtrack"))
+    _button(project_row,"Props",_choose_prop_from_toolbar)
     _button(project_row,"Camera",_toggle_render_camera_preview)
     _button(project_row,"Lock joint",_choose_joint_lock_from_toolbar)
-    _button(project_row,"Props",_choose_prop_from_toolbar)
-    _button(project_row,"Background",_background_menu)
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Transmit",_render_project)
     _button(project_row,"Receive",_exchange_poll_incoming)
+    var extra_tools=VBoxContainer.new()
+    extra_tools.name="AdditionalEditorTools"
+    extra_tools.visible=false
+    _button(project_row,"More tools",func(): extra_tools.visible=not extra_tools.visible; call_deferred("_fit_ui"))
+    top.add_child(extra_tools)
+    _button(extra_tools,"Quick start",_quick_start_prototype)
+    _button(extra_tools,"Recover",load_scene)
+    _button(extra_tools,"Backup ZIP",_save_editable_backup)
+    _button(extra_tools,"Character image",func(): _pick_file("character"))
+    _button(extra_tools,"Import text",_paste_shot_text)
+    _button(extra_tools,"H3 prompts",_open_prompt_workspace)
+    _button(extra_tools,"Soundtrack",func(): _pick_file("soundtrack"))
+    _button(extra_tools,"Background",_background_menu)
     # Compact shot controls remain usable with the detailed inspector closed,
     # leaving the 3D stage visible while editing a multi-shot film.
     var quick_row=VBoxContainer.new()
