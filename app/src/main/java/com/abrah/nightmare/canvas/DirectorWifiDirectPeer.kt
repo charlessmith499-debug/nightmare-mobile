@@ -30,6 +30,22 @@ class DirectorWifiDirectPeer(
     }
     private val callbacks = DirectorWifiDirectCallbackGate()
     private var confirmedGroup = false
+    private val handler = android.os.Handler(context.mainLooper)
+    private var pollDeadline = 0L
+    private val groupPoll = object : Runnable {
+        override fun run() {
+            synchronized(this@DirectorWifiDirectPeer) {
+                if (!callbacks.active) return
+                if (!confirmedGroup && android.os.SystemClock.elapsedRealtime() >= pollDeadline) {
+                    disconnect()
+                    onError("Wi-Fi Direct invitation timed out")
+                    return
+                }
+                refresh(initiationProbe = !confirmedGroup)
+                if (callbacks.active) handler.postDelayed(this, 1500L)
+            }
+        }
+    }
     // Serialize generation checks with socket-lifecycle callbacks.
 
     fun requiredPermission(): String =
@@ -85,6 +101,9 @@ class DirectorWifiDirectPeer(
             return
         }
         val attempt = callbacks.begin()
+        handler.removeCallbacks(groupPoll)
+        pollDeadline = android.os.SystemClock.elapsedRealtime() + 45000L
+        handler.postDelayed(groupPoll, 450L)
         onConnecting()
         val config = android.net.wifi.p2p.WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
@@ -131,7 +150,7 @@ class DirectorWifiDirectPeer(
             }
             val host = info.groupOwnerAddress?.hostAddress
             when (DirectorWifiDirectBroadcastPolicy.groupInfo(
-                info.groupFormed, info.isGroupOwner, !host.isNullOrBlank(), initiationProbe, confirmedGroup,
+                info.groupFormed, info.isGroupOwner, !host.isNullOrBlank(), initiationProbe || !confirmedGroup, confirmedGroup,
             )) {
                 DirectorWifiDirectBroadcastPolicy.GroupInfo.CONNECT -> {
                     confirmedGroup = true
@@ -156,6 +175,7 @@ class DirectorWifiDirectPeer(
     }
 
     @Synchronized fun disconnect() {
+        handler.removeCallbacks(groupPoll)
         callbacks.end()
         confirmedGroup = false
         onLost()
