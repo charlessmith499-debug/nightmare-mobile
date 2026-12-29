@@ -391,7 +391,7 @@ func _create_stage():
     e.background_color = Color("#36383d")
     e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
     e.ambient_light_color = Color("#e4e2df")
-    e.ambient_light_energy = .48
+    e.ambient_light_energy = .34
     stage_env=e
     var bg_layer=CanvasLayer.new()
     bg_layer.layer=-1
@@ -407,7 +407,7 @@ func _create_stage():
     env.environment = e
     add_child(env)
     # Warm, diffuse key with a soft fill; no highly overexposed white floor.
-    for entry in [[Vector3(-3,5,4),1.12,Color("#fff1dd"),true],[Vector3(3,4,-4),.42,Color("#e2e9f2"),false]]:
+    for entry in [[Vector3(-3,5,4),1.12,Color("#fff1dd"),true],[Vector3(3,4,-4),.22,Color("#e2e9f2"),false]]:
         var light = DirectionalLight3D.new()
         light.light_energy = entry[1]
         light.light_color = entry[2]
