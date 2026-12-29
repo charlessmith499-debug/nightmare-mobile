@@ -107,6 +107,20 @@ func _run() -> void:
         labels[button.text]=button
     for name in required:
         assert(labels.has(name))
+    # Correction 7: everyday controls remain exposed while optional import
+    # tools and selectors start collapsed and can be reached by touch.
+    var extras=editor.find_child("AdditionalEditorTools",true,false)
+    assert(extras is VBoxContainer)
+    assert(not extras.visible)
+    assert(labels.has("More tools"))
+    for action in ["New","Open","Save","Add actor","Add scene","Props","Camera","Lock joint","Connect","Disconnect","Transmit","Receive"]:
+        assert(labels[action].is_visible_in_tree())
+    labels["More tools"].pressed.emit()
+    assert(extras.visible)
+    assert(editor.actor_menu.is_visible_in_tree())
+    assert(editor.prop_menu.is_visible_in_tree())
+    labels["More tools"].pressed.emit()
+    assert(not extras.visible)
     # Actor and prop selectors must be children of the main scrolling rail,
     # not trapped in a second 70px scroll viewport.
     assert(editor.actor_menu.get_parent()==editor.prop_menu.get_parent())
