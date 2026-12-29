@@ -433,8 +433,11 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
             manager.requestConnectionInfo(channel) { info ->
                 if (generation != groupGeneration || !wantsGroup || removingGroup || removePending) return@requestConnectionInfo
                 val address = info.groupOwnerAddress?.hostAddress ?: ""
-                if (info.groupFormed && address.isNotEmpty())
-                    emitSignal("group_ready", address, info.isGroupOwner)
+                if (info.groupFormed && info.isGroupOwner && address.isNotEmpty()) {
+                    val assigned = runCatching { java.net.NetworkInterface.getByInetAddress(info.groupOwnerAddress) != null }.getOrDefault(false)
+                    if (assigned) emitSignal("group_ready", address, true)
+                    else handler.postDelayed({ if (generation == groupGeneration && wantsGroup) refreshGroup() }, 250L)
+                }
                 else {
                     emitSignal("group_lost")
                     if (wantsGroup) scheduleRetry()
