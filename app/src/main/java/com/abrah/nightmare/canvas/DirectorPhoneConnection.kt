@@ -51,7 +51,7 @@ class DirectorPhoneConnection(
             }
             when (DirectorWifiDirectBroadcastPolicy.decide(true, networkInfo?.isConnected)) {
                 DirectorWifiDirectBroadcastPolicy.Action.REFRESH -> refreshGroup()
-                DirectorWifiDirectBroadcastPolicy.Action.DISCONNECT -> groupDisconnected()
+                DirectorWifiDirectBroadcastPolicy.Action.DISCONNECT -> refreshGroup()
                 DirectorWifiDirectBroadcastPolicy.Action.IGNORE -> Unit
             }
         }
