@@ -32,6 +32,11 @@ class DirectorWifiDirectPeer(
     private var confirmedGroup = false
     private val handler = android.os.Handler(context.mainLooper)
     private var pollDeadline = 0L
+    private var selectedPeer: String? = null
+    private var reconnectAttempts = 0
+    private val reconnect = Runnable {
+        synchronized(this) { selectedPeer?.let { invite(it) } }
+    }
     private val groupPoll = object : Runnable {
         override fun run() {
             synchronized(this@DirectorWifiDirectPeer) {
@@ -88,6 +93,13 @@ class DirectorWifiDirectPeer(
     }
 
     @Synchronized fun connectToDirector(deviceAddress: String) {
+        handler.removeCallbacks(reconnect)
+        selectedPeer = null
+        reconnectAttempts = 0
+        invite(deviceAddress)
+    }
+
+    private fun invite(deviceAddress: String) {
         // Every replacement request revokes the previous authenticated socket,
         // including malformed addresses and denied permissions.
         callbacks.end()
@@ -100,6 +112,7 @@ class DirectorWifiDirectPeer(
             onError("Wi-Fi Direct permission required")
             return
         }
+        selectedPeer = deviceAddress
         val attempt = callbacks.begin()
         handler.removeCallbacks(groupPoll)
         pollDeadline = android.os.SystemClock.elapsedRealtime() + 45000L
@@ -154,15 +167,22 @@ class DirectorWifiDirectPeer(
             )) {
                 DirectorWifiDirectBroadcastPolicy.GroupInfo.CONNECT -> {
                     confirmedGroup = true
+                    reconnectAttempts = 0
                     onOwner(requireNotNull(host))
                 }
                 DirectorWifiDirectBroadcastPolicy.GroupInfo.WAIT_FOR_GROUP -> Unit
                 DirectorWifiDirectBroadcastPolicy.GroupInfo.REVOKE -> {
                     // An authoritative group loss ends the attempt. No later
                     // broadcast can revive its socket without a new connect.
+                    val recover = confirmedGroup && !info.groupFormed && selectedPeer != null && reconnectAttempts < 3
                     callbacks.end()
                     confirmedGroup = false
                     onLost()
+                    if (recover) {
+                        reconnectAttempts++
+                        handler.removeCallbacks(groupPoll)
+                        handler.postDelayed(reconnect, 1800L)
+                    }
                 }
             }
             } }
@@ -176,6 +196,8 @@ class DirectorWifiDirectPeer(
 
     @Synchronized fun disconnect() {
         handler.removeCallbacks(groupPoll)
+        handler.removeCallbacks(reconnect)
+        selectedPeer = null
         callbacks.end()
         confirmedGroup = false
         onLost()
