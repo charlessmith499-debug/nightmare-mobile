@@ -8,7 +8,6 @@ from pathlib import Path
 from collections import defaultdict
 from scipy.spatial.transform import Rotation
 from scipy.spatial import cKDTree
-from scipy.interpolate import PchipInterpolator
 HERE=Path(__file__).resolve().parent
 SRC=HERE/'mh-src'
 OUT=HERE.parent.parent/'NightmareDirector'/'assets'/'anatomy'
@@ -126,16 +125,15 @@ def fit(preset):
         n=srcmap[key]
         for idx,w in entries: W[idx][n]+=w
     skin=[]; posed=np.zeros_like(v)
-    # Common monotonic torso warp, so weights never produce ridges where
-    # chest, abdomen and spine influences overlap.
-    src_axis=np.array([J('root','tail'),J('spine04'),J('spine03'),J('spine02'),J('spine01'),J('neck01'),J('neck02'),J('head')])
-    # A five-spine source maps smoothly into the three-spine target.
-    dst_y=np.array([target_b['Hips'][1],target_b['Hips'][1]+.07,target_b['Spine'][1],target_b['Spine1'][1],target_b['Spine2'][1],target_b['Neck'][1],(target_b['Neck'][1]+target_b['Head'][1])*.5,target_b['Head'][1]])
-    dst_z=np.interp(dst_y,[target_b['Hips'][1],target_b['Spine'][1],target_b['Spine1'][1],target_b['Spine2'][1],target_b['Neck'][1],target_b['Head'][1]],[target_b[k][2] for k in ['Hips','Spine','Spine1','Spine2','Neck','Head']])
-    fy=PchipInterpolator(src_axis[:,1],dst_y,extrapolate=False)
-    vy=v[:,1]; cy=np.clip(vy,src_axis[0,1],src_axis[-1,1]); warped_y=fy(cy)+(vy-cy)*s
-    warped_z=(v[:,2]-np.interp(cy,src_axis[:,1],src_axis[:,2]))*s+np.interp(cy,src_axis[:,1],dst_z)
-    warped=np.stack([v[:,0]*s,warped_y,warped_z],axis=1)
+    # A single uniform torso fit keeps all actual sculpted body contours
+    # intact. Using skin weights to warp the rest shape at the pelvis creates
+    # an artificial belt crease, so rest-fitting is independent of posing.
+    origin=J('root','tail')
+    warped=v*s+target_b['Hips']-origin*s
+    vy=v[:,1]
+    u=np.clip((vy-origin[1])/(J('neck01')[1]-origin[1]),0,1)
+    dz=target_b['Neck'][2]-(J('neck01')[2]*s+target_b['Hips'][2]-origin[2]*s)
+    warped[:,2]+=dz*u
     central={'Hips','Spine','Spine1','Spine2','Neck','Head'}
     for i,w in enumerate(W):
         if not w:w={'Hips':1.}
@@ -146,12 +144,29 @@ def fit(preset):
         for n,f in pairs:
             A,b=M[n]
             fit=warped[i] if n in central else A@v[i]+b
-            if n.endswith('UpLeg'):
-                hip=J('upperleg01.'+('L' if n.startswith('Left') else 'R'))[1]
-                u=np.clip((hip+.25-v[i,1])/1.45,0,1)
-                u=u*u*(3-2*u)
-                fit=warped[i]*(1-u)+fit*u
             posed[i]+=f*fit
+    # Continuous, spatial rest fitting for legs, using the same bone
+    # landmarks but not the skin-weight texture. This avoids pinched hips,
+    # knees and ankles while preserving muscle contours.
+    def smooth(u):
+        u=np.clip(u,0,1)
+        return u*u*(3-2*u)
+    for axis,side in [('L','Left'),('R','Right')]:
+        hip=J('upperleg01.'+axis)[1]
+        knee=J('lowerleg01.'+axis)[1]
+        ankle=J('foot.'+axis)[1]
+        select=(v[:,0]*(1 if axis=='L' else -1)>=0)&(v[:,1]<hip+.35)&(np.abs(v[:,0])<3.1)
+        q=v[select]; yy=q[:,1]
+        def apply(n):
+            A,b=M[side+n]
+            return q@A.T+b
+        thigh=apply('UpLeg'); calf=apply('Leg'); foot=apply('Foot')
+        k=smooth((knee+.52-yy)/1.04)[:,None]
+        leg=thigh*(1-k)+calf*k
+        f=smooth((ankle+.42-yy)/.84)[:,None]
+        leg=leg*(1-f)+foot*f
+        hipblend=smooth((hip+.35-yy)/1.9)[:,None]
+        posed[select]=warped[select]*(1-hipblend)+leg*hipblend
     # Subtle modeled abdominal/pectoral relief on the actual front surface.
     # Small smooth displacements preserve contours and the pose rig.
     y=posed[:,1]; ax=np.abs(posed[:,0]); z=posed[:,2]
