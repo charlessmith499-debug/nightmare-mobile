@@ -13,14 +13,15 @@ import java.util.concurrent.RejectedExecutionException
 /**
  * Opt-in Director connection owner for the phone application.
  * The UI must obtain Android runtime permission and a Wi-Fi Direct peer address.
- * Connected-group broadcasts call refreshGroup(); disconnected-group broadcasts
- * call groupDisconnected() immediately; host lifecycle calls close().
+ * Group-change broadcasts confirm Android group state before reconnecting;
+ * host lifecycle calls close() to cancel recovery and revoke authentication.
  * No H3 execution or automatic rendering is reachable through this class.
  */
 class DirectorPhoneConnection(
     context: Context,
     onState: (String) -> Unit,
     onPeers: (List<DirectorDiscoveredPeer>) -> Unit = {},
+    onFailure: (String) -> Unit = {},
 ) : AutoCloseable {
     private val session = DirectorBridgeSession(onState)
     private val appContext = context.applicationContext
@@ -60,7 +61,10 @@ class DirectorPhoneConnection(
         appContext,
         onOwner = { host -> openOnWorker(session.reserveGroupOwner(host)) },
         onLost = { session.onGroupLost() },
-        onError = { if (!closed) onState("wifi_direct_error") },
+        onError = { reason -> if (!closed) {
+            onState("wifi_direct_error")
+            onFailure(reason)
+        } },
         onPeers = { if (!closed) onPeers(it) },
         onConnecting = { if (!closed) onState("connecting_group") },
     )

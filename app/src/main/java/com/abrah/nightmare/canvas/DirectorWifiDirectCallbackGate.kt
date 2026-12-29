@@ -47,3 +47,57 @@ internal class DirectorWifiDirectCallbackGate {
     @Synchronized fun acceptRefresh(ticket: Pair<Int, Int>): Boolean =
         active && ticket.first == generation && ticket.second == refreshSequence
 }
+
+/** Re-invite only the explicitly selected peer after a confirmed Android
+ * group disappears. A rejected invite (e.g. BUSY while the tablet re-creates
+ * its group) must consume the next retry, not discard the recovery intent.
+ * All calls are serialized by DirectorWifiDirectPeer's lifecycle lock. */
+internal class DirectorWifiDirectRecovery {
+    data class Retry internal constructor(val address: String, val delayMillis: Long)
+
+    private var selected: String? = null
+    private var recovering = false
+    private var attempts = 0
+    private var pending: Retry? = null
+
+    fun select(address: String) {
+        cancel()
+        selected = address
+    }
+
+    fun confirmed() {
+        recovering = false
+        attempts = 0
+        pending = null
+    }
+
+    fun groupLost(): Retry? {
+        recovering = selected != null
+        return next()
+    }
+
+    fun inviteFailed(): Retry? = next()
+
+    private fun next(): Retry? {
+        val address = selected ?: return null
+        if (!recovering || attempts >= 3 || pending != null) return null
+        val delay = 1800L shl attempts
+        attempts++
+        return Retry(address, delay).also { pending = it }
+    }
+
+    /** Object identity also rejects a delayed task for a replaced pairing,
+     * including an explicit reconnect to the same MAC address. */
+    fun take(retry: Retry): String? {
+        if (pending !== retry) return null
+        pending = null
+        return selected
+    }
+
+    fun cancel() {
+        selected = null
+        recovering = false
+        attempts = 0
+        pending = null
+    }
+}

@@ -98,6 +98,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
                 }
             } },
             onPeers = { peers -> onMain(ticket) { devices = peers } },
+            onFailure = { reason -> onMain(ticket) { message = reason } },
         ).also { link = it }
     }
 

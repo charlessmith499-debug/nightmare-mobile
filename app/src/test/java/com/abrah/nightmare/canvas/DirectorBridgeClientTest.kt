@@ -658,6 +658,49 @@ class DirectorBridgeClientTest {
         assertEquals(true, gate.accept(newAttempt))
     }
 
+    @Test fun wifiDirectRecoveryRetriesBusyAndTimedOutInvitationsThenStops() {
+        val recovery = DirectorWifiDirectRecovery()
+        val address = "02:11:22:33:44:55"
+        recovery.select(address)
+        assertEquals(null, recovery.inviteFailed()) // no retry before a confirmed group
+        recovery.confirmed()
+        val first = requireNotNull(recovery.groupLost())
+        assertEquals(1800L, first.delayMillis)
+        assertEquals(address, recovery.take(first))
+        val second = requireNotNull(recovery.inviteFailed()) // Android BUSY
+        assertEquals(3600L, second.delayMillis)
+        assertEquals(address, recovery.take(second))
+        val third = requireNotNull(recovery.inviteFailed()) // group formation timeout
+        assertEquals(7200L, third.delayMillis)
+        assertEquals(address, recovery.take(third))
+        assertEquals(null, recovery.inviteFailed())
+        assertEquals(null, recovery.take(first))
+    }
+
+    @Test fun wifiDirectRecoveryCancelsStaleRetryOnDisconnectOrPairingReplacement() {
+        val recovery = DirectorWifiDirectRecovery()
+        val address = "02:11:22:33:44:55"
+        recovery.select(address)
+        recovery.confirmed()
+        val removed = requireNotNull(recovery.groupLost())
+        recovery.cancel()
+        assertEquals(null, recovery.take(removed))
+        assertEquals(null, recovery.inviteFailed())
+
+        recovery.select(address)
+        recovery.confirmed()
+        val stale = requireNotNull(recovery.groupLost())
+        recovery.select(address) // even replacement with identical MAC invalidates old ticket
+        recovery.confirmed()
+        val current = requireNotNull(recovery.groupLost())
+        assertEquals(null, recovery.take(stale))
+        assertEquals(address, recovery.take(current))
+        recovery.confirmed()
+        val nextLoss = requireNotNull(recovery.groupLost())
+        assertEquals(1800L, nextLoss.delayMillis)
+        assertEquals(address, recovery.take(nextLoss))
+    }
+
     @Test fun confirmedGroupLossRequiresFreshConnectBeforeOwnerCanReturn() {
         val gate = DirectorWifiDirectCallbackGate()
         val attempt = gate.begin()
@@ -668,7 +711,13 @@ class DirectorBridgeClientTest {
         assertEquals(null, gate.nextRefresh()) // Later broadcast cannot revive.
         assertEquals(false, gate.accept(attempt))
         assertEquals(false, gate.acceptRefresh(lostGroup))
-        val newAttempt = gate.begin() // Explicit reconnect required.
+        val recovery = DirectorWifiDirectRecovery()
+        val address = "02:11:22:33:44:55"
+        recovery.select(address)
+        recovery.confirmed()
+        val scheduled = requireNotNull(recovery.groupLost())
+        assertEquals(address, recovery.take(scheduled))
+        val newAttempt = gate.begin() // Automatic recovery starts a fresh Android attempt.
         assertEquals(true, gate.accept(newAttempt))
         assertEquals(true, gate.acceptRefresh(gate.nextRefresh()!!))
     }
