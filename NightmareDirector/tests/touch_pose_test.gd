@@ -1,0 +1,200 @@
+extends SceneTree
+const Touch=preload("res://touch_pose.gd")
+const Overlay=preload("res://touch_pose_overlay.gd")
+const Contact=preload("res://contact_pose.gd")
+const Timeline=preload("res://shot_timeline.gd")
+
+func _initialize():
+    call_deferred("_run")
+
+func _touch(editor,index: int,point: Vector2,pressed: bool,double_tap: bool=false):
+    var e=InputEventScreenTouch.new()
+    e.index=index
+    e.position=point
+    e.pressed=pressed
+    e.double_tap=double_tap
+    editor._unhandled_input(e)
+
+func _drag(editor,index: int,point: Vector2,relative: Vector2):
+    var e=InputEventScreenDrag.new()
+    e.index=index
+    e.position=point
+    e.relative=relative
+    editor._unhandled_input(e)
+
+func _verify_support(editor,actor_id: String,prop_id: String):
+    var actor=editor._find(actor_id)
+    var prop=editor._find(prop_id)
+    var rig=editor._rig(actor)
+    assert(actor.support.id==prop_id)
+    assert(Touch.world(rig,Contact.pelvis(rig)).distance_to(prop.node.to_global(Contact.point(actor.support.anchor)))<.006)
+
+func _run():
+    var editor=load("res://main.tscn").instantiate()
+    editor.skip_project_restore=true
+    root.add_child(editor)
+    await process_frame
+    var actor_id: String=editor.items[0].id
+    var other_id: String=editor.items[1].id
+    var actor=editor._find(actor_id)
+    var rig=editor._rig(actor)
+    var elbow=Contact.bone(rig,"RightForeArm")
+    var shoulder=Contact.bone(rig,"RightArm")
+    var wrist=Contact.bone(rig,"RightHand")
+    assert(mini(elbow,mini(shoulder,wrist))>=0)
+    editor.move_item(actor_id,Vector3.ZERO)
+    editor.move_item(other_id,Vector3(4,0,0))
+    editor._select(actor_id)
+    editor.camera_distance=3.4
+    editor.camera_yaw=-.6
+    editor.camera_pitch=.04
+    editor.camera_target=Vector3(0,.9,0)
+    editor._update_camera()
+    editor._aim_segment(rig,"RightArm","RightForeArm",Vector3.DOWN)
+    editor._aim_segment(rig,"RightForeArm","RightHand",Vector3.DOWN)
+    await process_frame
+    var elbow_screen=editor.camera.unproject_position(Touch.world(rig,elbow))
+    assert(editor._stage_touch(elbow_screen))
+    var old=rig.get_bone_pose_rotation(elbow)
+    var untargeted=Contact.bone(rig,"LeftArm")
+    var untouched=rig.get_bone_pose_rotation(untargeted)
+    _touch(editor,0,elbow_screen,true)
+    assert(editor.dragging_joint and editor.touch_pose_drag.index==elbow)
+    var goal=Touch.world(rig,wrist)+Vector3(0,.08,.18)
+    var delta=editor.camera.unproject_position(goal)-editor.camera.unproject_position(Touch.world(rig,wrist))
+    _drag(editor,0,elbow_screen+delta,delta)
+    _touch(editor,0,elbow_screen+delta,false)
+    assert(not rig.get_bone_pose_rotation(elbow).is_equal_approx(old))
+    assert(rig.get_bone_pose_rotation(untargeted).is_equal_approx(untouched))
+    # Actual double-tap touches the upper-arm segment (not a spin box).
+    var arm_middle=(Touch.world(rig,shoulder)+Touch.world(rig,elbow))*.5
+    var arm_screen=editor.camera.unproject_position(arm_middle)
+    _touch(editor,0,arm_screen,true,true)
+    assert(editor.dragging_joint)
+    assert(editor.touch_pose_drag.mode=="mid" and editor.touch_pose_drag.chain.upper==shoulder)
+    var old_shoulder=rig.get_bone_pose_rotation(shoulder)
+    var target=arm_screen+Vector2(-30,-36)
+    _drag(editor,0,target,target-arm_screen)
+    _touch(editor,0,target,false)
+    assert(not rig.get_bone_pose_rotation(shoulder).is_equal_approx(old_shoulder))
+    assert(rig.get_bone_pose_rotation(untargeted).is_equal_approx(untouched))
+    # Signed lateral hip movement on each side. Real chain lengths stay fixed.
+    var hip=Contact.bone(rig,"LeftUpLeg")
+    var knee=Contact.bone(rig,"LeftLeg")
+    var foot=Contact.bone(rig,"LeftFoot")
+    assert(mini(hip,mini(knee,foot))>=0)
+    assert(editor._ground_pose(actor,false))
+    var c=Touch.chain(rig,hip)
+    var upper_length=Touch.position(rig,hip).distance_to(Touch.position(rig,knee))
+    var initial=Touch.position(rig,knee)
+    var direction=(initial-Touch.position(rig,hip)).normalized()
+    var hinge_before=rig.get_bone_pose_rotation(knee)
+    assert(Touch.aim_upper(rig,c,Touch.position(rig,hip)+(direction+Vector3(.40,0,0)),{}))
+    var spread=Touch.position(rig,knee)
+    assert(spread.x>initial.x+.03)
+    assert(Touch.aim_upper(rig,c,Touch.position(rig,hip)+(direction-Vector3(.40,0,0)),{}))
+    assert(Touch.position(rig,knee).x<spread.x-.06)
+    assert(is_equal_approx(Touch.position(rig,hip).distance_to(Touch.position(rig,knee)),upper_length))
+    assert(rig.get_bone_pose_rotation(knee).is_equal_approx(hinge_before))
+    assert(editor._ground_pose(actor,false))
+    # Long press the other foot to create a persistent world anchor. Use
+    # a side view to lower a knee toward the floor while that foot stays.
+    var planted=Contact.bone(rig,"RightFoot")
+    editor.camera_yaw=-1.30
+    editor._update_camera()
+    await process_frame
+    var planted_screen=editor.camera.unproject_position(Touch.world(rig,planted))
+    editor._choose_joint(planted)
+    editor.pointer_joint=planted
+    editor.pointer_started_at=Time.get_ticks_msec()-600
+    editor.pointer_moved=false
+    editor._check_long_press()
+    var pin_name=rig.get_bone_name(planted)
+    assert(actor.joint_pins.has(pin_name) and actor.locked_joints.has(pin_name))
+    var pin=actor.joint_pins[pin_name].duplicate(true)
+    assert(Touch.pins_match(rig,actor.joint_pins))
+    editor._update_touch_targets()
+    var marker=editor.touch_overlay.points.filter(func(p):return p.index==planted)
+    assert(marker.size()==1 and marker[0].locked)
+    assert(Overlay.YELLOW==Color("#ffdb36") and Overlay.BLACK==Color.BLACK)
+    # Move the knee through its upper limb chain, with automatic pelvis
+    # adjustment and opposite-leg IK; an unreachable goal must stop.
+    var knee_start=Touch.world(rig,knee)
+    var knee_screen=editor.camera.unproject_position(knee_start)
+    assert(editor._start_touch_pose(actor,knee,"mid",knee_screen))
+    var goal_knee=Vector3(knee_start.x,.07,knee_start.z+.24)
+    var move=editor.camera.unproject_position(goal_knee)-knee_screen
+    assert(editor._drag_touch_pose(knee_screen+move))
+    var lowered=Touch.world(rig,knee)
+    print("DIRECTOR_TOUCH_KNEE_HEIGHT ",knee_start.y," -> ",lowered.y)
+    assert(lowered.y<knee_start.y-.10)
+    assert(Touch.pin_matches(rig,planted,pin))
+    var impossible=knee_screen+Vector2(0,1200)
+    editor._drag_touch_pose(impossible)
+    assert(Touch.pin_matches(rig,planted,pin))
+    editor.pointer_moved=true
+    editor._pointer_end(knee_screen+move)
+    var pinned_scene=editor.snapshot()
+    assert(Contact.valid_scene(pinned_scene))
+    var invalid=pinned_scene.duplicate(true)
+    for row in invalid.items:
+        if row.id==actor_id:row.joint_pins[pin_name].position=[0,INF,0]
+    assert(not editor.restore_snapshot(invalid))
+    assert(editor.restore_snapshot(pinned_scene))
+    actor=editor._find(actor_id);rig=editor._rig(actor)
+    planted=rig.find_bone(pin_name)
+    assert(Touch.pin_matches(rig,planted,pin))
+    assert(editor._toggle_touch_pin(actor,planted))
+    assert(not actor.joint_pins.has(pin_name))
+    # Two-finger pinch should zoom, without applying a repeated emulated
+    # mouse drag. Coordinates are inside the actual stage.
+    var first=Vector2(470,300)
+    var second=Vector2(600,300)
+    var old_zoom: float=editor.camera_distance
+    _touch(editor,0,first,true)
+    _touch(editor,1,second,true)
+    _drag(editor,1,second+Vector2(95,0),Vector2(95,0))
+    _touch(editor,1,second+Vector2(95,0),false)
+    _touch(editor,0,first,false)
+    assert(editor.camera_distance<old_zoom)
+    print("DIRECTOR_TOUCH_LIMB_LOCK_AND_PINCH_PASSED")
+    # Drop on the real seat rather than a collider center. Reposition
+    # on the same surface without resetting an authored arm pose.
+    assert(editor._ground_pose(actor,false))
+    var bed: String=editor.add_prop("Bed",Vector3(1.2,0,0))
+    var prop=editor._find(bed)
+    editor._select(actor_id)
+    editor.camera_yaw=.25
+    editor.camera_pitch=.65
+    editor.camera_distance=5.0
+    editor.camera_target=Vector3(.6,.7,0)
+    editor._update_camera()
+    await process_frame
+    var surface=Contact.point(Contact.support_surface(prop).surface)
+    var drop=editor.camera.unproject_position(prop.node.to_global(surface))
+    var target_drop=editor._surface_drop_target(drop,actor_id)
+    assert(not target_drop.is_empty() and target_drop.id==bed)
+    assert(editor.actor_move_handle is Vector2)
+    var start: Vector2=editor.actor_move_handle
+    editor._pointer_begin(start)
+    assert(editor.moving and editor.drag_actor_id==actor_id)
+    editor._pointer_move(drop,drop-start)
+    editor._pointer_end(drop)
+    _verify_support(editor,actor_id,bed)
+    var before=editor._bone_snapshot(actor)
+    var shifted=surface+Vector3(.25,0,.30)
+    assert(editor.place_actor_on_surface(actor_id,bed,shifted))
+    assert(editor._bone_snapshot(actor)==before)
+    _verify_support(editor,actor_id,bed)
+    assert(not editor.place_actor_on_surface(actor_id,bed,surface+Vector3(10,0,10)))
+    editor.move_item(bed,Vector3(2,0,1))
+    _verify_support(editor,actor_id,bed)
+    var saved=editor.snapshot()
+    assert(Contact.valid_scene(saved))
+    var calendar=Timeline.new()
+    assert(calendar.append_shot(saved,true)==0)
+    assert(calendar.wire_dict().shots[0].action.contains("lies on"))
+    assert(editor.restore_snapshot(saved))
+    _verify_support(editor,actor_id,bed)
+    print("DIRECTOR_TOUCH_SURFACE_DROP_REPOSITION_PASSED")
+    quit(0)

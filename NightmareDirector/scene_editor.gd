@@ -12,6 +12,8 @@ const ASSET_DIR = "user://director_assets_v3"
 const Timeline = preload("res://shot_timeline.gd")
 const FacePose = preload("res://facial_pose.gd")
 const ContactPose = preload("res://contact_pose.gd")
+const TouchPose = preload("res://touch_pose.gd")
+const TouchOverlay = preload("res://touch_pose_overlay.gd")
 const PhotoProp = preload("res://photo_prop.gd")
 const Studio = preload("res://studio_environment.gd")
 const FaceRegistration=preload("res://face_registration.gd")
@@ -128,8 +130,21 @@ var moving = false
 var orbiting = false
 var dragging_render_camera = false
 var dragging_joint = false
-var joint_drag_start = Vector2.ZERO
-var joint_drag_original = Quaternion.IDENTITY
+var touch_pose_drag: Dictionary={}
+var touch_overlay
+var touch_points: Dictionary={}
+var primary_touch=-1
+var pinch_distance=0.0
+var pinch_camera_distance=0.0
+var pointer_start=Vector2.ZERO
+var pointer_started_at=0
+var pointer_moved=false
+var pointer_joint=-1
+var last_tap_time=0
+var last_tap_position=Vector2.ZERO
+var drop_candidate: Dictionary={}
+var drag_actor_id=""
+var actor_move_handle: Variant=null
 var drag_offset = Vector3.ZERO
 var top_panel: PanelContainer
 var bottom_panel: PanelContainer
@@ -155,6 +170,12 @@ func _ready():
     add_child(stage)
     project_id=_new_project_id()
     _create_stage()
+    var touch_layer=CanvasLayer.new()
+    touch_layer.layer=0
+    add_child(touch_layer)
+    touch_overlay=TouchOverlay.new()
+    touch_overlay.name="TouchJointTargets"
+    touch_layer.add_child(touch_overlay)
     _create_ui()
     # Restore the real saved project and its shot calendar on launch. The
     # sample scene is only a first-run fallback, never a replacement for a
@@ -189,6 +210,8 @@ func _ready():
 
 func _process(_delta):
     if is_instance_valid(studio_room):studio_room.update_view()
+    _update_touch_targets()
+    _check_long_press()
     if not capturing:_update_tracking()
     director_bridge.poll()
     # Authentication and H3 settings arrive asynchronously after the Wi-Fi
@@ -805,6 +828,7 @@ func _choose_joint_lock_from_toolbar() -> void:
         var updated=item.get("locked_joints",{}).duplicate()
         if updated.has(name):
             updated.erase(name)
+            if item.has("joint_pins"):item.joint_pins.erase(name)
         else:
             updated[name]=true
         item["locked_joints"]=updated
@@ -1035,7 +1059,7 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 # topology overlay. Only materials change; GLB geometry, skeleton and skinning stay intact.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_disabled, depth_draw_never; void fragment() { ALBEDO = vec3(0.749, 0.843, 0.898); ALPHA = 0.85; }"
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_back, depth_draw_never; void fragment() { ALBEDO = vec3(0.71, 0.81, 0.90); ALPHA = 0.78; }"
     var wire_material=ShaderMaterial.new()
     wire_material.shader=shader
     var body_material=StandardMaterial3D.new()
@@ -1264,6 +1288,10 @@ func _apply_fields():
     var q=_find(selected_id)
     if q.is_empty():return
     var support=q.get("support",{})
+    if _has_world_pin_dependency(q):
+        _select(q.id)
+        _message("Release pinned joints before moving, rotating or scaling this item.")
+        return
     if not q.has("grip") and not ContactPose.locked_support(support):
         q.node.position=Vector3(positions[0].value,positions[1].value,positions[2].value)
     q.node.rotation_degrees=Vector3(rotation_boxes[0].value,rotation_boxes[1].value,rotation_boxes[2].value)
@@ -1286,6 +1314,9 @@ func _apply_fields():
 func move_item(id: String,pos: Vector3):
     var e=_find(id)
     if e.is_empty():return
+    if _has_world_pin_dependency(e):
+        _message("Release the pinned contact before moving this item.")
+        return
     if e.has("grip") or ContactPose.locked_support(e.get("support",{})):
         _message("Contact locked. Release it before moving independently.")
         return
@@ -1317,6 +1348,9 @@ func duplicate_selected():
     if q.kind=="actor":
         _apply_bones(new_item,_bone_snapshot(q))
         new_item["locked_joints"]=q.get("locked_joints",{}).duplicate(true)
+        if q.has("joint_pins"):
+            new_item.joint_pins=q.joint_pins.duplicate(true)
+            for pin in new_item.joint_pins.values():pin.position=ContactPose.point_array(ContactPose.point(pin.position)+p-q.node.position)
         new_item["subject"]=q.get("subject","")
         new_item["reference"]=q.get("reference","")
         if q.has("photo_points"):_restore_photo_points(new_item,q.photo_points)
@@ -1448,98 +1482,476 @@ func _ground_at(screen: Vector2, height: float) -> Variant:
     var t=(height-start.y)/ray.y
     return start+ray*t if t>0 else null
 
-func _try_begin_joint_drag(screen_position: Vector2) -> bool:
-    # Pick the nearest visible joint of the selected actor, not merely the
-    # currently selected entry in the joint menu.
+func _has_world_pin_dependency(item: Dictionary) -> bool:
+    if not item.get("joint_pins",{}).is_empty():return true
+    for actor in items:
+        if actor.kind=="actor" and actor.get("support",{}).get("id")==item.get("id") and not actor.get("joint_pins",{}).is_empty():return true
+    return false
+
+func _update_touch_targets() -> void:
+    if not is_instance_valid(touch_overlay):return
     var item=_find(selected_id)
-    if item.is_empty() or item.kind!="actor":return false
-    var rig=_rig(item)
-    if rig==null or joint_menu==null:return false
-    var closest_index=-1
-    var closest_distance=32.0
-    for bone_index in range(rig.get_bone_count()):
-        var world_position=(rig.global_transform*rig.get_bone_global_pose(bone_index)).origin
-        if camera.is_position_behind(world_position):continue
-        var distance=camera.unproject_position(world_position).distance_to(screen_position)
-        if distance<closest_distance:
-            closest_distance=distance
-            closest_index=bone_index
-    if closest_index<0:return false
-    var bone_name=rig.get_bone_name(closest_index)
-    if item.get("locked_joints",{}).has(bone_name):
-        _message("Joint locked: "+bone_name)
-        return true
+    var rig=_rig(item) if not item.is_empty() else null
+    var rows=[]
+    var active=-1
+    var label=""
+    actor_move_handle=null
+    if rig!=null and not render_preview:
+        rig.force_update_all_bone_transforms()
+        var selected=_selected_joint()
+        if not selected.is_empty():active=selected.index
+        var head=ContactPose.bone(rig,"Head")
+        if head>=0 and not camera.is_position_behind(TouchPose.world(rig,head)):
+            actor_move_handle=camera.unproject_position(TouchPose.world(rig,head))+Vector2(0,-28)
+        for joint in TouchPose.major(rig):
+            var p=TouchPose.world(rig,joint.index)
+            if camera.is_position_behind(p):continue
+            rows.append({"index":joint.index,"screen":camera.unproject_position(p),"locked":item.get("locked_joints",{}).has(rig.get_bone_name(joint.index))})
+            if joint.index==active:label=joint.label
+    var point: Variant=null
+    if not drop_candidate.is_empty():
+        var prop=_find(drop_candidate.id)
+        if not prop.is_empty():point=camera.unproject_position(prop.node.to_global(drop_candidate.surface))
+    touch_overlay.update_points(rows,active,label,point,actor_move_handle)
+
+func _choose_joint(index: int) -> void:
     for menu_index in range(joint_menu.item_count):
-        if int(joint_menu.get_item_metadata(menu_index))==closest_index:
+        if int(joint_menu.get_item_metadata(menu_index))==index:
             joint_menu.select(menu_index)
             break
     _refresh_joint_controls()
-    joint_drag_start=screen_position
-    joint_drag_original=rig.get_bone_pose_rotation(closest_index)
-    dragging_joint=true
-    _message("Dragging joint: "+bone_name)
+    _update_touch_targets()
+
+func _toggle_touch_pin(item: Dictionary,index: int) -> bool:
+    var rig=_rig(item)
+    if rig==null or index<0 or index>=rig.get_bone_count():return false
+    var name=rig.get_bone_name(index)
+    var locks=item.get("locked_joints",{}).duplicate(true)
+    var pins=item.get("joint_pins",{}).duplicate(true)
+    if locks.has(name):
+        locks.erase(name)
+        pins.erase(name)
+        _message("Joint unlocked.")
+    else:
+        locks[name]=true
+        pins[name]=TouchPose.pin(rig,index)
+        _message("Joint pinned in place. Long press again to release.")
+    item.locked_joints=locks
+    item.joint_pins=pins
+    _choose_joint(index)
+    save_scene()
     return true
+
+func _pick_touch_joint(item: Dictionary,screen: Vector2,limb: bool) -> Dictionary:
+    var rig=_rig(item)
+    if rig==null:return {}
+    rig.force_update_all_bone_transforms()
+    var result={}
+    var best=19.0
+    var depth=INF
+    for entry in TouchPose.major(rig):
+        var p=TouchPose.world(rig,entry.index)
+        if camera.is_position_behind(p):continue
+        var screen_point=camera.unproject_position(p)
+        var distance=screen_point.distance_to(screen)
+        var d=p.distance_to(camera.global_position)
+        if distance<best-.25 or (absf(distance-best)<=.25 and d<depth):
+            result={"index":entry.index,"mode":"joint"}
+            best=distance;depth=d
+    if not limb:return result
+    # Double tapping any part of the limb selects its middle or endpoint,
+    # not whichever unrelated finger or spine bone happens to be nearby.
+    var segment_best=34.0
+    var segment={}
+    for side in ["Left","Right"]:
+        for type in ["Arm","UpLeg"]:
+            var upper=ContactPose.bone(rig,side+type)
+            if upper<0:continue
+            var c=TouchPose.chain(rig,upper)
+            if c.is_empty():continue
+            for part in ["mid","tip"]:
+                var a=TouchPose.world(rig,c.upper if part=="mid" else c.lower)
+                var b=TouchPose.world(rig,c.lower if part=="mid" else c.tip)
+                if camera.is_position_behind(a) or camera.is_position_behind(b):continue
+                var nearest=TouchPose.nearest_point_on_segment(screen,camera.unproject_position(a),camera.unproject_position(b))
+                var d=nearest.distance_to(screen)
+                if d<segment_best:
+                    segment_best=d
+                    segment={"index":c.lower if part=="mid" else c.tip,"mode":part}
+    return segment if not segment.is_empty() else result
+
+func _start_touch_pose(item: Dictionary,index: int,mode: String,screen: Vector2) -> bool:
+    var rig=_rig(item)
+    if rig==null:return false
+    _choose_joint(index)
+    pointer_joint=index
+    var name=rig.get_bone_name(index)
+    if item.get("locked_joints",{}).has(name):
+        _message("Joint locked. Long press to unlock.")
+        return true
+    var chain=TouchPose.chain(rig,index)
+    var target=index
+    if mode=="joint" and not chain.is_empty():
+        if index==chain.upper:target=chain.lower
+        elif index==chain.lower:target=chain.tip
+    var origin=TouchPose.world(rig,target)
+    var depth=maxf(.05,(origin-camera.global_position).dot(-camera.global_basis.z))
+    var pins=item.get("joint_pins",{}).duplicate(true)
+    # A double-tapped leg automatically retains a planted opposite foot.
+    # This is temporary for the gesture, not a new persistent user lock.
+    if mode!="joint" and not chain.is_empty() and chain.leg:
+        var other="Right" if chain.side=="Left" else "Left"
+        var foot=ContactPose.bone(rig,other+"Foot")
+        var toe=ContactPose.bone(rig,other+"ToeBase")
+        if foot>=0 and toe>=0 and TouchPose.world(rig,toe).y<=.10 and TouchPose.world(rig,toe).y>=-.04:
+            var key=rig.get_bone_name(foot)
+            if not pins.has(key):pins[key]=TouchPose.pin(rig,foot)
+    touch_pose_drag={"id":item.id,"instance":item.node.get_instance_id(),"index":index,"mode":mode,"chain":chain,"origin":origin,"depth":depth,"screen":screen,"bones":_bone_snapshot(item),"transform":item.node.global_transform,"pins":pins}
+    dragging_joint=true
+    _message("Drag limb to pose." if mode!="joint" else "Drag joint to pose. Long press to lock.")
+    return true
+
+func _try_begin_joint_drag(screen_position: Vector2,limb: bool=false) -> bool:
+    var item=_find(selected_id)
+    if item.is_empty() or item.kind!="actor":return false
+    var found=_pick_touch_joint(item,screen_position,limb)
+    return false if found.is_empty() else _start_touch_pose(item,found.index,found.mode,screen_position)
+
+func _touch_pose_attempt(item: Dictionary,context: Dictionary,goal: Vector3,delta: Vector2) -> bool:
+    var rig=_rig(item)
+    _apply_bones(item,context.bones)
+    item.node.global_transform=context.transform
+    rig.force_update_all_bone_transforms()
+    var index: int=context.index
+    var c: Dictionary=context.chain
+    var locks=item.get("locked_joints",{})
+    var pins: Dictionary=context.pins
+    if TouchPose.locked(rig,index,locks):return false
+    var local=rig.to_local(goal)
+    var changed=false
+    if context.mode=="mid" and not c.is_empty():
+        if c.leg:
+            goal.y=maxf(goal.y,.05)
+            local=rig.to_local(goal)
+            # Lower the body only as needed to reach a knee target. Restore
+            # the opposite planted foot with IK rather than sliding it.
+            var hip=TouchPose.position(rig,c.upper)
+            var length=hip.distance_to(TouchPose.position(rig,c.lower))
+            if local.distance_to(hip)>length+.001 and not ContactPose.locked_support(item.get("support",{})):
+                var shift=local-hip
+                var needed=shift.normalized()*(shift.length()-length)
+                var world_shift=rig.global_basis*needed
+                if world_shift.length()>.70:world_shift=world_shift.normalized()*.70
+                item.node.global_position+=world_shift
+                rig.force_update_all_bone_transforms()
+                local=rig.to_local(goal)
+        var tip_name=rig.get_bone_name(c.tip)
+        if pins.has(tip_name):
+            changed=TouchPose.solve_tip(rig,c,rig.to_local(ContactPose.point(pins[tip_name].position)),locks,local)
+        else:
+            changed=TouchPose.aim_upper(rig,c,local,locks)
+            if c.leg and changed and goal.y<.10 and TouchPose.world(rig,c.tip).y<.04:
+                var knee=TouchPose.position(rig,c.lower)
+                TouchPose.aim_lower(rig,c,knee+Vector3(0,0,-1),locks)
+    elif context.mode=="tip" and not c.is_empty():
+        changed=TouchPose.solve_tip(rig,c,local,locks)
+    elif not c.is_empty() and index==c.upper:
+        changed=TouchPose.aim_upper(rig,c,local,locks)
+    elif not c.is_empty() and index==c.lower:
+        changed=TouchPose.aim_lower(rig,c,local,locks)
+    else:
+        # Signed, camera-relative joint rotation for spine/head/wrists and
+        # ankles where there is no two-segment endpoint.
+        var base: Quaternion=rig.get_bone_pose_rotation(index)
+        var parent=rig.get_bone_parent(index)
+        var parent_world=rig.global_basis.orthonormalized()
+        if parent>=0:parent_world=(parent_world*rig.get_bone_global_pose(parent).basis).orthonormalized()
+        var x_axis=parent_world.inverse()*camera.global_basis.x
+        var y_axis=parent_world.inverse()*camera.global_basis.y
+        var offset=Quaternion(y_axis.normalized(),clampf(-delta.x*.008,-1.25,1.25))*Quaternion(x_axis.normalized(),clampf(-delta.y*.008,-1.25,1.25))
+        var desired=(offset*base).normalized()
+        var rest=rig.get_bone_rest(index).basis.orthonormalized().get_rotation_quaternion()
+        var angle=rest.angle_to(desired)
+        if angle>deg_to_rad(100):desired=rest.slerp(desired,deg_to_rad(100)/angle)
+        rig.set_bone_pose_rotation(index,desired)
+        rig.force_update_all_bone_transforms()
+        changed=true
+    if not changed or not TouchPose.reconcile(rig,locks,pins):return false
+    # A persistent explicit rotation lock not associated with a world pin
+    # must remain byte-for-byte unchanged in local pose.
+    for name in locks:
+        if item.get("joint_pins",{}).has(name):continue
+        var bone=rig.find_bone(name)
+        if bone<0 or not context.bones.has(name):continue
+        var b=context.bones[name]
+        if not rig.get_bone_pose_rotation(bone).is_equal_approx(Quaternion(b[0],b[1],b[2],b[3])):return false
+    _sync_contacts()
+    if not TouchPose.pins_match(rig,pins):return false
+    return true
+
+func _drag_touch_pose(screen: Vector2) -> bool:
+    var context=touch_pose_drag
+    if context.is_empty():return false
+    var item=_find(context.id)
+    if item.is_empty() or item.node.get_instance_id()!=context.instance:return false
+    var delta=screen-context.screen
+    var offset=camera.project_position(screen,context.depth)-camera.project_position(context.screen,context.depth)
+    var goal: Vector3=context.origin+offset
+    var previous_bones=_bone_snapshot(item)
+    var previous_transform: Transform3D=item.node.global_transform
+    if not _touch_pose_attempt(item,context,goal,delta):
+        # Stop at the closest feasible pose. Do not drag a pinned contact.
+        var low=0.0
+        var high=1.0
+        var best={}
+        var best_transform: Transform3D=context.transform
+        for _pass in range(7):
+            var factor=(low+high)*.5
+            if _touch_pose_attempt(item,context,context.origin.lerp(goal,factor),delta*factor):
+                best=_bone_snapshot(item)
+                best_transform=item.node.global_transform
+                low=factor
+            else:high=factor
+        item.node.global_transform=best_transform if not best.is_empty() else previous_transform
+        _apply_bones(item,best if not best.is_empty() else previous_bones)
+        _sync_contacts()
+        _message("Movement limited by joint range or pinned contact.")
+    _refresh_joint_controls()
+    _update_touch_targets()
+    return true
+
+func _surface_drop_target(screen: Vector2,actor_id: String,unknown: bool=false) -> Dictionary:
+    var ray_origin=camera.project_ray_origin(screen)
+    var ray_dir=camera.project_ray_normal(screen)
+    var best={}
+    var depth=INF
+    for prop in items:
+        if prop.kind!="prop" or prop.id==actor_id or prop.has("grip"):continue
+        var marker=ContactPose.support_surface(prop)
+        if marker.is_empty():continue
+        var normal=(prop.node.global_basis.orthonormalized()*Basis(ContactPose.rotation(marker.rotation))).y.normalized()
+        var plane=Plane(normal,prop.node.to_global(ContactPose.point(marker.surface)))
+        var hit=plane.intersects_ray(ray_origin,ray_dir)
+        if hit==null:continue
+        var local=prop.node.to_local(hit)
+        var shifted=marker.duplicate(true)
+        shifted.surface=ContactPose.point_array(local)
+        if not _mesh_bounds(prop.node).grow(.04).has_point(local) or not _support_surface_matches(prop.node,shifted):continue
+        var d=ray_origin.distance_to(hit)
+        if d<depth:
+            depth=d
+            best={"id":prop.id,"surface":local}
+    if not best.is_empty() or not unknown:return best
+    # An unmarked imported object needs an explicit seated/lying choice,
+    # derived from an upward-facing actual triangle beneath the drop.
+    for prop in items:
+        if prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS or prop.has("support_marker") or prop.has("grip"):continue
+        for mesh in prop.node.find_children("*","MeshInstance3D",true,false):
+            if mesh.mesh==null:continue
+            var faces=mesh.mesh.get_faces()
+            for k in range(0,faces.size()-2,3):
+                var a=mesh.to_global(faces[k]);var b=mesh.to_global(faces[k+1]);var c=mesh.to_global(faces[k+2])
+                var n=(b-a).cross(c-a).normalized()
+                if absf(n.dot(Vector3.UP))<.8:continue
+                var hit=Geometry3D.ray_intersects_triangle(ray_origin,ray_dir,a,b,c)
+                if hit==null or ray_origin.distance_to(hit)>=depth:continue
+                depth=ray_origin.distance_to(hit)
+                var up=prop.node.global_basis.orthonormalized().inverse()*Vector3.UP
+                var orientation=Quaternion(Vector3.UP,up.normalized())
+                best={"id":prop.id,"surface":prop.node.to_local(hit),"new_marker":[orientation.x,orientation.y,orientation.z,orientation.w]}
+    return best
+
+func place_actor_on_surface(actor_id: String,prop_id: String,surface: Vector3) -> bool:
+    var actor=_find(actor_id)
+    var prop=_find(prop_id)
+    if actor.is_empty() or actor.kind!="actor" or prop.is_empty() or not actor.get("joint_pins",{}).is_empty():return false
+    var marker=ContactPose.support_surface(prop)
+    if marker.is_empty():return false
+    var offset=surface-ContactPose.point(marker.surface)
+    if absf(offset.dot(Basis(ContactPose.rotation(marker.rotation)).y))>.002:return false
+    var shifted=marker.duplicate(true)
+    shifted.surface=ContactPose.point_array(surface)
+    if not _mesh_bounds(prop.node).grow(.03).has_point(surface) or not _support_surface_matches(prop.node,shifted):return false
+    var existing=actor.get("support",{})
+    # On the same support, retain the artist's exact authored pose and
+    # change only the pelvis contact location within the actual surface.
+    if not ContactPose.locked_support(existing) or existing.id!=prop_id or existing.mode!=marker.mode:
+        if not pose_on_support(actor_id,prop_id):return false
+    actor.support.anchor=ContactPose.point_array(ContactPose.marker_anchor(marker)+offset)
+    actor.support.surface_offset=ContactPose.point_array(offset)
+    _sync_contacts()
+    _select(actor_id)
+    return true
+
+func _confirm_imported_drop(actor_id: String,target: Dictionary) -> void:
+    var menu=PopupMenu.new()
+    menu.name="ImportedSurfaceDrop"
+    add_child(menu)
+    menu.add_item("Sit on this surface",0)
+    menu.add_item("Lie on this surface",1)
+    menu.add_item("Cancel",2)
+    var project=project_id
+    menu.id_pressed.connect(func(choice: int):
+        if choice not in [0,1] or project_id!=project:return
+        var marker={"mode":"seated" if choice==0 else "lying","surface":ContactPose.point_array(target.surface),"rotation":target.new_marker,"clearance":.10}
+        if set_support_marker(target.id,marker) and place_actor_on_surface(actor_id,target.id,target.surface):
+            save_scene()
+            _message("Mannequin placed on the imported surface.")
+        else:_message("Cannot place the mannequin there. Release pins or choose a usable surface.")
+    )
+    menu.popup_hide.connect(menu.queue_free)
+    menu.popup_centered()
+
+func _stage_touch(screen: Vector2) -> bool:
+    if is_instance_valid(top_panel) and top_panel.visible and top_panel.get_global_rect().has_point(screen):return false
+    if is_instance_valid(bottom_panel) and bottom_panel.visible and bottom_panel.get_global_rect().has_point(screen):return false
+    if is_instance_valid(render_preview_panel) and render_preview_panel.visible and render_preview_panel.get_global_rect().has_point(screen):return false
+    return true
+
+func _pointer_begin(screen: Vector2,double_tap: bool=false) -> void:
+    pointer_start=screen
+    pointer_started_at=Time.get_ticks_msec()
+    pointer_moved=false
+    pointer_joint=-1
+    drop_candidate={}
+    drag_actor_id=""
+    var selected=_find(selected_id)
+    if actor_move_handle is Vector2 and actor_move_handle.distance_to(screen)<18 and selected.get("kind")=="actor":
+        drag_actor_id=selected.id
+        var ground=_ground_at(screen,selected.node.position.y)
+        if ground!=null:drag_offset=selected.node.position-ground;moving=true
+        return
+    var from=camera.project_ray_origin(screen)
+    var to=from+camera.project_ray_normal(screen)*100
+    var hit=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from,to))
+    if hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
+        _set_render_camera_selected(true)
+        var camera_ground=_ground_at(screen,render_camera.position.y)
+        if camera_ground!=null:
+            drag_offset=render_camera.position-camera_ground
+            dragging_render_camera=true
+        return
+    if _try_begin_joint_drag(screen,double_tap):return
+    if hit.has("collider") and hit.collider.has_meta("director_id"):
+        _select(str(hit.collider.get_meta("director_id")))
+        var q=_find(selected_id)
+        if q.kind=="actor":
+            if _try_begin_joint_drag(screen,double_tap):return
+            drag_actor_id=q.id
+        var g=_ground_at(screen,q.node.position.y)
+        if g!=null:drag_offset=q.node.position-g;moving=true
+    else:
+        _set_render_camera_selected(false)
+        orbiting=true
+
+func _check_long_press() -> void:
+    if pointer_joint<0 or pointer_moved or pointer_started_at<=0 or pinch_distance>0 or capturing or guide_batch_active:return
+    if Time.get_ticks_msec()-pointer_started_at<550:return
+    var item=_find(selected_id)
+    if not item.is_empty() and item.kind=="actor":_toggle_touch_pin(item,pointer_joint)
+    pointer_started_at=0
+    dragging_joint=false
+    touch_pose_drag={}
+
+func _pointer_move(screen: Vector2,relative: Vector2) -> void:
+    if screen.distance_to(pointer_start)>7:pointer_moved=true
+    if not pointer_moved:return
+    if dragging_joint:
+        _drag_touch_pose(screen)
+    elif dragging_render_camera:
+        var camera_ground=_ground_at(screen,render_camera.position.y)
+        if camera_ground!=null:
+            render_camera.position=camera_ground+drag_offset
+            _sync_render_camera_marker()
+    elif moving:
+        var q=_find(selected_id)
+        if q.is_empty():return
+        if not drag_actor_id.is_empty():
+            drop_candidate=_surface_drop_target(screen,drag_actor_id)
+            # Supported mannequins stay attached while the drop preview
+            # moves across their surface; independent floor moves are live.
+            if ContactPose.locked_support(q.get("support",{})):return
+        var g=_ground_at(screen,q.node.position.y)
+        if g!=null:move_item(selected_id,g+drag_offset)
+    elif orbiting:
+        camera_yaw-=relative.x*.008
+        camera_pitch+=relative.y*.008
+        _update_camera()
+
+func _pointer_end(screen: Vector2,allow_drop: bool=true) -> void:
+    if allow_drop and pointer_moved and not drag_actor_id.is_empty():
+        drop_candidate=_surface_drop_target(screen,drag_actor_id,true)
+        if not drop_candidate.is_empty():
+            if drop_candidate.has("new_marker"):
+                _confirm_imported_drop(drag_actor_id,drop_candidate.duplicate(true))
+            elif place_actor_on_surface(drag_actor_id,drop_candidate.id,drop_candidate.surface):
+                _message("Mannequin placed on the surface. Drag its body to reposition.")
+            else:_message("Surface placement blocked by a pinned contact.")
+    if allow_drop and not pointer_moved and pointer_started_at>0:
+        last_tap_time=Time.get_ticks_msec()
+        last_tap_position=screen
+    if pointer_moved and (dragging_joint or moving or dragging_render_camera):save_scene()
+    moving=false
+    orbiting=false
+    dragging_render_camera=false
+    dragging_joint=false
+    touch_pose_drag={}
+    pointer_joint=-1
+    pointer_started_at=0
+    pointer_moved=false
+    drag_actor_id=""
+    drop_candidate={}
+    _update_touch_targets()
 
 func _input(_event):
     if capturing or guide_batch_active:get_viewport().set_input_as_handled()
 
 func _unhandled_input(event):
     if capturing or guide_batch_active:return
+    if event is InputEventScreenTouch:
+        if event.pressed:
+            if not _stage_touch(event.position):return
+            touch_points[event.index]=event.position
+            if touch_points.size()==1:
+                primary_touch=event.index
+                var repeated=event.double_tap or (Time.get_ticks_msec()-last_tap_time<350 and event.position.distance_to(last_tap_position)<32)
+                _pointer_begin(event.position,repeated)
+            elif touch_points.size()==2:
+                _pointer_end(event.position,false)
+                var points=touch_points.values()
+                pinch_distance=maxf(1.0,points[0].distance_to(points[1]))
+                pinch_camera_distance=camera_distance
+        elif touch_points.has(event.index):
+            touch_points.erase(event.index)
+            if pinch_distance>0:
+                if touch_points.is_empty():pinch_distance=0;primary_touch=-1
+            elif event.index==primary_touch:
+                _pointer_end(event.position,not event.canceled)
+                primary_touch=-1
+        get_viewport().set_input_as_handled()
+        return
+    if event is InputEventScreenDrag:
+        if not touch_points.has(event.index):return
+        touch_points[event.index]=event.position
+        if pinch_distance>0 and touch_points.size()>=2:
+            var points=touch_points.values()
+            var distance=maxf(1.0,points[0].distance_to(points[1]))
+            camera_distance=pinch_camera_distance*pinch_distance/distance
+            _update_camera()
+        elif pinch_distance==0 and event.index==primary_touch:
+            _pointer_move(event.position,event.relative)
+        get_viewport().set_input_as_handled()
+        return
+    # Android mouse emulation is retained for the existing GUI buttons.
+    # Ignore emulated copies here so a touch never changes the scene twice.
+    if event.device==InputEvent.DEVICE_ID_EMULATION:return
     if event is InputEventMouseButton:
         if event.button_index==MOUSE_BUTTON_WHEEL_UP and event.pressed:camera_distance-=.4;_update_camera()
         elif event.button_index==MOUSE_BUTTON_WHEEL_DOWN and event.pressed:camera_distance+=.4;_update_camera()
         elif event.button_index==MOUSE_BUTTON_LEFT:
-            if event.pressed:
-                var from=camera.project_ray_origin(event.position)
-                var to=from+camera.project_ray_normal(event.position)*100
-                var hit=get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(from,to))
-                if hit.has("collider") and hit.collider.has_meta("director_camera_marker"):
-                    _set_render_camera_selected(true)
-                    var camera_ground=_ground_at(event.position,render_camera.position.y)
-                    if camera_ground!=null:
-                        drag_offset=render_camera.position-camera_ground
-                        dragging_render_camera=true
-                elif _try_begin_joint_drag(event.position):
-                    pass
-                elif hit.has("collider") and hit.collider.has_meta("director_id"):
-                    _select(str(hit.collider.get_meta("director_id")))
-                    var q=_find(selected_id)
-                    var g=_ground_at(event.position,q.node.position.y)
-                    if g!=null:drag_offset=q.node.position-g;moving=true
-                else:
-                    _set_render_camera_selected(false)
-                    orbiting=true
-            else:
-                moving=false
-                orbiting=false
-                dragging_render_camera=false
-                dragging_joint=false
-    elif event is InputEventMouseMotion:
-        if dragging_joint:
-            var joint=_selected_joint()
-            if joint.is_empty() or joint.item.get("locked_joints",{}).has(joint.name):
-                dragging_joint=false
-                return
-            var delta=event.position-joint_drag_start
-            var change=Quaternion(Vector3.UP,-delta.x*0.008)*Quaternion(Vector3.RIGHT,-delta.y*0.008)
-            joint.rig.set_bone_pose_rotation(joint.index,(joint_drag_original*change).normalized())
-            joint.rig.force_update_all_bone_transforms()
-            _sync_contacts()
-            _refresh_joint_controls()
-        elif dragging_render_camera:
-            var camera_ground=_ground_at(event.position,render_camera.position.y)
-            if camera_ground!=null:
-                render_camera.position=camera_ground+drag_offset
-                _sync_render_camera_marker()
-        elif moving:
-            var q=_find(selected_id)
-            if q.is_empty():return
-            var g=_ground_at(event.position,q.node.position.y)
-            if g!=null:move_item(selected_id,g+drag_offset)
-        elif orbiting:
-            camera_yaw-=event.relative.x*.008
-            camera_pitch+=event.relative.y*.008
-            _update_camera()
+            if event.pressed:_pointer_begin(event.position,event.double_click)
+            else:_pointer_end(event.position)
+    elif event is InputEventMouseMotion:_pointer_move(event.position,event.relative)
 
 func snapshot() -> Dictionary:
     _update_tracking()
@@ -1548,6 +1960,7 @@ func snapshot() -> Dictionary:
         var p=i.node.position
         rows.append({"id":i.id,"kind":i.kind,"preset":i.preset,"label":i.label,
             "position":[p.x,p.y,p.z],"rotation":[i.node.rotation_degrees.x,i.node.rotation_degrees.y,i.node.rotation_degrees.z],"scale":i.node.scale.x,"subject":i.get("subject",""),"reference":i.get("reference",""),"asset":i.get("asset",""),"bones":_bone_snapshot(i),"locked_joints":i.get("locked_joints",{}),"support":i.get("support",{}).duplicate(true)})
+        if i.kind=="actor" and i.has("joint_pins") and not i.joint_pins.is_empty():rows.back()["joint_pins"]=i.joint_pins.duplicate(true)
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
         if i.kind=="actor" and i.has("photo_points"):rows.back()["photo_points"]=i.photo_points.duplicate()
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
@@ -1601,6 +2014,7 @@ func restore_snapshot(data: Dictionary) -> bool:
         q.node.rotation_degrees=Vector3(angles[0],angles[1],angles[2]);q.node.scale=Vector3.ONE*float(row.get("scale",1))
         q["subject"]=row.get("subject","");q["reference"]=row.get("reference","");q["support"]=row.get("support",{}).duplicate(true);q["locked_joints"]=row.get("locked_joints",{})
         _apply_bones(q,row.get("bones",{}))
+        if row.has("joint_pins"):q.joint_pins=row.joint_pins.duplicate(true)
         if row.has("face"):_set_actor_face(q,row.face)
         if row.has("photo_points"):_restore_photo_points(q,row.photo_points)
         if row.has("wardrobe"):_set_actor_wardrobe(id,row.wardrobe)
@@ -2443,10 +2857,20 @@ func _apply_joint_rotation() -> void:
     if joint_controls_updating:return
     var joint=_selected_joint()
     if joint.is_empty() or joint.item.get("locked_joints",{}).has(joint.name):return
+    var original=joint.rig.get_bone_pose_rotation(joint.index)
+    var root_transform: Transform3D=joint.item.node.global_transform
     var angles=Vector3(deg_to_rad(joint_rotation[0].value),deg_to_rad(joint_rotation[1].value),deg_to_rad(joint_rotation[2].value))
     joint.rig.set_bone_pose_rotation(joint.index,Basis.from_euler(angles).get_rotation_quaternion())
     joint.rig.force_update_all_bone_transforms()
     _sync_contacts()
+    if not TouchPose.pins_match(joint.rig,joint.item.get("joint_pins",{})):
+        joint.rig.set_bone_pose_rotation(joint.index,original)
+        joint.item.node.global_transform=root_transform
+        joint.rig.force_update_all_bone_transforms()
+        _sync_contacts()
+        _refresh_joint_controls()
+        _message("This rotation would move a pinned joint.")
+        return
     # A manually adjusted joint is project state, not a transient preview.
     # Preserve it before Android can reclaim the editor process.
     if not save_scene():
@@ -2456,7 +2880,9 @@ func _toggle_joint_lock() -> void:
     var joint=_selected_joint()
     if joint.is_empty():return
     var locks=joint.item.get("locked_joints",{}).duplicate()
-    if locks.has(joint.name):locks.erase(joint.name)
+    if locks.has(joint.name):
+        locks.erase(joint.name)
+        if joint.item.has("joint_pins"):joint.item.joint_pins.erase(joint.name)
     else:locks[joint.name]=true
     joint.item["locked_joints"]=locks
     _refresh_joint_controls()
@@ -2511,7 +2937,7 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     var actor=_find(actor_id);var prop=_find(prop_id)
     if actor.is_empty() or actor.get("kind")!="actor" or prop.is_empty():return false
     var mode=ContactPose.support_mode(prop)
-    if mode.is_empty():return false
+    if mode.is_empty() or not actor.get("joint_pins",{}).is_empty():return false
     if prop.preset in ContactPose.CUSTOM_SUPPORTS and not _support_surface_matches(prop.node,prop.support_marker):return false
     var rig=_rig(actor)
     if rig==null:return false
@@ -2542,11 +2968,9 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
             rig.set_bone_pose_position(locked_index,locked_poses[bone_name][1])
     rig.force_update_all_bone_transforms()
     var support_basis=prop.node.global_basis.orthonormalized()
-    var height=.54 if lying else (.505 if prop.preset=="Chair" else .48)
-    var local_anchor=Vector3(0,height+.10,.12 if lying else -.07)
-    if prop.preset in ContactPose.CUSTOM_SUPPORTS:
-        support_basis*=Basis(ContactPose.rotation(prop.support_marker.rotation))
-        local_anchor=ContactPose.marker_anchor(prop.support_marker)
+    var marker=ContactPose.support_surface(prop)
+    var local_anchor=ContactPose.marker_anchor(marker)
+    support_basis*=Basis(ContactPose.rotation(marker.rotation))
     if lying:support_basis*=Basis(Vector3.RIGHT,-PI/2.0)
     actor.node.global_basis=support_basis.scaled(Vector3.ONE*actor.node.scale.x)
     var anchor=prop.node.to_global(local_anchor)
@@ -3177,6 +3601,9 @@ func _apply_pose_instruction(item: Dictionary,text: String) -> void:
                 _message("Facial expression changed, but project recovery save failed.")
             else:
                 _message("Facial expression changed for "+item.label+" only. Body, wardrobe and identity preserved.")
+        return
+    if not item.get("joint_pins",{}).is_empty():
+        _message("Release world-position locks before applying a new text body pose. Facial expressions remain editable.")
         return
     if _reach_instruction(item,instruction):return
     var ground=RegEx.new()

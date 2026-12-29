@@ -5,7 +5,7 @@ const HANDS=["left","right"]
 const PhotoProp=preload("res://photo_prop.gd")
 const CUSTOM_SUPPORTS=["Custom",PhotoProp.PRESET]
 const HANDHELD=["Ball","Baseball bat","Spatula","Custom",PhotoProp.PRESET]
-const SUPPORTS=["Chair","Bed","Couch"]
+const SUPPORTS=["Chair","Bed","Couch","Table","Box"]
 
 static func _number(v: Variant,limit: float) -> bool:
     return (v is int or v is float) and is_finite(float(v)) and absf(float(v))<=limit
@@ -53,6 +53,22 @@ static func support_mode(prop: Dictionary) -> String:
     if prop.get("preset") in SUPPORTS:return "lying" if prop.preset=="Bed" else "seated"
     return ""
 
+# Built-in furniture uses the actual seat/mattress height. Imported
+# geometry retains its authored support frame and clearance.
+static func support_surface(prop: Dictionary) -> Dictionary:
+    var mode=support_mode(prop)
+    if mode.is_empty():return {}
+    if prop.preset in CUSTOM_SUPPORTS:return prop.support_marker.duplicate(true)
+    var heights={"Chair":.505,"Bed":.54,"Couch":.48,"Table":.795,"Box":.42}
+    return {"mode":mode,"surface":[0,heights[prop.preset],.12 if mode=="lying" else -.07],"rotation":[0,0,0,1],"clearance":.10}
+
+static func valid_pins(v: Variant) -> bool:
+    if not v is Dictionary or v.size()>160:return false
+    for name in v:
+        var p=v[name]
+        if not name is String or name.is_empty() or not p is Dictionary or not valid_point(p.get("position")) or not valid_rotation(p.get("rotation")):return false
+    return true
+
 static func locked_support(v: Variant) -> bool:
     return v is Dictionary and v.get("locked") is bool and v.locked
 
@@ -62,6 +78,12 @@ static func valid_scene(scene: Variant) -> bool:
     for item in scene.items:
         if not item is Dictionary or not PhotoProp.valid_row(item):return false
         if item.get("id") is String:rows[item.id]=item
+        if item.has("joint_pins"):
+            if item.get("kind")!="actor" or not valid_pins(item.joint_pins):return false
+            var locks=item.get("locked_joints",{})
+            if not locks is Dictionary:return false
+            for name in item.joint_pins:
+                if not locks.has(name):return false
         if item.has("support_marker"):
             if item.get("kind")!="prop" or item.get("preset") not in CUSTOM_SUPPORTS or not valid_support_marker(item.support_marker):return false
         var support=item.get("support",{})
@@ -84,7 +106,13 @@ static func valid_scene(scene: Variant) -> bool:
         if locked_support(support):
             var prop=rows.get(support.id,{})
             if support.mode!=support_mode(prop):return false
-            if prop.preset in CUSTOM_SUPPORTS and point(support.anchor).distance_to(marker_anchor(prop.support_marker))>0.0001:return false
+            if prop.preset in CUSTOM_SUPPORTS or support.has("surface_offset"):
+                var marker=support_surface(prop)
+                var offset=support.get("surface_offset",[0,0,0])
+                if marker.is_empty() or not valid_point(offset):return false
+                var delta=point(offset)
+                if absf(delta.dot(Basis(rotation(marker.rotation)).y))>.001:return false
+                if point(support.anchor).distance_to(marker_anchor(marker)+delta)>.001:return false
     return true
 
 # GLTF/Godot may sanitize Mixamo's colon into an underscore or remove it.

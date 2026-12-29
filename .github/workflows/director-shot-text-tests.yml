@@ -14,6 +14,8 @@ on:
       - 'NightmareDirector/face_registration.gd'
       - 'NightmareDirector/pose_text_scope.gd'
       - 'NightmareDirector/contact_pose.gd'
+      - 'NightmareDirector/touch_pose.gd'
+      - 'NightmareDirector/touch_pose_overlay.gd'
       - 'NightmareDirector/photo_prop.gd'
       - 'NightmareDirector/studio_environment.gd'
       - 'NightmareDirector/studio_*.gdshader'
@@ -71,6 +73,13 @@ jobs:
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/pose_instruction_test.gd
       - name: Run locked support and handheld contact regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/contact_pose_test.gd
+      - name: Verify actual touch posing, limb coordination, pinned contacts and furniture drops
+        run: |
+          set -euo pipefail
+          timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/touch_pose_test.gd 2>&1 | tee /tmp/director_touch.log
+          grep -F DIRECTOR_TOUCH_LIMB_LOCK_AND_PINCH_PASSED /tmp/director_touch.log
+          grep -F DIRECTOR_TOUCH_SURFACE_DROP_REPOSITION_PASSED /tmp/director_touch.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_touch.log; then exit 1; fi
       - name: Run isolated shot camera selection and aspect regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_camera_test.gd
       - name: Run Director checkpoint persistence and recovery regressions
