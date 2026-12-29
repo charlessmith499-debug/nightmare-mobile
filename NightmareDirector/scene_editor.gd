@@ -1059,7 +1059,7 @@ func add_actor(preset: String, pos = null, id = "", label = "") -> String:
 # topology overlay. Only materials change; GLB geometry, skeleton and skinning stay intact.
 func _apply_actor_wireframe(actor: Node3D) -> void:
     var shader=Shader.new()
-    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_back, depth_draw_never; void fragment() { ALBEDO = vec3(0.71, 0.81, 0.90); ALPHA = 0.78; }"
+    shader.code="shader_type spatial; render_mode wireframe, unshaded, cull_back, depth_draw_never; void fragment() { ALBEDO = vec3(0.749, 0.843, 0.898); ALPHA = 0.85; }"
     var wire_material=ShaderMaterial.new()
     wire_material.shader=shader
     var body_material=StandardMaterial3D.new()
@@ -1793,6 +1793,10 @@ func _confirm_imported_drop(actor_id: String,target: Dictionary) -> void:
     var project=project_id
     menu.id_pressed.connect(func(choice: int):
         if choice not in [0,1] or project_id!=project:return
+        var actor=_find(actor_id)
+        if actor.is_empty() or not actor.get("joint_pins",{}).is_empty():
+            _message("Release pinned joints before placing the mannequin on another surface.")
+            return
         var marker={"mode":"seated" if choice==0 else "lying","surface":ContactPose.point_array(target.surface),"rotation":target.new_marker,"clearance":.10}
         if set_support_marker(target.id,marker) and place_actor_on_surface(actor_id,target.id,target.surface):
             save_scene()

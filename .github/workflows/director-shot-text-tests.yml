@@ -79,6 +79,7 @@ jobs:
           timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/touch_pose_test.gd 2>&1 | tee /tmp/director_touch.log
           grep -F DIRECTOR_TOUCH_LIMB_LOCK_AND_PINCH_PASSED /tmp/director_touch.log
           grep -F DIRECTOR_TOUCH_SURFACE_DROP_REPOSITION_PASSED /tmp/director_touch.log
+          grep -F DIRECTOR_TOUCH_IMPORTED_SURFACE_DROP_PASSED /tmp/director_touch.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_touch.log; then exit 1; fi
       - name: Run isolated shot camera selection and aspect regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_camera_test.gd
@@ -136,6 +137,12 @@ jobs:
           grep -F DIRECTOR_PHOTO_PROP_PIXELS_PASSED /tmp/director_photo_prop.log
           grep -F DIRECTOR_PHOTO_PROP_INTERACTION_AND_PERSISTENCE_PASSED /tmp/director_photo_prop.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_photo_prop.log; then exit 1; fi
+      - name: Check actual yellow selection and black locks on rendered mannequins
+        run: |
+          set -euo pipefail
+          timeout 45s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/touch_pose_graphics_test.gd 2>&1 | tee /tmp/director_touch_graphics.log
+          grep -F DIRECTOR_TOUCH_VISUAL_MARKERS_PASSED /tmp/director_touch_graphics.log
+          if grep -Ei 'SCRIPT ERROR|SHADER ERROR|Parse Error|Assertion failed' /tmp/director_touch_graphics.log; then exit 1; fi
       - name: Verify dance studio oak floor, live mirror and background photo guide pixels
         run: |
           set -euo pipefail
