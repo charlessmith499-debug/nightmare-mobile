@@ -16,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -302,6 +303,12 @@ fun DirectorBridgePanel(
         val needed = bridge.permissionToRequest()
         if (needed != null) permission.launch(needed) else bridge.discover()
     }
+    // Opening this opt-in bridge panel starts discovery automatically.
+    // A connected or recovering session must never be interrupted by scanning.
+    LaunchedEffect(bridge) {
+        if (!bridge.connected && bridge.state != "connecting_group" &&
+            bridge.state != "waiting_for_group") discover()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Nightmare Director") },
@@ -343,7 +350,11 @@ fun DirectorBridgePanel(
                     enabled = !bridge.connected,
                     singleLine = true,
                 )
-                StudioOutlinedButton(onClick = { discover() }, enabled = !bridge.connected, modifier = Modifier.fillMaxWidth()) {
+                StudioOutlinedButton(
+                    onClick = { discover() },
+                    enabled = !bridge.connected && bridge.state != "connecting_group" && bridge.state != "waiting_for_group",
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text("Find Wi-Fi Direct devices")
                 }
                 for (device in bridge.devices) {
