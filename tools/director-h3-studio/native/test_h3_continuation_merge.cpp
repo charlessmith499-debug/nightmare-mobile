@@ -13,7 +13,9 @@ int main() {
     i.has_latent_file = true;
     i.exact_overlap_assembler = true;
     i.identity_count = 2;
-    i.timed_guide_count = 3;
+    const int32_t guides[] = {28, 40};
+    i.timed_guide_count = 2;
+    i.timed_guide_frames = guides;
     i.has_start_image = i.has_end_image = true;
     i.audio_enabled = i.previous_audio_enabled = i.audio_latents_present = true;
     auto ok = validate_continuation(i);
@@ -30,4 +32,10 @@ int main() {
     i.audio_latents_present = true;
     i.overlap_frames = 7;
     assert(validate_continuation(i).mode == MergeMode::Reject);
+    i.overlap_frames = 22;
+    const int32_t conflicting[] = {18, 40};
+    i.timed_guide_frames = conflicting;
+    assert(validate_continuation(i).mode == MergeMode::Reject);
+    i.timed_guide_frames = guides;
+    assert(validate_continuation(i).mode == MergeMode::Continue);
 }
