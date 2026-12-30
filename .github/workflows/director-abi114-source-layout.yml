@@ -1,0 +1,62 @@
+name: Recover production H3 Studio ABI114 source layout (no APK)
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - '.github/workflows/director-abi114-source-layout.yml'
+permissions:
+  contents: read
+jobs:
+  recover-layout:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4
+          path: studio
+          fetch-depth: 0
+      - name: Reconstruct pinned production core source without packaging
+        working-directory: studio
+        run: |
+          set -euo pipefail
+          git restore --source=8f711ff11481d9c2a6e36ea55ccdd4a28c0aaa86 --worktree -- tools/h3_camera_integration.py tools/h3_android706.patch app/src/main/java/com/abrah/nightmare/npu/H3RejectedEnding.kt app/src/test/java/com/abrah/nightmare/npu/H3RejectedEndingTest.kt
+          for p in backend-patches/dit/spike-h3-av-core-abi112.patch backend-patches/dit/spike-h3-av-android-abi112.patch backend-patches/dit/spike-h3-av-soundtrack-android.patch backend-patches/dit/spike-h3-av-soundtrack-export.patch backend-patches/dit/spike-h3-av-compressed-audio.patch backend-patches/dit/spike-h3-av-soundtrack-picker.patch backend-patches/dit/spike-h3-av-audio-prompt.patch backend-patches/dit/spike-h3-av-bundled-test-engine.patch; do
+            git apply --check "$p"
+            git apply "$p"
+          done
+          python3 tools/h3_handoff_abi113.py app .
+          python3 tools/h3_camera_integration.py .
+          python3 tools/h3_ref2v_integration.py .
+          python3 tools/h3_ref2v_schedule_integration.py .
+          python3 tools/h3_ref2v_fusion_integration.py .
+          python3 tools/h3_reference_fidelity_integration.py .
+          python3 tools/package700.py
+          python3 tools/h3_guides.py core .
+          git apply --check tools/h3_android706.patch
+          git apply tools/h3_android706.patch
+      - name: Verify real reconstructed ABI layout and preserve source evidence
+        working-directory: studio
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re,hashlib,json
+          p=Path('backend/src/DitEngine.h')
+          s=p.read_text()
+          m=re.search(r'^#define DIT_ENGINE_ABI_VERSION\s+(\d+)',s,re.M)
+          if not m: raise SystemExit('Production ABI macro missing')
+          struct=re.search(r'typedef struct\s*\{([^{}]+)\}\s*dit_video_params\s*;',s,re.S)
+          if not struct: raise SystemExit('Video struct not found')
+          fields=[line.strip() for line in struct.group(1).splitlines() if line.strip() and not line.lstrip().startswith('//')]
+          report={'source':'61ed272afbfc25e8e55ad8d0c1bded090a97a3d4','production_package':'8f711ff11481d9c2a6e36ea55ccdd4a28c0aaa86','abi':int(m.group(1)),'header_sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'video_fields':fields}
+          Path('../abi114-source-layout.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          if report['abi']!=114: raise SystemExit('Reconstructed historical source does not match ABI114; do not append ABI115')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: historical-production-abi-layout
+          path: abi114-source-layout.json
+          if-no-files-found: ignore
