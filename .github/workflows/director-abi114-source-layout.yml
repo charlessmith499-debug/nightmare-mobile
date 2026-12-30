@@ -54,6 +54,36 @@ jobs:
           print(json.dumps(report,indent=2))
           if report['abi']!=114: raise SystemExit('Reconstructed historical source does not match ABI114; do not append ABI115')
           PY
+      - uses: actions/checkout@v4
+        with:
+          path: director
+      - name: Compile verified ABI115 append-only native interface
+        run: |
+          set -euo pipefail
+          cp studio/backend/src/DitEngine.h "$RUNNER_TEMP/DitEngine114.h"
+          python3 director/backend/tests/director_abi115_production_header.py studio/backend/src/DitEngine.h
+          cat > "$RUNNER_TEMP/abi115_layout.cpp" <<'CPP'
+          #include <cstddef>
+          #include <type_traits>
+          #include "DitEngine114.h"
+          constexpr size_t original_size = sizeof(dit_video_params);
+          constexpr size_t original_tail = offsetof(dit_video_params, studio_handoff_dir);
+          #undef DITENGINE_H
+          #undef DIT_ENGINE_ABI_VERSION
+          #define dit_video_params dit_video_params_115
+          #include "DitEngine.h"
+          #undef dit_video_params
+          static_assert(DIT_ENGINE_ABI_VERSION == 115, "ABI115 version required");
+          static_assert(offsetof(dit_video_params_115, studio_handoff_dir) == original_tail, "ABI114 prefix changed");
+          static_assert(offsetof(dit_video_params_115, keep_latents_path) >= original_size, "ABI115 fields overlap ABI114");
+          static_assert(offsetof(dit_video_params_115, continue_latents_path) > offsetof(dit_video_params_115, keep_latents_path), "Continuation fields reordered");
+          static_assert(sizeof(dit_video_params_115) > original_size, "ABI115 must extend ABI114");
+          int main() { return 0; }
+          CPP
+          cp studio/backend/src/DitEngine.h "$RUNNER_TEMP/DitEngine.h"
+          c++ -std=c++17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" "$RUNNER_TEMP/abi115_layout.cpp" -o "$RUNNER_TEMP/abi115_layout"
+          "$RUNNER_TEMP/abi115_layout"
+          echo ABI115_PRODUCTION_HEADER_COMPILED
       - uses: actions/upload-artifact@v4
         if: always()
         with:
