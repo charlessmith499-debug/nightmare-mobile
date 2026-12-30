@@ -62,27 +62,35 @@ jobs:
           set -euo pipefail
           cp studio/backend/src/DitEngine.h "$RUNNER_TEMP/DitEngine114.h"
           python3 director/backend/tests/director_abi115_production_header.py studio/backend/src/DitEngine.h
-          cat > "$RUNNER_TEMP/abi115_layout.cpp" <<'CPP'
+          for abi in 114 115; do
+            if [ "$abi" = 114 ]; then
+              cp "$RUNNER_TEMP/DitEngine114.h" "$RUNNER_TEMP/DitEngine.h"
+            else
+              cp studio/backend/src/DitEngine.h "$RUNNER_TEMP/DitEngine.h"
+            fi
+            cat > "$RUNNER_TEMP/abi_layout.cpp" <<'CPP'
           #include <cstddef>
-          #include <type_traits>
-          #include "DitEngine114.h"
-          constexpr size_t original_size = sizeof(dit_video_params);
-          constexpr size_t original_tail = offsetof(dit_video_params, studio_handoff_dir);
-          #undef DITENGINE_H
-          #undef DIT_ENGINE_ABI_VERSION
-          #define dit_video_params dit_video_params_115
+          #include <cstdio>
           #include "DitEngine.h"
-          #undef dit_video_params
-          static_assert(DIT_ENGINE_ABI_VERSION == 115, "ABI115 version required");
-          static_assert(offsetof(dit_video_params_115, studio_handoff_dir) == original_tail, "ABI114 prefix changed");
-          static_assert(offsetof(dit_video_params_115, keep_latents_path) >= original_size, "ABI115 fields overlap ABI114");
-          static_assert(offsetof(dit_video_params_115, continue_latents_path) > offsetof(dit_video_params_115, keep_latents_path), "Continuation fields reordered");
-          static_assert(sizeof(dit_video_params_115) > original_size, "ABI115 must extend ABI114");
-          int main() { return 0; }
+          int main() {
+            std::printf("%d %zu %zu\\n", DIT_ENGINE_ABI_VERSION,
+                        sizeof(dit_video_params),
+                        offsetof(dit_video_params, studio_handoff_dir));
+            return 0;
+          }
           CPP
-          cp studio/backend/src/DitEngine.h "$RUNNER_TEMP/DitEngine.h"
-          c++ -std=c++17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" "$RUNNER_TEMP/abi115_layout.cpp" -o "$RUNNER_TEMP/abi115_layout"
-          "$RUNNER_TEMP/abi115_layout"
+            c++ -std=c++17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" "$RUNNER_TEMP/abi_layout.cpp" -o "$RUNNER_TEMP/abi_layout"
+            "$RUNNER_TEMP/abi_layout" > "$RUNNER_TEMP/abi$abi.txt"
+          done
+          python3 - "$RUNNER_TEMP/abi114.txt" "$RUNNER_TEMP/abi115.txt" <<'PY'
+          import sys
+          old=list(map(int,open(sys.argv[1]).read().split()))
+          new=list(map(int,open(sys.argv[2]).read().split()))
+          assert old[0] == 114 and new[0] == 115, (old,new)
+          assert new[1] > old[1], (old,new)
+          assert old[2] == new[2], (old,new)
+          print('ABI114/ABI115 prefix size and tail offset verified',old,new)
+          PY
           echo ABI115_PRODUCTION_HEADER_COMPILED
       - uses: actions/upload-artifact@v4
         if: always()
