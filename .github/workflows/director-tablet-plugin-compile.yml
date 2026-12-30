@@ -6,6 +6,7 @@ on:
     paths:
       - 'NightmareDirector/android_wifi_direct_plugin/**'
       - '.github/workflows/director-tablet-plugin-compile.yml'
+      - 'tools/director_photo/**'
 permissions:
   contents: read
 jobs:
@@ -28,3 +29,16 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
       - name: Compile pinned Godot Android plugin and test native picker lifecycle without assembling an APK
         run: gradle -p NightmareDirector/android_wifi_direct_plugin compileDebugKotlin testDebugUnitTest -PGODOT_ANDROID_VERSION=4.4.1.stable --no-daemon --stacktrace
+
+  photo-model-inference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify pinned local models on real photograph inputs
+        run: |
+          python -m pip install --disable-pip-version-check numpy pillow onnxruntime scikit-image
+          python tools/director_photo/verify_models.py

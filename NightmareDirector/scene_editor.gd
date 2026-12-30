@@ -1096,6 +1096,14 @@ func _apply_actor_wireframe(actor: Node3D) -> void:
     var fine_wire=AnatomyDisplay.head_wire()
     for mesh_node in actor.find_children("*","MeshInstance3D",true,false):
         if mesh_node.mesh!=null:
+            # Imported/exported Godot scenes can omit the default skeleton
+            # NodePath. Bind only to this mesh's existing ancestor rig;
+            # never attach a skinned garment or face to a different actor.
+            if mesh_node.skin!=null and not mesh_node.get_node_or_null(mesh_node.skeleton) is Skeleton3D:
+                var ancestor: Node=mesh_node.get_parent()
+                while ancestor!=null and not ancestor is Skeleton3D and ancestor!=actor:
+                    ancestor=ancestor.get_parent()
+                if ancestor is Skeleton3D:mesh_node.skeleton=mesh_node.get_path_to(ancestor)
             mesh_node.material_override=body_material
             # Only the retained facial mesh uses its own fine original
             # topology. The anatomical body has sparse actual quad edges.

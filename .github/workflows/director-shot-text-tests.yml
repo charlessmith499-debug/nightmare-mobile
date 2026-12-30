@@ -143,7 +143,7 @@ jobs:
       - name: Verify closed photo reconstruction GLB, preserved skinning and real editor integration
         run: |
           set -euo pipefail
-          timeout 90s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/photo_reconstruction_test.gd 2>&1 | tee /tmp/director_reconstruction.log
+          timeout 90s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/photo_reconstruction_test.gd 2>&1 | tee /tmp/director_reconstruction.log
           grep -F DIRECTOR_3D_MESH_AND_RIGGED_PHOTO_TEXTURE_PASSED /tmp/director_reconstruction.log
           grep -F DIRECTOR_PHOTO_EDITOR_INTEGRATION_PASSED /tmp/director_reconstruction.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_reconstruction.log; then exit 1; fi
