@@ -6,6 +6,10 @@ const Exchange=preload("res://shot_exchange.gd")
 const Media=preload("res://director_media_transfer.gd")
 
 class GalleryDouble extends RefCounted:
+    signal android_file_selected(path: String)
+    signal android_file_cancelled
+    signal android_file_saved
+    signal android_file_error(message: String,terminal: bool)
     var role=""
     func pick_android_file(value: String):role=value
 

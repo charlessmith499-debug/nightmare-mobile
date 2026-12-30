@@ -4,6 +4,18 @@ const FacePose=preload("res://facial_pose.gd")
 const ContactPose=preload("res://contact_pose.gd")
 # Headless application integration: real scene, real actor skeleton, persistence,
 # UI wiring, and safe non-Android bridge initialization. No APK or phone required.
+class BluetoothDouble extends RefCounted:
+    signal bluetooth_ready
+    signal bluetooth_status(message: String)
+    signal bluetooth_error(message: String)
+    var token=""
+    var stopped=false
+    func start_bluetooth_bridge(value: String):
+        token=value
+        bluetooth_ready.emit()
+    func stop_bluetooth_bridge():
+        stopped=true
+
 func _initialize() -> void:
     call_deferred("_run")
 
@@ -599,6 +611,20 @@ func _run() -> void:
     assert(editor.bridge_token.is_empty() and not editor.bridge_pairing_requested)
     editor._wifi_direct_group_ready("127.0.0.1",true) # delayed Android callback
     assert(not editor.wifi_direct_ready and not editor.director_bridge.server.is_listening())
+    # Same native signal and method surface as the Android plugin; verify
+    # that Connect starts the private server and no Wi-Fi group is needed.
+    var bluetooth=BluetoothDouble.new()
+    editor.wifi_direct=bluetooth
+    bluetooth.bluetooth_ready.connect(editor._bluetooth_ready)
+    editor._connect_bridge()
+    assert(editor.bridge_wanted and editor.wifi_direct_ready)
+    assert(not editor.wifi_direct_wanted and editor.wifi_direct_address.is_empty())
+    assert(editor.director_bridge.server.is_listening() and bluetooth.token==editor.bridge_token)
+    assert(bluetooth.token.length()==48)
+    editor._disconnect_bridge()
+    assert(bluetooth.stopped and not editor.director_bridge.server.is_listening() and editor.bridge_token.is_empty())
+    editor.wifi_direct=null
+    print("DIRECTOR_BLUETOOTH_EDITOR_CONNECT_PASSED")
     print("DIRECTOR_EDITOR_INTEGRATION_PASSED")
     editor.queue_free()
     quit(0)
