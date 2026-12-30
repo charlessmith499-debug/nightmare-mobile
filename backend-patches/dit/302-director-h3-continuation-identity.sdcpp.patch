@@ -1,6 +1,6 @@
 --- a/src/pipeline/video.cpp
 +++ b/src/pipeline/video.cpp
-@@ -499,5 +499,5 @@
+@@ -499,6 +499,6 @@
                                 identities != sd_vid_gen_params->ref_images_count ||
                                 sd_vid_gen_params->ref_videos_count || sd_vid_gen_params->ref_audios_count ||
 -                               start_image.empty() || end_image.empty())) {
