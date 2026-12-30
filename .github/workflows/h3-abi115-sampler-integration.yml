@@ -1,0 +1,34 @@
+name: H3 ABI115 production sampler integration (no APK)
+on:
+  workflow_dispatch:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'backend/tests/director_abi115_sampler_series.sh'
+      - 'backend-patches/dit/301-h3-continue-abi115-upstream.sdcpp.patch'
+      - 'backend-patches/dit/302-director-h3-continuation-identity.sdcpp.patch'
+      - '.github/workflows/h3-abi115-sampler-integration.yml'
+permissions:
+  contents: read
+jobs:
+  native-sampler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nightmare
+      - name: Checkout pinned production engine with native submodules
+        run: |
+          git clone --depth 1 --branch v3.0.0-alpha.4 https://github.com/xororz/local-dream.git local-dream
+          test "$(git -C local-dream rev-parse HEAD)" = 18be9aa6e8365d6efb9601acf7c13f7147214aa7
+          git -C local-dream submodule update --init --recursive --depth 1 app/src/main/cpp/3rdparty/stable-diffusion.cpp
+          test "$(git -C local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp rev-parse HEAD)" = 35a3d48b23581d2be7c3ad95e92f34662bb5f305
+          git -C local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp submodule update --init --depth 1 ggml
+          test "$(git -C local-dream/app/src/main/cpp/3rdparty/stable-diffusion.cpp/ggml rev-parse HEAD)" = f8758628270072da26ad44baf5e189d4695d9800
+      - name: Apply complete production NPU patch lineage and compile actual native sampler and DiT objects
+        run: |
+          set -euo pipefail
+          cd nightmare
+          bash -n backend/tests/director_abi115_sampler_series.sh
+          bash backend/tests/director_abi115_sampler_series.sh "$GITHUB_WORKSPACE/local-dream"
