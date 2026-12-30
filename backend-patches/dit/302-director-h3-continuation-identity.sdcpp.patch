@@ -1,0 +1,15 @@
+--- a/src/pipeline/video.cpp
++++ b/src/pipeline/video.cpp
+@@ -499,7 +499,7 @@
+                                identities != sd_vid_gen_params->ref_images_count ||
+                                sd_vid_gen_params->ref_videos_count || sd_vid_gen_params->ref_audios_count ||
+-                               start_image.empty() || end_image.empty())) {
++                               (start_image.empty() && !continues) || end_image.empty())) {
+                 LOG_ERROR("invalid Director identity inputs");
+                 return std::nullopt;
+             }
+@@ -720,7 +720,7 @@
+-            if ((!has_references || identities) && !add_keyframe(start_image, 0, "start")) {
++            if ((!has_references || identities) && !continues && !add_keyframe(start_image, 0, "start")) {
+                 return std::nullopt;
+             }
