@@ -1,5 +1,5 @@
 name: Nightmare Director Android Wi-Fi Direct build
-# Full-feature approval gate: APK builds require an explicit manual dispatch.
+# December 29 approved corrected-source packaging, with pinned verification gates.
 on:
   push:
     branches: [nightmare-director-wifidirect-build]
@@ -39,11 +39,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_source_sha || github.sha }}
           APPROVAL: ${{ inputs.approval || 'ALL APPROVED FEATURES VERIFIED' }}
-          GODOT_RUN: ${{ inputs.godot_run || '52401474671' }}
-          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run || '52351303353' }}
+          GODOT_RUN: ${{ inputs.godot_run || '52591594058' }}
+          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run || '52564648286' }}
         run: |
           bash tools/director_package_gate.sh tablet
-          git diff --exit-code 84e5b00b09aba1877b25c8530b8e9bd9a68cfd44 HEAD -- NightmareDirector tools/director_package_gate.sh
+          git diff --exit-code a1253bb52a6575650fea995c1eedc29211d9d882 HEAD -- . ':!.github/workflows/nightmare-director-phone-android.yml' ':!.github/workflows/nightmare-director-android.yml'
       - name: Require Director project before build
         run: |
           test -f NightmareDirector/project.godot
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: NightmareDirector-WiFiDirect-debug-apk
-          run-id: 51160849456
+          run-id: 52404622341
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prior-tablet
       - name: Recover signer from last successful tablet APK
@@ -143,6 +143,11 @@ jobs:
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
           [[ "$actual" =~ ^[0-9a-fA-F]{64}$ ]]
           echo "fingerprint=$actual" >> "$GITHUB_OUTPUT"
+          badging="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk")"
+          grep -F "package: name='org.nightmare.director.rev23'" <<<"$badging"
+          old="$(sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p" <<<"$badging")"
+          [[ "$old" =~ ^[1-9][0-9]*$ ]]
+          echo "version_code=$((old + 1))" >> "$GITHUB_OUTPUT"
       - name: Require the existing tablet signing key
         env:
           EXPECTED_SIGNER: ${{ inputs.expected_signer || steps.prior_signer.outputs.fingerprint }}
@@ -152,6 +157,24 @@ jobs:
           test -s "$KEYSTORE" || { echo "Existing tablet signing key unavailable; do not replace it." >&2; exit 1; }
           actual="$(keytool -exportcert -keystore "$KEYSTORE" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
           test "$actual" = "${EXPECTED_SIGNER,,}"
+      - name: Stage next tablet in-place version code
+        working-directory: NightmareDirector
+        env:
+          NEXT_VERSION: ${{ steps.prior_signer.outputs.version_code }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+          p = Path("export_presets.cfg")
+          text = p.read_text()
+          code = int(os.environ["NEXT_VERSION"])
+          assert code > 1
+          if re.search(r"(?m)^version/code=", text):
+              text = re.sub(r"(?m)^version/code=.*$", f"version/code={code}", text)
+          else:
+              text = text.replace("[preset.0.options]\n", f"[preset.0.options]\nversion/code={code}\n", 1)
+          p.write_text(text)
+          PY
       - name: Export Android debug APK
         working-directory: NightmareDirector
         run: |
@@ -189,8 +212,9 @@ jobs:
           report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
           test "$actual" = "${EXPECTED_SIGNER,,}"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='org.nightmare.director.rev23'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='org.nightmare.director.rev23' versionCode='${{ steps.prior_signer.outputs.version_code }}'"
           (cd build && sha256sum NightmareDirector-debug.apk > SHA256SUMS)
+          echo "$GITHUB_SHA" > build/package-source.txt
       - uses: actions/upload-artifact@v4
         if: success()
         with:
@@ -198,4 +222,5 @@ jobs:
           path: |
             NightmareDirector/build/NightmareDirector-debug.apk
             NightmareDirector/build/SHA256SUMS
+            NightmareDirector/build/package-source.txt
           if-no-files-found: error
