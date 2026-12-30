@@ -2542,7 +2542,10 @@ func _pick_file(role: String, gallery_only: bool=false):
         menu.add_item("Samsung Gallery",0)
         var photos=timeline.source_workflow.photos.duplicate(true)
         for i in range(photos.size()):
-            menu.add_icon_item(_actor_reference_thumbnail(photos[i].asset),"Workflow photo: "+str(photos[i].node),i+1)
+            var label=PhoneWorkflow.photo_label(timeline.source_workflow.graph,photos[i].node)
+            var thumb=_actor_reference_thumbnail(photos[i].asset)
+            if thumb!=null:menu.add_icon_item(thumb,label,i+1)
+            else:menu.add_item(label,i+1)
         menu.id_pressed.connect(func(choice:int):
             if choice==0:
                 _pick_file(role,true)
@@ -5150,15 +5153,18 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
     scene.studio=Studio.defaults(false)
     scene.next_id=1
     scene.shot_camera.erase("track")
-    var candidate=Timeline.new()
-    if not PhoneWorkflow.populate(candidate,graph,scene):
-        _message("Workflow prompt could not be converted; current project unchanged.")
-        return
     var photos=[]
     for image in payload.get("images",[]):
         var asset=_store_asset(Marshalls.base64_to_raw(image.base64),"png")
         if asset.is_empty():_message("Unable to save workflow photos.");return
         photos.append({"node":image.node,"asset":asset})
+        if "reference_environment" in spec.roles.get(image.node,[]):
+            scene.background=asset
+            scene.studio=Studio.defaults(true)
+    var candidate=Timeline.new()
+    if not PhoneWorkflow.populate(candidate,graph,scene):
+        _message("Workflow prompt could not be converted; current project unchanged.")
+        return
     candidate.source_workflow={"name":str(payload.get("name","Phone workflow")).left(256),"graph":graph.duplicate(true),"photos":photos}
     if not save_scene():
         _message("Could not preserve existing project; workflow not opened.")

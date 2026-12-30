@@ -10,7 +10,8 @@
    does not contain skeletal joint transforms or 3D scene geometry.
 5. Select an actor and tap Character Image to assign a transferred
    workflow photo, or choose Samsung Gallery. Workflow photos are also
-   available when choosing a background. A plain exported WorkflowIo JSON
+   available when choosing a background, and an explicitly wired environment
+   photo becomes the starting background automatically. A plain exported WorkflowIo JSON
    may also be opened using the tablet's existing Open action, but its
    phone-local image paths are not available without Bluetooth transfer.
 

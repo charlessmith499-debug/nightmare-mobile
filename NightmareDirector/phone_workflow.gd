@@ -6,6 +6,7 @@ const ShotText=preload("res://shot_text_parser.gd")
 const MAX_GRAPH_BYTES=2*1024*1024
 const MAX_TRANSFER_BYTES=24*1024*1024
 const MAX_PHOTOS=8
+const PORT_LABELS={"reference":"Character 1","reference_character_2":"Character 2","reference_pose":"Pose guide","reference_environment":"Environment","image":"Opening image"}
 
 static func describe(graph: Variant) -> Dictionary:
     if not graph is Dictionary or (graph.get("format")!=1 and graph.get("format")!=2) or not graph.get("nodes") is Array:return {}
@@ -27,7 +28,14 @@ static func describe(graph: Variant) -> Dictionary:
     var photos=[]
     for node in graph.nodes:
         if node.type=="core.image" and node.params.get("uri") is String and not node.params.uri.is_empty():photos.append(node.id)
-    return {"prompt":prompt,"sampler":sampler,"photos":photos}
+    var roles={}
+    for port in PORT_LABELS:
+        var source=sampler.inputs.get(port,"")
+        if source is String and source.get_slice(":",0) in photos:
+            var node_id=source.get_slice(":",0)
+            if not roles.has(node_id):roles[node_id]=[]
+            roles[node_id].append(port)
+    return {"prompt":prompt,"sampler":sampler,"photos":photos,"roles":roles}
 
 static func digest(bytes: PackedByteArray) -> String:
     var h=HashingContext.new()
@@ -64,16 +72,39 @@ static func validate_envelope(value: Variant) -> bool:
         seen[missing]=true
     return seen.size()==spec.photos.size()
 
+static func photo_label(graph: Dictionary,node: String) -> String:
+    var spec=describe(graph)
+    var labels=[]
+    for role in spec.get("roles",{}).get(node,[]):labels.append(PORT_LABELS[role])
+    return node if labels.is_empty() else " / ".join(labels)+" ("+node+")"
+
+# Match the production phone phaser: official three-section and six-section
+# prompts permit header values on the same line as the header.
+static func sections_of(source: String) -> Dictionary:
+    var headers=H3.HEADERS.duplicate()
+    headers.append("integrated_multimodal_description")
+    var regex=RegEx.new()
+    regex.compile("(?im)^[ \t]*("+ "|".join(headers) +"):[ \t]*")
+    var matches=regex.search_all(source)
+    var sections={}
+    for i in range(matches.size()):
+        var match=matches[i]
+        var end=matches[i+1].get_start() if i+1<matches.size() else source.length()
+        var key=match.get_string(1).to_lower()
+        if key=="integrated_multimodal_description":key="detailed_description"
+        sections[key]=source.substr(match.get_end(),end-match.get_end()).strip_edges()
+    return sections
+
 static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
     var spec=describe(graph)
     if spec.is_empty():return false
     var prompt: String=spec.prompt
-    var normalized=prompt
+    var normalized=prompt.replace("\r\n","\n").replace("\r","\n")
     # Phone H3 prompts commonly use "[Shot 1] action" on a single line.
     var marker=RegEx.new()
     marker.compile("(?im)^(\\s*\\[shot [0-9]+\\])(?:[ \\t]+)(\\S.*)$")
     normalized=marker.sub(normalized,"$1\n$2",true)
-    var sections=H3.split_sections(normalized)
+    var sections=sections_of(normalized)
     var detailed=str(sections.get("detailed_description",normalized))
     var parsed=ShotText.parse(detailed)
     if parsed.get("error","")!="" or parsed.shots.is_empty():return false
@@ -81,6 +112,12 @@ static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
     timeline.summary=sections.get("summary",timeline.summary)
     timeline.ambience=sections.get("overall_soundscape",timeline.ambience)
     timeline.music=sections.get("non_diegetic_music","")
+    var preamble: String=parsed.get("preamble","").strip_edges()
+    if not preamble.is_empty():
+        var duration=RegEx.new()
+        duration.compile("(?i)The target video lasts [0-9]+(?:[.][0-9]+)? seconds[.]")
+        preamble=duration.sub(preamble,"",true).strip_edges()
+        if not preamble.is_empty():timeline.summary+="\n"+preamble
     # Plain prompts with native Parts use the phone's exact repeat/override
     # rule. Explicit multi-shot master prompts are already a shot calendar.
     if parsed.shots.size()==1:

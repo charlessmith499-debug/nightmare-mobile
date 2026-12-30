@@ -14,13 +14,14 @@ func _run():
     var graph={"format":2,"requires":[],"nodes":[
         {"id":"prompt","type":"core.prompt","params":{"prompt":prompt,"negative":""},"inputs":{},"x":0,"y":0},
         {"id":"ref","type":"core.image","params":{"uri":"/phone/private/ref.png"},"inputs":{},"x":0,"y":200},
-        {"id":"video","type":"h3.sample","params":{"width":"640","height":"384","seconds":"2.3","seed":"99","parts":"2"},"inputs":{"prompt":"prompt:prompt","reference":"ref:image"},"x":400,"y":0},
+        {"id":"environment","type":"core.image","params":{"uri":"/phone/private/environment.png"},"inputs":{},"x":0,"y":400},
+        {"id":"video","type":"h3.sample","params":{"width":"640","height":"384","seconds":"2.3","seed":"99","parts":"2"},"inputs":{"prompt":"prompt:prompt","reference":"ref:image","reference_environment":"environment:image"},"x":400,"y":0},
         {"id":"output","type":"core.output","params":{},"inputs":{"media":"video:video"},"x":700,"y":0}]}
     assert(Importer.describe(graph).prompt==prompt)
     var image=Image.create_empty(64,64,false,Image.FORMAT_RGBA8)
     image.fill(Color.BLUE)
     var bytes=image.save_png_to_buffer()
-    var packet={"version":1,"id":"0123456789abcdef0123456789abcdef","name":"Saved tango","graph":graph,"images":[{"node":"ref","base64":Marshalls.raw_to_base64(bytes),"sha256":Importer.digest(bytes)}],"missing":[]}
+    var packet={"version":1,"id":"0123456789abcdef0123456789abcdef","name":"Saved tango","graph":graph,"images":[{"node":"ref","base64":Marshalls.raw_to_base64(bytes),"sha256":Importer.digest(bytes)},{"node":"environment","base64":Marshalls.raw_to_base64(bytes),"sha256":Importer.digest(bytes)}],"missing":[]}
     assert(Importer.validate_envelope(packet))
     assert(Importer.validate_envelope(JSON.parse_string(JSON.stringify(packet))))
     var bad=packet.duplicate(true);bad.images[0].sha256="wrong"
@@ -52,7 +53,9 @@ func _run():
     assert(editor.timeline.music=="Tango" and editor.timeline.ambience=="Snowy wind")
     assert(editor.timeline.original_pasted_text==prompt)
     assert(editor.timeline.source_workflow.graph==JSON.parse_string(JSON.stringify(graph)))
-    assert(editor.timeline.source_workflow.photos.size()==1)
+    assert(editor.timeline.source_workflow.photos.size()==2)
+    assert(editor.snapshot().background==editor.timeline.source_workflow.photos[1].asset)
+    assert(editor.timeline.shots[0].start.background==editor.snapshot().background)
     assert(FileAccess.file_exists(editor.timeline.source_workflow.photos[0].asset))
     assert(editor.timeline.shots[0].start_guide.is_empty() and editor.timeline.shots[1].end_guide.is_empty())
     assert(FileAccess.file_exists(bridge.processed_dir.path_join(name)))
@@ -63,16 +66,25 @@ func _run():
     var archive="user://phone_workflow_test.zip"
     assert(Bundle.write_backup(archive,saved)=="Editable backup saved.")
     var backup=Bundle.read_backup(archive,editor.ASSET_DIR)
-    assert(not backup.is_empty() and backup.timeline.source_workflow.photos.size()==1)
+    assert(not backup.is_empty() and backup.timeline.source_workflow.photos.size()==2)
     assert(FileAccess.file_exists(backup.timeline.source_workflow.photos[0].asset))
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
     simple.nodes[0].params.prompt="Walk forward."
-    simple.nodes[2].params.parts="3"
-    simple.nodes[2].params.part_prompts="Stop.\n"
+    simple.nodes[3].params.parts="3"
+    simple.nodes[3].params.part_prompts="Stop.\n"
     var timeline=Timeline.new()
     assert(Importer.populate(timeline,simple,editor.snapshot()))
     assert(timeline.shots.size()==3 and timeline.shots[0].action=="Walk forward." and timeline.shots[1].action=="Stop." and timeline.shots[2].action=="Stop.")
+    # Production H3 Studio supports inline official three-section headers.
+    var official=graph.duplicate(true)
+    official.nodes[0].params.prompt="integrated_multimodal_description: Both actors stay in frame.\n[Shot 1] Approach.\n[Shot 2] Dance.\noverall_soundscape: Snow falling\nnon_diegetic_music: Tango"
+    var official_timeline=Timeline.new()
+    assert(Importer.populate(official_timeline,official,editor.snapshot()))
+    assert(official_timeline.shots.size()==2 and official_timeline.shots[1].action=="Dance.")
+    assert(official_timeline.music=="Tango" and official_timeline.ambience=="Snow falling")
+    assert(official_timeline.summary.contains("Both actors stay in frame."))
+    assert(Importer.photo_label(graph,"ref").begins_with("Character 1"))
     DirAccess.remove_absolute(archive)
     DirAccess.remove_absolute(bridge.processed_dir.path_join(name))
     print("DIRECTOR_PHONE_WORKFLOW_IMPORT_PASSED")
