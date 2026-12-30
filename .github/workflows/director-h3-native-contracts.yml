@@ -1,0 +1,21 @@
+name: Director H3 native continuation contracts
+on:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'tools/director-h3-studio/native/**'
+      - '.github/workflows/director-h3-native-contracts.yml'
+  workflow_dispatch:
+jobs:
+  native-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and execute native merge and overlap tests
+        run: |
+          set -euo pipefail
+          cd tools/director-h3-studio/native
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 test_h3_continuation_merge.cpp -o /tmp/h3-merge-test
+          /tmp/h3-merge-test
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 test_h3_exact_overlap.cpp -o /tmp/h3-overlap-test
+          /tmp/h3-overlap-test
