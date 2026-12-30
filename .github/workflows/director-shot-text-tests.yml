@@ -20,6 +20,7 @@ on:
       - 'NightmareDirector/touch_pose_overlay.gd'
       - 'NightmareDirector/photo_prop.gd'
       - 'NightmareDirector/photo_reconstruction.gd'
+      - 'NightmareDirector/phone_workflow.gd'
       - 'NightmareDirector/photo_character.gd'
       - 'NightmareDirector/studio_environment.gd'
       - 'NightmareDirector/studio_*.gdshader'
@@ -140,6 +141,12 @@ jobs:
           grep -F DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED /tmp/director_camera_graphics.log
           grep -F DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED /tmp/director_camera_graphics.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_camera_graphics.log; then exit 1; fi
+      - name: Verify received Nightmare Mobile H3 workflow, photo assets and independent project
+        run: |
+          set -euo pipefail
+          timeout 60s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/phone_workflow_test.gd 2>&1 | tee /tmp/director_phone_workflow.log
+          grep -F DIRECTOR_PHONE_WORKFLOW_IMPORT_PASSED /tmp/director_phone_workflow.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_phone_workflow.log; then exit 1; fi
       - name: Verify closed photo reconstruction GLB, preserved skinning and real editor integration
         run: |
           set -euo pipefail

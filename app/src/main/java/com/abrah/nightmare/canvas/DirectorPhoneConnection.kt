@@ -153,6 +153,19 @@ class DirectorPhoneConnection(
         }
     }
 
+    /** User-initiated workflow transfer, independent of the render queue. */
+    fun transmitWorkflow(payload: org.json.JSONObject): org.json.JSONObject {
+        check(!closed) { "Director connection already closed" }
+        return recoverOnIo {
+            val reply = session.workerClient().exchange("PHONE_WORKFLOW", payload)
+            check(reply.optString("type") == "ACK" && reply.optString("for") == "PHONE_WORKFLOW" &&
+                reply.optString("id") == payload.optString("id")) {
+                reply.optString("reason", "Director did not acknowledge the workflow")
+            }
+            reply
+        }
+    }
+
     /** Publish the actual current phone settings; does not launch a render. */
     fun sendSettings(width: Int, height: Int, frames: Int, fps: Double): org.json.JSONObject {
         check(!closed) { "Director connection already closed" }

@@ -1,0 +1,112 @@
+extends RefCounted
+## Convert a saved Nightmare Mobile H3 graph to an editable Director draft.
+## Graph files describe generation, not measured 3D actors or camera poses.
+const H3=preload("res://h3_prompt_import.gd")
+const ShotText=preload("res://shot_text_parser.gd")
+const MAX_GRAPH_BYTES=2*1024*1024
+const MAX_TRANSFER_BYTES=24*1024*1024
+const MAX_PHOTOS=8
+
+static func describe(graph: Variant) -> Dictionary:
+    if not graph is Dictionary or (graph.get("format")!=1 and graph.get("format")!=2) or not graph.get("nodes") is Array:return {}
+    if JSON.stringify(graph).to_utf8_buffer().size()>MAX_GRAPH_BYTES or graph.nodes.size()>256:return {}
+    var nodes={}
+    var samplers=[]
+    for node in graph.nodes:
+        if not node is Dictionary or not node.get("id") is String or node.id.is_empty() or node.id.length()>128 or nodes.has(node.id) or not node.get("type") is String or not node.get("params") is Dictionary or not node.get("inputs") is Dictionary:return {}
+        nodes[node.id]=node
+        if node.type=="h3.sample":samplers.append(node)
+    if samplers.size()!=1:return {}
+    var sampler=samplers[0]
+    var binding=sampler.inputs.get("prompt","")
+    if not binding is String:return {}
+    var prompt_node=nodes.get(binding.get_slice(":",0),{})
+    if prompt_node.get("type")!="core.prompt":return {}
+    var prompt=prompt_node.params.get("prompt","")
+    if not prompt is String or prompt.strip_edges().is_empty():return {}
+    var photos=[]
+    for node in graph.nodes:
+        if node.type=="core.image" and node.params.get("uri") is String and not node.params.uri.is_empty():photos.append(node.id)
+    return {"prompt":prompt,"sampler":sampler,"photos":photos}
+
+static func digest(bytes: PackedByteArray) -> String:
+    var h=HashingContext.new()
+    h.start(HashingContext.HASH_SHA256)
+    h.update(bytes)
+    return h.finish().hex_encode()
+
+# Validate bounded portable data and verify its photos before acknowledging
+# the transfer. Never resolve paths named by an untrusted remote graph.
+static func validate_envelope(value: Variant) -> bool:
+    if not value is Dictionary or value.get("version")!=1 or not value.get("name") is String or value.name.length()>256 or not value.get("id") is String:return false
+    var id_regex=RegEx.new()
+    id_regex.compile("^[a-f0-9]{32}$")
+    if id_regex.search(value.id)==null:return false
+    var spec=describe(value.get("graph"))
+    if spec.is_empty() or not value.get("images") is Array or value.images.size()>MAX_PHOTOS or not value.get("missing") is Array:return false
+    var seen={}
+    var total=0
+    for photo in value.images:
+        if not photo is Dictionary or not photo.get("node") is String or photo.node not in spec.photos or seen.has(photo.node) or not photo.get("base64") is String or photo.base64.length()>6000000:return false
+        var bytes=Marshalls.base64_to_raw(photo.base64)
+        total+=bytes.size()
+        if bytes.size()==0 or bytes.size()>4*1024*1024 or total>12*1024*1024 or digest(bytes)!=photo.get("sha256"):return false
+        # Phone sends PNG. Check dimensions before allocation.
+        if bytes.size()<24 or bytes.slice(0,8)!=PackedByteArray([137,80,78,71,13,10,26,10]):return false
+        var w=(int(bytes[16])<<24)|(int(bytes[17])<<16)|(int(bytes[18])<<8)|int(bytes[19])
+        var h=(int(bytes[20])<<24)|(int(bytes[21])<<16)|(int(bytes[22])<<8)|int(bytes[23])
+        if w<1 or h<1 or w>2048 or h>2048:return false
+        var image=Image.new()
+        if image.load_png_from_buffer(bytes)!=OK or image.get_size()!=Vector2i(w,h):return false
+        seen[photo.node]=true
+    for missing in value.missing:
+        if not missing is String or missing not in spec.photos or seen.has(missing):return false
+        seen[missing]=true
+    return seen.size()==spec.photos.size()
+
+static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
+    var spec=describe(graph)
+    if spec.is_empty():return false
+    var prompt: String=spec.prompt
+    var normalized=prompt
+    # Phone H3 prompts commonly use "[Shot 1] action" on a single line.
+    var marker=RegEx.new()
+    marker.compile("(?im)^(\\s*\\[shot [0-9]+\\])(?:[ \\t]+)(\\S.*)$")
+    normalized=marker.sub(normalized,"$1\n$2",true)
+    var sections=H3.split_sections(normalized)
+    var detailed=str(sections.get("detailed_description",normalized))
+    var parsed=ShotText.parse(detailed)
+    if parsed.get("error","")!="" or parsed.shots.is_empty():return false
+    for key in sections:timeline.prompt_sections[key]=sections[key]
+    timeline.summary=sections.get("summary",timeline.summary)
+    timeline.ambience=sections.get("overall_soundscape",timeline.ambience)
+    timeline.music=sections.get("non_diegetic_music","")
+    # Plain prompts with native Parts use the phone's exact repeat/override
+    # rule. Explicit multi-shot master prompts are already a shot calendar.
+    if parsed.shots.size()==1:
+        var parts=clampi(str(spec.sampler.params.get("parts","1")).to_int(),1,10)
+        var overrides=str(spec.sampler.params.get("part_prompts","")).split("\n")
+        for i in range(1,parts):
+            var next=parsed.shots.back().duplicate()
+            if i-1<overrides.size() and not overrides[i-1].strip_edges().is_empty():
+                next.action=overrides[i-1].strip_edges()
+            next.transition="continuous"
+            parsed.shots.append(next)
+    for entry in parsed.shots:
+        var index=timeline.append_shot(scene,entry.transition=="cut")
+        if index<0:return false
+        for key in ["action","camera","dialogue","sound"]:timeline.shots[index][key]=entry[key]
+    timeline.original_pasted_text=prompt
+    return true
+
+static func valid_source(data: Variant) -> bool:
+    if not data is Dictionary:return false
+    if data.is_empty():return true
+    if not data.get("name") is String or data.name.length()>256:return false
+    var spec=describe(data.get("graph"))
+    if spec.is_empty() or not data.get("photos") is Array or data.photos.size()>MAX_PHOTOS:return false
+    var ids={}
+    for photo in data.photos:
+        if not photo is Dictionary or not photo.get("node") is String or photo.node not in spec.photos or ids.has(photo.node) or not photo.get("asset") is String or photo.asset.get_extension().to_lower()!="png":return false
+        ids[photo.node]=true
+    return true

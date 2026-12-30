@@ -8,6 +8,7 @@ const Studio=preload("res://studio_environment.gd")
 var shots: Array[Dictionary]=[]
 var actor_order: Array[String]=[]
 var original_pasted_text=""
+var source_workflow: Dictionary={}
 var prompt_sections={"subject_definitions":"","summary":"","retention_analysis":"","detailed_description":"","overall_soundscape":"","non_diegetic_music":""}
 var music=""
 var summary="One continuous sequence. Follow the numbered shots in order."
@@ -105,9 +106,12 @@ func get_keyframe(i: int,frame: int) -> Dictionary:
 func to_dict() -> Dictionary:
     var saved={"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"prompt_sections":prompt_sections.duplicate(true),"summary":summary,"ambience":ambience}
     if not actor_order.is_empty():saved.actor_order=actor_order.duplicate()
+    if not source_workflow.is_empty():saved.source_workflow=source_workflow.duplicate(true)
     return saved
 func from_dict(data: Dictionary) -> bool:
     if data.get("schema")!=1 or not data.get("shots") is Array or data.shots.size()>1000:return false
+    var source=data.get("source_workflow",{})
+    if not preload("res://phone_workflow.gd").valid_source(source):return false
     var replacement: Array[Dictionary]=[]
     for s in data.shots:
         if not s is Dictionary:return false
@@ -151,6 +155,7 @@ func from_dict(data: Dictionary) -> bool:
         seen[id]=true
         ids.append(id)
     actor_order=ids
+    source_workflow=source.duplicate(true)
     shots=replacement
     original_pasted_text=str(data.get("original_pasted_text",""));
     var saved_sections=data.get("prompt_sections",{})
@@ -425,6 +430,8 @@ func action_for_shot(index: int,actor_list: Variant=null) -> String:
 # into existing phone-readable strings. Editable save/load keeps raw text.
 func wire_dict() -> Dictionary:
     var wire=to_dict()
+    # The original phone graph is editable-project metadata, not a render request.
+    wire.erase("source_workflow")
     var actor_list=null
     for i in range(wire.shots.size()):
         var action=action_for_shot(i,actor_list)

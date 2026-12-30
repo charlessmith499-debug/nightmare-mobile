@@ -79,6 +79,46 @@ class DirectorBridgeClientTest {
         }
     }
 
+    @Test fun authenticatedWorkflowTransferDoesNotPullOrRender() {
+        val token = "b".repeat(48)
+        ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val handled = executor.submit<Boolean> {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = socket.getInputStream().bufferedReader()
+                        val writer = socket.getOutputStream().bufferedWriter()
+                        answerPair(reader, writer, token)
+                        val request = JSONObject(reader.readLine())
+                        assertEquals(token, request.getString("token"))
+                        assertEquals("PHONE_WORKFLOW", request.getString("type"))
+                        val payload = request.getJSONObject("payload")
+                        assertEquals("Saved Flow", payload.getString("name"))
+                        assertEquals(2, payload.getJSONObject("graph").getInt("format"))
+                        writer.write(JSONObject().put("type", "ACK").put("for", "PHONE_WORKFLOW")
+                            .put("id", payload.getString("id")).toString())
+                        writer.newLine()
+                        writer.flush()
+                    }
+                    true
+                }
+                val config = JSONObject().put("bridge_version", 1).put("transport", "bluetooth")
+                    .put("host", "127.0.0.1").put("port", server.localPort).put("token", token)
+                DirectorBridgeClient.connect(config.toString()).use { client ->
+                    client.authenticate()
+                    val payload = JSONObject().put("id", "0123456789abcdef0123456789abcdef")
+                        .put("name", "Saved Flow").put("graph", JSONObject().put("format", 2))
+                    val reply = client.exchange("PHONE_WORKFLOW", payload)
+                    assertEquals("PHONE_WORKFLOW", reply.getString("for"))
+                    assertEquals(payload.getString("id"), reply.getString("id"))
+                }
+                assertEquals(true, handled.get(10, TimeUnit.SECONDS))
+            } finally { executor.shutdownNow() }
+        }
+    }
+
     @Test fun rejectsInvalidPortAndShortToken() {
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(

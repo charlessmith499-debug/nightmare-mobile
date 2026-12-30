@@ -143,6 +143,9 @@ static func _digest(bytes: PackedByteArray) -> String:
     return h.finish().hex_encode()
 
 static func _map_backup_timeline(data: Dictionary,mapping: Dictionary,assets: Dictionary) -> bool:
+    for photo in data.get("source_workflow",{}).get("photos",[]):
+        if not _add_asset(photo.asset,mapping,assets):return false
+        photo.asset=mapping[photo.asset]
     for shot in data.shots:
         for side in ["start","end"]:
             if not _map_scene(shot[side],mapping,assets):return false
@@ -229,6 +232,12 @@ static func _restore_project_paths(project: Variant,mapping: Dictionary) -> bool
     var soundtrack=_restore_path(project.get("soundtrack",""),mapping)
     if soundtrack==null:return false
     project.soundtrack=soundtrack
+    var source=project.timeline.get("source_workflow",{})
+    if not preload("res://phone_workflow.gd").valid_source(source):return false
+    for photo in source.get("photos",[]):
+        var path=_restore_path(photo.asset,mapping)
+        if path==null:return false
+        photo.asset=path
     for shot in project.timeline.shots:
         if not shot is Dictionary or not shot.get("keyframes") is Array:return false
         for side in ["start","end"]:

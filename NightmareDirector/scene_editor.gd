@@ -25,6 +25,7 @@ const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
 const H3PromptImport = preload("res://h3_prompt_import.gd")
+const PhoneWorkflow=preload("res://phone_workflow.gd")
 const ShotScheduler = preload("res://shot_scheduler.gd")
 const ShotExchange = preload("res://shot_exchange.gd")
 const DirectorTCPBridge = preload("res://director_tcp_bridge.gd")
@@ -528,7 +529,7 @@ func _create_ui():
     _button(project_row,"Connect",_connect_bridge)
     _button(project_row,"Disconnect",_disconnect_bridge)
     _button(project_row,"Transmit",_render_project)
-    _button(project_row,"Receive",_exchange_poll_incoming)
+    _button(project_row,"Receive",_receive_from_phone)
     var extra_tools=VBoxContainer.new()
     extra_tools.name="AdditionalEditorTools"
     extra_tools.visible=false
@@ -2272,7 +2273,14 @@ func _load_project_path(path: String):
         return
     var data=_read_saved_project(path)
     if data.is_empty():
-        _message("Selected file is not a valid Director project")
+        var file=FileAccess.open(path,FileAccess.READ)
+        if file!=null and file.get_length()<=PhoneWorkflow.MAX_GRAPH_BYTES:
+            var graph=JSON.parse_string(file.get_as_text())
+            file.close()
+            if not PhoneWorkflow.describe(graph).is_empty():
+                _open_phone_workflow({"name":path.get_file().get_basename(),"graph":graph,"images":[]})
+                return
+        _message("Selected file is not a valid Director project or supported H3 workflow")
         return
     if _apply_loaded_project(data,false):
         # A project opened through Android Files must become the durable
@@ -2518,7 +2526,7 @@ func _set_name():
     if not item.subject.is_empty():item.label=item.subject
     _refresh_items();_select(selected_id)
 
-func _pick_file(role: String):
+func _pick_file(role: String, gallery_only: bool=false):
     if role in ["character","object_image","object_3d"] and not photo_analysis_job.is_empty():
         _message("Finish the current photo analysis first.")
         return
@@ -2528,6 +2536,22 @@ func _pick_file(role: String):
     var requested_project=project_id
     var target_instance=0
     if role=="character":target_instance=_find(target).node.get_instance_id()
+    if not gallery_only and role in ["character","background"] and not timeline.source_workflow.get("photos",[]).is_empty():
+        var menu=PopupMenu.new()
+        add_child(menu)
+        menu.add_item("Samsung Gallery",0)
+        var photos=timeline.source_workflow.photos.duplicate(true)
+        for i in range(photos.size()):
+            menu.add_icon_item(_actor_reference_thumbnail(photos[i].asset),"Workflow photo: "+str(photos[i].node),i+1)
+        menu.id_pressed.connect(func(choice:int):
+            if choice==0:
+                _pick_file(role,true)
+            elif choice<=photos.size():
+                _accept_picked_file(role,target,photos[choice-1].asset,requested_project,target_instance)
+        )
+        menu.popup_hide.connect(menu.queue_free)
+        menu.popup_centered(Vector2i(320,200))
+        return
     if OS.get_name()=="Android":
         _launch_native_pick(role,target,requested_project,target_instance)
         return
@@ -5082,13 +5106,82 @@ func _exchange_ingest_frames(response: Dictionary) -> Dictionary:
     prepared["ending_frames"]=copied
     return prepared
 
+# Manual Receive opens a staged workflow; the automatic shot receipt poll
+# deliberately never switches projects. Save the existing project first.
+func _receive_from_phone() -> void:
+    var dir=DirAccess.open(EXCHANGE_INCOMING)
+    if dir==null:return
+    var pending=[]
+    for name in dir.get_files():
+        if name.begins_with("PHONE_WORKFLOW_") and name.ends_with(".json"):pending.append(name)
+    if pending.is_empty():
+        var previous_status=status.text if is_instance_valid(status) else ""
+        _exchange_poll_incoming()
+        if is_instance_valid(status) and status.text==previous_status:
+            _message("No new phone workflow. Open a saved H3 flow on the phone, then tap Transmit.")
+        return
+    if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active:
+        _message("Pause the active render and finish guide capture before opening a workflow.")
+        return
+    pending.sort_custom(func(a,b):return FileAccess.get_modified_time(EXCHANGE_INCOMING.path_join(a))>FileAccess.get_modified_time(EXCHANGE_INCOMING.path_join(b)))
+    var path=EXCHANGE_INCOMING.path_join(pending[0])
+    var file=FileAccess.open(path,FileAccess.READ)
+    if file==null or file.get_length()>PhoneWorkflow.MAX_TRANSFER_BYTES:return
+    var payload=JSON.parse_string(file.get_as_text())
+    file.close()
+    if not PhoneWorkflow.validate_envelope(payload):
+        _message("Received workflow is damaged; current project unchanged.")
+        return
+    _open_phone_workflow(payload,path)
+
+func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
+    # Keep imported scenes independent. A phone graph contains no 3D
+    # transforms, so begin with an empty stage rather than fictional poses.
+    if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active or not photo_analysis_job.is_empty():
+        _message("Finish existing work before opening a phone workflow.")
+        return
+    var graph=payload.graph
+    var spec=PhoneWorkflow.describe(graph)
+    if spec.is_empty():_message("Unsupported H3 workflow.");return
+    var scene=snapshot()
+    scene.items=[]
+    scene.selected=""
+    scene.background=""
+    scene.studio=Studio.defaults(false)
+    scene.next_id=1
+    scene.shot_camera.erase("track")
+    var candidate=Timeline.new()
+    if not PhoneWorkflow.populate(candidate,graph,scene):
+        _message("Workflow prompt could not be converted; current project unchanged.")
+        return
+    var photos=[]
+    for image in payload.get("images",[]):
+        var asset=_store_asset(Marshalls.base64_to_raw(image.base64),"png")
+        if asset.is_empty():_message("Unable to save workflow photos.");return
+        photos.append({"node":image.node,"asset":asset})
+    candidate.source_workflow={"name":str(payload.get("name","Phone workflow")).left(256),"graph":graph.duplicate(true),"photos":photos}
+    if not save_scene():
+        _message("Could not preserve existing project; workflow not opened.")
+        return
+    var project={"schema":3,"project_id":_new_project_id(),"scene":scene,"timeline":candidate.to_dict(),"soundtrack":""}
+    if not _apply_loaded_project(project,false):return
+    if not save_scene():
+        _message("Workflow opened but recovery save failed; received file retained.")
+        return
+    if not inbox.is_empty():
+        var archived=EXCHANGE_PROCESSED.path_join(inbox.get_file())
+        if DirAccess.rename_absolute(inbox,archived)!=OK:
+            _message("Workflow opened; receipt retained for recovery.")
+            return
+    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots, "+str(photos.size())+" photos. Add and pose actors; use Character Image to assign workflow photos."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
+
 func _exchange_poll_incoming():
     var dir=DirAccess.open(EXCHANGE_INCOMING)
     if dir==null:return
     var files=dir.get_files()
     files.sort()
     for filename in files:
-        if not filename.ends_with(".json"):continue
+        if not filename.ends_with(".json") or filename.begins_with("PHONE_WORKFLOW_"):continue
         var path=EXCHANGE_INCOMING.path_join(filename)
         var response=JSON.parse_string(FileAccess.get_file_as_string(path))
         if not response is Dictionary:continue

@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import com.abrah.nightmare.canvas.DirectorWorkflowTransfer
 import org.json.JSONObject
 import com.abrah.nightmare.BackendProcess
 import com.abrah.nightmare.canvas.DirectorDiscoveredPeer
@@ -255,6 +258,29 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         mediaMessage = "Checking the durable Director queue…"
     }
 
+    fun transmitWorkflow(name: String, json: String) {
+        if (!connected || mediaBusy) return
+        val active = link ?: return
+        val ticket = ++mediaEpoch
+        mediaBusy = true
+        mediaMessage = "Preparing current H3 workflow…"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = DirectorWorkflowTransfer.prepare(getApplication<Application>(), name, json)
+                    active.transmitWorkflow(payload)
+                    val missing = payload.getJSONArray("missing").length()
+                    "Workflow delivered. Tap Receive on the tablet." +
+                        if (missing > 0) " $missing source photo(s) unavailable." else ""
+                }
+            }
+            if (ticket == mediaEpoch) {
+                mediaBusy = false
+                mediaMessage = result.getOrElse { "Transmit failed: " + it.message.orEmpty().take(160) }
+            }
+        }
+    }
+
     fun takeReceiveRequest(): Long? {
         if (!receivePending || !connected) return null
         receivePending = false
@@ -278,6 +304,7 @@ fun DirectorBridgePanel(
     bridge: DirectorBridgeViewModel,
     settings: DirectorPhoneSettings?,
     onReceive: () -> Unit,
+    onTransmit: () -> Unit,
     receivingAllowed: Boolean,
     pickupPaused: Boolean,
     onDismiss: () -> Unit,
@@ -320,6 +347,11 @@ fun DirectorBridgePanel(
                 if (bridge.settingsMessage.isNotEmpty()) Text(bridge.settingsMessage)
                 if (bridge.mediaMessage.isNotEmpty()) Text(bridge.mediaMessage)
                 if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)
+                StudioOutlinedButton(
+                    onClick = onTransmit,
+                    enabled = bridge.connected && receivingAllowed && !bridge.mediaBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Transmit") }
                 StudioOutlinedButton(
                     // Receive uses the same journal and asset cache as render;
                     // it remains useful when native inference is unavailable.

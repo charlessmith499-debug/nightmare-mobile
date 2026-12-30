@@ -1,0 +1,79 @@
+extends SceneTree
+const Importer=preload("res://phone_workflow.gd")
+const Timeline=preload("res://shot_timeline.gd")
+const Bridge=preload("res://director_tcp_bridge.gd")
+const Bundle=preload("res://project_bundle.gd")
+
+func _initialize():
+    call_deferred("_run")
+
+func _run():
+    # Actual WorkflowIo format 2, native H3 port bindings, including inline
+    # markers produced by the phone's H3Prompt builder.
+    var prompt="subject_definitions:\nS1: dancer\nsummary:\nDance in the snow.\nretention_analysis:\nPicture 1: preserve identity.\ndetailed_description:\nThe target video lasts 4.6 seconds.\n[Shot 1] Turn left.\nCamera: Full body\n[Shot 2] Return.\nDialogue: Hello\noverall_soundscape:\nSnowy wind\nnon_diegetic_music:\nTango"
+    var graph={"format":2,"requires":[],"nodes":[
+        {"id":"prompt","type":"core.prompt","params":{"prompt":prompt,"negative":""},"inputs":{},"x":0,"y":0},
+        {"id":"ref","type":"core.image","params":{"uri":"/phone/private/ref.png"},"inputs":{},"x":0,"y":200},
+        {"id":"video","type":"h3.sample","params":{"width":"640","height":"384","seconds":"2.3","seed":"99","parts":"2"},"inputs":{"prompt":"prompt:prompt","reference":"ref:image"},"x":400,"y":0},
+        {"id":"output","type":"core.output","params":{},"inputs":{"media":"video:video"},"x":700,"y":0}]}
+    assert(Importer.describe(graph).prompt==prompt)
+    var image=Image.create_empty(64,64,false,Image.FORMAT_RGBA8)
+    image.fill(Color.BLUE)
+    var bytes=image.save_png_to_buffer()
+    var packet={"version":1,"id":"0123456789abcdef0123456789abcdef","name":"Saved tango","graph":graph,"images":[{"node":"ref","base64":Marshalls.raw_to_base64(bytes),"sha256":Importer.digest(bytes)}],"missing":[]}
+    assert(Importer.validate_envelope(packet))
+    assert(Importer.validate_envelope(JSON.parse_string(JSON.stringify(packet))))
+    var bad=packet.duplicate(true);bad.images[0].sha256="wrong"
+    assert(not Importer.validate_envelope(bad))
+    var editor=load("res://main.tscn").instantiate()
+    editor.skip_project_restore=true
+    root.add_child(editor)
+    await process_frame
+    editor.exchange_poll.stop()
+    assert(editor.items.size()==3)
+    var original_id: String=editor.project_id
+    var bridge=Bridge.new()
+    bridge.incoming_dir=editor.EXCHANGE_INCOMING
+    bridge.processed_dir=editor.EXCHANGE_PROCESSED
+    var name="PHONE_WORKFLOW_"+packet.id+".json"
+    for folder in [bridge.incoming_dir,bridge.processed_dir]:DirAccess.remove_absolute(folder.path_join(name))
+    assert(bridge._receive_phone_workflow(packet).type=="ACK")
+    assert(bridge._receive_phone_workflow(packet).type=="ACK")
+    editor._exchange_poll_incoming()
+    assert(editor.project_id==original_id and editor.items.size()==3)
+    editor._receive_from_phone()
+    print("IMPORT STATUS ",editor.status.text)
+    assert(editor.project_id!=original_id and editor.items.is_empty())
+    assert(editor.timeline.shots.size()==2)
+    assert(editor.timeline.shots[0].action=="Turn left.")
+    assert(editor.timeline.shots[0].camera=="Full body")
+    assert(editor.timeline.shots[1].action=="Return.")
+    assert(editor.timeline.shots[1].dialogue=="Hello")
+    assert(editor.timeline.music=="Tango" and editor.timeline.ambience=="Snowy wind")
+    assert(editor.timeline.original_pasted_text==prompt)
+    assert(editor.timeline.source_workflow.graph==JSON.parse_string(JSON.stringify(graph)))
+    assert(editor.timeline.source_workflow.photos.size()==1)
+    assert(FileAccess.file_exists(editor.timeline.source_workflow.photos[0].asset))
+    assert(editor.timeline.shots[0].start_guide.is_empty() and editor.timeline.shots[1].end_guide.is_empty())
+    assert(FileAccess.file_exists(bridge.processed_dir.path_join(name)))
+    assert(bridge._receive_phone_workflow(packet).type=="ACK")
+    assert(not FileAccess.file_exists(bridge.incoming_dir.path_join(name)))
+    var saved=editor._read_saved_project(editor._project_save_path())
+    assert(not saved.is_empty() and saved.timeline.source_workflow.graph==JSON.parse_string(JSON.stringify(graph)))
+    var archive="user://phone_workflow_test.zip"
+    assert(Bundle.write_backup(archive,saved)=="Editable backup saved.")
+    var backup=Bundle.read_backup(archive,editor.ASSET_DIR)
+    assert(not backup.is_empty() and backup.timeline.source_workflow.photos.size()==1)
+    assert(FileAccess.file_exists(backup.timeline.source_workflow.photos[0].asset))
+    # Native Parts repeat previous when blank, and preserve explicit override.
+    var simple=graph.duplicate(true)
+    simple.nodes[0].params.prompt="Walk forward."
+    simple.nodes[2].params.parts="3"
+    simple.nodes[2].params.part_prompts="Stop.\n"
+    var timeline=Timeline.new()
+    assert(Importer.populate(timeline,simple,editor.snapshot()))
+    assert(timeline.shots.size()==3 and timeline.shots[0].action=="Walk forward." and timeline.shots[1].action=="Stop." and timeline.shots[2].action=="Stop.")
+    DirAccess.remove_absolute(archive)
+    DirAccess.remove_absolute(bridge.processed_dir.path_join(name))
+    print("DIRECTOR_PHONE_WORKFLOW_IMPORT_PASSED")
+    quit(0)

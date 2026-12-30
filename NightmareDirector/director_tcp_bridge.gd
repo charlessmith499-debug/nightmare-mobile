@@ -147,6 +147,8 @@ func poll() -> void:
             _receive(message)
         elif message.get("type")=="RENDER_STATUS":
             _receive_control_state(message, "RENDER_STATUS")
+        elif message.get("type")=="PHONE_WORKFLOW":
+            _reply(_receive_phone_workflow(message.get("payload")))
         elif message.get("type")=="H3_SETTINGS":
             _receive_control_state(message, "H3_SETTINGS")
         elif message.get("type")=="SHOT_LEASE_STATE":
@@ -800,3 +802,26 @@ func _remove_matching_outgoing(project: String, shot: String, revision: int) -> 
         var queued=JSON.parse_string(FileAccess.get_file_as_string(outgoing_dir.path_join(filename)))
         if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and queued.get("revision",0)==revision:
             if directory.remove(filename)==OK:leases.erase(filename)
+
+# Explicit phone-originated project transfer. Persist before ACK, but never
+# replace the active editor project or enqueue a render from the network.
+func _receive_phone_workflow(payload: Variant) -> Dictionary:
+    var importer=preload("res://phone_workflow.gd")
+    if not payload is Dictionary or JSON.stringify(payload).to_utf8_buffer().size()>importer.MAX_TRANSFER_BYTES or not importer.validate_envelope(payload):
+        return {"type":"ERROR","reason":"Invalid or unsupported H3 workflow transfer"}
+    var filename="PHONE_WORKFLOW_"+payload.id+".json"
+    var dest=incoming_dir.path_join(filename)
+    var archived=processed_dir.path_join(filename) if not processed_dir.is_empty() else ""
+    var content=JSON.stringify(payload)
+    for existing in [dest,archived]:
+        if not existing.is_empty() and FileAccess.file_exists(existing):
+            if FileAccess.get_file_as_string(existing)!=content:return {"type":"ERROR","reason":"Workflow transfer ID already used"}
+            return {"type":"ACK","for":"PHONE_WORKFLOW","id":payload.id}
+    var temporary=dest+".tmp"
+    var file=FileAccess.open(temporary,FileAccess.WRITE)
+    if file==null:return {"type":"ERROR","reason":"Could not save workflow to tablet"}
+    file.store_string(content)
+    file.flush()
+    file.close()
+    if DirAccess.rename_absolute(temporary,dest)!=OK:return {"type":"ERROR","reason":"Could not commit workflow to tablet"}
+    return {"type":"ACK","for":"PHONE_WORKFLOW","id":payload.id}

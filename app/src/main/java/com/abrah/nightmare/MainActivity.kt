@@ -1,6 +1,7 @@
 package com.abrah.nightmare
 
 import com.abrah.nightmare.ui.StudioButton
+import com.abrah.nightmare.canvas.toJson
 import com.abrah.nightmare.ui.StudioOutlinedButton
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -534,6 +535,10 @@ fun HarnessScreen(
         com.abrah.nightmare.ui.DirectorBridgePanel(
             directorBridge, directorH3,
             onReceive = directorBridge::requestReceive,
+            onTransmit = {
+                directorBridge.transmitWorkflow(vm.currentWorkflowName ?: "Current H3 workflow",
+                    vm.canvas.workflow.toJson(vm.nodeTypes, vm.canvas.savedView))
+            },
             receivingAllowed = !vm.busy,
             pickupPaused = vm.directorAutoPaused,
             onDismiss = { directorBridgeOpen = false },
