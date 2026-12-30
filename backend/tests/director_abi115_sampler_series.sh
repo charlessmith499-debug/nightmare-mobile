@@ -44,7 +44,7 @@ git -C "$vendor" apply --check "$root/backend-patches/dit/301-h3-continue-abi115
 git -C "$vendor" apply "$root/backend-patches/dit/301-h3-continue-abi115-upstream.sdcpp.patch"
 git -C "$vendor" apply --check "$root/backend-patches/dit/302-director-h3-continuation-identity.sdcpp.patch"
 git -C "$vendor" apply "$root/backend-patches/dit/302-director-h3-continuation-identity.sdcpp.patch"
-test "$(grep -c '^#define DIT_ENGINE_ABI_VERSION 113
+test "$(grep -c '^#define DIT_ENGINE_ABI_VERSION 113$' "$src/include/DitEngine.h")" = 1
 for expected in 'params->identity_rgb' 'gen.h3_identity_count = params->identity_count'; do
   if ! grep -Fq -- "$expected" "$src/dit/DitEngine.cpp"; then
     echo "ABI 113 patched engine is missing expected expression: $expected" >&2
