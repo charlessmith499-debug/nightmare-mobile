@@ -209,7 +209,7 @@ func identity_issues() -> Array[Dictionary]:
                         if issue not in issues:issues.append(issue)
     return issues
 
-func set_actor_reference(actor_id: String,path: String,points: Array=[]) -> bool:
+func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: Variant=null) -> bool:
     if actor_id.is_empty() or not Appearance.valid_reference(path):return false
     var found=false
     for shot in shots:
@@ -221,6 +221,7 @@ func set_actor_reference(actor_id: String,path: String,points: Array=[]) -> bool
                     actor.reference=path
                     if points.is_empty():actor.erase("photo_points")
                     else:actor.photo_points=points.duplicate()
+                    if atlas!=null:actor.asset=atlas
                     found=true
     return found
 

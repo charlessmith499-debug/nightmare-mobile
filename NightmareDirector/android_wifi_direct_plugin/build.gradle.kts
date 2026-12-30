@@ -14,5 +14,7 @@ val godotVersion = providers.gradleProperty("GODOT_ANDROID_VERSION").orNull
     ?: error("Set -PGODOT_ANDROID_VERSION to the exact Godot Android export-template version")
 dependencies {
     compileOnly("org.godotengine:godot:$godotVersion")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.29.0")
+    implementation("com.google.mlkit:face-detection:16.1.7")
     testImplementation("junit:junit:4.13.2")
 }

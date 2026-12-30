@@ -46,6 +46,16 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         )
     }
     private val bluetooth by bluetoothDelegate
+    private val photoDelegate = lazy {
+        DirectorPhotoInference(
+            context = { activity },
+            progress = { id, message -> emitSignal("photo_analysis_progress", id, message) },
+            completion = { id, result -> emitSignal("photo_analysis_complete", id, result) },
+        )
+    }
+    @UsedByGodot
+    fun analyse_director_photo(id: String, role: String, path: String) =
+        photoDelegate.value.start(id, role, path)
 
     @UsedByGodot fun start_bluetooth_bridge(token: String) { bluetooth.start(token) }
     @UsedByGodot fun stop_bluetooth_bridge() { if (bluetoothDelegate.isInitialized()) bluetooth.stop() }
@@ -106,6 +116,8 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     }
     override fun getPluginName() = "NightmareWifiDirect"
     override fun getPluginSignals() = setOf(
+        SignalInfo("photo_analysis_progress", String::class.java, String::class.java),
+        SignalInfo("photo_analysis_complete", String::class.java, String::class.java),
         SignalInfo("bluetooth_ready"),
         SignalInfo("bluetooth_status", String::class.java),
         SignalInfo("bluetooth_error", String::class.java),
@@ -141,6 +153,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     override fun onMainDestroy() {
         if (nativePickerDelegate.isInitialized()) nativePicker.destroy()
         if (bluetoothDelegate.isInitialized()) bluetooth.destroy()
+        if (photoDelegate.isInitialized()) photoDelegate.value.close()
         handler.removeCallbacks(retryRunnable)
         handler.removeCallbacks(permissionPoll)
         if (registered) { context.unregisterReceiver(receiver); registered = false }

@@ -19,6 +19,8 @@ on:
       - 'NightmareDirector/touch_pose.gd'
       - 'NightmareDirector/touch_pose_overlay.gd'
       - 'NightmareDirector/photo_prop.gd'
+      - 'NightmareDirector/photo_reconstruction.gd'
+      - 'NightmareDirector/photo_character.gd'
       - 'NightmareDirector/studio_environment.gd'
       - 'NightmareDirector/studio_*.gdshader'
       - 'NightmareDirector/project_bundle.gd'
@@ -138,6 +140,13 @@ jobs:
           grep -F DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED /tmp/director_camera_graphics.log
           grep -F DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED /tmp/director_camera_graphics.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_camera_graphics.log; then exit 1; fi
+      - name: Verify closed photo reconstruction GLB, preserved skinning and real editor integration
+        run: |
+          set -euo pipefail
+          timeout 90s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/photo_reconstruction_test.gd 2>&1 | tee /tmp/director_reconstruction.log
+          grep -F DIRECTOR_3D_MESH_AND_RIGGED_PHOTO_TEXTURE_PASSED /tmp/director_reconstruction.log
+          grep -F DIRECTOR_PHOTO_EDITOR_INTEGRATION_PASSED /tmp/director_reconstruction.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_reconstruction.log; then exit 1; fi
       - name: Verify photo-object import, guide pixels, real mannequin contacts and portable projects
         run: |
           set -euo pipefail
