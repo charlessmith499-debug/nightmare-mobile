@@ -8,10 +8,12 @@ import com.abrah.nightmare.NodeCtx
 import com.abrah.nightmare.Ops
 import com.abrah.nightmare.canvas.DirectorH3WireRequest
 import com.abrah.nightmare.canvas.DirectorRenderHeartbeat
+import com.abrah.nightmare.canvas.DirectorMediaTransfer
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import org.json.JSONObject
@@ -19,7 +21,8 @@ import org.json.JSONObject
 /** Exact signed H3 Studio runtime, not the Director ABI113 import ZIP. */
 internal object DirectorStudioRuntime {
     const val APPLICATION_ID = "com.abrah.nightmare.h3studioav"
-    @Volatile private var verified = false
+    @Volatile private var verifiedAbi = 0
+    @Volatile private var verifiedPair = ""
 
     private fun hash(stream: InputStream): String = stream.use {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -34,23 +37,33 @@ internal object DirectorStudioRuntime {
 
     @Synchronized fun ready(context: Context): Boolean {
         if (context.packageName != APPLICATION_ID) return false
-        if (verified) return true
-        verified = runCatching {
+        if (verifiedAbi != 0) return true
+        verifiedAbi = runCatching {
             val manifest = JSONObject(context.assets.open("director-studio-runtime.json").bufferedReader().use { it.readText() })
-            require(manifest.getInt("abi") == 114 && manifest.getString("application_id") == APPLICATION_ID)
+            val abi = manifest.getInt("abi")
+            require(abi in 114..115 && manifest.getString("application_id") == APPLICATION_ID)
             require(H3BundledEngine.available(context))
             val engine = context.assets.open("h3-av-engine/manifest.txt").bufferedReader().use { it.readText() }.trim().split(Regex("\\s+"))
-            require(engine.size == 3 && engine[0] == "114" && engine[2] == manifest.getString("engine_sha256"))
+            require(engine.size == 3 && engine[0] == abi.toString() && engine[2] == manifest.getString("engine_sha256"))
             require(hash(context.assets.open("h3-av-engine/libdit_engine.so")) == engine[2])
             val backend = File(context.applicationInfo.nativeLibraryDir, "libstable_diffusion_core.so")
             require(backend.isFile && hash(backend.inputStream()) == manifest.getString("backend_sha256"))
             for (arch in listOf("79", "81")) {
                 require(hash(context.assets.open("ditlibs/libggml-htp-v$arch.so")) == manifest.getString("skel_$arch"))
             }
-            true
-        }.getOrDefault(false)
-        return verified
+            if (abi == 115) {
+                require(manifest.getLong("native_run") == 52783084688L)
+                require(manifest.getString("native_source") == "dbf678834431ef13f6ac67030cf4f50473f9fc45")
+                require(manifest.getString("engine_sha256") == "5348cd3ed703727aebb47b2accf266f335b727b41b0eabf06f6b602ed7978429")
+                require(manifest.getString("backend_sha256") == "eb469dc56d62e41e95b061d241ebb1d4d5e38d905e2fb97a89f98ac549593197")
+            }
+            verifiedPair = manifest.getString("engine_sha256")
+            abi
+        }.getOrDefault(0)
+        return verifiedAbi != 0
     }
+    fun abi(context: Context): Int = if (ready(context)) verifiedAbi else 0
+    fun pair(context: Context): String = if (ready(context)) verifiedPair else ""
 }
 
 /** Pure translation from the authenticated, already validated Director shot to ABI114 role/timing order. */
@@ -91,13 +104,86 @@ internal object DirectorStudioContract {
 internal class DirectorStudioShot(
     val prepared: DirectorH3WireRequest.PreparedLiveShot,
     val heartbeat: DirectorRenderHeartbeat,
+    private val abi: Int = 114,
+    private val pair: String = "",
+    private val prior: DirectorMediaTransfer.PriorTail? = null,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<DirectorStudioShot>
     private val plan = DirectorStudioContract.plan(prepared.wire)
+    private val w = prepared.wire.getInt("width")
+    private val h = prepared.wire.getInt("height")
+    private val fps = prepared.wire.getInt("fps")
+    private val eligible = abi == 115 && w in 32..1024 && h in 32..1024 &&
+        w % 32 == 0 && h % 32 == 0 && fps == 24 &&
+        plan.frames >= 5 && (plan.frames-5) % 17 == 0
+    private fun shot(width: Int,height: Int,frames: Int,rate: Int,cut: Boolean) =
+        H3ContinuationPolicy.Shot(width,height,rate,frames,true,true,cut,true)
+
+    // Prefer the shortest supported overlap, keeping more of each authored
+    // shot. A guide inside the held interval cannot be honored by the sampler;
+    // in that case keep its timing and use the existing RGB opening path.
+    val overlap: Int = if (!eligible || prior == null) 0 else {
+        val old = prior.tail
+        val decision = H3ContinuationPolicy.decide(
+            shot(old.width,old.height,old.frames,old.fps,false),
+            shot(w,h,plan.frames,fps,prepared.snapshot.getJSONObject("shot").getString("transition") == "cut"),
+            H3ContinuationPolicy.NativeCapability(abi,true,true,true,true), true)
+        if (decision.enabled && old.pair == pair && plan.guides.all { it.frame >= 5 }) 5 else 0
+    }
+    private var input: File? = null
+    private var output: File? = null
+    private var accepted = false
     val identityCount = plan.references.count { it.subject != null }
     val opening: ByteArray = Base64.getDecoder().decode(plan.opening)
-    val address: String = MessageDigest.getInstance("SHA-256").digest(prepared.wire.toString().toByteArray())
+    val address: String = MessageDigest.getInstance("SHA-256").digest((prepared.wire.toString() + if (abi == 115) "|abi=$abi|overlap=$overlap|" + (if (overlap > 0) prior?.clipHash.orEmpty() else "") else "").toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    fun openingForRender(): ByteArray? = if (overlap > 0) null else opening
+
+    // The backend only accepts app-owned basenames next to its NMV1 output.
+    // The continuation checkpoint never enters the tablet wire or user prompt.
+    fun appendCheckpoint(body: JSONObject, raw: String, start: ByteArray?) {
+        if (!eligible) return
+        check(input == null && output == null) { "Director native checkpoint request repeated" }
+        val parent = requireNotNull(File(raw).absoluteFile.parentFile).canonicalFile
+        require(parent.isDirectory)
+        fun fresh() = File(parent,"h3-held-${UUID.randomUUID()}.nmh3").also { check(!it.exists()) }
+        output = fresh()
+        body.put("keep_latents",requireNotNull(output).name)
+        if (overlap > 0) {
+            require(start == null)
+            val source = requireNotNull(prior).tail.file
+            input = fresh()
+            source.inputStream().use { src ->
+                requireNotNull(input).outputStream().use { dest -> src.copyTo(dest); dest.fd.sync() }
+            }
+            body.put("continue_latents",requireNotNull(input).name).put("continue_frames",overlap)
+        }
+    }
+
+    fun confirmCheckpoint(complete: JSONObject) {
+        val kept = output ?: return
+        check(complete.optString("kept_latents") == kept.name && kept.isFile && kept.length() in 37..(128L * 1024 * 1024)) {
+            "ABI115 did not return its exact native checkpoint"
+        }
+        accepted = true
+    }
+
+    fun nativeTail(): DirectorMediaTransfer.NativeTail? {
+        val kept = output ?: return null
+        check(accepted) { "Cannot retain unconfirmed ABI115 checkpoint" }
+        return DirectorMediaTransfer.NativeTail(kept,pair,w,h,plan.frames,fps,overlap,
+            if (overlap > 0) requireNotNull(prior).clipHash else "")
+    }
+
+    fun cleanCheckpoint() {
+        input?.delete()
+        output?.let {
+            it.delete()
+            File(it.path + ".pending").delete()
+            File(it.path + ".pending.part").delete()
+        }
+    }
 
     fun prompt(): String = prepared.wire.getString("prompt").let { original ->
         if (!plan.compositionOnly) original else original +

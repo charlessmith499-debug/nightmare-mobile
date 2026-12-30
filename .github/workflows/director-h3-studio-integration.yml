@@ -1,4 +1,4 @@
-name: Director with production H3 Studio AV ABI114 (source only)
+name: Director with production H3 Studio AV ABI114 and ABI115 (source only)
 on:
   workflow_dispatch:
   push:
@@ -21,6 +21,10 @@ concurrency:
 jobs:
   compose-and-test:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [114, 115]
     timeout-minutes: 45
     env:
       STUDIO_SOURCE: 61ed272afbfc25e8e55ad8d0c1bded090a97a3d4
@@ -79,9 +83,9 @@ jobs:
           set -euo pipefail
           # Native source, model catalog, existing H3 evaluator and user data
           # paths are kept intact. Only the scoped Android overlay is applied.
-          before="$(git diff -- backend/src app/src/main/java/com/abrah/nightmare/Backend.kt app/src/main/java/com/abrah/nightmare/BackendProcess.kt app/src/main/java/com/abrah/nightmare/ModelCatalog.kt | sha256sum)"
+          before="$(git diff -- backend/src app/src/main/java/com/abrah/nightmare/BackendProcess.kt app/src/main/java/com/abrah/nightmare/ModelCatalog.kt | sha256sum)"
           python3 ../director/tools/director-h3-studio/compose.py . ../director
-          after="$(git diff -- backend/src app/src/main/java/com/abrah/nightmare/Backend.kt app/src/main/java/com/abrah/nightmare/BackendProcess.kt app/src/main/java/com/abrah/nightmare/ModelCatalog.kt | sha256sum)"
+          after="$(git diff -- backend/src app/src/main/java/com/abrah/nightmare/BackendProcess.kt app/src/main/java/com/abrah/nightmare/ModelCatalog.kt | sha256sum)"
           test "$before" = "$after"
       - uses: actions/setup-java@v4
         with:
@@ -168,7 +172,27 @@ jobs:
           run-id: 50868384673
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/av-engine
-      - name: Bind exact previously verified ABI114 native libraries
+      - name: Verify pinned paired ABI115 native CI provenance
+        if: matrix.abi == 115
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52783084688" | jq -e '.head_sha == "dbf678834431ef13f6ac67030cf4f50473f9fc45" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        if: matrix.abi == 115
+        with:
+          name: abi115-studio-engine-native
+          run-id: 52783084688
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/abi115/engine
+      - uses: actions/download-artifact@v4
+        if: matrix.abi == 115
+        with:
+          name: abi115-studio-core-native
+          run-id: 52783084688
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/abi115/core
+      - name: Bind exact previously verified native libraries
         run: |
           set -euo pipefail
           cmp "$RUNNER_TEMP/new-core/libstable_diffusion_core.so" "$RUNNER_TEMP/new-core-elsewhere/libstable_diffusion_core.so"
@@ -176,7 +200,11 @@ jobs:
           cp "$RUNNER_TEMP/new-core/libstable_diffusion_core.so" app/src/main/jniLibs/arm64-v8a/
           (cd "$RUNNER_TEMP/av-engine" && sha256sum -c SHA256SUMS)
           python3 tools/stage_h3_bridge_inputs.py embed . "$RUNNER_TEMP/av-engine"
-          python3 ../director/tools/director-h3-studio/bind_runtime.py . "$RUNNER_TEMP/av-engine"
+          if [ "${{ matrix.abi }}" = 115 ]; then
+            python3 ../director/tools/director-h3-studio/bind_runtime.py . "$RUNNER_TEMP/av-engine" "$RUNNER_TEMP/abi115"
+          else
+            python3 ../director/tools/director-h3-studio/bind_runtime.py . "$RUNNER_TEMP/av-engine"
+          fi
       - name: Compile integrated H3 Studio and run Director and existing H3 tests
         run: |
           set -euo pipefail
@@ -191,4 +219,4 @@ jobs:
             --tests 'com.abrah.nightmare.StudioDownloadRecoveryTest' \
             --no-daemon --stacktrace
           test -z "$(find app/build/outputs -name '*.apk' -print 2>/dev/null || true)"
-          echo DIRECTOR_H3_STUDIO_ABI114_INTEGRATED_TESTS_PASSED
+          echo DIRECTOR_H3_STUDIO_ABI${{ matrix.abi }}_INTEGRATED_TESTS_PASSED

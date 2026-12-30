@@ -63,24 +63,48 @@ def bridge_panel(s):
     s = cut(s,'    var nativeBundleMessage by mutableStateOf','    fun discover()')
     s = s[:s.index('/** Runtime installation is deliberately separate from the bridge controls. */')]
     s = once(s,'                if (bridge.nativeBundleMessage.isNotEmpty()) Text(bridge.nativeBundleMessage)\n','')
-    s = once(s,'Director is waiting for the verified paired ABI 113 runtime.','Director is waiting for the verified bundled H3 Studio ABI 114 runtime.')
+    s = once(s,'Director is waiting for the verified paired ABI 113 runtime.','Director is waiting for the verified bundled H3 Studio runtime.')
     return s
 
 
 def queue_worker(s):
     s = once(s,'import com.abrah.nightmare.DirectorAbi113Bundle\n','import com.abrah.nightmare.npu.DirectorStudioRuntime\nimport com.abrah.nightmare.npu.DirectorStudioShot\n')
     s = once(s,'            DirectorH3WireRequest.requireVerifiedBuild()\n','')
-    s = once(s,'check(DirectorAbi113Bundle.activeRuntimeVerified(android)) {\n                "Director ABI 113 native runtime is not active and verified"','check(DirectorStudioRuntime.ready(android)) {\n                "Director requires the verified bundled H3 Studio ABI 114 runtime"')
+    s = once(s,'check(DirectorAbi113Bundle.activeRuntimeVerified(android)) {\n                "Director ABI 113 native runtime is not active and verified"','check(DirectorStudioRuntime.ready(android)) {\n                "Director requires the verified bundled H3 Studio runtime"')
     s = once(s,'com.abrah.nightmare.RunWakeLock.renew()', 'com.abrah.nightmare.RunWakeLock.progress()')
     s = once(s,'val spec = if (shot.wire.has("director_identities")) ModelCatalog.MINIMAX_H3_REF else ModelCatalog.MINIMAX_H3','val spec = ModelCatalog.MINIMAX_H3_REF')
-    s = once(s,'val prompt = Value.Prompt(shot.wire.getString("prompt"),negative)','val studio = DirectorStudioShot(shot, heartbeat)\n                studio.validate(w,h,settings.frames,settings.fps)\n                val prompt = Value.Prompt(studio.prompt(),negative)')
+    s = once(s,'val prompt = Value.Prompt(shot.wire.getString("prompt"),negative)','val abi = DirectorStudioRuntime.abi(android)\n                val pair = DirectorStudioRuntime.pair(android)\n                val prior = if (abi == 115) DirectorMediaTransfer.priorTail(outputs,shot,pair) else null\n                val studio = DirectorStudioShot(shot, heartbeat,abi,pair,prior)\n                try {\n                studio.validate(w,h,settings.frames,settings.fps)\n                val prompt = Value.Prompt(studio.prompt(),negative)')
     s = once(s,'''                    WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null,shot,
                         directorHeatChanged = heartbeat::cooling, directorBatteryChanged = heartbeat::batteryHold) { update ->
                         heartbeat.progress(update.step, update.total)
                     }''','''                    withContext(studio) {
                         WanVideoNode.runClip(ctx,node,mapOf("prompt" to prompt),spec,null)
                     }''')
+    s = once(s,'DirectorMediaTransfer.retain(outputs, receipt, listOf(png), clip)',
+             'DirectorMediaTransfer.retain(outputs, receipt, listOf(png), clip,studio.nativeTail())')
+    s = once(s,'} finally { png.delete() }\n            }',
+             '} finally { png.delete() }\n                } finally { studio.cleanCheckpoint() }\n            }')
     return s
+
+
+def backend(s):
+    # Only the scoped Director coroutine can add checkpoint fields. All ordinary
+    # ABI114/115 calls retain the exact old request envelope.
+    s = once(s, '        require(avReferences.size <= 8)', '''        val director = kotlin.coroutines.coroutineContext[com.abrah.nightmare.npu.DirectorStudioShot]
+        require(avReferences.size <= 8)''')
+    s = once(s, '                if (startPng != null) {\n                    put("image",',
+             '                director?.appendCheckpoint(this,out,startPng)\n                if (startPng != null) {\n                    put("image",')
+    s = once(s, '        val j = complete ?: return Result.Err(200, "stream ended with no complete event")\n        return Result.Ok(\n            Clip(',
+             '        val j = complete ?: return Result.Err(200, "stream ended with no complete event")\n        director?.confirmCheckpoint(j)\n        return Result.Ok(\n            Clip(')
+    return s
+
+
+def bundled_engine(s):
+    return once(s, 'words.size == 3 && words[0] == "114"', 'words.size == 3 && words[0] in setOf("114", "115")')
+
+
+def handoff(s):
+    return once(s, 'manifest.size==3 && manifest[0]=="114"', 'manifest.size==3 && manifest[0] in setOf("114","115")')
 
 
 def wake_lock(s):
@@ -168,7 +192,7 @@ def wan(s):
         if (director != null) {
             require(node.type == H3Node.name && driving == null &&
                 spec.id == ModelCatalog.MINIMAX_H3_REF.id && ctx.host === com.abrah.nightmare.BackendHost)
-            check(DirectorStudioRuntime.ready(android)) { "Director ABI114 signed runtime mismatch" }
+            check(DirectorStudioRuntime.ready(android)) { "Director signed runtime mismatch" }
         }
         val wired = inputs["prompt"] as? Value.Prompt''')
     s=once(s,'val follow = p[FOLLOW_PICTURE] == "true" && inputs["image"] != null','val follow = director == null && p[FOLLOW_PICTURE] == "true" && inputs["image"] != null')
@@ -176,7 +200,7 @@ def wan(s):
     s=once(s,'reference = studioRoles.isNotEmpty())','reference = studioRoles.isNotEmpty() || director != null)')
     s=once(s,'val twoPeople = H3ReferenceSheet.CHARACTER_2 in studioRoles','val twoPeople = H3ReferenceSheet.CHARACTER_2 in studioRoles || (director?.identityCount ?: 0) >= 2')
     s=once(s,'val fps = driving?.fps ?: prof.fps','val fps = driving?.fps ?: prof.fps\n        director?.validate(w,h,frames,fps)')
-    s=once(s,'val startPng = framedPng','val startPng = director?.opening ?: framedPng')
+    s=once(s,'val startPng = framedPng','val startPng = if (director != null) director.openingForRender() else framedPng')
     s=once(s,'val avReferences = if (studio) {','val avReferences = if (director != null) director.references(w,h) else if (studio) {')
     s=once(s,'val asked = p[SMOOTH] == "true"','val asked = director == null && p[SMOOTH] == "true"')
     s=once(s,'val shotPlan = if (sequence == null && node.type == H3Node.name','val shotPlan = if (director == null && sequence == null && node.type == H3Node.name')
@@ -194,7 +218,7 @@ def wan(s):
     s=once(s,'        studioControl?.let { it.generationMs+=(System.nanoTime()-generationStart)/1_000_000 }','''        if (director != null) {
             check(clip.path == raw.absolutePath && clip.frames == frames && clip.width == w &&
                 clip.height == h && clip.fps == fps && raw.length() == 20L + w.toLong()*h*frames*3 &&
-                clip.audioPath == raw.absolutePath + ".pcm") { "Incomplete Director ABI114 video or audio" }
+                clip.audioPath == raw.absolutePath + ".pcm") { "Incomplete Director native video or audio" }
             RandomAccessFile(raw,"r").use { input ->
                 val bytes = ByteArray(20).also { input.readFully(it) }
                 check(bytes.contentEquals(nmvHeader(w,h,frames,fps))) { "Invalid Director NMV1 header" }
@@ -252,13 +276,16 @@ def compose(studio, director, fixture_base=None):
     edit(studio,JAVA/"RunWakeLock.kt",wake_lock)
     edit(studio,JAVA/"BatteryHeat.kt",battery)
     edit(studio,JAVA/"npu/WanVideoNode.kt",wan)
+    edit(studio,JAVA/"Backend.kt",backend)
+    edit(studio,JAVA/"H3BundledEngine.kt",bundled_engine)
+    edit(studio,JAVA/"bridge/StudioHandoffEntry.kt",handoff)
     edit(studio,JAVA/"ui/ShellDrawer.kt",lambda s: once(once(s,'    onDirectorRuntime: (() -> Unit)? = null,\n',''),'                    onDirectorRuntime?.let { DrawerRow(Icons.Filled.Settings, "Director runtime setup", go(it)) }\n',''))
     edit(studio,JAVA/"HarnessViewModel.kt",lambda s: cut(s,'    /** Import/activation runs under the same phone owner','    /** Start the complete authenticated Director shot calendar'))
     assert 'applicationId = "com.abrah.nightmare.h3studioav"' in (studio/"app/build.gradle.kts").read_text()
     for path in (studio/JAVA).rglob("Director*.kt"):
         if path.name != "DirectorH3WireRequest.kt":
             assert "DirectorAbi113Bundle" not in path.read_text(), path
-    print("DIRECTOR_H3_STUDIO_ABI114_SOURCE_COMPOSED")
+    print("DIRECTOR_H3_STUDIO_ABI114_115_SOURCE_COMPOSED")
 
 
 if __name__ == "__main__":

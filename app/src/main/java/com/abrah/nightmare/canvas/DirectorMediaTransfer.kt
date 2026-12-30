@@ -42,17 +42,35 @@ internal object DirectorMediaTransfer {
         return file
     }
 
-    data class Output(val result: JSONObject, val frames: List<File>, val clip: File)
+    // Local-only metadata. No checkpoint or filesystem path travels over Bluetooth.
+    data class NativeTail(val file: File, val pair: String, val width: Int, val height: Int,
+                          val frames: Int, val fps: Int, val overlap: Int, val predecessor: String = "")
+    data class Output(val result: JSONObject, val frames: List<File>, val clip: File,
+                      val tail: NativeTail? = null)
+    private const val MAX_TAIL_BYTES = 128L * 1024 * 1024
+    private fun tailInfo(tail: NativeTail): JSONObject {
+        require(sha.matches(tail.pair) && tail.width in 32..1024 && tail.height in 32..1024 &&
+            tail.width % 32 == 0 && tail.height % 32 == 0 && tail.fps == 24 &&
+            tail.frames >= 5 && (tail.frames - 5) % 17 == 0 &&
+            tail.overlap in setOf(0,5,22) && (tail.overlap == 0 && tail.predecessor.isEmpty() ||
+                tail.overlap > 0 && sha.matches(tail.predecessor)))
+        require(tail.file.isFile && tail.file.length() in 37..MAX_TAIL_BYTES)
+        return JSONObject().put("pair",tail.pair).put("width",tail.width).put("height",tail.height)
+            .put("frames",tail.frames).put("fps",tail.fps).put("overlap",tail.overlap)
+            .put("predecessor",tail.predecessor).put("sha256",hash(tail.file))
+    }
     data class Span(val first: Int, val frames: Int, val startUs: Long, val endUs: Long)
 
-    // Keep the first keyframe of every clip. Only a continuous join shares
-    // the preceding clip's last frame. Use one clock to avoid cumulative drift.
+    // Keep the first keyframe of every clip. The following clip carries
+    // either the legacy shared frame or its verified 5/22-frame native tail.
+    // Trim the preceding clip's duplicate ending for BOTH video and audio;
+    // use one clock to avoid cumulative drift.
     fun spans(parts: List<Part>, counts: List<Int>, fps: Int): List<Span> {
         require(fps in 1..120 && parts.isNotEmpty() && !parts.first().continuous && parts.size == counts.size)
         var cursor = 0
         return counts.mapIndexed { i, count ->
             require(count > 0)
-            val keep = count - if (parts.getOrNull(i + 1)?.continuous == true) 1 else 0
+            val keep = count - (parts.getOrNull(i + 1)?.leadingOverlap ?: 0)
             require(keep > 0)
             val first = cursor
             cursor = Math.addExact(cursor, keep)
@@ -143,7 +161,10 @@ internal object DirectorMediaTransfer {
         return file
     }
 
-    data class Part(val file: File, val continuous: Boolean, val digest: String)
+    data class Part(val file: File, val continuous: Boolean, val digest: String,
+                    val leadingOverlap: Int = if (continuous) 1 else 0) {
+        init { require(if (continuous) leadingOverlap in setOf(1,5,22) else leadingOverlap == 0) }
+    }
 
     // Only a local renderer supplies source files. Requests from the tablet
     // select a previously saved revision and never supply filesystem paths.
@@ -159,7 +180,7 @@ internal object DirectorMediaTransfer {
 
     /** Publish one immutable output directory before starting the first upload. */
     @Synchronized
-    fun retain(root: File, result: JSONObject, frames: List<File>, clip: File): Output {
+    fun retain(root: File, result: JSONObject, frames: List<File>, clip: File, tail: NativeTail? = null): Output {
         val receipt = JSONObject(result.toString())
         require(receipt.opt("type") == "SHOT_COMPLETE" && receipt.opt("version") == 1)
         require((receipt.opt("clip_uri") as? String)?.isNotBlank() == true)
@@ -175,7 +196,9 @@ internal object DirectorMediaTransfer {
         require(clip.isFile && clip.length() in 12..MAX_ASSET_BYTES.toLong())
         val hashes = files.map(::hash)
         val target = slot(root, receipt)
-        val metadata = JSONObject().put("receipt", receipt).put("hashes", org.json.JSONArray(hashes)).toString()
+        val native = tail?.let(::tailInfo)
+        val metadata = JSONObject().put("receipt", receipt).put("hashes", org.json.JSONArray(hashes))
+            .apply { if (native != null) put("native_tail",native) }.toString()
         require(metadata.toByteArray().size <= 65536)
         if (!target.exists()) {
             require(root.mkdirs() || root.isDirectory)
@@ -193,6 +216,13 @@ internal object DirectorMediaTransfer {
                     }
                     check(hash(copy) == hashes[index]) { "Director output changed while saving" }
                 }
+                if (native != null) {
+                    val dest = File(stage,"tail.nmh3")
+                    requireNotNull(tail).file.inputStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output, CHUNK_BYTES); output.fd.sync() }
+                    }
+                    check(hash(dest) == native.getString("sha256"))
+                }
                 File(stage, "result.json").outputStream().use {
                     it.write(metadata.toByteArray())
                     it.fd.sync()
@@ -209,6 +239,10 @@ internal object DirectorMediaTransfer {
             saved.result.getString("shot_id") == receipt.getString("shot_id") &&
             saved.result.getInt("revision") == receipt.getInt("revision") &&
             (saved.frames + saved.clip).map(::hash) == hashes) { "Conflicting output for saved Director revision" }
+        if (native != null) {
+            val committed = JSONObject(File(target,"result.json").readText()).getJSONObject("native_tail")
+            require(committed.toString() == native.toString()) { "Conflicting native checkpoint metadata" }
+        }
         return saved
     }
 
@@ -272,7 +306,56 @@ internal object DirectorMediaTransfer {
                 hash(item) == hashes.getString(index)) { "Damaged Director output" }
             return item
         }
-        return Output(receipt, (0 until count).map(::verified), verified(count))
+        val tail = stored.optJSONObject("native_tail")?.let { n ->
+            val pair = n.getString("pair")
+            val overlap = n.getInt("overlap")
+            val predecessor = n.getString("predecessor")
+            val width = n.getInt("width"); val height = n.getInt("height")
+            val frames = n.getInt("frames"); val fps = n.getInt("fps")
+            require(sha.matches(pair) && sha.matches(n.getString("sha256")) &&
+                width in 32..1024 && height in 32..1024 && width % 32 == 0 && height % 32 == 0 &&
+                frames >= 5 && (frames - 5) % 17 == 0 && fps == 24 &&
+                overlap in setOf(0,5,22) && (overlap == 0 && predecessor.isEmpty() ||
+                    overlap > 0 && sha.matches(predecessor)))
+            NativeTail(privateFile(target,"tail.nmh3"),pair,width,height,frames,fps,overlap,predecessor)
+        }
+        return Output(receipt, (0 until count).map(::verified), verified(count),tail)
+    }
+
+    data class PriorTail(val tail: NativeTail, val clipHash: String)
+
+    /** Match the authenticated predecessor's exact returned PNG, not the most
+     * recent directory or arbitrary previous revision. Ambiguity/missing or
+     * corrupt latent data falls back to the existing image continuation. */
+    fun priorTail(root: File, request: DirectorH3WireRequest.PreparedLiveShot, pair: String): PriorTail? {
+        val snapshot = request.snapshot
+        val priorId = snapshot.optString("depends_on")
+        if (priorId.isEmpty() || snapshot.getJSONObject("shot").optString("transition") != "continuous") return null
+        val ending = snapshot.getJSONArray("previous_ending_frames")
+        if (ending.length() != 1) return null
+        val expected = hash(request.media[ending.getString(0)] ?: return null)
+        val candidates = root.listFiles()?.filter { it.isDirectory && sha.matches(it.name) && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+            ?.mapNotNull { dir ->
+                runCatching {
+                    val meta = privateFile(dir,"result.json")
+                    if (!meta.isFile || meta.length() !in 1..65536L) return@runCatching null
+                    val stored = JSONObject(meta.readText())
+                    val key = stored.getJSONObject("receipt")
+                    if (key.optString("project_id") != request.projectId ||
+                        key.optString("shot_id") != priorId ||
+                        stored.getJSONArray("hashes").optString(0) != expected) return@runCatching null
+                    key to stored
+                }.getOrNull()
+            }.orEmpty()
+        val (key, stored) = candidates.singleOrNull() ?: return null
+        return runCatching {
+            val saved = restore(root,key)
+            val tail = saved.tail ?: return@runCatching null
+            val native = stored.getJSONObject("native_tail")
+            if (tail.pair != pair || !tail.file.isFile || tail.file.length() !in 37..MAX_TAIL_BYTES ||
+                hash(tail.file) != native.getString("sha256")) return@runCatching null
+            PriorTail(tail,hash(saved.clip))
+        }.getOrNull()
     }
 
     /** Resolve only the ordered revisions that the tablet independently verified. */
@@ -281,6 +364,7 @@ internal object DirectorMediaTransfer {
         integer(request.opt("version"), 1, 1)
         val clips = request.getJSONArray("clips")
         require(clips.length() in 1..256)
+        var previousDigest: String? = null
         return (0 until clips.length()).map { i ->
             val item = clips.getJSONObject(i)
             require(item.opt("shot_id") == "shot_" + (i + 1).toString().padStart(4, '0'))
@@ -291,7 +375,13 @@ internal object DirectorMediaTransfer {
             val digest = item.getString("sha256")
             require(output.result.get("clip_uri") == item.get("clip_uri") &&
                 sha.matches(digest) && hash(output.clip) == digest) { "Director assembly revision mismatch" }
-            Part(output.clip, transition == "continuous", digest)
+            val overlap = output.tail?.overlap ?: 0
+            if (overlap > 0) require(transition == "continuous" && output.tail?.predecessor == previousDigest) {
+                "Director latent continuation does not match the selected predecessor revision"
+            }
+            previousDigest = digest
+            Part(output.clip, transition == "continuous", digest,
+                if (overlap > 0) overlap else if (transition == "continuous") 1 else 0)
         }
     }
 
