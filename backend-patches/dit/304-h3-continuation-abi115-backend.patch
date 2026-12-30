@@ -1,0 +1,50 @@
+--- a/include/DitEngine.h
++++ b/include/DitEngine.h
+@@ -41,5 +41,5 @@
+ // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
+ // is skipped: the shelved FlashVSR branch used it.
+-#define DIT_ENGINE_ABI_VERSION 114
++#define DIT_ENGINE_ABI_VERSION 115
+@@ -219,3 +219,8 @@
+   int identity_count;
++  // ABI115 only. Append after all ABI114 fields; never read on ABI114.
++  const char *keep_latents_path;
++  const char *continue_latents_path;
++  int continue_frames;
+ } dit_video_params;
+--- a/dit/DitEngine.cpp
++++ b/dit/DitEngine.cpp
+@@ -471,3 +471,37 @@
+   std::vector<sd_image_t> timed_images;
++  // ABI115 continuation owns the opening frames; no additional start photo.
++  // The ending frame, interior guides and identity references remain active.
++  const bool continuing = params->continue_latents_path && params->continue_latents_path[0];
++  if (continuing) {
++    if (params->start_image_rgb || params->continue_frames != 5 && params->continue_frames != 22 ||
++        !params->end_image_rgb || params->fps != 24 || params->frames <= params->continue_frames ||
++        params->frames % 17 != 5) {
++      ctx->last_error = "invalid ABI115 continuation dimensions or opening frame";
++      return false;
++    }
++    FILE *held = std::fopen(params->continue_latents_path, "rb");
++    if (!held) {
++      ctx->last_error = "ABI115 continuation checkpoint missing";
++      return false;
++    }
++    std::fclose(held);
++    gen.nm_continue_latents = params->continue_latents_path;
++    gen.nm_continue_frames = params->continue_frames;
++  }
++  if (params->keep_latents_path && params->keep_latents_path[0]) {
++    // The sampler writes the new checkpoint; do not remove the old one here.
++    gen.nm_keep_latents = params->keep_latents_path;
++  }
++  if (continuing) {
++    for (int i = 0; i < params->timed_guide_count; ++i) {
++      if (params->timed_guide_frames[i] < params->continue_frames) {
++        ctx->last_error = "ABI115 timed guide overlaps held latent interval";
++        return false;
++      }
++    }
++  }
+   if (params->end_image_rgb || params->timed_guide_count) {
