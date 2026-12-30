@@ -374,7 +374,7 @@ index 08321ca..d1564fd 100644
  #include "request.h"
  #include "runtime/denoiser.hpp"
  
-@@ -464,6 +465,14 @@ namespace sd::pipeline {
+@@ -464,6 +465,15 @@ namespace sd::pipeline {
                  return std::nullopt;
              }
  
