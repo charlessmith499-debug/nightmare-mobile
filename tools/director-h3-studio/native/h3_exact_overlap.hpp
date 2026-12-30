@@ -21,9 +21,10 @@ inline OverlapAssembly exact_overlap(int64_t generated_frames, int64_t overlap_f
         fps_den <= 0 || sample_rate <= 0 || generated_samples < 0 ||
         prior_output_frames < 0 || fps_den > INT64_MAX / sample_rate) return result;
     const int64_t scale = fps_den * sample_rate;
-    if (generated_frames > INT64_MAX / scale ||
+    if (generated_frames > INT64_MAX - prior_output_frames ||
+        generated_frames > INT64_MAX / scale ||
         prior_output_frames > INT64_MAX / scale ||
-        (prior_output_frames + generated_frames < prior_output_frames)) return result;
+        prior_output_frames + generated_frames > INT64_MAX / scale) return result;
     // Round the global frame boundaries to audio samples. Independent rounding
     // per shot would accumulate drift at every join.
     const int64_t start = prior_output_frames * scale / fps_num;
