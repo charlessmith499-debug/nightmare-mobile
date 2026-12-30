@@ -6,6 +6,7 @@ on:
     paths:
       - 'tools/director_package_*'
       - 'tools/test_director_package_preflight.py'
+      - 'tools/test_director_studio_package_gate.py'
       - '.github/workflows/nightmare-director-android.yml'
       - '.github/workflows/nightmare-director-phone-android.yml'
       - '.github/workflows/director-package-preflight.yml'
@@ -18,4 +19,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           python3 -m unittest discover -s tools -p test_director_package_preflight.py -v
+          python3 -m unittest discover -s tools -p test_director_studio_package_gate.py -v
           bash -n tools/director_package_gate.sh

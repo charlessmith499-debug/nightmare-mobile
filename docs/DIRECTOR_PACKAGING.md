@@ -155,3 +155,34 @@ The ordinary Director app remains intact for its existing regression suite.
 Passing this source workflow is required before preparing a separate,
 explicitly authorized H3 Studio-compatible phone packaging gate. It is not
 authorization to assemble an APK, and it is not proof of device inference.
+
+### ABI115 production packaging approval (source-only preparation)
+
+The ABI115 phone and tablet package recipes require green Studio ABI114 **and**
+ABI115 compilation/regression jobs, H3 importer, phone bridge, Godot and
+tablet-plugin (including photo inference) jobs. They also verify the three
+jobs of the pinned native pair run 52783084688. Each result must cover identical
+tracked inputs, not just be green on an unrelated commit.
+
+Both packaging recipes now trigger on an explicitly authorized
+`.github/director-package-approval.json` change on the development branch,
+not on source/workflow changes. This branch-local trigger is needed because
+the Director workflows do not exist on main. Do not create the record until
+the owner specifically approves APK assembly after source verification. Its
+schema is 1, with `approved_source_sha` equal to the parent commit,
+`approval` equal to `ALL APPROVED FEATURES VERIFIED`, and successful
+`preflight_run`, `production_run`, `importer_run`, `bridge_run`, `godot_run` and
+`tablet_plugin_run` IDs. The approval commit may alter only that file.
+Neither this document nor the preflight can authorize assembly.
+
+The phone recipe stages the exact ABI115 pair and verifies the baked runtime
+manifest plus native bytes after signing. The existing Studio AV application
+ID and permanent signing identity are unchanged; the next version is code
+714 (above verified code 713, run 52656260513). The tablet recipe obtains the
+version and signing identity from the latest signed tablet artifact, run
+52656260502 (code 3), not the older pre-Bluetooth baseline. Tablet packaging
+also verifies the photo inference plugin and ONNX runtime are included.
+
+A successful source-only preflight or compile is not on-device rendering
+verification. The existing physical acceptance test remains the owner's
+final device test, not a prerequisite for the source-only workflow.
