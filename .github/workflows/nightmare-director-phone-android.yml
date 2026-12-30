@@ -160,7 +160,19 @@ jobs:
           set -euo pipefail
           bash tools/build_foxlet.sh
           unzip -tq app/libs/foxlet-release.aar
-          python3 backend/fetch_qairt.py --app-headers
+          # The SDK endpoint is external and may return transient 502s on its
+          # redirected range requests. Re-run only the pinned, checksummed
+          # fetch; never skip the SDK verification or change its version.
+          for attempt in 1 2 3 4 5; do
+            if timeout 300s python3 backend/fetch_qairt.py --app-headers; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then
+              echo "::error::Pinned Qualcomm QAIRT SDK could not be downloaded and verified"
+              exit 1
+            fi
+            sleep $((30 * attempt))
+          done
           bash tools/fetch_quickjs.sh
           bash tools/fetch_prebuilt_assets.sh
       - uses: actions/download-artifact@v4
