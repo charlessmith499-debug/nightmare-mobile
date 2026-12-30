@@ -9,6 +9,7 @@ struct ContinuationInputs {
     int previous_width = 0, previous_height = 0, previous_fps = 0, previous_frames = 0;
     int overlap_frames = 0;
     int identity_count = 0, timed_guide_count = 0;
+    const int32_t *timed_guide_frames = nullptr;
     bool continuation_requested = false;
     bool hard_cut = false;
     bool has_start_image = false;
@@ -40,8 +41,19 @@ inline MergeResult validate_continuation(const ContinuationInputs &in) {
     if (in.overlap_frames != 5 && in.overlap_frames != 22) return reject("invalid H3 overlap");
     if (in.previous_frames < in.overlap_frames || in.frames <= in.overlap_frames)
         return reject("insufficient frames for overlap");
-    if (in.identity_count < 0 || in.identity_count > 4 || in.timed_guide_count < 0)
+    if (in.identity_count < 0 || in.identity_count > 4 || in.timed_guide_count < 0 || in.timed_guide_count > 2)
         return reject("invalid Director conditioning count");
+    // A pose guide in the retained interval would conflict with frozen latents.
+    // Guides are in the new clip's frame coordinates, strictly ordered.
+    if (in.timed_guide_count && !in.timed_guide_frames)
+        return reject("timed-guide frame indices missing");
+    int32_t last = in.overlap_frames - 1;
+    for (int k = 0; k < in.timed_guide_count; ++k) {
+        const int32_t frame = in.timed_guide_frames[k];
+        if (frame <= last || frame >= in.frames - 1)
+            return reject("timed guide overlaps held frames or is unordered");
+        last = frame;
+    }
     if (in.audio_enabled != in.previous_audio_enabled || (in.audio_enabled && !in.audio_latents_present))
         return reject("audio continuation unavailable");
     // Held video/audio latents own the opening interval; avoid double-conditioning frame zero.
