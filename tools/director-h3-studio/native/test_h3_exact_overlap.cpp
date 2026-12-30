@@ -1,5 +1,6 @@
 #include "h3_exact_overlap.hpp"
 #include <cassert>
+#include <cstdint>
 using nightmare::h3::exact_overlap;
 int main() {
     auto first = exact_overlap(56, 22, 24, 1, 48000, 112000, 0);
@@ -14,4 +15,5 @@ int main() {
     // 30000/1001: cumulative rational boundary must not drift.
     auto ntsc = exact_overlap(56, 5, 30000, 1001, 48000, 100000, 97);
     assert(ntsc.valid && ntsc.audio_samples_to_drop > 0);
+    assert(!exact_overlap(56, 22, 24, 1, 48000, 112000, INT64_MAX - 10).valid);
 }
