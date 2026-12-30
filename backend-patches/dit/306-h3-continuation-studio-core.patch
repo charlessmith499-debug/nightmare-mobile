@@ -1,0 +1,101 @@
+--- a/PipelineDit.hpp
++++ b/PipelineDit.hpp
+@@ -57,6 +57,9 @@
+     int height = 0;
+   };
+   std::string studio_handoff_dir;
++  std::string keep_latents_path;
++  std::string continue_latents_path;
++  int continue_frames = 0;
+   std::vector<AvReference> av_references;
+   std::vector<float> reference_audio;
+   uint32_t reference_audio_rate = 0;
+@@ -338,6 +341,9 @@
+     }
+ 
+     params.studio_handoff_dir = req.studio_handoff_dir.empty() ? nullptr : req.studio_handoff_dir.c_str();
++    params.keep_latents_path = req.keep_latents_path.empty() ? nullptr : req.keep_latents_path.c_str();
++    params.continue_latents_path = req.continue_latents_path.empty() ? nullptr : req.continue_latents_path.c_str();
++    params.continue_frames = req.continue_frames;
+     params.on_audio = &PipelineDit::forwardVideoAudio;  // engine ABI 110
+     VideoCallbacks callbacks;
+     callbacks.progress = &progress_callback;
+--- a/VideoEndpoint.hpp
++++ b/VideoEndpoint.hpp
+@@ -200,6 +200,38 @@
+           req->reference_audio.push_back(sample / 32768.f);
+         }
+       }
++      // Only local, app-owned checkpoint basenames are accepted. Paths are
++      // resolved next to the existing output, never supplied by a peer.
++      if (json.contains("keep_latents") || json.contains("continue_latents") ||
++          json.contains("continue_frames")) {
++        if (!pipeline->isH3() || req->fps != 24 || req->control_count)
++          throw std::invalid_argument("ABI115 checkpoints require H3 at 24 fps");
++        const auto slash = out.find_last_of('/');
++        if (slash == std::string::npos)
++          throw std::invalid_argument("ABI115 checkpoint output must have a parent");
++        static const std::regex name_pattern("h3-held-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.nmh3");
++        auto resolve = [&](const char* key) {
++          if (!json.contains(key)) return std::string();
++          auto name = json.at(key).get<std::string>();
++          if (!std::regex_match(name, name_pattern))
++            throw std::invalid_argument("invalid ABI115 checkpoint basename");
++          return out.substr(0, slash + 1) + name;
++        };
++        req->keep_latents_path = resolve("keep_latents");
++        req->continue_latents_path = resolve("continue_latents");
++        if (json.contains("continue_frames") && !json.at("continue_frames").is_number_integer())
++          throw std::invalid_argument("invalid ABI115 held frame count");
++        req->continue_frames = json.value("continue_frames", 0);
++        if (req->continue_latents_path.empty() ? req->continue_frames != 0 :
++            (!req->start_rgb.empty() || (req->continue_frames != 5 && req->continue_frames != 22) ||
++             req->frames <= req->continue_frames))
++          throw std::invalid_argument("invalid ABI115 held opening interval");
++        if (!req->keep_latents_path.empty() && req->keep_latents_path == req->continue_latents_path)
++          throw std::invalid_argument("ABI115 input and output checkpoints must differ");
++        for (const auto& ref : req->av_references)
++          if (req->continue_frames && ref.frame != -1000 && ref.frame < req->continue_frames)
++            throw std::invalid_argument("ABI115 timed guide overlaps held opening interval");
++      }
+       if (json.contains("loras")) {
+         for (const auto &entry : json["loras"]) {
+           LoraRef lora;
+@@ -230,6 +262,7 @@
+             // that failed to load, or a client gone before frame 0, removed whatever file was
+             // already at that path.
+             bool opened = false;
++            bool checkpoint_published = false;
+             try {
+               std::lock_guard<std::mutex> generation_lock(generation_mutex);
+               // nightmare (051): a pause left set by a client that went away never holds the next clip.
+@@ -274,6 +307,7 @@
+                                static_cast<std::streamsize>(w) * h * 3);
+                     if (!file) throw std::runtime_error("short write to " + out);
+                   });
++              checkpoint_published = !req->keep_latents_path.empty();
+               file.close();
+               if (!file) throw std::runtime_error("cannot finish " + out);
+               // nightmare (050): a soundtrack goes to "<out>.pcm": "NMA1", int32 little-endian sample rate,
+@@ -303,16 +337,20 @@
+                   {"seed", req->seed},
+                   {"generation_time_ms", result.generation_time_ms},
+                   {"first_step_time_ms", result.first_step_time_ms}};
++              if (!req->keep_latents_path.empty())
++                c["kept_latents"] = req->keep_latents_path.substr(req->keep_latents_path.find_last_of('/') + 1);
+               if (!audio_path.empty()) {
+                 c["audio_path"] = audio_path;
+                 c["audio_sample_rate"] = result.audio_sample_rate;
+                 c["audio_channels"] = result.audio_channels;
+               }
+               std::string ev = "event: complete\ndata: " + c.dump() + "\n\n";
+-              sink.write(ev.c_str(), ev.size());
++              if (!sink.write(ev.c_str(), ev.size()) && checkpoint_published)
++                std::remove(req->keep_latents_path.c_str());
+               sink.done();
+               return true;
+             } catch (const std::exception &e) {
++              if (checkpoint_published) std::remove(req->keep_latents_path.c_str());
+               if (opened) std::remove(out.c_str());
+               nlohmann::json err = {{"type", "error"}, {"message", e.what()}};
+               std::string ev = "event: error\ndata: " + err.dump() + "\n\n";

@@ -1,0 +1,475 @@
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -444,6 +444,9 @@
+     const sd_image_t* studio_guides;
+     const int* studio_frames;
+     int studio_count;
++    const char* nm_keep_latents;
++    const char* nm_continue_latents;
++    int nm_continue_frames;
+ } sd_vid_gen_params_t;
+ 
+ typedef struct sd_ctx_t sd_ctx_t;
+--- a/src/conditioning/conditioner.hpp
++++ b/src/conditioning/conditioner.hpp
+@@ -36,6 +36,9 @@
+     std::vector<sd::Tensor<float>> c_ref_images;
+     std::vector<sd::Tensor<float>> c_ref_audios;
+     std::vector<MiniMaxH3ReferenceBlock> c_reference_blocks;
++    // nightmare (dit/301): picture and sound latent steps at the start of the clip that are given, not drawn
++    int c_held_frames = 0;
++    int c_held_audio  = 0;
+ 
+     std::vector<sd::Tensor<float>> extra_c_crossattns;
+ 
+--- a/src/model/diffusion/minimax_h3.hpp
++++ b/src/model/diffusion/minimax_h3.hpp
+@@ -961,7 +961,9 @@
+                                              const std::vector<MiniMaxH3ReferenceBlock>& reference_blocks,
+                                              const sd::Tensor<int32_t>& text_tags,
+                                              float video_t,
+-                                             float audio_timestep) {
++                                             float audio_timestep,
++                                             int64_t held_frames = 0,
++                                             int64_t held_audio  = 0) {
+         PackedSequenceLayout layout;
+         float sqrt_area    = std::sqrt(static_cast<float>(latent_h * latent_w));
+         auto h_axis        = spatial_axis(latent_h, sqrt_area);
+@@ -1152,9 +1154,19 @@
+             layout.sequence_segments.push_back({audio_start,
+                                                 row + audio_t * 2,
+                                                 SequenceKind::TARGET_AUDIO});
+-            layout.segments.push_back({audio_start,
+-                                       row + audio_t * 2,
+-                                       audio_time_row * 3 + 2});
++            // nightmare (dit/301): held steps are rows of the target, told to the blocks as clean. The final layer keeps one
++            // time for the whole target: what it says about held rows is dropped by the sampler's mask.
++            if (held_audio > 0) {
++                for (int64_t channel = 0; channel < 2; ++channel) {
++                    int64_t from = audio_start + channel * audio_t;
++                    layout.segments.push_back({from, from + held_audio, audio_condition_time_row * 3 + 2});
++                    layout.segments.push_back({from + held_audio, from + audio_t, audio_time_row * 3 + 2});
++                }
++            } else {
++                layout.segments.push_back({audio_start,
++                                           row + audio_t * 2,
++                                           audio_time_row * 3 + 2});
++            }
+             row += audio_t * 2;
+         }
+ 
+@@ -1172,7 +1184,11 @@
+         layout.sequence_segments.push_back({video_start,
+                                             video_start + video_rows,
+                                             SequenceKind::TARGET_VIDEO});
+-        layout.segments.push_back({video_start,
++        int64_t held_rows = held_frames * frame_rows;
++        if (held_rows > 0) {
++            layout.segments.push_back({video_start, video_start + held_rows, condition_time_row * 3});
++        }
++        layout.segments.push_back({video_start + held_rows,
+                                    video_start + video_rows,
+                                    video_time_row * 3});
+         return layout;
+@@ -1261,13 +1277,28 @@
+                                  int audio_length,
+                                  float video_shift,
+                                  float audio_shift,
+-                                 float video_sigma_next) {
++                                 float video_sigma_next,
++                                 int held_frames,
++                                 int held_audio) {
+             GGML_ASSERT(audio_length > 0 || config.audio_latent_channels == 0);
+             auto split        = split_av_latents(packed, config.audio_latent_channels > 0 ? audio_length : 0);
+             video_input_cache = std::move(split.first);
+             audio_input_cache = std::move(split.second);
+             GGML_ASSERT(!audio_input_cache.empty() || config.audio_latent_channels == 0);
+             GGML_ASSERT(!context_tensor.empty());
++            GGML_ASSERT(held_frames >= 0 && held_frames < video_input_cache.shape()[2]);
++            GGML_ASSERT(held_audio == 0 || (held_audio > 0 && held_audio < audio_length));
++
++            float sigma_v     = std::clamp(timestep[0] / 1000.f, 1e-6f, 1.f);
++            float sigma_a     = time_shift_sigma(sigma_v, video_shift, audio_shift);
++            float audio_scale = video_shift / audio_shift;
++            // nightmare (dit/301): held sound arrives as the sampler ends with it, audio_scale * x_a. The network has to see
++            // x_a itself at every step, so it is put into this step's carrier units, undone with the rest's below.
++            for (int64_t row = 0; held_audio > 0 && row < audio_input_cache.numel() / audio_length; ++row) {
++                for (int64_t t = 0; t < held_audio; ++t) {
++                    audio_input_cache.data()[row * audio_length + t] *= sigma_v / sigma_a / audio_scale;
++                }
++            }
+ 
+             auto video                 = make_input(video_input_cache);
+             ggml_tensor* audio_carrier = audio_input_cache.empty() ? nullptr : make_input(audio_input_cache);
+@@ -1283,9 +1314,6 @@
+                 audio_condition_inputs.push_back(make_input(condition));
+             }
+ 
+-            float sigma_v     = std::clamp(timestep[0] / 1000.f, 1e-6f, 1.f);
+-            float sigma_a     = time_shift_sigma(sigma_v, video_shift, audio_shift);
+-            float audio_scale = video_shift / audio_shift;
+             float t_v         = 1.f - sigma_v;
+             float t_a         = 1.f - sigma_a;
+             // The sampler carries c_a = (sigma_v / sigma_a) * x_a so the packed
+@@ -1302,7 +1330,9 @@
+                                        reference_blocks,
+                                        text_tags,
+                                        t_v,
+-                                       t_a);
++                                       t_a,
++                                       held_frames,
++                                       held_audio);
+ 
+             position_input_cache = sd::Tensor<float>(
+                 {3, static_cast<int64_t>(layout.positions.size() / 3)},
+@@ -1441,7 +1471,9 @@
+                                    extra->audio_length,
+                                    extra->video_sigma_shift,
+                                    extra->audio_sigma_shift,
+-                                   extra->video_sigma_next);
++                                   extra->video_sigma_next,
++                                   extra->held_frames,
++                                   extra->held_audio);
+             };
+             return restore_trailing_singleton_dims(GGMLRunner::compute(get_graph,
+                                                                        n_threads,
+--- a/src/model/diffusion/model.hpp
++++ b/src/model/diffusion/model.hpp
+@@ -136,6 +136,8 @@
+     float video_sigma_shift                                       = 12.f;
+     float audio_sigma_shift                                       = 3.f;
+     float video_sigma_next                                        = NAN;
++    int held_frames                                               = 0;  // nightmare (dit/301)
++    int held_audio                                                = 0;
+ };
+ 
+ struct MiniT2IDiffusionExtra {
+--- a/src/pipeline/diffusion_engine.cpp
++++ b/src/pipeline/diffusion_engine.cpp
+@@ -2318,7 +2318,7 @@
+             flux3_target_timestep = sd::Tensor<float>::from_vector({sigmas[target_index]});
+         }
+         sd::Tensor<float> noised_input = x * c_in;
+-        if (!denoise_mask.empty() && (version == VERSION_WAN2_2_TI2V || sd_version_is_ltxav(version) || sd_version_is_lingbot_video(version))) {
++        if (!denoise_mask.empty() && (version == VERSION_WAN2_2_TI2V || sd_version_is_ltxav(version) || sd_version_is_lingbot_video(version) || cond.c_held_frames > 0)) {
+             noised_input = noised_input * denoise_mask + sampling_init_latent * (1.0f - denoise_mask);
+         }
+ 
+@@ -2425,7 +2425,9 @@
+                     version == VERSION_MINIMAX_H3_IMAGE ? 0 : audio_length,
+                     std::isfinite(active_flow_shift) ? active_flow_shift : 12.f,
+                     3.f,
+-                    target_index > 0 && target_index < sigmas.size() ? sigmas[target_index] : NAN};
++                    target_index > 0 && target_index < sigmas.size() ? sigmas[target_index] : NAN,
++                    condition.c_held_frames,
++                    condition.c_held_audio};
+             } else if (sd_version_is_ltxav(version)) {
+                 diffusion_params.extra = LTXAVDiffusionExtra{
+                     nullptr,
+--- a/src/pipeline/generation.h
++++ b/src/pipeline/generation.h
+@@ -32,6 +32,8 @@
+         int64_t video_conditioning_frame_count = 0;
+         int64_t video_target_frame_count       = 0;
+         int audio_length                       = 0;
++        int held_frames                        = 0;  // nightmare (dit/301)
++        int held_audio                         = 0;
+     };
+ 
+     struct ImageGenerationEmbeds {
+--- /dev/null
++++ b/src/pipeline/nm_held_latents.hpp
+@@ -0,0 +1,174 @@
++#ifndef __SD_PIPELINE_NM_HELD_LATENTS_HPP__
++#define __SD_PIPELINE_NM_HELD_LATENTS_HPP__
++
++// nightmare (dit/301): the end of one MiniMax-H3 clip as latents, for the next clip to begin with.
++//
++// H3 makes 17k+5 frames: latent steps of 1, 4, 4, 4, 4 frames in turn, so the last 5 frames are 2 latent steps, the last 22
++// are 7, and both begin where the pattern begins. Laid over a new clip's first steps they are the same frames in the same
++// places. Sound has 40 latent steps a second in two channels, beside the picture in one packed tensor.
++//
++// File, little-endian: "NMH3", int32 version (1), latent width, height, steps, channels, sound steps, the clip's frames, fps,
++// then the picture [w, h, step, channel] and the sound [step, 2, 32] as float32.
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "core/tensor.hpp"
++
++struct NmHeldLatents {
++    static constexpr int VERSION_1      = 1;
++    static constexpr int MAX_STEPS      = 7;  // 22 frames
++    static constexpr int AUDIO_CHANNELS = 2 * 32;
++
++    int32_t width = 0, height = 0, steps = 0, channels = 0, audio_steps = 0, frames = 0, fps = 0;
++    std::vector<float> video;
++    std::vector<float> audio;
++
++    // 17k+5 frames are 5k+2 latent steps; -1 for any other count
++    static int steps_of(int frames) {
++        return frames >= 5 && (frames - 5) % 17 == 0 ? (frames - 5) / 17 * 5 + 2 : -1;
++    }
++
++    // the sound step a frame begins at
++    static int audio_at(int frame, int fps) {
++        return static_cast<int>(std::lround(frame * 40.0 / fps));
++    }
++
++    static bool fail(std::string* why, const char* text) {
++        *why = text;
++        return false;
++    }
++
++    bool take(const sd::Tensor<float>& packed, int video_channels, int audio_length, int clip_frames, int clip_fps, std::string* why) {
++        const int all = steps_of(clip_frames);
++        if (all < 0 || clip_fps <= 0 || packed.dim() < 4 || packed.shape()[2] != all || packed.shape()[3] <= video_channels || audio_length <= 0) {
++            return fail(why, "not a clip of 17k+5 frames with sound");
++        }
++        width    = static_cast<int32_t>(packed.shape()[0]);
++        height   = static_cast<int32_t>(packed.shape()[1]);
++        channels = video_channels;
++        frames   = clip_frames;
++        fps      = clip_fps;
++        steps    = std::min(all, MAX_STEPS);
++        const int64_t area  = static_cast<int64_t>(width) * height;
++        const int64_t audio0 = area * all * channels;
++        const int first     = audio_at(clip_frames - (steps - 2) / 5 * 17 - 5, clip_fps);
++        audio_steps         = audio_length - first;
++        if (audio_steps <= 0 || packed.numel() < audio0 + static_cast<int64_t>(audio_length) * AUDIO_CHANNELS) {
++            return fail(why, "the sound latents are short");
++        }
++        video.clear();
++        audio.clear();
++        for (int c = 0; c < channels; ++c) {
++            const float* from = packed.data() + area * (static_cast<int64_t>(c) * all + all - steps);
++            video.insert(video.end(), from, from + area * steps);
++        }
++        for (int c = 0; c < AUDIO_CHANNELS; ++c) {
++            const float* from = packed.data() + audio0 + static_cast<int64_t>(c) * audio_length + first;
++            audio.insert(audio.end(), from, from + audio_steps);
++        }
++        return true;
++    }
++
++    // Lays the last `count` frames over the start of a new clip's packed latent and writes the mask that holds them.
++    bool hold(int count, int clip_fps, int video_channels, int audio_length, sd::Tensor<float>* packed, sd::Tensor<float>* mask, int* held_frames, int* held_audio, std::string* why) const {
++        const int n = steps_of(count);
++        if ((count != 5 && count != 22) || n < 0 || n > steps) {
++            return fail(why, "it does not hold that many frames");
++        }
++        if (packed->dim() < 4 || packed->shape()[0] != width || packed->shape()[1] != height || channels != video_channels || clip_fps != fps) {
++            return fail(why, "another size or frame rate");
++        }
++        const int64_t all = packed->shape()[2];
++        const int first   = audio_at(frames - count, fps) - audio_at(frames - (steps - 2) / 5 * 17 - 5, fps);
++        const int sound   = std::min(audio_steps - first, audio_at(count, fps));
++        if (first < 0 || n >= all || sound <= 0 || sound >= audio_length) {
++            return fail(why, "the new clip is not longer than what it goes on from");
++        }
++        const int64_t area   = static_cast<int64_t>(width) * height;
++        const int64_t audio0 = area * all * channels;
++        if (packed->numel() < audio0 + static_cast<int64_t>(audio_length) * AUDIO_CHANNELS) {
++            return fail(why, "the new clip has no sound latents");
++        }
++        *mask = sd::Tensor<float>::ones(packed->shape());
++        for (int c = 0; c < channels; ++c) {
++            const int64_t to = area * all * c;
++            std::copy_n(video.data() + area * (static_cast<int64_t>(c) * steps + steps - n), area * n, packed->data() + to);
++            std::fill_n(mask->data() + to, area * n, 0.f);
++        }
++        for (int c = 0; c < AUDIO_CHANNELS; ++c) {
++            const int64_t to = audio0 + static_cast<int64_t>(c) * audio_length;
++            std::copy_n(audio.data() + static_cast<int64_t>(c) * audio_steps + first, sound, packed->data() + to);
++            std::fill_n(mask->data() + to, sound, 0.f);
++        }
++        *held_frames = n;
++        *held_audio  = sound;
++        return true;
++    }
++
++    // To a name of its own first: a render that is stopped leaves no half file behind the real name.
++    bool save(const std::string& path, std::string* why) const {
++        const std::string part = path + ".part";
++        FILE* f                = std::fopen(part.c_str(), "wbx");
++        if (f == nullptr) {
++            return fail(why, "cannot write the file");
++        }
++        const int32_t head[8] = {VERSION_1, width, height, steps, channels, audio_steps, frames, fps};
++        bool ok               = std::fwrite("NMH3", 1, 4, f) == 4 && std::fwrite(head, sizeof(int32_t), 8, f) == 8 &&
++                  std::fwrite(video.data(), sizeof(float), video.size(), f) == video.size() &&
++                  std::fwrite(audio.data(), sizeof(float), audio.size(), f) == audio.size();
++        ok = std::fclose(f) == 0 && ok;
++        if (!ok || std::rename(part.c_str(), path.c_str()) != 0) {
++            std::remove(part.c_str());
++            return fail(why, "a short write");
++        }
++        return true;
++    }
++
++    bool load(const std::string& path, std::string* why) {
++        FILE* f = std::fopen(path.c_str(), "rb");
++        if (f == nullptr) {
++            return fail(why, "the file is not there");
++        }
++        char magic[4]   = {};
++        int32_t head[8] = {};
++        bool ok         = std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "NMH3", 4) == 0 &&
++                  std::fread(head, sizeof(int32_t), 8, f) == 8 && head[0] == VERSION_1;
++        width = head[1], height = head[2], steps = head[3], channels = head[4], audio_steps = head[5], frames = head[6], fps = head[7];
++        // bounds before any size is multiplied
++        ok = ok && width > 0 && width <= 1024 && height > 0 && height <= 1024 && channels > 0 && channels <= 512 &&
++             steps_of(frames) > 0 && steps == std::min(steps_of(frames), MAX_STEPS) && audio_steps > 0 && audio_steps <= 4096 &&
++             fps > 0 && fps <= 240;
++        if (ok) {
++            const uint64_t video_values = uint64_t(width) * height * steps * channels;
++            const uint64_t audio_values = uint64_t(audio_steps) * AUDIO_CHANNELS;
++            const uint64_t bytes = 36 + 4 * (video_values + audio_values);
++            // Bound the allocation and require the exact file length before reading any payload.
++            ok = bytes <= 128ull * 1024 * 1024 && std::fseek(f, 0, SEEK_END) == 0 &&
++                 std::ftell(f) == static_cast<long>(bytes) && std::fseek(f, 36, SEEK_SET) == 0;
++            if (!ok) {
++                std::fclose(f);
++                return fail(why, "invalid checkpoint size");
++            }
++            video.resize(static_cast<size_t>(video_values));
++            audio.resize(static_cast<size_t>(audio_values));
++            ok = std::fread(video.data(), sizeof(float), video.size(), f) == video.size() &&
++                 std::fread(audio.data(), sizeof(float), audio.size(), f) == audio.size() && std::fgetc(f) == EOF;
++        }
++        for (size_t i = 0; ok && i < video.size(); ++i) {
++            ok = std::isfinite(video[i]);
++        }
++        for (size_t i = 0; ok && i < audio.size(); ++i) {
++            ok = std::isfinite(audio[i]);
++        }
++        std::fclose(f);
++        return ok || fail(why, "not a whole file of latents");
++    }
++};
++
++#endif  // __SD_PIPELINE_NM_HELD_LATENTS_HPP__
+--- a/src/pipeline/video.cpp
++++ b/src/pipeline/video.cpp
+@@ -25,6 +25,7 @@
+ #include "model/vae/audio_vae.hpp"
+ #include "model/vae/vae.hpp"
+ #include "model/vae/minimax_h3_vae.hpp"
++#include "nm_held_latents.hpp"
+ #include "request.h"
+ #include "runtime/denoiser.hpp"
+ 
+@@ -476,6 +477,15 @@
+ 
+             if (sd_vid_gen_params->control_frames_size > 0) {
+                 LOG_ERROR("MiniMax-H3 control_frames are not implemented");
++                return std::nullopt;
++            }
++
++            // ABI115: held latents replace the opening interval. Director may
++            // still supply an end keyframe and independent identity references;
++            // a start picture would compete with the frozen opening latents.
++            const bool continues = sd_vid_gen_params->nm_continue_latents != nullptr && sd_vid_gen_params->nm_continue_latents[0] != 0;
++            if (continues && !start_image.empty()) {
++                LOG_ERROR("MiniMax-H3: held opening latents cannot also condition a start picture");
+                 return std::nullopt;
+             }
+ 
+@@ -695,7 +705,8 @@
+                 for (int i = 0; i < sd_vid_gen_params->studio_count; ++i) {
+                     const int frame = sd_vid_gen_params->studio_frames[i];
+                     const auto& source = sd_vid_gen_params->studio_guides[i];
+-                    if (frame < -2 || frame >= request->frames || !source.data ||
++                    if ((continues && frame < sd_vid_gen_params->nm_continue_frames) ||
++                        frame < -2 || frame >= request->frames || !source.data ||
+                         source.channel != 3 || source.width < 32 || source.height < 32 ||
+                         source.width > 1024 || source.height > 1024) return std::nullopt;
+                     auto pixels = sd_image_to_tensor(source, request->width, request->height);
+@@ -1135,6 +1146,29 @@
+                                                                                latents.audio_latent);
+             }
+             latents.init_latent = pack_ltxav_audio_and_video_latents(latents.init_latent, latents.audio_latent);
++        }
++
++        if (sd_version_is_minimax_h3(sd->version) && sd_vid_gen_params->nm_continue_latents != nullptr &&
++            sd_vid_gen_params->nm_continue_latents[0] != 0) {
++            NmHeldLatents held;
++            std::string why;
++            if (!held.load(sd_vid_gen_params->nm_continue_latents, &why) ||
++                !held.hold(sd_vid_gen_params->nm_continue_frames,
++                           request->fps,
++                           sd->get_latent_channel(),
++                           latents.audio_length,
++                           &latents.init_latent,
++                           &latents.denoise_mask,
++                           &latents.held_frames,
++                           &latents.held_audio,
++                           &why)) {
++                LOG_ERROR("MiniMax-H3: cannot go on from %s: %s", sd_vid_gen_params->nm_continue_latents, why.c_str());
++                return std::nullopt;
++            }
++            LOG_INFO("MiniMax-H3: goes on from the last %d frames of another clip, %d picture and %d sound latent steps held",
++                     sd_vid_gen_params->nm_continue_frames,
++                     latents.held_frames,
++                     latents.held_audio);
+         }
+ 
+         return latents;
+@@ -1239,6 +1273,8 @@
+             embeds.cond.c_ref_images       = latents.ref_latents;
+             embeds.cond.c_ref_audios       = latents.reference_audio_latents;
+             embeds.cond.c_reference_blocks = latents.minimax_reference_blocks;
++            embeds.cond.c_held_frames      = latents.held_frames;
++            embeds.cond.c_held_audio       = latents.held_audio;
+             if (!latents.keyframe_indices.empty()) {
+                 embeds.cond.c_position_ids = sd::Tensor<int32_t>(
+                     {static_cast<int64_t>(latents.keyframe_indices.size())},
+@@ -1255,6 +1291,8 @@
+                 embeds.uncond.c_ref_images       = latents.ref_latents;
+                 embeds.uncond.c_ref_audios       = latents.reference_audio_latents;
+                 embeds.uncond.c_reference_blocks = latents.minimax_reference_blocks;
++                embeds.uncond.c_held_frames      = latents.held_frames;
++                embeds.uncond.c_held_audio       = latents.held_audio;
+                 embeds.uncond.c_position_ids     = embeds.cond.c_position_ids;
+             }
+         }
+@@ -1827,6 +1865,15 @@
+                         sd_image_t** frames_out,
+                         int* num_frames_out,
+                         sd_audio_t** audio_out, const char* h3_video_latent_path, const char* studio_handoff_dir) {
++        const bool keep = sd_vid_gen_params->nm_keep_latents && *sd_vid_gen_params->nm_keep_latents;
++        const bool resume = sd_vid_gen_params->nm_continue_latents && *sd_vid_gen_params->nm_continue_latents;
++        if (keep || resume || sd_vid_gen_params->nm_continue_frames) {
++            const int frames = sd_vid_gen_params->video_frames;
++            const int held = sd_vid_gen_params->nm_continue_frames;
++            if (!sd_version_is_minimax_h3(sd->version) || sd_vid_gen_params->hires.enabled ||
++                sd_vid_gen_params->fps != 24 || frames < 5 || (frames - 5) % 17 != 0 ||
++                (resume ? ((held != 5 && held != 22) || frames <= held) : held != 0)) return false;
++        }
+         if (h3_video_latent_path &&
+             (!sd_version_is_minimax_h3(sd->version) || sd_vid_gen_params->hires.enabled)) {
+             return false;
+@@ -2136,6 +2183,18 @@
+ 
+         int64_t latent_end = ggml_time_ms();
+         LOG_INFO("generating latent video completed, taking %.2fs", (latent_end - latent_start) * 1.0f / 1000);
++        // Persist the sampled packed A/V tail before either local or remote VAE decode.
++        if (sd_vid_gen_params->nm_keep_latents && *sd_vid_gen_params->nm_keep_latents) {
++            NmHeldLatents tail;
++            std::string why;
++            if (sd->get_cancel_flag() == SD_CANCEL_ALL ||
++                !tail.take(final_latent, sd->get_latent_channel(), latents.audio_length, request.frames, request.fps, &why) ||
++                !tail.save(sd_vid_gen_params->nm_keep_latents, &why)) {
++                LOG_ERROR("MiniMax-H3: cannot keep requested latents: %s", why.c_str());
++                return false;
++            }
++        }
++
+ 
+         const bool measure = studio_handoff_dir && !h3_video_latent_path &&
+             !latent_upscale_enabled && sd_version_is_minimax_h3(sd->version);

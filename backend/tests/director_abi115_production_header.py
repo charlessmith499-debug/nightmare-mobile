@@ -13,7 +13,8 @@ original = header.read_bytes()
 expected = "049ffc0f34e060293af6727eaa87478d8c5abbe4c94010ad96526b139abf7044"
 if hashlib.sha256(original).hexdigest() != expected:
     raise SystemExit("ABI114 source layout changed; refusing ABI115 extension")
-text = original.decode("utf-8")
+eol = "\r\n" if b"\r\n" in original else "\n"
+text = original.decode("utf-8").replace("\r\n", "\n")
 version = "#define DIT_ENGINE_ABI_VERSION 114"
 tail = "  const char *studio_handoff_dir;\n} dit_video_params;"
 if text.count(version) != 1 or text.count(tail) != 1:
@@ -26,5 +27,5 @@ text = text.replace(tail, """  const char *studio_handoff_dir;
   const char *continue_latents_path;
   int continue_frames;
 } dit_video_params;""")
-header.write_text(text)
+header.write_bytes(text.replace("\n", eol).encode("utf-8"))
 print("ABI115 append-only header prepared from exact production ABI114 SHA256")

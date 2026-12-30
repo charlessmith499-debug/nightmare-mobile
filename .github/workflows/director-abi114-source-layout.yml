@@ -73,7 +73,7 @@ jobs:
           #include <cstdio>
           #include "DitEngine.h"
           int main() {
-            std::printf("%d %zu %zu\\n", DIT_ENGINE_ABI_VERSION,
+            std::printf("%d %zu %zu\n", DIT_ENGINE_ABI_VERSION,
                         sizeof(dit_video_params),
                         offsetof(dit_video_params, studio_handoff_dir));
             return 0;

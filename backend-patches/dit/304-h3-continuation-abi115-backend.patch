@@ -1,58 +1,142 @@
 --- a/include/DitEngine.h
 +++ b/include/DitEngine.h
-@@ -41,3 +41,3 @@
+@@ -40,7 +40,7 @@
+ // 110: MiniMax-H3 video with audio -- dit_ctx_params.audio_vae_path and
  // dit_video_params.on_audio appended (108's layout is a prefix of 110's). 109
  // is skipped: the shelved FlashVSR branch used it.
 -#define DIT_ENGINE_ABI_VERSION 114
 +#define DIT_ENGINE_ABI_VERSION 115
-@@ -219,2 +219,6 @@
-   int identity_count;
-+  // ABI115 only. Append after all ABI114 fields; never read on ABI114.
+ 
+ // Name of the single symbol the core resolves after dlopen.
+ #define DIT_ENGINE_ENTRY_SYMBOL "dit_engine_get_api"
+@@ -220,6 +220,11 @@
+   uint32_t reference_audio_rate;
+   // Experimental ABI 113: app-owned private rendezvous directory or NULL.
+   const char *studio_handoff_dir;
++  // ABI115-only fields appended AFTER the complete ABI114 prefix.
++  // Callers must negotiate ABI115 before passing this larger structure.
 +  const char *keep_latents_path;
 +  const char *continue_latents_path;
 +  int continue_frames;
  } dit_video_params;
+ 
+ // One decoded frame, RGB8, valid only during the call. Frames arrive in order
 --- a/dit/DitEngine.cpp
 +++ b/dit/DitEngine.cpp
-@@ -471,2 +471,37 @@
-   std::vector<sd_image_t> timed_images;
-+  // ABI115 continuation owns the opening frames; no additional start photo.
-+  // The ending frame, interior guides and identity references remain active.
-+  const bool continuing = params->continue_latents_path && params->continue_latents_path[0];
-+  if (continuing) {
-+    if (params->start_image_rgb || (params->continue_frames != 5 && params->continue_frames != 22) ||
-+        !params->end_image_rgb || params->fps != 24 || params->frames <= params->continue_frames ||
-+        params->frames % 17 != 5) {
-+      ctx->last_error = "invalid ABI115 continuation dimensions or opening frame";
+@@ -24,6 +24,9 @@
+ 
+ #include <cstring>
+ #include <limits>
++#include <cerrno>
++#include <sys/stat.h>
++#include <unistd.h>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+@@ -96,6 +99,7 @@
+ struct dit_ctx {
+   sd_ctx_t *sd = nullptr;
+   dit_model_kind kind = DIT_MODEL_Z_IMAGE;
++  bool h3 = false;
+   std::string last_error;
+   int preview_interval = 0;
+ };
+@@ -265,6 +269,7 @@
+ 
+   auto *ctx = new dit_ctx();
+   ctx->kind = params->kind;
++  ctx->h3 = params->kind == DIT_MODEL_WAN && params->audio_vae_path && *params->audio_vae_path;
+   ctx->sd = new_sd_ctx(&sd_params);
+   if (!ctx->sd) {
+     g_create_error = "new_sd_ctx failed";
+@@ -487,6 +492,58 @@
+   gen.seed = params->seed;
+   if (params->frames > 0) gen.video_frames = params->frames;
+   if (params->fps > 0) gen.fps = params->fps;
++  // Checkpoint requests use only the exact ABI115 pair. Preserve the old
++  // ABI114 guide arrays and ordinary generation semantics unchanged.
++  const bool keep = params->keep_latents_path && *params->keep_latents_path;
++  const bool continuing = params->continue_latents_path && *params->continue_latents_path;
++  struct Checkpoint {
++    std::string final_path, pending;
++    ~Checkpoint() { if (!pending.empty()) std::remove(pending.c_str()); }
++    bool publish() {
++      if (pending.empty()) return true;
++      // Publish only once all frames were accepted; do not replace an old checkpoint.
++      if (::link(pending.c_str(), final_path.c_str()) != 0) return false;
++      std::remove(pending.c_str());
++      pending.clear();
++      return true;
++    }
++  } checkpoint;
++  auto owned_file = [](const char *path) {
++    struct stat st{};
++    return ::lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::getuid() && st.st_size > 36;
++  };
++  auto absent = [](const char *path) {
++    struct stat st{};
++    return ::lstat(path, &st) != 0 && errno == ENOENT;
++  };
++  if (keep || continuing || params->continue_frames) {
++    if (!ctx->h3 || params->fps != 24 || params->frames < 5 ||
++        (params->frames - 5) % 17 != 0 || params->width < 32 || params->height < 32 ||
++        params->width % 32 || params->height % 32 || params->control_count ||
++        (continuing ? (params->start_image_rgb ||
++          (params->continue_frames != 5 && params->continue_frames != 22) ||
++          params->frames <= params->continue_frames) : params->continue_frames != 0)) {
++      ctx->last_error = "Invalid ABI115 H3 continuation request";
 +      return false;
 +    }
-+    FILE *held = std::fopen(params->continue_latents_path, "rb");
-+    if (!held) {
-+      ctx->last_error = "ABI115 continuation checkpoint missing";
++    if (continuing && !owned_file(params->continue_latents_path)) {
++      ctx->last_error = "ABI115 continuation checkpoint missing or not an owned regular file";
 +      return false;
 +    }
-+    std::fclose(held);
-+    gen.nm_continue_latents = params->continue_latents_path;
-+    gen.nm_continue_frames = params->continue_frames;
-+  }
-+  if (params->keep_latents_path && params->keep_latents_path[0]) {
-+    // The sampler writes the new checkpoint; do not remove the old one here.
-+    gen.nm_keep_latents = params->keep_latents_path;
-+  }
-+  if (continuing) {
-+    if (params->timed_guide_count > 0 && !params->timed_guide_frames) {
-+      ctx->last_error = "ABI115 timed guide frame array missing";
-+      return false;
-+    }
-+    for (int i = 0; i < params->timed_guide_count; ++i) {
-+      if (params->timed_guide_frames[i] < params->continue_frames) {
-+        ctx->last_error = "ABI115 timed guide overlaps held latent interval";
++    if (keep) {
++      checkpoint.final_path = params->keep_latents_path;
++      const std::string staged = checkpoint.final_path + ".pending";
++      if (!absent(checkpoint.final_path.c_str()) || !absent(staged.c_str()) ||
++          !absent((staged + ".part").c_str())) {
++        ctx->last_error = "ABI115 checkpoint destination must be unused";
 +        return false;
 +      }
++      checkpoint.pending = staged;
++      gen.nm_keep_latents = checkpoint.pending.c_str();
 +    }
++    gen.nm_continue_latents = continuing ? params->continue_latents_path : nullptr;
++    gen.nm_continue_frames = params->continue_frames;
 +  }
-   if (params->end_image_rgb || params->timed_guide_count) {
-@@ -478,3 +513,3 @@
--    if (!params->start_image_rgb || params->start_width != params->width ||
-+    if ((!params->start_image_rgb && !continuing) || (continuing && params->start_image_rgb) || (!continuing && params->start_width != params->width) ||
-       (!continuing && params->start_height != params->height) || params->width <= 0 ||
+   gen.sample_params.sample_steps = std::max(1, params->steps);
+   gen.sample_params.guidance.txt_cfg = params->cfg_scale;
+   if (params->flow_shift > 0.0f) gen.sample_params.flow_shift = params->flow_shift;
+@@ -629,7 +686,8 @@
+         }
+         av_refs.push_back(image);
+       } else {
+-        if (av_refs.empty() || guides.size() >= 4 ||
++        if ((continuing && frame < params->continue_frames) ||
++            av_refs.empty() || guides.size() >= 4 ||
+             (frame < 0 && (frame != -2 && frame != -1)) ||
+             (frame <= 0 && params->start_image_rgb && frame == 0) ||
+             (frame < 0 && !params->start_image_rgb) || frame >= gen.video_frames ||
+@@ -753,6 +811,10 @@
+       ctx->last_error = "paired frame buffer allocation or delivery failed";
+       return false;
+     }
++    if (!checkpoint.publish()) {
++      ctx->last_error = "ABI115 checkpoint publication failed";
++      return false;
++    }
+     return true;
+   }
+   bool delivered = true;
+@@ -779,6 +841,10 @@
+     }
+   }
+   free_sd_images(frames, frame_count);
++  if (delivered && !checkpoint.publish()) {
++    ctx->last_error = "ABI115 checkpoint publication failed";
++    return false;
++  }
+   return delivered;
+ }
+ 
