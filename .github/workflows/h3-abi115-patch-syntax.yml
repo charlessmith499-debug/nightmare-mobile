@@ -1,0 +1,26 @@
+name: H3 ABI115 native patch syntax
+on:
+  push:
+    branches: [nightmare-director-wifidirect-build]
+    paths:
+      - 'backend-patches/dit/301-h3-continue-abi115-upstream.sdcpp.patch'
+      - 'backend-patches/dit/302-director-h3-continuation-identity.sdcpp.patch'
+      - 'backend-patches/dit/303-h3-continue-backend-upstream-reference.patch'
+      - '.github/workflows/h3-abi115-patch-syntax.yml'
+  workflow_dispatch:
+jobs:
+  validate-patch-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native patch formatting without modifying production ABI114
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in \
+            backend-patches/dit/301-h3-continue-abi115-upstream.sdcpp.patch \
+            backend-patches/dit/302-director-h3-continuation-identity.sdcpp.patch \
+            backend-patches/dit/303-h3-continue-backend-upstream-reference.patch; do
+            echo "Checking $p"
+            git apply --numstat "$p" >/dev/null
+          done
