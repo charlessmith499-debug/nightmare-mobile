@@ -83,7 +83,35 @@ def queue_worker(s):
     return s
 
 
+def wake_lock(s):
+    s = once(s, "    private var holders = 0", """    private var holders = 0
+    private val movement = com.abrah.nightmare.npu.H3ProgressRenewal()
+
+    @Synchronized
+    fun moved(event: String) {
+        if (holders > 0 && movement.moved(event, android.os.SystemClock.elapsedRealtime())) progress()
+    }""")
+    return once(s, "        lock = null\n", "        lock = null\n        movement.reset()\n")
+
+
 def battery(s):
+    s = once(s, "import kotlinx.coroutines.coroutineScope", "import kotlinx.coroutines.cancelAndJoin\nimport kotlinx.coroutines.coroutineScope")
+    s = once(s, "        var paused = false", """        var paused = false
+        // The pause can land even if the native response is lost or cancelled.
+        var nativeMayBeHeld = false""")
+    s = once(s, "                            val accepted = try { setPaused(next) }", """                            if (next) nativeMayBeHeld = true
+                            val accepted = try { setPaused(next) }""")
+    s = once(s, "                            if(accepted && !next) RunWakeLock.progress()", """                            if(accepted && !next) {
+                                nativeMayBeHeld = false
+                                RunWakeLock.progress()
+                            }""")
+    s = once(s, "                    watcher.cancel()", "                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { watcher.cancelAndJoin() }")
+    s = once(s, """            if (paused) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.withTimeoutOrNull(5000L) { runCatching { setPaused(false) } }
+            }""", """            if (nativeMayBeHeld || paused) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                if (!com.abrah.nightmare.npu.H3NativeRelease.retry(send = { setPaused(false) }))
+                    ctx.warn("Native pause release was not acknowledged; the next run may require a backend restart")
+            }""")
     s = once(s,'    /** The battery\'s temperature in °C, or null where the phone does not say. */','''    // Add Android's low-battery signal to (not instead of) the existing Studio
     // configured charge target, persistent cooling and manual pause policies.
     private fun directorBatteryLow(context: Context): Boolean? = runCatching {
@@ -180,6 +208,12 @@ def wan(s):
                 }
                 if (director != null) check(muxed) { "Director clip audio failed" }
                 pcm.delete()''')
+    # Every real sampler/encoder progress event reaches here, including
+    # the Director ABI114 path. No timeout renewal on repeated status.
+    old = "ctx.onProgress(pr)"
+    if old not in s:
+        raise RuntimeError("No video progress callbacks to renew the wake lock")
+    s = s.replace(old, 'ctx.onProgress(pr); if (pr.total > 0 && pr.step > 0) com.abrah.nightmare.RunWakeLock.moved("${node.id}:${pr.phase}:${pr.step}/${pr.total}")')
     return s
 
 
@@ -215,6 +249,7 @@ def compose(studio, director, fixture_base=None):
     edit(studio,JAVA/"MainActivity.kt",main_activity)
     edit(studio,JAVA/"ui/DirectorBridgePanel.kt",bridge_panel)
     edit(studio,JAVA/"canvas/DirectorQueueWorker.kt",queue_worker)
+    edit(studio,JAVA/"RunWakeLock.kt",wake_lock)
     edit(studio,JAVA/"BatteryHeat.kt",battery)
     edit(studio,JAVA/"npu/WanVideoNode.kt",wan)
     edit(studio,JAVA/"ui/ShellDrawer.kt",lambda s: once(once(s,'    onDirectorRuntime: (() -> Unit)? = null,\n',''),'                    onDirectorRuntime?.let { DrawerRow(Icons.Filled.Settings, "Director runtime setup", go(it)) }\n',''))
@@ -233,3 +268,4 @@ if __name__ == "__main__":
     parser.add_argument("--fixture-base",type=Path,help="Local source-reconstruction fixtures only")
     args=parser.parse_args()
     compose(args.studio.resolve(),args.director.resolve(),args.fixture_base.resolve() if args.fixture_base else None)
+

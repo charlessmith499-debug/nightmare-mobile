@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -11,6 +12,7 @@ import android.graphics.Color
 import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
@@ -45,6 +47,11 @@ internal class DirectorPhotoInference(
         val MASK = Model("u2netp",
             "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
             "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8", 5_000_000)
+        // Original Nightmare Mobile v1.6.489's CPU cutout model. Pin the
+        // upstream revision and LFS SHA-256, not an unversioned download.
+        val BIREFNET = Model("birefnet-lite-512",
+            "https://huggingface.co/studioludens/birefnet-lite-512/resolve/962e67969ec6acec9c19fab76acee4f5e22e990c/onnx/model.onnx",
+            "1cb0fb360dadd15af77c639085d77a9df67db0c64315560c3de005f676345ac2", DirectorMaskPolicy.MODEL_BYTES)
         val CLOTHES = Model("atr-clothes",
             "https://huggingface.co/Xenova/segformer_b2_clothes/resolve/b8b2954822bb860d731403ef2c0ccfdda45ec7b1/onnx/model_quantized.onnx",
             "2b18fbdd196a7ee12702c2fceaa6f812fe70d1154573a43bd62667b9157ee48d", 35_000_000)
@@ -140,6 +147,11 @@ internal class DirectorPhotoInference(
     private data class Plane(val data: FloatArray,val w: Int,val h: Int,val classes: Int)
     private fun infer(app: Context,id: String,spec: Model,photo: Bitmap,edge: Int,maskNormalization: Boolean=false): Plane {
         val file=model(app,id,spec)
+        val biref = spec == BIREFNET
+        if (biref) {
+            require(file.length() == DirectorMaskPolicy.MODEL_BYTES) { "Unexpected BiRefNet model size" }
+            require(canUseBiref(app)) { "Available memory changed before segmentation" }
+        }
         announce(id,"Analysing photo locally: "+spec.name)
         val env=OrtEnvironment.getEnvironment()
         val bmp=Bitmap.createScaledBitmap(photo,edge,edge,true)
@@ -157,11 +169,14 @@ internal class DirectorPhotoInference(
         }
         return OrtSession.SessionOptions().use { options ->
             options.setIntraOpNumThreads(4)
+            if (biref) options.setCPUArenaAllocator(false)
             options.addConfigEntry("session.intra_op.allow_spinning","0")
             env.createSession(file.path,options).use { session ->
                 OnnxTensor.createTensor(env,FloatBuffer.wrap(tensor),longArrayOf(1,3,edge.toLong(),edge.toLong())).use { input ->
                     session.run(mapOf(session.inputNames.first() to input)).use { results ->
-                        val output=results.get(0) as OnnxTensor
+                        // BiRefNet exposes the final full-size matte as its
+                        // last output, not any intermediate side prediction.
+                        val output=results.get(if (biref) results.size()-1 else 0) as OnnxTensor
                         val shape=(output.info as TensorInfo).shape
                         require(shape.size in 3..4 && shape[0]==1L)
                         val w=shape.last().toInt();val h=shape[shape.size-2].toInt()
@@ -169,18 +184,24 @@ internal class DirectorPhotoInference(
                         require(w in 1..1024 && h in 1..1024 && classes in 1..32)
                         val data=FloatArray(w*h*classes).also { output.floatBuffer.get(it) }
                         require(data.all { it.isFinite() }) { "Photo model returned invalid values" }
+                        if (biref) {
+                            require(w==512 && h==512 && classes==1) { "Unexpected BiRefNet matte shape" }
+                            for (i in data.indices) data[i]=DirectorMaskPolicy.probability(data[i])
+                            require(DirectorMaskPolicy.usable(data)) { "BiRefNet returned no usable subject silhouette" }
+                        }
                         Plane(data,w,h,classes)
                     }
                 }
             }
         }
     }
-    private fun grayscale(p: Plane, output: File) {
+    private fun grayscale(p: Plane, output: File, absolute: Boolean = false) {
         require(p.classes==1)
         val lo=p.data.minOrNull()!!;val hi=p.data.maxOrNull()!!
         require(hi-lo>1e-6f) { "Photo analysis produced no usable silhouette or depth" }
         val pixels=IntArray(p.w*p.h) { i ->
-            val g=((p.data[i]-lo)/(hi-lo)*255).roundToInt().coerceIn(0,255);Color.rgb(g,g,g)
+            val probability = if (absolute) p.data[i] else (p.data[i]-lo)/(hi-lo)
+            val g=(probability*255).roundToInt().coerceIn(0,255);Color.rgb(g,g,g)
         }
         val bmp=Bitmap.createBitmap(pixels,p.w,p.h,Bitmap.Config.ARGB_8888)
         try { output.outputStream().use { check(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) } }
@@ -189,6 +210,30 @@ internal class DirectorPhotoInference(
     private fun temp(app: Context,outputs: MutableList<File>,prefix: String): File =
         File.createTempFile(prefix,".png",app.cacheDir).also { outputs+=it }
 
+    private fun canUseBiref(app: Context): Boolean = runCatching {
+        val mem=ActivityManager.MemoryInfo()
+        val manager=app.getSystemService(ActivityManager::class.java) ?: return false
+        manager.getMemoryInfo(mem)
+        val cached=File(app.filesDir,"director_photo_models/"+BIREFNET.name+".onnx")
+        DirectorMaskPolicy.canUse(mem.availMem,mem.lowMemory,
+            StatFs(app.filesDir.path).availableBytes,cached.isFile && cached.length()==DirectorMaskPolicy.MODEL_BYTES)
+    }.getOrDefault(false)
+
+    private fun subjectMask(app: Context,id: String,photo: Bitmap): Pair<Plane,Boolean> {
+        if (canUseBiref(app)) {
+            try {
+                return infer(app,id,BIREFNET,photo,512) to true
+            } catch (e: Exception) {
+                checkActive()
+                announce(id,"High-detail segmentation unavailable; using the lightweight local model")
+                android.util.Log.w("DirectorPhoto","BiRefNet unavailable: "+e.javaClass.simpleName)
+            }
+        }
+        // Keep the existing low-memory path, including when a tablet has
+        // less free RAM than the larger model needs.
+        return infer(app,id,MASK,photo,320,true) to false
+    }
+
     private fun reconstruct(app: Context,id: String,photo: Bitmap,outputs: MutableList<File>): JSONObject {
         // Preserve an existing transparent cutout. Otherwise segment the salient subject.
         var transparent=false;var visible=false
@@ -196,9 +241,10 @@ internal class DirectorPhotoInference(
         val pixels=IntArray(128*128);sampled.getPixels(pixels,0,128,0,0,128,128)
         if(sampled!==photo)sampled.recycle()
         for(p in pixels) { if(Color.alpha(p)<32)transparent=true;if(Color.alpha(p)>220)visible=true }
-        val mask=if(transparent && visible)Plane(FloatArray(pixels.size){Color.alpha(pixels[it])/255f},128,128,1)
-            else infer(app,id,MASK,photo,320,true)
-        val maskPath=temp(app,outputs,"director-mask-");grayscale(mask,maskPath)
+        val (mask,absolute)=if(transparent && visible)
+            Plane(FloatArray(pixels.size){Color.alpha(pixels[it])/255f},128,128,1) to true
+            else subjectMask(app,id,photo)
+        val maskPath=temp(app,outputs,"director-mask-");grayscale(mask,maskPath,absolute)
         checkActive()
         val depth=infer(app,id,DEPTH,photo,518)
         val depthPath=temp(app,outputs,"director-depth-");grayscale(depth,depthPath)
