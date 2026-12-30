@@ -1,123 +1,78 @@
 package com.abrah.nightmare.canvas
 
 import android.content.Context
-import android.content.BroadcastReceiver
-import android.content.Intent
-import android.content.IntentFilter
-import android.net.NetworkInfo
-import android.net.wifi.p2p.WifiP2pManager
-import android.os.Build
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
-/**
- * Opt-in Director connection owner for the phone application.
- * The UI must obtain Android runtime permission and a Wi-Fi Direct peer address.
- * Group-change broadcasts confirm Android group state before reconnecting;
- * host lifecycle calls close() to cancel recovery and revoke authentication.
- * No H3 execution or automatic rendering is reachable through this class.
- */
+/** Opt-in Bluetooth Classic connection owner. The existing authenticated
+ * Director session and render worker remain transport-independent. */
 class DirectorPhoneConnection(
     context: Context,
-    onState: (String) -> Unit,
-    onPeers: (List<DirectorDiscoveredPeer>) -> Unit = {},
-    onFailure: (String) -> Unit = {},
+    private val onState: (String) -> Unit,
+    private val onPeers: (List<DirectorDiscoveredPeer>) -> Unit = {},
+    private val onFailure: (String) -> Unit = {},
 ) : AutoCloseable {
     private val session = DirectorBridgeSession(onState)
     private val appContext = context.applicationContext
-    private var receiverRegistered = false
     @Volatile private var closed = false
     private val socketWorker = Executors.newSingleThreadExecutor()
+    private var relay: DirectorBluetoothPhoneRelay? = null
+    private var generation = 0L
+
     private fun openOnWorker(pending: DirectorBridgeSession.PendingOwner?) {
         if (pending == null || closed) return
-        try {
-            socketWorker.execute { session.openReservedOwner(pending) }
-        } catch (_: RejectedExecutionException) {
-            // close() has already revoked the reserved generation.
-        }
+        try { socketWorker.execute { session.openReservedOwner(pending) } }
+        catch (_: RejectedExecutionException) { /* revoked */ }
     }
-    private val connectionReceiver = object : BroadcastReceiver() {
-        @Suppress("DEPRECATION")
-        override fun onReceive(context: Context, intent: Intent) = synchronized(this@DirectorPhoneConnection) {
-            if (closed || !receiverRegistered) return@synchronized
-            if (intent.action == WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION) {
-                peer.refreshPeers()
-                return@synchronized
-            }
-            if (intent.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return@synchronized
-            val networkInfo = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
-            } else {
-                intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO)
-            }
-            when (DirectorWifiDirectBroadcastPolicy.decide(true, networkInfo?.isConnected)) {
-                DirectorWifiDirectBroadcastPolicy.Action.REFRESH -> refreshGroup()
-                DirectorWifiDirectBroadcastPolicy.Action.DISCONNECT -> refreshGroup()
-                DirectorWifiDirectBroadcastPolicy.Action.IGNORE -> Unit
-            }
-        }
-    }
-    private val peer = DirectorWifiDirectPeer(
-        appContext,
-        onOwner = { host -> openOnWorker(session.reserveGroupOwner(host)) },
-        onLost = { session.onGroupLost() },
-        onError = { reason -> if (!closed) {
-            onState("wifi_direct_error")
-            onFailure(reason)
-        } },
-        onPeers = { if (!closed) onPeers(it) },
-        onConnecting = { if (!closed) onState("connecting_group") },
-    )
+    fun requiredPermission(): String = DirectorBluetoothPhoneRelay.requiredPermission()
+    fun hasPermission(): Boolean = DirectorBluetoothPhoneRelay.permitted(appContext)
 
-    /** Call when opt-in pairing is activated; close() unregisters. */
-    @Synchronized fun startBroadcastMonitoring() {
-        check(!closed) { "Director connection already closed" }
-        if (receiverRegistered) return
-        val filter = IntentFilter(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION).apply {
-            addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            appContext.registerReceiver(connectionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            appContext.registerReceiver(connectionReceiver, filter)
-        }
-        receiverRegistered = true
-    }
-
-    fun requiredPermission(): String = peer.requiredPermission()
-    fun hasPermission(): Boolean = peer.hasPermission()
     @Synchronized fun discoverPeers() {
-        check(!closed) { "Director connection already closed" }
-        startBroadcastMonitoring()
-        peer.discoverPeers()
+        check(!closed)
+        onPeers(DirectorBluetoothPhoneRelay.bonded(appContext))
     }
-    @Synchronized fun configurePairing(pairingJson: String) {
-        check(!closed) { "Director connection already closed" }
-        // Pairing changes invalidate pending Android callbacks as well as the TCP socket.
-        // A new group-owner confirmation must follow the next explicit connect().
-        peer.disconnect()
-        session.setPairing(pairingJson)
-        try {
-            startBroadcastMonitoring()
-        } catch (error: RuntimeException) {
-            // No authenticated pairing may remain usable without group-loss monitoring.
-            peer.disconnect()
-            session.close()
-            throw error
+
+    @Synchronized fun connect(deviceAddress: String) {
+        check(!closed)
+        require(Regex("^[0-9A-Fa-f:]{17}$").matches(deviceAddress))
+        require(hasPermission())
+        // The tablet transfers its fresh token only on secure RFCOMM to the
+        // explicitly selected bonded phone; no IP or clipboard pairing.
+        val previous = relay
+        val ticket = ++generation
+        session.close()
+        previous?.close()
+        val candidate = DirectorBluetoothPhoneRelay(appContext, deviceAddress)
+        relay = candidate
+        onState("connecting_group")
+        socketWorker.execute {
+            try {
+                val config = candidate.start()
+                val pending = synchronized(this) {
+                    if (closed || generation != ticket || relay !== candidate) {
+                        candidate.close()
+                        return@execute
+                    }
+                    session.setPairing(config)
+                    session.reserveGroupOwner("127.0.0.1")
+                }
+                if (pending != null) session.openReservedOwner(pending)
+            } catch (error: Exception) {
+                candidate.close()
+                synchronized(this) {
+                    if (!closed && generation == ticket && relay === candidate) {
+                        relay = null
+                        session.close()
+                        onState("disconnected")
+                        onFailure(error.message ?: "Could not connect to paired tablet; tap Connect on the tablet first")
+                    }
+                }
+            }
         }
     }
-    @Synchronized fun connect(deviceAddress: String) {
-        check(!closed) { "Director connection already closed" }
-        peer.connectToDirector(deviceAddress)
-    }
-    @Synchronized fun refreshGroup() { if (!closed) peer.refresh() }
-    /** Immediate fail-closed handling for a disconnected Wi-Fi Direct broadcast. */
-    @Synchronized fun groupDisconnected() { if (!closed) peer.disconnect() }
     @Synchronized fun retryAuthenticatedSocket(expected: DirectorBridgeClient? = null): Boolean {
-        if (closed) return false
-        val pending = session.reserveRetry(expected)
-            ?: return session.retryAlreadyActive(expected)
+        if (closed || relay == null) return false
+        val pending = session.reserveRetry(expected) ?: return session.retryAlreadyActive(expected)
         openOnWorker(pending)
         return true
     }
@@ -219,15 +174,10 @@ class DirectorPhoneConnection(
     @Synchronized override fun close() {
         if (closed) return
         closed = true
-        if (receiverRegistered) {
-            runCatching { appContext.unregisterReceiver(connectionReceiver) }
-            receiverRegistered = false
-        }
-        try {
-            peer.disconnectFromDirector()
-        } finally {
-            session.close()
-            socketWorker.shutdownNow()
-        }
+        generation++
+        session.close()
+        relay?.close()
+        relay = null
+        socketWorker.shutdownNow()
     }
 }

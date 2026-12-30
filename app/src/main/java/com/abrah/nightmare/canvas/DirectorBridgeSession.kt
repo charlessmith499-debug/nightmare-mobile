@@ -26,10 +26,8 @@ class DirectorBridgeSession(private val onState: (String) -> Unit) : Closeable {
         close()
         val json = JSONObject(pairingJson)
         DirectorBridgeClient.checkProtocol(json)
-        require(json.optString("transport") == "wifi_direct" &&
-            json.optInt("port") == DirectorBridgeClient.PORT &&
-            json.optString("host").isNotBlank() &&
-            json.optString("token").length >= 16)
+        DirectorBridgeClient.validateTransport(json)
+        require(json.optString("host").isNotBlank() && json.optString("token").length >= 16)
         pairing = pairingJson
         onState("waiting_for_group")
     }

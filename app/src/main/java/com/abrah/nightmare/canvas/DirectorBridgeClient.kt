@@ -38,13 +38,23 @@ class DirectorBridgeClient private constructor(
         const val PORT = 47651
         private const val MAX_CONTROL_REPLY_CHARS = 65_536
         private const val MAX_QUEUED_REPLY_CHARS = 1_048_576
+        internal fun validateTransport(pairing: JSONObject) {
+            val transport = pairing.optString("transport")
+            val port = pairing.optInt("port")
+            require((transport == "wifi_direct" && port == PORT) ||
+                (transport == "bluetooth" && pairing.optString("host") == "127.0.0.1" && port in 1024..65535)) {
+                "Unsupported or invalid Director transport"
+            }
+        }
         fun connect(pairingJson: String, timeoutMs: Int = 5_000): DirectorBridgeClient {
             val pairing = JSONObject(pairingJson)
             checkProtocol(pairing)
-            require(pairing.optString("transport") == "wifi_direct") { "Unsupported Director transport" }
-            require(pairing.optInt("port") == PORT) { "Unexpected Director port" }
+            validateTransport(pairing)
+            val bluetooth = pairing.optString("transport") == "bluetooth"
             val host = pairing.getString("host")
+            val port = pairing.getInt("port")
             val token = pairing.getString("token")
+            if (bluetooth) require(DirectorBluetoothWire.validToken(token)) { "Invalid Bluetooth session token" }
             // Wi-Fi Direct pairing supplies a numeric group-owner address, not a
             // hostname. Never allow DNS to redirect a token-bearing connection.
             val octets = host.split(".")
@@ -58,8 +68,10 @@ class DirectorBridgeClient private constructor(
             require(timeoutMs in 100..30_000) { "Invalid connection timeout" }
             val socket = Socket()
             try {
-                socket.connect(InetSocketAddress(host, PORT), timeoutMs)
-                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                // RFCOMM is slower than Wi-Fi and may need time to reconnect
+                // through the private relay. Keep bounded reads on both paths.
+                socket.soTimeout = if (bluetooth) 30_000 else timeoutMs
                 return DirectorBridgeClient(socket, token)
             } catch (error: Exception) {
                 socket.close()

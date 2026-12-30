@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +21,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import org.json.JSONObject
@@ -70,7 +68,7 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
 
     /**
      * A process restart may discard the ViewModel, but never its durable shot
-     * lease. Resume only after a fresh authenticated Wi-Fi Direct connection:
+     * lease. Resume only after a fresh authenticated Bluetooth connection:
      * the pairing token itself is deliberately not persisted.
      */
     fun hasInterruptedRender(): Boolean = runCatching {
@@ -107,11 +105,11 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         val active = connection()
         if (active.hasPermission()) null else active.requiredPermission()
     } catch (_: Exception) {
-        message = "Wi-Fi Direct is unavailable on this phone."
+        message = "Bluetooth is unavailable on this phone."
         null
     }
 
-    fun permissionDenied() { message = "Nearby devices permission is required for Wi-Fi Direct." }
+    fun permissionDenied() { message = "Nearby devices permission is required for Bluetooth." }
 
     fun reportQueueIssue(issue: String) { message = issue }
 
@@ -175,42 +173,33 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         try {
             val active = connection()
             if (!active.hasPermission()) { permissionDenied(); return }
-            message = "Discovering nearby Wi-Fi Direct devices…"
+            message = "Checking paired Bluetooth devices…"
             active.discoverPeers()
-        } catch (_: Exception) { message = "Could not start Wi-Fi Direct discovery." }
+        } catch (_: Exception) { message = "Turn Bluetooth on and pair both devices in Android Settings." }
     }
 
-    fun connect(pairing: String, address: String) {
+    fun connect(address: String) {
         try {
             val active = connection()
             if (!active.hasPermission()) { permissionDenied(); return }
-            // configurePairing invalidates the prior socket even on a malformed
-            // replacement. No network connect happens until Android confirms
-            // the selected group's owner address.
             mediaEpoch++
             receivePending = false
             mediaMessage = ""
             mediaBusy = false
-            if (JSONObject(pairing.trim()).opt("bridge_version") != com.abrah.nightmare.canvas.DirectorBridgeClient.PROTOCOL_VERSION) {
-                disconnect()
-                message = "Incompatible Director bridge version. Update both apps and copy new pairing details."
-                return
-            }
-            active.configurePairing(pairing.trim())
             active.connect(address.trim())
-            message = "Waiting for Android Wi-Fi Direct connection."
+            message = "Connecting to the selected paired tablet. Tap Connect on the tablet first."
         } catch (_: Exception) {
             disconnect()
-            message = "Invalid pairing or device address. Copy fresh pairing details from Director."
+            message = "Choose the paired tablet and tap Connect on it first."
         }
     }
 
     fun retrySocket() {
         try {
             message = if (link?.retryAuthenticatedSocket() == true) "Retrying tablet socket…"
-            else "No confirmed Wi-Fi Direct group. Use Connect with fresh pairing details."
+            else "Bluetooth disconnected. Choose your paired tablet and Connect."
         } catch (_: Exception) {
-            message = "Reconnect using the Director tablet's pairing details."
+            message = "Reconnect to the paired Director tablet."
         }
     }
 
@@ -294,7 +283,6 @@ fun DirectorBridgePanel(
     onDismiss: () -> Unit,
 ) {
     // Pairing credentials remain only in this dialog and the active session.
-    var pairing by remember { mutableStateOf("") }
     var deviceAddress by remember { mutableStateOf("") }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) bridge.discover() else bridge.permissionDenied()
@@ -318,11 +306,11 @@ fun DirectorBridgePanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(when (bridge.state) {
-                    "connected" -> "Wi-Fi Direct socket connected"
+                    "connected" -> "Bluetooth authenticated and connected"
                     "connecting_group" -> "Connecting to tablet…"
-                    "waiting_for_group" -> "Waiting for the tablet's Wi-Fi Direct group"
-                    "owner_mismatch" -> "Group owner does not match the pairing"
-                    "wifi_direct_error" -> "Wi-Fi Direct operation failed"
+                    "waiting_for_group" -> "Authenticating Bluetooth connection"
+                    "owner_mismatch" -> "Bluetooth pairing changed"
+                    "wifi_direct_error" -> "Bluetooth operation failed"
                     else -> "Disconnected"
                 })
                 if (bridge.message.isNotEmpty()) Text(bridge.message)
@@ -341,21 +329,13 @@ fun DirectorBridgePanel(
                 ) { Text("Receive") }
                 Text(if (pickupPaused) "Director pickup paused. Receive stages media only; use the phone's normal Run control to resume."
                     else "The tablet owns the shot calendar and starts rendering automatically. Stop generation using the phone's normal Run controls.")
-                OutlinedTextField(
-                    value = pairing,
-                    onValueChange = { pairing = it },
-                    label = { Text("Paste tablet pairing details") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !bridge.connected,
-                    singleLine = true,
-                )
+                Text("Pair the phone and tablet in Samsung Bluetooth Settings first. On the tablet, tap Connect and select this phone, then choose the tablet here.")
                 StudioOutlinedButton(
                     onClick = { discover() },
                     enabled = !bridge.connected && bridge.state != "connecting_group" && bridge.state != "waiting_for_group",
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Find Wi-Fi Direct devices")
+                    Text("Refresh paired devices")
                 }
                 for (device in bridge.devices) {
                     StudioOutlinedButton(
@@ -364,22 +344,14 @@ fun DirectorBridgePanel(
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (deviceAddress == device.address) "${device.name} (selected)" else device.name) }
                 }
-                OutlinedTextField(
-                    value = deviceAddress,
-                    onValueChange = { deviceAddress = it },
-                    label = { Text("Selected device address") },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !bridge.connected,
-                    singleLine = true,
-                )
                 StudioButton(
                     onClick = {
                         val needed = bridge.permissionToRequest()
                         if (needed != null) permission.launch(needed)
-                        else bridge.connect(pairing, deviceAddress)
+                        else bridge.connect(deviceAddress)
                     },
                     enabled = !bridge.connected && bridge.state != "connecting_group" &&
-                        pairing.isNotBlank() && deviceAddress.isNotBlank(),
+                        deviceAddress.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Connect") }
                 StudioOutlinedButton(onClick = bridge::disconnect, modifier = Modifier.fillMaxWidth()) {

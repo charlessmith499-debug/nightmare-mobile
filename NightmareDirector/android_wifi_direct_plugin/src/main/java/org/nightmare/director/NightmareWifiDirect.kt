@@ -37,6 +37,23 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         )
     }
     private val nativePicker by nativePickerDelegate
+    private val bluetoothDelegate = lazy {
+        DirectorBluetoothTabletRelay(
+            activity = { activity },
+            ready = { emitSignal("bluetooth_ready") },
+            status = { message -> emitSignal("bluetooth_status", message) },
+            error = { message -> emitSignal("bluetooth_error", message) },
+        )
+    }
+    private val bluetooth by bluetoothDelegate
+
+    @UsedByGodot fun start_bluetooth_bridge(token: String) { bluetooth.start(token) }
+    @UsedByGodot fun stop_bluetooth_bridge() { if (bluetoothDelegate.isInitialized()) bluetooth.stop() }
+
+    override fun onMainRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onMainRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (bluetoothDelegate.isInitialized()) bluetooth.permissionResult(requestCode)
+    }
 
     @UsedByGodot
     fun pick_android_file(role: String) = nativePicker.pick(role)
@@ -89,6 +106,9 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     }
     override fun getPluginName() = "NightmareWifiDirect"
     override fun getPluginSignals() = setOf(
+        SignalInfo("bluetooth_ready"),
+        SignalInfo("bluetooth_status", String::class.java),
+        SignalInfo("bluetooth_error", String::class.java),
         SignalInfo("android_file_selected", String::class.java),
         SignalInfo("android_file_cancelled"),
         SignalInfo("android_file_saved"),
@@ -120,6 +140,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     }
     override fun onMainDestroy() {
         if (nativePickerDelegate.isInitialized()) nativePicker.destroy()
+        if (bluetoothDelegate.isInitialized()) bluetooth.destroy()
         handler.removeCallbacks(retryRunnable)
         handler.removeCallbacks(permissionPoll)
         if (registered) { context.unregisterReceiver(receiver); registered = false }

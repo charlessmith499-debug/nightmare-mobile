@@ -25,8 +25,57 @@ class DirectorBridgeClientTest {
     @Test fun rejectsMalformedPairingBeforeOpeningSocket() {
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(
-                """{"bridge_version":1,"transport":"bluetooth","host":"127.0.0.1","port":47651,"token":"1234567890123456"}"""
+                """{"bridge_version":1,"transport":"bluetooth","host":"192.168.1.5","port":47651,"token":"1234567890123456"}"""
             )
+        }
+    }
+
+    @Test fun bluetoothRelayAuthenticatesAndExchangesOnPrivateEphemeralPort() {
+        val token = "a".repeat(48)
+        val header = java.io.ByteArrayOutputStream()
+        DirectorBluetoothWire.writeToken(header, token)
+        header.write("trailing-protocol".toByteArray())
+        val stream = java.io.ByteArrayInputStream(header.toByteArray())
+        assertEquals(token, DirectorBluetoothWire.readToken(stream))
+        assertEquals("trailing-protocol", stream.readBytes().toString(Charsets.US_ASCII))
+        assertThrows(IllegalArgumentException::class.java) {
+            DirectorBluetoothWire.readToken(java.io.ByteArrayInputStream("NIGHTMARE_DIRECTOR_BT_1 bad\n".toByteArray()))
+        }
+        val bytes = ByteArray(150_000) { (it % 251).toByte() }
+        val copied = java.io.ByteArrayOutputStream()
+        DirectorBluetoothWire.copy(java.io.ByteArrayInputStream(bytes), copied)
+        org.junit.Assert.assertArrayEquals(bytes, copied.toByteArray())
+        ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val handled = executor.submit<Boolean> {
+                    // A retry re-authenticates a second private connection,
+                    // without changing the selected device/token.
+                    repeat(2) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 5000
+                            val reader = socket.getInputStream().bufferedReader()
+                            val writer = socket.getOutputStream().bufferedWriter()
+                            answerPair(reader, writer, token)
+                            assertEquals("PULL", JSONObject(reader.readLine()).getString("type"))
+                            writer.write("{\"type\":\"EMPTY\"}\n")
+                            writer.flush()
+                        }
+                    }
+                    true
+                }
+                DirectorBridgeSession {}.use { session ->
+                    val config = JSONObject().put("bridge_version", 1).put("transport", "bluetooth")
+                        .put("host", "127.0.0.1").put("port", server.localPort).put("token", token)
+                    session.setPairing(config.toString())
+                    session.onGroupOwner("127.0.0.1")
+                    assertEquals("EMPTY", session.pull().getString("type"))
+                    session.retryConnection()
+                    assertEquals("EMPTY", session.pull().getString("type"))
+                }
+                assertEquals(true, handled.get(10, TimeUnit.SECONDS))
+            } finally { executor.shutdownNow() }
         }
     }
 

@@ -6,6 +6,10 @@ const Bundle=preload("res://project_bundle.gd")
 const Media=preload("res://director_media_transfer.gd")
 
 class PickerDouble extends RefCounted:
+    signal android_file_selected(path: String)
+    signal android_file_cancelled
+    signal android_file_saved
+    signal android_file_error(message: String,terminal: bool)
     var role=""
     func pick_android_file(value: String):role=value
 

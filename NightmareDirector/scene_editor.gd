@@ -205,7 +205,9 @@ func _ready():
     bridge_retry.wait_time=5.0
     bridge_retry.autostart=true
     add_child(bridge_retry)
-    bridge_retry.timeout.connect(_wifi_direct_retry_bridge)
+    # The Bluetooth listener automatically accepts the selected bonded
+    # phone again; no Wi-Fi group or IP retry is needed.
+    bridge_retry.stop()
     _exchange_start_polling()
     set_process(true)
 
@@ -252,7 +254,7 @@ func _refresh_bridge_status() -> void:
         lines.append("%s: %s | Shot %d of %d r%d | %d%%" % [prefix,stage,shot_position,records.size(),int(render.revision),int(render.progress_percent)])
     elif not director_bridge.render_status_for(project_id).is_empty():
         lines.append("Phone status: report does not match this project's current shot revision")
-    if lines.is_empty():lines.append("Phone status: awaiting Wi-Fi Direct updates")
+    if lines.is_empty():lines.append("Phone status: awaiting Bluetooth updates")
     var snapshot="\n".join(lines)
     if snapshot!=bridge_status_snapshot:
         bridge_status_snapshot=snapshot
@@ -260,24 +262,23 @@ func _refresh_bridge_status() -> void:
 
 func _exit_tree():
     director_bridge.stop()
-    if wifi_direct!=null: wifi_direct.stop_group_recovery()
+    if wifi_direct!=null and OS.get_name()=="Android":wifi_direct.stop_bluetooth_bridge()
 
 func _wifi_direct_initialize() -> void:
     if not OS.has_feature("android"):
-        _message("Wi-Fi Direct requires an Android build with the native plugin")
+        _message("Bluetooth requires an Android build with the native plugin")
         return
     if not Engine.has_singleton("NightmareWifiDirect"):
-        _message("Wi-Fi Direct plugin missing; bridge disabled")
+        _message("Native Bluetooth plugin missing; bridge disabled")
         return
     wifi_direct=Engine.get_singleton("NightmareWifiDirect")
     wifi_direct.android_file_selected.connect(_android_file_selected)
     wifi_direct.android_file_cancelled.connect(_android_file_cancelled)
     wifi_direct.android_file_saved.connect(_android_file_saved)
     wifi_direct.android_file_error.connect(_android_file_error)
-    wifi_direct.group_ready.connect(_wifi_direct_group_ready)
-    wifi_direct.group_lost.connect(_wifi_direct_group_lost)
-    wifi_direct.operation_error.connect(_wifi_direct_error)
-    wifi_direct.permissions_ready.connect(_wifi_direct_permissions_ready)
+    wifi_direct.bluetooth_ready.connect(_bluetooth_ready)
+    wifi_direct.bluetooth_status.connect(_bluetooth_status)
+    wifi_direct.bluetooth_error.connect(_bluetooth_error)
 
 func _wifi_direct_permissions_ready() -> void:
     _message("Wi-Fi Direct permission granted; create group to connect")
@@ -341,16 +342,8 @@ func _wifi_direct_copy_pairing() -> void:
     _message("Wi-Fi Direct pairing details copied. Share only with your trusted Nightmare Mobile device")
 
 func _exchange_toggle_bridge() -> void:
-    if bridge_wanted:
-        bridge_wanted=false
-        director_bridge.stop()
-        _message("Wi-Fi Direct shot bridge stopped")
-        return
-    bridge_wanted=true
-    if not wifi_direct_ready:
-        _message("Waiting for Wi-Fi Direct group. Grant permission and create group first")
-        return
-    _wifi_direct_retry_bridge()
+    if bridge_wanted:_disconnect_bridge()
+    else:_connect_bridge()
 
 func material(color: Color, rough = 0.6) -> StandardMaterial3D:
     var key = str(color) + str(rough)
@@ -983,19 +976,35 @@ func _quick_start_prototype() -> void:
     _message("Prototype scene ready: pose both actors, Set end, then Render.")
 
 func _connect_bridge() -> void:
-    bridge_wanted = true
-    wifi_direct_wanted = true
-    # Connect also provides the pairing details, avoiding a separate toolbar
-    # action. Recovery is automatic but never copies the secret unsolicited.
-    bridge_pairing_requested = true
-    if not wifi_direct_ready:
-        # Android permission result is asynchronous. The permissions_ready
-        # callback owns group creation; calling create_group here races the
-        # permission dialog and can fail before the user approves it.
-        _wifi_direct_request_permissions()
-        _message("Connecting Wi-Fi Direct; approve Android permission prompts.")
-    else:
-        _wifi_direct_retry_bridge()
+    if bridge_wanted and director_bridge.server.is_listening():
+        _message("Bluetooth bridge already started. Disconnect to choose a different phone.")
+        return
+    bridge_wanted=true
+    wifi_direct_wanted=false
+    bridge_pairing_requested=false
+    if wifi_direct==null or not wifi_direct.has_signal("bluetooth_ready"):
+        _message("Bluetooth requires the native Android plugin.");return
+    wifi_direct_ready=false
+    bridge_token=Crypto.new().generate_random_bytes(24).hex_encode()
+    var err=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,"127.0.0.1",EXCHANGE_PROCESSED)
+    if err!=OK:
+        _bluetooth_error("Could not start the private shot server: "+str(err))
+        return
+    wifi_direct.start_bluetooth_bridge(bridge_token)
+    _message("Choose the paired phone in the Bluetooth dialog.")
+
+func _bluetooth_ready() -> void:
+    if not bridge_wanted or not director_bridge.server.is_listening():return
+    wifi_direct_ready=true
+    _message("Bluetooth bridge ready. Connect from the paired phone.")
+
+func _bluetooth_status(message: String) -> void:
+    if bridge_wanted:_message(message)
+
+func _bluetooth_error(message: String) -> void:
+    if not bridge_wanted:return
+    _disconnect_bridge()
+    _message("Bluetooth: "+message)
 
 func _disconnect_bridge() -> void:
     bridge_wanted = false
@@ -1005,7 +1014,7 @@ func _disconnect_bridge() -> void:
     wifi_direct_address = ""
     bridge_token = ""
     director_bridge.stop()
-    if wifi_direct != null: wifi_direct.disconnect_group()
+    if wifi_direct!=null and wifi_direct.has_signal("bluetooth_ready"):wifi_direct.stop_bluetooth_bridge()
     _message("Bridge disconnected. Connect again for fresh pairing details; saved shots are preserved.")
 
 func _toggle_controls() -> void:
@@ -5230,7 +5239,7 @@ func _render_block_reason() -> String:
     # from consuming the shot calendar. Gate the actual render on an active
     # authenticated phone session and its validated native H3 settings instead.
     if not wifi_direct_ready or not director_bridge.server.is_listening():
-        return "Connect the Wi-Fi Direct bridge before rendering."
+        return "Connect the Bluetooth bridge before rendering."
     if not director_bridge.is_control_live("H3_SETTINGS"):
         return "Wait for authenticated phone H3 settings before rendering."
     if director_bridge.phone_settings().is_empty():
@@ -5530,7 +5539,7 @@ func _dispatch_shot(index: int):
     if not _exchange_write_json(EXCHANGE_OUTBOX,payload):
         _message("SHOT_READY queued; legacy outbox copy unavailable")
         return
-    _message("SHOT_READY queued; Wi-Fi Direct client can pull it" if director_bridge.server.is_listening() else "SHOT_READY saved; awaiting Wi-Fi Direct connection")
+    _message("SHOT_READY queued; Bluetooth client can pull it" if director_bridge.server.is_listening() else "SHOT_READY saved; awaiting Bluetooth connection")
 
 func _exchange_pick_result():
     _pick_file("result")

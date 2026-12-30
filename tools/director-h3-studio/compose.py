@@ -192,6 +192,16 @@ def compose(studio, director, fixture_base=None):
     android="{http://schemas.android.com/apk/res/android}"
     permissions={x.get(android+"name") for x in manifest.getroot().findall("uses-permission")}
     assert {"android.permission."+p for p in ["ACCESS_WIFI_STATE","CHANGE_WIFI_STATE","ACCESS_FINE_LOCATION","NEARBY_WIFI_DEVICES"]} <= permissions
+    # Existing Studio Bluetooth support already declares CONNECT. Add only
+    # the missing legacy permission (or CONNECT if absent on another baseline).
+    additions=[]
+    for suffix, attrs in [("BLUETOOTH", ' android:maxSdkVersion="30"'), ("BLUETOOTH_CONNECT", "")]:
+        if "android.permission."+suffix not in permissions:
+            additions.append(f'    <uses-permission android:name="android.permission.{suffix}"{attrs} />')
+    if additions:
+        edit(studio, Path("app/src/main/AndroidManifest.xml"), lambda s: once(s,
+            '    <uses-permission android:name="android.permission.INTERNET" />',
+            '    <uses-permission android:name="android.permission.INTERNET" />\n'+"\n".join(additions)))
     for source in list((director/JAVA/"canvas").glob("Director*.kt")) + list((director/TEST/"canvas").glob("Director*.kt")) + [director/JAVA/"ui/DirectorBridgePanel.kt"]:
         target=studio/source.relative_to(director)
         target.parent.mkdir(parents=True,exist_ok=True)
