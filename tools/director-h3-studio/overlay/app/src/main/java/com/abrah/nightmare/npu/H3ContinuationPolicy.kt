@@ -28,6 +28,7 @@ internal object H3ContinuationPolicy {
         val pairedBackendVerified: Boolean,
         val supportsGuidedContinuation: Boolean,
         val supportsAudioContinuation: Boolean,
+        val supportsExactOverlapAssembly: Boolean = false,
     )
 
     data class Decision(val enabled: Boolean, val overlapFrames: Int = 0) {
@@ -43,7 +44,8 @@ internal object H3ContinuationPolicy {
         if (!requested || previous == null || next.hardCut) return Decision(false)
         if (capability.engineAbi < REQUIRED_CONTINUATION_ABI ||
             !capability.pairedBackendVerified ||
-            !capability.supportsGuidedContinuation) return Decision(false)
+            !capability.supportsGuidedContinuation ||
+            !capability.supportsExactOverlapAssembly) return Decision(false)
         if (previous.width != next.width || previous.height != next.height ||
             previous.fps != next.fps || previous.audioEnabled != next.audioEnabled) return Decision(false)
         if (next.audioEnabled && !capability.supportsAudioContinuation) return Decision(false)
