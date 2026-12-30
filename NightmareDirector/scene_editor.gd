@@ -2130,11 +2130,21 @@ func _read_saved_project(path: String) -> Dictionary:
 func _native_picker_busy() -> bool:
     return android_save_pending or not android_pick_role.is_empty()
 
+func _native_picker_available() -> bool:
+    # Godot 4.4's Android JNISingleton registers Java methods in its own
+    # callp map, not ClassDB. Object.has_method() returns false even when
+    # the native methods are callable. The registered picker signals are
+    # the compatibility contract; never probe Java methods with has_method.
+    if not is_instance_valid(wifi_direct):return false
+    for callback in ["android_file_selected","android_file_cancelled","android_file_saved","android_file_error"]:
+        if not wifi_direct.has_signal(callback):return false
+    return true
+
 func _native_save_file(path: String, filename: String) -> bool:
     if _native_picker_busy():
         _message("Finish or cancel the active file selection first.")
         return false
-    if wifi_direct==null or not wifi_direct.has_method("save_android_file"):
+    if not _native_picker_available():
         _message("Native Android file picker unavailable. Local recovery copy retained.")
         return false
     android_save_pending=true
@@ -2504,7 +2514,7 @@ func _launch_native_pick(role: String,target: String,requested_project: String,t
     if _native_picker_busy():
         _message("Finish or cancel the active file selection first.")
         return false
-    if wifi_direct==null or not wifi_direct.has_method("pick_android_file"):
+    if not _native_picker_available():
         _message("Native Android file picker unavailable. No file was selected.")
         return false
     android_pick_role=role

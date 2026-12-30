@@ -5,6 +5,10 @@ const Bundle=preload("res://project_bundle.gd")
 const Exchange=preload("res://shot_exchange.gd")
 
 class NativeFilePickerDouble extends RefCounted:
+    signal android_file_selected(path: String)
+    signal android_file_cancelled
+    signal android_file_saved
+    signal android_file_error(message: String,terminal: bool)
     var picks: Array[String]=[]
     var saves: Array[Dictionary]=[]
     func pick_android_file(role: String):
@@ -60,10 +64,24 @@ func _run():
     editor._refresh_shots()
     var project: String=editor.project_id
     var instance_id: int=editor._find(a).node.get_instance_id()
-    # Exercise the actual native picker dispatch, pending request and
-    # callback path, using a test double solely for the Android activity.
+    # The Android JNISingleton dispatches through its own method map, which
+    # Object.has_method() does not inspect in Godot 4.4.1. A headless scripted
+    # double does expose its own methods, so enforce this native ABI rule
+    # separately instead of letting the test double conceal a production bug.
+    var editor_source=FileAccess.get_file_as_string("res://scene_editor.gd")
+    assert(not editor_source.contains('wifi_direct.has_method("pick_android_file")'))
+    assert(not editor_source.contains('wifi_direct.has_method("save_android_file")'))
+    # A missing or incompatible plugin fails closed without leaving a request busy.
+    assert(not editor._launch_native_pick("character",a,project,instance_id))
+    assert(not editor._native_save_file(red,"project.json"))
+    editor.wifi_direct=RefCounted.new()
+    assert(not editor._launch_native_pick("character",a,project,instance_id))
+    assert(not editor._native_save_file(red,"project.json"))
+    assert(not editor._native_picker_busy())
+    # Exercise the native picker dispatch and result lifecycle.
     var native_picker=NativeFilePickerDouble.new()
     editor.wifi_direct=native_picker
+    assert(editor._native_picker_available())
     assert(editor._launch_native_pick("character",a,project,instance_id))
     assert(native_picker.picks==["character"])
     assert(not editor._launch_native_pick("background","",project,0))
