@@ -378,11 +378,12 @@ index 08321ca..d1564fd 100644
                  return std::nullopt;
              }
  
-+            // nightmare (dit/301): the clip goes on from another one's last latents, held in place. Reference pictures may come
-+            // along; a start or end picture may not, the held frames are the start.
++            // ABI115: held latents replace the opening interval. Director may
++            // still supply an end keyframe and independent identity references;
++            // a start picture would compete with the frozen opening latents.
 +            const bool continues = sd_vid_gen_params->nm_continue_latents != nullptr && sd_vid_gen_params->nm_continue_latents[0] != 0;
-+            if (continues && (!start_image.empty() || !end_image.empty())) {
-+                LOG_ERROR("MiniMax-H3: a clip that goes on from latents takes no start or end picture");
++            if (continues && !start_image.empty()) {
++                LOG_ERROR("MiniMax-H3: held opening latents cannot also condition a start picture");
 +                return std::nullopt;
 +            }
 +
