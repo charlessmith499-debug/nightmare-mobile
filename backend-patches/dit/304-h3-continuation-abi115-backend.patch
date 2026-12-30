@@ -55,4 +55,4 @@
 @@ -478,3 +513,3 @@
 -    if (!params->start_image_rgb || params->start_width != params->width ||
 +    if ((!params->start_image_rgb && !continuing) || (continuing && params->start_image_rgb) || (!continuing && params->start_width != params->width) ||
-       params->start_height != params->height || params->width <= 0 ||
+       (!continuing && params->start_height != params->height) || params->width <= 0 ||
