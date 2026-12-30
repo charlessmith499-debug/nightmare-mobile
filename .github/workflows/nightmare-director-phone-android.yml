@@ -40,19 +40,33 @@ jobs:
           test "$GITHUB_REF" = refs/heads/nightmare-director-wifidirect-build
           # Explicit December 29 packaging approval: all production inputs must
           # match the corrected source; only these two packaging recipes may differ.
-          approved=a1253bb52a6575650fea995c1eedc29211d9d882
+          approved=f051f09053a51580f03df7fa2a9341297fe2bbfb
+          transport_source=961130bbfc43ba32116e84c3e104af5dd1beceb6
           git -C ../director diff --exit-code "$approved" HEAD -- . ':!.github/workflows/nightmare-director-phone-android.yml' ':!.github/workflows/nightmare-director-android.yml'
           verify_run() {
             local id="$1" source="$2" workflow="$3"
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" | jq -e --arg source "$source" --arg path ".github/workflows/$workflow" 'select(.head_sha == $source and .path == $path and .head_branch == "nightmare-director-wifidirect-build" and .status == "completed" and .conclusion == "success")'
           }
-          verify_run 52557545392 2385ef3d4671917341d790b2858082094324f89a director-h3-studio-integration.yml
-          git -C ../director diff --exit-code 2385ef3d4671917341d790b2858082094324f89a HEAD -- app backend backend-patches tools/director-h3-studio .github/workflows/director-h3-studio-integration.yml
-          verify_run 52591574713 1292a6f1148780f13b4a46d921f159c2197d3823 director-phone-bridge-tests.yml
-          git -C ../director diff --exit-code 1292a6f1148780f13b4a46d921f159c2197d3823 HEAD -- app NightmareDirector tools/director-bridge-verification .github/workflows/director-phone-bridge-tests.yml ':!NightmareDirector/tests/editor_integration_test.gd'
-          verify_run 52591594058 "$approved" director-shot-text-tests.yml
-          verify_run 52564648286 2745a0cbc34f0cbc772c4133f4edc5a469be146e director-tablet-plugin-compile.yml
-          git -C ../director diff --exit-code 2745a0cbc34f0cbc772c4133f4edc5a469be146e HEAD -- NightmareDirector/android_wifi_direct_plugin .github/workflows/director-tablet-plugin-compile.yml
+          # No APK compilation may start until the remaining full production
+          # source verification has completed successfully on the exact commit.
+          for attempt in $(seq 1 120); do
+            metadata="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52654967951")"
+            jq -e --arg sha "961130bbfc43ba32116e84c3e104af5dd1beceb6" 'select(.head_sha == $sha and .head_branch == "nightmare-director-wifidirect-build" and .path == ".github/workflows/director-h3-studio-integration.yml")' <<<"$metadata" >/dev/null
+            if [[ "$(jq -r .status <<<"$metadata")" = completed ]]; then
+              jq -e '.conclusion == "success"' <<<"$metadata" >/dev/null || { echo "Production source verification failed; no APK built."; exit 1; }
+              break
+            fi
+            if [[ "$attempt" = 120 ]]; then echo "Source verification still incomplete; no APK built."; exit 1; fi
+            sleep 10
+          done
+          verify_run 52654967951 "$transport_source" director-h3-studio-integration.yml
+          git -C ../director diff --exit-code "$transport_source" HEAD -- app backend backend-patches tools/director-h3-studio .github/workflows/director-h3-studio-integration.yml
+          verify_run 52654967964 "$transport_source" nightmare-director-h3-import.yml
+          verify_run 52654968032 "$transport_source" director-phone-bridge-tests.yml
+          git -C ../director diff --exit-code "$transport_source" HEAD -- app NightmareDirector tools/director-bridge-verification .github/workflows/director-phone-bridge-tests.yml ':!NightmareDirector/tests/editor_integration_test.gd' ':!NightmareDirector/tests/studio_environment_test.gd'
+          verify_run 52655706960 "$approved" director-shot-text-tests.yml
+          verify_run 52654967980 "$transport_source" director-tablet-plugin-compile.yml
+          git -C ../director diff --exit-code "$transport_source" HEAD -- NightmareDirector/android_wifi_direct_plugin .github/workflows/director-tablet-plugin-compile.yml
       - name: Require verified H3 Studio production provenance
         env:
           GH_TOKEN: ${{ github.token }}
@@ -238,7 +252,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678','versionCode = 712').replace('versionName = "1.6.370-h3studioav.1"','versionName = "1.6.403-h3studioav.35"'),encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678','versionCode = 713').replace('versionName = "1.6.370-h3studioav.1"','versionName = "1.6.404-h3studioav.36"'),encoding='utf-8-sig')
           PY
       - name: Assemble signed performance candidate APK
         run: bash gradlew :app:assembleDebug
@@ -258,8 +272,9 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='712' versionName='1.6.403-h3studioav.35'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='713' versionName='1.6.404-h3studioav.36'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$APK" | grep -F android.permission.BLUETOOTH_CONNECT
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
           expected="$(printf '%s' "$EXPECTED_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
@@ -284,6 +299,8 @@ jobs:
           with zipfile.ZipFile(sys.argv[1]) as apk:
               dex=b''.join(apk.read(f) for f in apk.namelist() if f.endswith('.dex'))
               assert b'Lcom/abrah/nightmare/canvas/DirectorQueueWorker;' in dex
+              assert b'Lcom/abrah/nightmare/canvas/DirectorBluetoothPhoneRelay;' in dex
+              assert b'NIGHTMARE_DIRECTOR_BT_1 ' in dex
               assert 'assets/director-studio-runtime.json' in apk.namelist()
               for name in ('StudioBridge', 'StudioUsb', 'DirectConnections', 'Duplex'):
                   assert ('Lcom/abrah/nightmare/bridge/'+name+';').encode() in dex, name+' missing'
@@ -293,17 +310,17 @@ jobs:
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.403-h3studioav.35.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.404-h3studioav.36.apk
           (cd verified-package && sha256sum *.apk | tee SHA256SUMS.txt)
           echo "$GITHUB_SHA" > verified-package/package-source.txt
           cp "$RUNNER_TEMP/av-engine/source.txt" verified-package/native-source.txt
           cp "$RUNNER_TEMP/av-engine/SHA256SUMS" verified-package/native-checksums.txt
-          printf '%s\n' "Install over 711 after stopping generation. Keep app data and downloaded weights. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over 712 after stopping generation. Keep app data and downloaded weights. Pair both Samsung devices in Bluetooth Settings; tap Connect on the Director tablet and select your phone, then select the tablet on H3 Studio’s Director panel. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.403-h3studioav.35
+          name: H3-Studio-AV-1.6.404-h3studioav.36
           path: studio/verified-package/
           retention-days: 30
           if-no-files-found: error

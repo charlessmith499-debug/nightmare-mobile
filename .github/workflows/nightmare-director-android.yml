@@ -1,4 +1,4 @@
-name: Nightmare Director Android Wi-Fi Direct build
+name: Nightmare Director Android Bluetooth build
 # December 29 approved corrected-source packaging, with pinned verification gates.
 on:
   push:
@@ -39,11 +39,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SHA: ${{ inputs.approved_source_sha || github.sha }}
           APPROVAL: ${{ inputs.approval || 'ALL APPROVED FEATURES VERIFIED' }}
-          GODOT_RUN: ${{ inputs.godot_run || '52591594058' }}
-          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run || '52564648286' }}
+          GODOT_RUN: ${{ inputs.godot_run || '52655706960' }}
+          TABLET_PLUGIN_RUN: ${{ inputs.tablet_plugin_run || '52654967980' }}
         run: |
+          # No APK compilation may start until the remaining full production
+          # source verification has completed successfully on the exact commit.
+          for attempt in $(seq 1 120); do
+            metadata="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52654967951")"
+            jq -e --arg sha "961130bbfc43ba32116e84c3e104af5dd1beceb6" 'select(.head_sha == $sha and .head_branch == "nightmare-director-wifidirect-build" and .path == ".github/workflows/director-h3-studio-integration.yml")' <<<"$metadata" >/dev/null
+            if [[ "$(jq -r .status <<<"$metadata")" = completed ]]; then
+              jq -e '.conclusion == "success"' <<<"$metadata" >/dev/null || { echo "Production source verification failed; no APK built."; exit 1; }
+              break
+            fi
+            if [[ "$attempt" = 120 ]]; then echo "Source verification still incomplete; no APK built."; exit 1; fi
+            sleep 10
+          done
           bash tools/director_package_gate.sh tablet
-          git diff --exit-code a1253bb52a6575650fea995c1eedc29211d9d882 HEAD -- . ':!.github/workflows/nightmare-director-phone-android.yml' ':!.github/workflows/nightmare-director-android.yml'
+          git diff --exit-code f051f09053a51580f03df7fa2a9341297fe2bbfb HEAD -- . ':!.github/workflows/nightmare-director-phone-android.yml' ':!.github/workflows/nightmare-director-android.yml'
       - name: Require Director project before build
         run: |
           test -f NightmareDirector/project.godot
@@ -83,7 +95,7 @@ jobs:
             test -s "$file"
             test "$(git hash-object "$file")" = "$(git rev-parse "$GITHUB_SHA:NightmareDirector/$file")"
           done
-      - name: Build Wi-Fi Direct Android plugin
+      - name: Build native Bluetooth and Gallery Android plugin
         working-directory: NightmareDirector/android_wifi_direct_plugin
         run: |
           set -euo pipefail
@@ -95,7 +107,7 @@ jobs:
             echo "Dependency resolution or build failed (attempt $attempt); retrying after cooldown."
             sleep $((attempt * 45))
           done
-      - name: Install compiled Wi-Fi Direct AAR
+      - name: Install compiled native Android AAR
         working-directory: NightmareDirector/android_wifi_direct_plugin
         run: python3 package_plugin.py
       - name: Validate Godot project
@@ -130,7 +142,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: NightmareDirector-WiFiDirect-debug-apk
-          run-id: 52404622341
+          run-id: 52647697646
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prior-tablet
       - name: Recover signer from last successful tablet APK
@@ -213,6 +225,14 @@ jobs:
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
           test "$actual" = "${EXPECTED_SIGNER,,}"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='org.nightmare.director.rev23' versionCode='${{ steps.prior_signer.outputs.version_code }}'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk" | grep -F android.permission.BLUETOOTH_CONNECT
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              dex=b''.join(z.read(n) for n in z.namelist() if n.endswith('.dex'))
+              for marker in (b'Lorg/nightmare/director/DirectorBluetoothTabletRelay;', b'Lorg/nightmare/director/DirectorNativeFilePicker;', b'start_bluetooth_bridge', b'pick_android_file', b'com.sec.android.gallery3d', b'NIGHTMARE_DIRECTOR_BT_1 '):
+                  assert marker in dex, marker
+          PY
           (cd build && sha256sum NightmareDirector-debug.apk > SHA256SUMS)
           echo "$GITHUB_SHA" > build/package-source.txt
       - uses: actions/upload-artifact@v4
