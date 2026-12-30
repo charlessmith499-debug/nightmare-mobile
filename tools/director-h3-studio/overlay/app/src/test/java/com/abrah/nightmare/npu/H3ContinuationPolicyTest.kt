@@ -7,12 +7,17 @@ class H3ContinuationPolicyTest {
     private fun shot(frames: Int = 56, hardCut: Boolean = false, audio: Boolean = true) =
         H3ContinuationPolicy.Shot(640, 384, 24, frames, true, true, hardCut, audio)
     private fun native(abi: Int = 115, paired: Boolean = true, audio: Boolean = true) =
-        H3ContinuationPolicy.NativeCapability(abi, paired, true, audio)
+        H3ContinuationPolicy.NativeCapability(abi, paired, true, audio, true)
 
     @Test fun productionAbi114NeverEnablesContinuation() {
         assertFalse(H3ContinuationPolicy.decide(shot(), shot(), native(abi = 114), true).enabled)
         assertFalse(H3ContinuationPolicy.decide(shot(), shot(), native(paired = false), true).enabled)
         assertFalse(H3ContinuationPolicy.decide(shot(), shot(), native(), false).enabled)
+    }
+
+    @Test fun unverifiedOverlapAssemblyCannotEnableContinuation() {
+        val unsafe = native().copy(supportsExactOverlapAssembly = false)
+        assertFalse(H3ContinuationPolicy.decide(shot(), shot(), unsafe, true).enabled)
     }
 
     @Test fun hardCutsAndUnmatchedDimensionsStayIndependent() {
