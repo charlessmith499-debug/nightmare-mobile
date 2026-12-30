@@ -9,12 +9,15 @@ phone rendering and the Bluetooth protocol are unchanged.
   and human parsing extracts visible fabric textures for top, lower
   garments and footwear. Explicit per-shot wardrobe edits still override
   the relevant slot. If face detection fails, use **Fit face**.
-- Open **Props → Photo to 3D object** and choose a clear isolated object.
+- Open **Props → Import Object** and choose a clear isolated object.
   The tablet segments its silhouette, estimates relative depth, generates
   a closed triangle mesh, embeds the texture in GLB and adds the GLB as
   an ordinary editable object. Rotate, move and scale it; for furniture,
-  choose a seated/lying support surface on the reconstructed mesh. The
-  separate **Import flat photo** entry is for deliberate signs/backdrops.
+  choose a seated/lying support surface on the reconstructed mesh.
+  Reconstruction starts automatically after choosing the photograph. Existing
+  flat photo props in saved projects remain editable, but new object photos
+  are never imported as flat proxies. **Import GLB** still accepts existing
+  3D model files.
 - The first use downloads local model weights. Character/prop photos are
   never uploaded. If a model cannot be retrieved or a photo has no
   reliable mask/depth, the import reports failure rather than substituting

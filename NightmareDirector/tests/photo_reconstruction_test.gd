@@ -3,6 +3,22 @@ const Reconstruction=preload("res://photo_reconstruction.gd")
 const Character=preload("res://photo_character.gd")
 const Timeline=preload("res://shot_timeline.gd")
 
+class PickerDouble extends RefCounted:
+    signal android_file_selected(path: String)
+    signal android_file_cancelled
+    signal android_file_saved
+    signal android_file_error(message: String,terminal: bool)
+    signal photo_analysis_complete(ticket: String,encoded: String)
+    var role=""
+    var ticket=""
+    var analysis_role=""
+    var analysis_path=""
+    func pick_android_file(value: String):role=value
+    func analyse_director_photo(id: String,value: String,path: String):
+        ticket=id
+        analysis_role=value
+        analysis_path=path
+
 func _initialize():
     call_deferred("_run")
 
@@ -119,7 +135,44 @@ func _editor_integration(photo: Image,mask: Image,depth: Image,atlas: Image) -> 
     var d_path=ProjectSettings.globalize_path("user://analysis_test_depth.png")
     assert(mask.save_png(m_path)==OK and depth.save_png(d_path)==OK)
     var count: int=editor.items.size()
-    editor._finish_object_analysis({"path":ref,"id":"verification"},{"mask":m_path,"depth":d_path})
+    # The original Gallery import action must request reconstruction
+    # automatically, not create a flat photo prop or open another dialog.
+    var import_buttons=0
+    for button in editor.find_children("*","Button",true,false):
+        if button.text=="Import Object":import_buttons+=1
+        assert(button.text not in ["Photo to 3D object","Import flat photo"])
+    assert(import_buttons==1)
+    editor._choose_prop_from_toolbar()
+    var menu=editor.get_node("AddScenePropPicker") as PopupMenu
+    var import_entries=0
+    for i in range(menu.item_count):
+        if menu.get_item_text(i)=="Import Object":import_entries+=1
+    assert(import_entries==1)
+    menu.hide()
+    var picker=PickerDouble.new()
+    editor.wifi_direct=picker
+    assert(editor._launch_native_pick("object_image","",editor.project_id,0))
+    assert(picker.role=="object_image")
+    editor._android_file_cancelled()
+    editor._android_file_selected(ref)
+    assert(editor.items.size()==count and picker.ticket.is_empty())
+    assert(editor._launch_native_pick("object_image","","obsolete-project",0))
+    editor._android_file_selected(ref)
+    assert(editor.items.size()==count and picker.ticket.is_empty())
+    assert(editor._launch_native_pick("object_image","",editor.project_id,0))
+    editor._android_file_selected(ref)
+    assert(not editor._native_picker_busy() and editor.items.size()==count)
+    assert(picker.analysis_role=="object_3d" and not picker.ticket.is_empty())
+    assert(FileAccess.file_exists(picker.analysis_path))
+    editor._photo_analysis_complete(picker.ticket,JSON.stringify({"error":"No reliable depth"}))
+    assert(editor.items.size()==count and editor.photo_analysis_job.is_empty())
+    assert(editor._launch_native_pick("object_image","",editor.project_id,0))
+    editor._android_file_selected(ref)
+    assert(editor.items.size()==count)
+    editor._photo_analysis_complete(picker.ticket,JSON.stringify({"mask":m_path,"depth":d_path}))
+    assert(editor.photo_analysis_job.is_empty())
+    editor._android_file_selected(ref)
+    editor.wifi_direct=null
     assert(editor.items.size()==count+1)
     var obj: Dictionary=editor._find(editor.selected_id)
     assert(obj.preset=="Custom" and obj.asset.ends_with(".glb"))

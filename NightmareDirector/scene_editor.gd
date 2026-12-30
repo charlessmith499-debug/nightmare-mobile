@@ -576,8 +576,7 @@ func _create_ui():
     addrow.add_child(prop_menu)
     _button(addrow,"Add object",_add_selected_object)
     _button(addrow,"Import GLB",func(): _pick_file("object"))
-    _button(addrow,"Photo to 3D object",func(): _pick_file("object_3d"))
-    _button(addrow,"Import flat photo",func(): _pick_file("object_image"))
+    _button(addrow,"Import Object",func(): _pick_file("object_image"))
     bottom_panel = PanelContainer.new()
     ui.add_child(bottom_panel)
     bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
@@ -858,10 +857,10 @@ func _choose_prop_from_toolbar() -> void:
     for i in range(PROP_NAMES.size()):
         picker.add_item(str(PROP_NAMES[i]),i)
     picker.add_separator()
-    picker.add_item("Photo to 3D object",PROP_NAMES.size())
+    picker.add_item("Import Object",PROP_NAMES.size())
     picker.id_pressed.connect(func(id: int):
         if id==PROP_NAMES.size():
-            _pick_file("object_3d")
+            _pick_file("object_image")
             return
         if id<0 or id>=PROP_NAMES.size():
             return
@@ -2520,7 +2519,7 @@ func _set_name():
     _refresh_items();_select(selected_id)
 
 func _pick_file(role: String):
-    if role in ["character","object_3d"] and not photo_analysis_job.is_empty():
+    if role in ["character","object_image","object_3d"] and not photo_analysis_job.is_empty():
         _message("Finish the current photo analysis first.")
         return
     var target=selected_id
@@ -2958,7 +2957,7 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
             else:
                 _message("Character photo imported and saved.")
                 _start_photo_analysis("character",p,target,target_instance)
-        "object_3d":
+        "object_image", "object_3d":
             if capturing or guide_batch_active:
                 _message("Finish guide capture before reconstructing an object.")
                 return
@@ -2967,16 +2966,6 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
                 _message("Invalid object image.")
                 return
             _start_photo_analysis("object_3d",p,"",0)
-        "object_image":
-            var p=import_photo(path)
-            var object_id=add_prop(PhotoProp.PRESET,null,"","",p) if not p.is_empty() else ""
-            if object_id.is_empty():
-                _message("Photo object not imported. Check image and scene item limit.")
-                return
-            _select(object_id)
-            _show_panel(false)
-            if not save_scene():_message("Photo object imported, but project autosave failed.")
-            _edit_photo_prop()
         "object":
             var p=_copy_asset(path,"glb")
             if p!="" and add_prop("Custom",null,"",path.get_file().get_basename(),p)!="":

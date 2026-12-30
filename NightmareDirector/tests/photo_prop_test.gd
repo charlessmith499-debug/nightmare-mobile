@@ -5,14 +5,6 @@ const Timeline=preload("res://shot_timeline.gd")
 const Bundle=preload("res://project_bundle.gd")
 const Media=preload("res://director_media_transfer.gd")
 
-class PickerDouble extends RefCounted:
-    signal android_file_selected(path: String)
-    signal android_file_cancelled
-    signal android_file_saved
-    signal android_file_error(message: String,terminal: bool)
-    var role=""
-    func pick_android_file(value: String):role=value
-
 func _initialize():
     call_deferred("_run")
 
@@ -48,24 +40,14 @@ func _run():
     image.fill(Color(1,0,1))
     image.fill_rect(Rect2i(0,0,40,40),Color(0,1,0))
     assert(image.save_png(source)==OK)
-    # The bridge is not involved in image picking: use the real Godot
-    # callback and a test double solely for the Android Activity handoff.
-    var picker=PickerDouble.new()
-    editor.wifi_direct=picker
-    assert(editor._launch_native_pick("object_image","",editor.project_id,0))
-    assert(picker.role=="object_image")
-    editor._android_file_cancelled()
-    editor._android_file_selected(source)
-    assert(editor.items.size()==3)
-    assert(editor._launch_native_pick("object_image","","obsolete-project",0))
-    editor._android_file_selected(source)
-    assert(editor.items.size()==3)
-    assert(editor._launch_native_pick("object_image","",editor.project_id,0))
-    editor._android_file_selected(source)
-    assert(not editor._native_picker_busy() and editor.items.size()==4)
-    editor._android_file_selected(source)
-    assert(editor.items.size()==4)
-    var id: String=editor.selected_id
+    # Existing projects with legacy flat photo props must remain editable
+    # and keep their geometry, contacts and export behavior.
+    var stored: String=editor.import_photo(source)
+    assert(not stored.is_empty())
+    var id: String=editor.add_prop(Photo.PRESET,null,"","",stored)
+    assert(not id.is_empty() and editor.items.size()==4)
+    editor._select(id)
+    editor._edit_photo_prop()
     var prop=editor._find(id)
     assert(prop.preset==Photo.PRESET and prop.asset!=source)
     assert(Photo.load_image(prop.asset).get_size()==Vector2i(80,40))
