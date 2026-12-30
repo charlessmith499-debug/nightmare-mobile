@@ -39,9 +39,7 @@ git -C "$src" apply --check "$root/backend-patches/dit/109-director-identities-a
 git -C "$src" apply "$root/backend-patches/dit/109-director-identities-abi113.patch"
 git -C "$vendor" apply --check "$root/backend-patches/dit/110-director-identities.sdcpp.patch"
 git -C "$vendor" apply "$root/backend-patches/dit/110-director-identities.sdcpp.patch"
-# ABI115 experimental native sampler: run after Director identity/guide patches.
-# The separate ABI115 backend layout is not applied until the ABI114 base is
-# recovered; never mislabel an ABI113 struct as ABI115.
+# Apply ABI115 continuation sampler after Director's identity and timed-guide modifications.
 git -C "$vendor" apply --check "$root/backend-patches/dit/301-h3-continue-abi115-upstream.sdcpp.patch"
 git -C "$vendor" apply "$root/backend-patches/dit/301-h3-continue-abi115-upstream.sdcpp.patch"
 git -C "$vendor" apply --check "$root/backend-patches/dit/302-director-h3-continuation-identity.sdcpp.patch"
@@ -83,7 +81,7 @@ if [[ "${DIRECTOR_CXX:-}" == *aarch64-linux-android* ]]; then
       { echo "Wrong Android native object architecture: $object" >&2; exit 1; }
   done
 fi
-echo "PASS experimental H3 continuation sampler compiled with Director identities and timed guides; ABI115 backend not yet compiled"
+echo "PASS ABI115 sampler + Director conditioning host native translation units (backend ABI115 not yet compiled)"
  "$src/include/DitEngine.h")" = 1
 for expected in 'params->identity_rgb' 'gen.h3_identity_count = params->identity_count'; do
   if ! grep -Fq -- "$expected" "$src/dit/DitEngine.cpp"; then
