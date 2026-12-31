@@ -56,7 +56,7 @@ func _run():
         var expected={"front":Color.RED,"back":Color.BLUE,"left":Color.GREEN,"right":Color.YELLOW}[role]
         assert(atlas.get_pixelv(start-Vector2i.ONE).is_equal_approx(expected))
         assert(atlas.get_pixelv(start+Vector2i(Multi.TILE,Multi.TILE)).is_equal_approx(expected))
-        assert(atlas.get_pixelv(start+Vector2i(-1,Multi.TILE/2)).is_equal_approx(expected))
+        assert(atlas.get_pixelv(start+Vector2i(-1,int(Multi.TILE/2))).is_equal_approx(expected))
     print("DIRECTOR_MULTIVIEW_TEXTURE_SEAMS_PASSED")
     var colors={}
     for uv in arrays[Mesh.ARRAY_TEX_UV]:
