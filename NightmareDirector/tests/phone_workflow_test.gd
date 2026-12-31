@@ -87,7 +87,7 @@ func _run():
     # A legacy prompt with a broken shot header must still arrive as an
     # editable shot rather than losing the entire received workflow.
     var legacy=graph.duplicate(true)
-    legacy.nodes[0].params.prompt="summary: Keep the dancer in frame.\\ndetailed_description:\\n[Shot 1] Approach.\\n[Shot 1] Turn.\\nnon_diegetic_music: Tango"
+    legacy.nodes[0].params.prompt="summary: Keep the dancer in frame.\ndetailed_description:\n[Shot 1] Approach.\n[Shot 1] Turn.\nnon_diegetic_music: Tango"
     var legacy_timeline=Timeline.new()
     assert(Importer.populate(legacy_timeline,legacy,editor.snapshot()))
     assert(not legacy_timeline.shots.is_empty())
