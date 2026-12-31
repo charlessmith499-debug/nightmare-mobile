@@ -6,6 +6,18 @@ const MAJOR=["Hips","Spine","Spine1","Spine2","Neck","Head","LeftArm","LeftForeA
 const TITLES={"Hips":"Pelvis","Spine":"Lower spine","Spine1":"Spine","Spine2":"Upper spine","Neck":"Neck","Head":"Head","LeftArm":"Left shoulder","RightArm":"Right shoulder","LeftForeArm":"Left elbow","RightForeArm":"Right elbow","LeftHand":"Left wrist","RightHand":"Right wrist","LeftUpLeg":"Left hip","RightUpLeg":"Right hip","LeftLeg":"Left knee","RightLeg":"Right knee","LeftFoot":"Left ankle","RightFoot":"Right ankle"}
 const PIN_TOLERANCE=.012
 
+# Local anatomical limits: bend and side-flex independently from axial twist.
+# The Skeleton3D pose rotation is relative to the bone rest orientation.
+# Lower lumbar joints have less axial twist than the upper thoracic joint.
+static func constrained_spine(name: String,desired: Quaternion) -> Quaternion:
+    var key=name.to_lower()
+    if key not in ["spine","spine1","spine2"]:return desired.normalized()
+    var e=desired.normalized().get_euler()
+    var flex=deg_to_rad(38.0 if key=="spine" else 32.0 if key=="spine1" else 28.0)
+    var side=deg_to_rad(24.0 if key=="spine" else 27.0)
+    var twist=deg_to_rad(12.0 if key=="spine" else 20.0 if key=="spine1" else 27.0)
+    return Quaternion.from_euler(Vector3(clampf(e.x,-flex,flex),clampf(e.y,-twist,twist),clampf(e.z,-side,side))).normalized()
+
 static func major(rig: Skeleton3D) -> Array:
     var out=[]
     for label in MAJOR:
