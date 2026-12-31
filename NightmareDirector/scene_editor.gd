@@ -1981,6 +1981,28 @@ func place_actor_on_surface(actor_id: String,prop_id: String,surface: Vector3) -
     _select(actor_id)
     return true
 
+# Keep prop placement touch-first. Reuse verified surface triangles;
+# never snap to the center of another object's bounding box.
+func _drop_prop_on_surface(id: String,screen: Vector2) -> bool:
+    var item=_find(id)
+    if item.get("kind")!="prop" or item.preset not in ContactPose.HANDHELD or item.has("grip") or _support_marker_in_use(id) or _has_world_pin_dependency(item):return false
+    var target=_surface_drop_target(screen,id,true)
+    if target.is_empty():return false
+    var support=_find(target.id)
+    if support.is_empty():return false
+    var marker=ContactPose.support_surface(support)
+    var rotation=target.get("new_marker",marker.get("rotation",[]))
+    if not ContactPose.valid_rotation(rotation):return false
+    var normal=(support.node.global_basis.orthonormalized()*Basis(ContactPose.rotation(rotation))).y.normalized()
+    if normal.dot(Vector3.UP)<.95:return false
+    var hit: Vector3=support.node.to_global(target.surface)
+    var bounds: AABB=item.node.global_transform*_mesh_bounds(item.node)
+    if not bounds.position.is_finite() or not bounds.size.is_finite():return false
+    var bottom_center=Vector3(bounds.get_center().x,bounds.position.y,bounds.get_center().z)
+    move_item(id,item.node.position+hit-bottom_center+Vector3.UP*.002)
+    _message("Placed "+item.label+" on "+support.label+".")
+    return true
+
 func _confirm_imported_drop(actor_id: String,target: Dictionary) -> void:
     var menu=PopupMenu.new()
     menu.name="ImportedSurfaceDrop"
@@ -2090,6 +2112,8 @@ func _pointer_end(screen: Vector2,allow_drop: bool=true) -> void:
             elif place_actor_on_surface(drag_actor_id,drop_candidate.id,drop_candidate.surface):
                 _message("Mannequin placed on the surface. Drag its body to reposition.")
             else:_message("Surface placement blocked by a pinned contact.")
+    if allow_drop and pointer_moved and moving and drag_actor_id.is_empty():
+        _drop_prop_on_surface(selected_id,screen)
     if allow_drop and not pointer_moved and pointer_started_at>0:
         last_tap_time=Time.get_ticks_msec()
         last_tap_position=screen

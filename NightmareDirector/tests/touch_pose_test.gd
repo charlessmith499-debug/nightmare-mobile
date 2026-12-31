@@ -252,6 +252,32 @@ func _run():
     var prop_scene=editor.snapshot()
     assert(editor.restore_snapshot(prop_scene))
     assert(editor._find(box_id).node.scale.x>1.5)
+    # Place an ordinary handheld object on a real table with a touch drag.
+    editor.move_item(box_id,Vector3(0,0,-3))
+    var table_id: String=editor.add_prop("Table",Vector3(.8,0,3))
+    var spoon_id: String=editor.add_prop("Spatula",Vector3(-.8,0,3))
+    editor.camera_target=Vector3(0,.5,3)
+    editor.camera_distance=8
+    editor.camera_pitch=.55
+    editor._update_camera()
+    await physics_frame
+    await process_frame
+    var spoon=editor._find(spoon_id)
+    var table=editor._find(table_id)
+    var spoon_point: Vector2=editor.camera.unproject_position(spoon.node.to_global(Vector3(0,.18,0)))
+    var table_surface=table.node.to_global(Contact.point(Contact.support_surface(table).surface))
+    var table_point: Vector2=editor.camera.unproject_position(table_surface)
+    assert(editor._stage_touch(spoon_point) and editor._stage_touch(table_point))
+    _touch(editor,0,spoon_point,true)
+    assert(editor.moving and editor.selected_id==spoon_id)
+    _drag(editor,0,table_point,table_point-spoon_point)
+    _touch(editor,0,table_point,false)
+    var spoon_bounds: AABB=spoon.node.global_transform*editor._mesh_bounds(spoon.node)
+    assert(absf(spoon_bounds.position.y-table_surface.y)<.005)
+    assert(Vector2(spoon_bounds.get_center().x,spoon_bounds.get_center().z).distance_to(Vector2(table_surface.x,table_surface.z))<.01)
+    assert(editor.restore_snapshot(editor.snapshot()))
+    assert(editor._find(spoon_id).node.position.y>.7)
+    print("DIRECTOR_TOUCH_PROP_SURFACE_DROP_PASSED")
     print("DIRECTOR_TOUCH_PROP_PINCH_AND_ROTATION_PASSED")
     print("DIRECTOR_TOUCH_IMPORTED_SURFACE_DROP_PASSED")
     print("DIRECTOR_TOUCH_SURFACE_DROP_REPOSITION_PASSED")
