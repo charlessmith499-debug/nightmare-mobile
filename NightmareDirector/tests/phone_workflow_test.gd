@@ -48,6 +48,20 @@ func _run():
     reconnected.processed_dir=""
     assert(reconnected._workflow_begin(descriptor).next_offset==chunk_size)
     assert(reconnected._workflow_chunk(first).next_offset==chunk_size)
+    # Simulate process death during the second chunk's disk write. On the
+    # next authenticated session the tablet must discard only that partial
+    # chunk and preserve the already verified first chunk.
+    var interrupted=FileAccess.open(partial,FileAccess.READ_WRITE)
+    assert(interrupted!=null)
+    interrupted.seek_end()
+    interrupted.store_buffer(encoded.slice(chunk_size,chunk_size+131))
+    interrupted.flush()
+    interrupted.close()
+    var after_crash=Bridge.new()
+    after_crash.incoming_dir=staging.incoming_dir
+    after_crash.processed_dir=""
+    assert(after_crash._workflow_begin(descriptor).next_offset==chunk_size)
+    assert(FileAccess.get_file_as_bytes(partial).size()==chunk_size)
     var conflicting=first.duplicate(true)
     var corrupted=encoded.slice(0,chunk_size)
     corrupted[0]=corrupted[0]^1
