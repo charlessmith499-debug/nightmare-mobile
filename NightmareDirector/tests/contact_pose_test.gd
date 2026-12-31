@@ -32,6 +32,8 @@ func _fixture() -> PackedScene:
         var knee=_bone(rig,prefix+"Leg",leg,Vector3(0,-.4,0))
         var foot=_bone(rig,prefix+"Foot",knee,Vector3(0,-.4,0))
         _bone(rig,prefix+"ToeBase",foot,Vector3(0,0,.1))
+        _bone(rig,prefix+"HandIndex2",hand,Vector3(sign_value*.12,.02,0))
+        _bone(rig,prefix+"HandMiddle2",hand,Vector3(sign_value*.12,0,0))
     var mesh=MeshInstance3D.new()
     mesh.mesh=BoxMesh.new()
     actor.add_child(mesh)
@@ -187,6 +189,20 @@ func _run():
     var actor_id: String=editor.items[0].id
     var other_id: String=editor.items[1].id
     await _test_custom_support(editor,actor_id,other_id)
+    # Curling a real finger bone must be reversible and must not alter
+    # the hand, spine or actor root pose.
+    var finger_rig=editor._rig(editor._find(actor_id))
+    var finger_index=Contact.bone(finger_rig,"RightHandIndex1")
+    assert(finger_index>=0)
+    var before_finger=finger_rig.get_bone_pose_rotation(finger_index)
+    var before_hand=finger_rig.get_bone_pose_rotation(Contact.bone(finger_rig,"RightHand"))
+    var saved_fingers=Contact.close_fingers(finger_rig,"right")
+    assert(not saved_fingers.is_empty())
+    assert(not finger_rig.get_bone_pose_rotation(finger_index).is_equal_approx(before_finger))
+    Contact.restore_fingers(finger_rig,saved_fingers)
+    assert(finger_rig.get_bone_pose_rotation(finger_index).is_equal_approx(before_finger))
+    assert(finger_rig.get_bone_pose_rotation(Contact.bone(finger_rig,"RightHand")).is_equal_approx(before_hand))
+    print("DIRECTOR_FINGER_CURL_RELEASE_PASSED")
     var rig=editor._rig(editor._find(actor_id))
     assert(Contact.bone(rig,"mixamorig:RightHand")==rig.find_bone("mixamorig_RightHand"))
     var bed: String=editor.add_prop("Bed",Vector3(1,0,1))
