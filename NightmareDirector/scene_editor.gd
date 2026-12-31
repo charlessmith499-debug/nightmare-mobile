@@ -2199,6 +2199,46 @@ func place_actor_on_surface(actor_id: String,prop_id: String,surface: Vector3) -
     _select(actor_id)
     return true
 
+# Dropping a handheld object near a palm establishes a persistent grip.
+# Choose the nearest unoccupied hand, using the actual prop-local contact.
+func _try_drop_hand_grip(prop_id: String) -> bool:
+    var prop=_find(prop_id)
+    if prop.is_empty() or prop.get("kind")!="prop" or prop.get("preset") not in ContactPose.HANDHELD or prop.has("grip"):return false
+    if _support_marker_in_use(prop_id) or _has_world_pin_dependency(prop):return false
+    var bounds: AABB=_mesh_bounds(prop.node)
+    var best_distance=.16
+    var best_actor=""
+    var best_side=""
+    var best_anchor=Vector3.ZERO
+    for actor in items:
+        if actor.kind!="actor":continue
+        var rig=_rig(actor)
+        if rig==null:continue
+        for side in ContactPose.HANDS:
+            var hand=ContactPose.hand_marker(rig,side)
+            if hand.is_empty():continue
+            var occupied=false
+            for other in items:
+                if other.id!=prop_id and other.has("grip") and other.grip.actor_id==actor.id and other.grip.hand==side:
+                    occupied=true
+                    break
+            if occupied:continue
+            var local=prop.node.to_local(hand.transform.origin)
+            var nearest=Vector3(
+                clampf(local.x,bounds.position.x,bounds.end.x),
+                clampf(local.y,bounds.position.y,bounds.end.y),
+                clampf(local.z,bounds.position.z,bounds.end.z))
+            var distance=prop.node.to_global(nearest).distance_to(hand.transform.origin)
+            if distance<best_distance:
+                best_distance=distance
+                best_actor=actor.id
+                best_side=side
+                best_anchor=nearest
+    if best_actor.is_empty():return false
+    if not attach_hand_grip(best_actor,prop_id,best_side,ContactPose.point_array(best_anchor)):return false
+    _message("Object attached to "+best_side.to_lower()+" hand. Select object and use Release hand grip to detach.")
+    return true
+
 # Keep prop placement touch-first. Reuse verified surface triangles;
 # never snap to the center of another object's bounding box.
 func _drop_prop_on_surface(id: String,screen: Vector2) -> bool:
@@ -2350,7 +2390,7 @@ func _pointer_end(screen: Vector2,allow_drop: bool=true) -> void:
                 _message("Mannequin placed on the surface. Drag its body to reposition.")
             else:_message("Surface placement blocked by a pinned contact.")
     if allow_drop and pointer_moved and moving and drag_actor_id.is_empty():
-        _drop_prop_on_surface(selected_id,screen)
+        if not _try_drop_hand_grip(selected_id):_drop_prop_on_surface(selected_id,screen)
     if allow_drop and not pointer_moved and pointer_started_at>0:
         last_tap_time=Time.get_ticks_msec()
         last_tap_position=screen
