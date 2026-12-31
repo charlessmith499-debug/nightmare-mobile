@@ -50,6 +50,34 @@ static func _prepare(photo: Image,mask: Image,tile_size: int=TILE) -> Dictionary
         for x in range(192):
             if matte.get_pixel(x,y).r<.5:continue
             lo=lo.min(Vector2i(x,y));hi=hi.max(Vector2i(x+1,y+1));count+=1
+    # Ignore isolated segmentation specks before carving the shared volume.
+    # Keep every substantial disconnected component (e.g. separate prongs)
+    # rather than assuming the object has only one connected silhouette.
+    var visited={}
+    var minimum=maxi(6,roundi(count*.001))
+    for y in range(192):
+        for x in range(192):
+            var seed=Vector2i(x,y)
+            if visited.has(seed) or matte.get_pixel(x,y).r<.5:continue
+            var component: Array[Vector2i]=[seed]
+            visited[seed]=true
+            var cursor=0
+            while cursor<component.size():
+                var p=component[cursor]
+                cursor+=1
+                for delta in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]:
+                    var neighbour=p+delta
+                    if neighbour.x<0 or neighbour.y<0 or neighbour.x>=192 or neighbour.y>=192 or visited.has(neighbour):continue
+                    if matte.get_pixelv(neighbour).r<.5:continue
+                    visited[neighbour]=true
+                    component.append(neighbour)
+            if component.size()<minimum:
+                for pixel in component:matte.set_pixelv(pixel,Color.BLACK)
+    lo=Vector2i(192,192);hi=Vector2i.ZERO;count=0
+    for y in range(192):
+        for x in range(192):
+            if matte.get_pixel(x,y).r<.5:continue
+            lo=lo.min(Vector2i(x,y));hi=hi.max(Vector2i(x+1,y+1));count+=1
     var span=hi-lo
     # Cropped subjects or near-empty/full masks aren't a reliable hull.
     if count<100 or span.x<8 or span.y<8 or count>192*192*.96:return {}
