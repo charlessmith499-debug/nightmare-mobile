@@ -108,11 +108,28 @@ internal class DirectorBluetoothPhoneRelay(private val context: Context, private
                     bt = prepared
                     prepared = null
                     if (bt == null) {
-                        val (next, shared) = openRadio()
-                        bt = next
-                        require(MessageDigest.isEqual(token.toByteArray(Charsets.US_ASCII), shared.toByteArray(Charsets.US_ASCII))) {
-                            "Tablet pairing changed; reconnect explicitly"
+                        // The tablet may still be restarting its RFCOMM listener
+                        // after a dropped pipe. Retry transient transport failures
+                        // without changing the authenticated session or peer.
+                        val reconnectUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+                        var lastFailure: Exception? = null
+                        while (!closed && bt == null) {
+                            try {
+                                val (next, shared) = openRadio()
+                                if (!MessageDigest.isEqual(token.toByteArray(Charsets.US_ASCII), shared.toByteArray(Charsets.US_ASCII))) {
+                                    next.close()
+                                    throw SecurityException("Tablet pairing changed; reconnect explicitly")
+                                }
+                                bt = next
+                            } catch (security: SecurityException) {
+                                throw security
+                            } catch (failure: Exception) {
+                                lastFailure = failure
+                                if (closed || System.nanoTime() >= reconnectUntil) break
+                                Thread.sleep(750)
+                            }
                         }
+                        if (bt == null) throw (lastFailure ?: java.io.IOException("Bluetooth reconnection cancelled"))
                     }
                     pipe(local, requireNotNull(bt))
                 } catch (_: Exception) {
