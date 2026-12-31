@@ -27,6 +27,16 @@ func _observation(role: String) -> Dictionary:
     return {"photo":photo,"mask":mask}
 
 func _run():
+    # Reject detached foreground noise without filling the central hole
+    # of a ring-shaped front/back silhouette.
+    var noisy=_observation("front")
+    noisy.mask.set_pixel(2,2,Color.WHITE)
+    var prepared=Multi._prepare(noisy.photo,noisy.mask)
+    assert(not prepared.is_empty())
+    assert(prepared.mask.get_pixel(0,0).r<.5)
+    assert(prepared.mask.get_pixel(64,64).r<.5)
+    assert(prepared.mask.get_pixel(64,20).r>.5)
+    print("DIRECTOR_MULTIVIEW_SILHOUETTE_CLEANUP_PASSED")
     var views={}
     for role in Multi.ROLES:views[role]=_observation(role)
     var incomplete=views.duplicate()
