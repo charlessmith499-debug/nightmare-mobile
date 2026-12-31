@@ -12,10 +12,39 @@ const PAD=2
 const CORNERS=[Vector3i(0,0,0),Vector3i(1,0,0),Vector3i(1,1,0),Vector3i(0,1,0),Vector3i(0,0,1),Vector3i(1,0,1),Vector3i(1,1,1),Vector3i(0,1,1)]
 const TETS=[[0,5,1,6],[0,1,2,6],[0,2,3,6],[0,3,7,6],[0,7,4,6],[0,4,5,6]]
 
+# Suppress disconnected segmentation specks before visual-hull carving.
+# Preserve legitimate disconnected components above the area threshold and
+# all enclosed negative-space holes (e.g. the opening of a handle).
+static func _clean_silhouette(matte: Image) -> void:
+    var width=matte.get_width()
+    var height=matte.get_height()
+    var visited={}
+    var threshold=maxi(6,int(width*height*.0008))
+    var directions=[Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]
+    for y in range(height):
+        for x in range(width):
+            var start=Vector2i(x,y)
+            if visited.has(start) or matte.get_pixel(x,y).r<.5:continue
+            var component=[start]
+            visited[start]=true
+            var cursor=0
+            while cursor<component.size():
+                var cell: Vector2i=component[cursor]
+                cursor+=1
+                for direction in directions:
+                    var next: Vector2i=cell+direction
+                    if next.x<0 or next.y<0 or next.x>=width or next.y>=height or visited.has(next):continue
+                    if matte.get_pixel(next.x,next.y).r<.5:continue
+                    visited[next]=true
+                    component.append(next)
+            if component.size()<threshold:
+                for cell in component:matte.set_pixel(cell.x,cell.y,Color.BLACK)
+
 static func _prepare(photo: Image,mask: Image,tile_size: int=TILE) -> Dictionary:
     if photo==null or mask==null or photo.is_empty() or mask.is_empty():return {}
     var matte=mask.duplicate() as Image
     matte.resize(192,192,Image.INTERPOLATE_BILINEAR)
+    _clean_silhouette(matte)
     var lo=Vector2i(192,192);var hi=Vector2i.ZERO;var count=0
     for y in range(192):
         for x in range(192):
