@@ -63,9 +63,15 @@ func _check_reach(editor,actor: Dictionary) -> void:
     assert(prop.node.to_global(Vector3(0,0.1,0)).distance_to(goal)<0.003)
     var after=editor._bone_snapshot(actor)
     for key in pose:
-        if key!=rig.get_bone_name(upper) and key!=rig.get_bone_name(elbow):assert(pose[key]==after[key])
+        var finger=key.to_lower().contains("handindex") or key.to_lower().contains("handmiddle") or key.to_lower().contains("handring") or key.to_lower().contains("handpinky") or key.to_lower().contains("handthumb")
+        if key!=rig.get_bone_name(upper) and key!=rig.get_bone_name(elbow) and not finger:
+            assert(pose[key]==after[key])
     editor._select(id)
     editor._release_grip()
+    var released=editor._bone_snapshot(actor)
+    for key in pose:
+        if key.to_lower().contains("handindex") or key.to_lower().contains("handmiddle") or key.to_lower().contains("handring") or key.to_lower().contains("handpinky") or key.to_lower().contains("handthumb"):
+            assert(pose[key]==released[key])
     editor.remove_selected()
     editor._select(actor.id)
     editor._apply_bones(actor,pose)
