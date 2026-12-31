@@ -4150,7 +4150,9 @@ func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Arra
         if item.id!=prop_id and item.has("grip") and item.grip.actor_id==actor_id and item.grip.hand==side:return false
         if item.get("support",{}).get("id","")==prop_id:return false
     if prop.has("grip") and prop.grip.actor_id!=actor_id:return false
+    var original_fingers=ContactPose.close_fingers(_rig(actor),side)
     prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis) if offset.is_empty() else offset.duplicate(true)}
+    if not original_fingers.is_empty():prop.grip["finger_rest"]=original_fingers
     _refresh_items()
     _sync_contacts()
     return true
@@ -4168,8 +4170,13 @@ func _release_grip() -> void:
     if prop.is_empty() or not prop.has("grip"):
         _message("Select the held prop to release its grip.")
         return
+    var previous: Dictionary=prop.grip
+    var actor=_find(str(previous.get("actor_id","")))
+    if not actor.is_empty():
+        ContactPose.restore_fingers(_rig(actor),previous.get("finger_rest",{}))
     prop.erase("grip")
     _refresh_items()
+    _sync_contacts()
     _message("Grip released. Prop stays in place.")
 
 func _edit_grip() -> void:
