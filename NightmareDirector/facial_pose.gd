@@ -132,7 +132,9 @@ static func _names(instance: MeshInstance3D) -> Array:
 
 static func capabilities(root: Node3D) -> Array[String]:
     var known={}
+    var scan=root.find_child("PhotoVolume",true,false)
     for instance in root.find_children("*","MeshInstance3D",true,false):
+        if scan!=null and instance!=scan:continue
         for raw in _names(instance):
             var name=_shape_name(str(raw))
             if name in JAW:known["jaw"]=true

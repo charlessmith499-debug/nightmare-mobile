@@ -21,6 +21,7 @@ on:
       - 'NightmareDirector/photo_prop.gd'
       - 'NightmareDirector/photo_reconstruction.gd'
       - 'NightmareDirector/multiview_object.gd'
+      - 'NightmareDirector/character_volume.gd'
       - 'NightmareDirector/phone_workflow.gd'
       - 'NightmareDirector/photo_character.gd'
       - 'NightmareDirector/studio_environment.gd'
@@ -142,6 +143,14 @@ jobs:
           grep -F DIRECTOR_SHOT_CAMERA_PNG_PIXELS_PASSED /tmp/director_camera_graphics.log
           grep -F DIRECTOR_SHOT_CAMERA_REGRESSIONS_PASSED /tmp/director_camera_graphics.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_camera_graphics.log; then exit 1; fi
+      - name: Verify multi-view character volume, rig skinning, native result integration, saved scenes and backups
+        run: |
+          set -euo pipefail
+          timeout 240s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/character_volume_test.gd 2>&1 | tee /tmp/director_character_volume.log
+          grep -F DIRECTOR_PHOTO_VOLUME_GUIDE_PIXELS_PASSED /tmp/director_character_volume.log
+          grep -F DIRECTOR_PHOTO_VOLUME_SKIN_AND_GLB_PASSED /tmp/director_character_volume.log
+          grep -F DIRECTOR_PHOTO_VOLUME_EDITOR_BACKUP_TIMELINE_PASSED /tmp/director_character_volume.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_character_volume.log; then exit 1; fi
       - name: Verify received Nightmare Mobile H3 workflow, photo assets and independent project
         run: |
           set -euo pipefail

@@ -336,6 +336,9 @@ internal class DirectorPhotoInference(
     private fun character(app: Context,id: String,views: Map<String,String>,outputs: MutableList<File>): JSONObject {
         val errors=JSONArray()
         val result=JSONObject().put("points",JSONArray()).put("views_used",JSONArray())
+        val volume = DIRECTIONS.all { views.containsKey(it) }
+        val bodyMasks=JSONObject()
+        val volumeErrors=JSONArray()
         val atlas=Bitmap.createBitmap(COLUMNS*TILE,DIRECTIONS.size*TILE,Bitmap.Config.ARGB_8888)
         var count=0
         var faceFound=false
@@ -350,17 +353,52 @@ internal class DirectorPhotoInference(
                 announce(id,"Analysing "+role+" photo ("+(VIEWS.filter { views.containsKey(it) }.indexOf(role)+1)+"/"+views.size+")")
                 val photo=decodePrivate(app,path)
                 try {
-                    if(role==faceRole) {
+                    if(role==faceRole || (volume && role=="front")) {
                         val face=runCatching { landmarks(photo) }.getOrDefault(FaceResult(JSONArray(),0))
                         require(face.count<=1) { "Multiple faces detected. Select photos of one actor only." }
-                        result.put("points",face.points)
-                        faceFound=face.points.length()==6
+                        if(role=="front") result.put("front_points",face.points)
+                        if(role==faceRole) {
+                            result.put("points",face.points)
+                            faceFound=face.points.length()==6
+                        }
                     }
                     try {
                         val parsed=infer(app,id,CLOTHES,photo,512)
                         val map=labels(parsed)
                         val row=if(role=="face") 0 else DIRECTIONS.indexOf(role)
                         val colors=photoPixels(photo)
+                        if(volume && role!="face") {
+                            if(DirectorCharacterMask.fullBody(map,parsed.w,parsed.h,role)) {
+                                // Keep the semantic mask to exclude any other
+                                // objects, and refine edges using local matte.
+                                try {
+                                    val (matte,absolute)=subjectMask(app,id,photo)
+                                    val gated=DirectorCharacterMask.gateMatte(map,parsed.w,parsed.h,matte.data,matte.w,matte.h,absolute)
+                                    val maskFile=temp(app,outputs,"director-person-mask-")
+                                    try { grayscale(Plane(gated,matte.w,matte.h,1),maskFile,true) }
+                                    catch(e: Exception) { maskFile.delete();throw e }
+                                    bodyMasks.put(role,maskFile.path)
+                                } catch (e: Exception) {
+                                    checkActive()
+                                    val maskFile=temp(app,outputs,"director-person-mask-")
+                                    grayscale(Plane(FloatArray(map.size){if(map[it]!=0)1f else 0f},parsed.w,parsed.h,1),maskFile,true)
+                                    bodyMasks.put(role,maskFile.path)
+                                }
+                            } else volumeErrors.put(role+": full body not visible")
+                        }
+                        if(volume && role==faceRole && faceFound) {
+                            // Inverse-depth is relative, not metric. The
+                            // tablet uses it only for small facial relief
+                            // inside the observed multi-view head contour.
+                            try {
+                                val faceMask=temp(app,outputs,"director-face-mask-")
+                                grayscale(Plane(FloatArray(map.size){if(map[it]==11)1f else 0f},parsed.w,parsed.h,1),faceMask,true)
+                                result.put("face_mask",faceMask.path)
+                                val faceDepth=temp(app,outputs,"director-face-depth-")
+                                grayscale(infer(app,id,DEPTH,photo,518),faceDepth)
+                                result.put("face_depth",faceDepth.path)
+                            } catch(e: Exception) { checkActive();volumeErrors.put("Face depth unavailable") }
+                        }
                         var any=false
                         if(role==faceRole && faceFound) {
                             val metrics=faceMetrics(map,parsed.w,parsed.h,result.getJSONArray("points"))
@@ -424,6 +462,10 @@ internal class DirectorPhotoInference(
                 result.put("atlas",path.path).put("garment_count",count)
             }
             if(errors.length()>0) result.put("clothing_error",errors.join("; "))
+            if(volume) {
+                result.put("body_masks",bodyMasks)
+                if(volumeErrors.length()>0)result.put("volume_error",volumeErrors.join("; "))
+            }
             result.put("face_fitted",faceFound)
             return result
         } finally { atlas.recycle() }

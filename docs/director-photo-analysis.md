@@ -3,12 +3,34 @@
 Use the tablet's existing Gallery picker. These features are editor-side;
 phone rendering and the Bluetooth protocol are unchanged.
 
-- Select an actor, then **Character photo**, and choose a clear photo of
-  one person. The original photo remains the H3 identity reference.
-  The local landmark detector fits a face to the existing facial rig
-  and human parsing extracts visible fabric textures for top, lower
-  garments and footwear. Explicit per-shot wardrobe edits still override
-  the relevant slot. If face detection fails, use **Fit face**.
+- Select an actor, then **Character photo**, and select four photographs of
+  the same person: **front / full body, left side, right side and back**.
+  Use the same clothes, hairstyle, level camera, neutral A-pose (arms
+  diagonally out and feet slightly apart), and include the head and feet
+  in every view. Optionally select a fifth close-up of the face. Assign
+  each view in the thumbnail dialog, then tap **Build character**. The
+  tablet segments the person in all four pictures and intersects their
+  silhouettes into a bounded 112-cell-axis 3D visual hull. Actual color
+  from the four angles supplies the surface texture. Independent face
+  landmarks register the close-up; relative inverse-depth can add bounded
+  facial relief. The reconstructed surface replaces the mannequin's
+  visible meshes, including its hair and clothing geometry. It transfers
+  normalized skin weights and five face-expression channels from the
+  selected neutral actor rig, retaining the existing named joints,
+  poses, and locks. Pose the character with the normal touchscreen tools.
+  The assigned front photo remains the original H3 identity reference.
+  The rigged GLB is verified before installation, saved with the project,
+  included in editable backup ZIPs, and reused in every editable shot.
+  A new scan invalidates superseded pose guides. No mesh download is added
+  to the phone's native H3 render path.
+  With fewer than four views, the app retains the older reference/
+  texture preview; it explicitly does not call it a reconstructed
+  character. An incompatible A-pose, cropped or unaligned photographs
+  produces a rejection instead of a misleading complete scan.
+  Existing explicit wardrobe overrides use the original pose-specific
+  garment system; clearing the override restores the scanned outfit.
+  The scanned closed face supports facial expressions but does not
+  reconstruct internal mouth/tongue geometry.
 - Open **Props → Import Object** and choose one photograph or four
   photographs of the same isolated object. Four photographs should show
   front, left, right and back with the object upright, fully visible
@@ -48,10 +70,13 @@ Single-view reconstruction cannot observe the exact rear, hidden sides,
 absolute dimensions, or interior. This is a depth-derived closed mesh with
 estimated rear geometry; it is not full generative multi-view reconstruction.
 For a complex or occluded chair, the inferred shape may need correction
-or a true multi-view GLB. The body and garment cuts remain the existing
-rigged templates; the textures and face landmarks personalize them without
-rebuilding an exact body/clothing mesh or changing the rig. A full frontal
-single-person photograph gives better results than a group or reference sheet.
+or a calibrated scan. In the four-view character path, body, hair and
+clothing *outer geometry* is photo-derived, but invisible concavities are
+not observed. The existing rig supplies weights/rest transforms, so extreme
+proportions or incompatible poses are rejected; scale is normalized to the
+selected rig and can be adjusted in the editor. The one-photo preview still
+uses the existing rigged templates. Neither path guarantees photorealistic
+identity or exact duplication of a real person.
 
 ## Runtime and model provenance
 

@@ -24,6 +24,7 @@ const Appearance = preload("res://actor_appearance.gd")
 const PhotoCharacter=preload("res://photo_character.gd")
 const PhotoReconstruction=preload("res://photo_reconstruction.gd")
 const MultiViewObject=preload("res://multiview_object.gd")
+const CharacterVolume=preload("res://character_volume.gd")
 const AnatomyDisplay=preload("res://anatomy_display.gd")
 const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
@@ -51,6 +52,9 @@ var android_pick_project = ""
 var android_pick_actor_instance = 0
 var photo_analysis_job: Dictionary={}
 var object_volume_thread: Thread
+var character_volume_thread: Thread
+var character_volume_bind: Dictionary={}
+var scan_cache: Dictionary={}
 var android_save_pending = false
 var wifi_direct: Object
 var wifi_direct_address = ""
@@ -245,6 +249,7 @@ func _ready():
 
 func _process(_delta):
     _poll_object_volume()
+    _poll_character_volume()
     if is_instance_valid(studio_room):studio_room.update_view()
     _update_touch_targets()
     _check_long_press()
@@ -295,6 +300,7 @@ func _refresh_bridge_status() -> void:
 
 func _exit_tree():
     if object_volume_thread!=null and object_volume_thread.is_started():object_volume_thread.wait_to_finish()
+    if character_volume_thread!=null and character_volume_thread.is_started():character_volume_thread.wait_to_finish()
     director_bridge.stop()
     if wifi_direct!=null and OS.get_name()=="Android":wifi_direct.stop_bluetooth_bridge()
 
@@ -1598,6 +1604,7 @@ func duplicate_selected():
         new_item["reference"]=q.get("reference","")
         if q.has("photo_views"):new_item.photo_views=q.photo_views.duplicate(true)
         new_item["asset"]=q.get("asset","")
+        if q.has("scan_asset"):new_item.scan_asset=q.scan_asset
         if q.has("photo_points"):_restore_photo_points(new_item,q.photo_points)
         _set_actor_wardrobe(id,q.get("wardrobe",{}))
         if q.has("face"):_set_actor_face(new_item,q.face)
@@ -2370,6 +2377,7 @@ func snapshot() -> Dictionary:
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
         if i.kind=="actor" and i.has("photo_points"):rows.back()["photo_points"]=i.photo_points.duplicate()
         if i.kind=="actor" and i.has("photo_views"):rows.back()["photo_views"]=i.photo_views.duplicate(true)
+        if i.kind=="actor" and i.has("scan_asset"):rows.back()["scan_asset"]=i.scan_asset
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
         if i.kind=="prop" and i.has("photo_prop"):rows.back()["photo_prop"]=i.photo_prop.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
@@ -2402,6 +2410,7 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
         for path in row.get("photo_views",{}).values():
             if not FileAccess.file_exists(path):return false
         if kind=="actor" and row.get("asset","")!="" and not PhotoCharacter.valid_atlas(Image.load_from_file(row.asset)):return false
+        if row.has("scan_asset") and _scan_data(row.scan_asset,preset).is_empty():return false
         if not row.get("bones",{}) is Dictionary:return false
         if not row.get("locked_joints",{}) is Dictionary:return false
         ids[id]=true
@@ -2429,6 +2438,7 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
         if row.has("photo_views"):q.photo_views=row.photo_views.duplicate(true)
         if q.kind=="actor":
             q["asset"]=row.get("asset","")
+            if row.has("scan_asset"):q.scan_asset=row.scan_asset
             if row.has("photo_points"):_restore_photo_points(q,row.photo_points)
             _set_actor_wardrobe(id,row.get("wardrobe",{}))
         if row.has("grip"):q.grip=row.grip.duplicate(true)
@@ -3138,7 +3148,7 @@ func _character_photos_chosen(paths: Array,target: String,requested_project: Str
     dialog.dialog_hide_on_ok=false
     var layout=VBoxContainer.new()
     var tip=Label.new()
-    tip.text="Assign each photo to its actual view. Left/right refer to the person's own sides. Existing views are retained unless replaced."
+    tip.text="For a poseable 3D scan: front, left, right and back, full body, same clothing and A-pose (arms slightly out, feet apart). Optional face close-up. Fewer views create only a reference preview. Left/right are the person's own sides."
     tip.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
     layout.add_child(tip)
     var retained=CheckBox.new()
@@ -3203,6 +3213,7 @@ func _apply_character_views(target: String,views: Dictionary,requested_project: 
         item.erase("photo_points")
     if item.get("photo_views",{})!=views:
         item.erase("asset")
+        _clear_scan(item)
     item.photo_views=views.duplicate(true)
     if item.has("photo_points"):_restore_photo_points(item,item.photo_points)
     timeline.set_actor_reference(target,primary,item.get("photo_points",[]),item.get("asset",""),views)
@@ -3236,21 +3247,28 @@ func _photo_analysis_progress(ticket: String,message: String) -> void:
         _message(message)
 
 func _photo_analysis_complete(ticket: String,encoded: String) -> void:
-    if photo_analysis_job.get("id","")!=ticket:return
-    var job=photo_analysis_job
-    photo_analysis_job={}
     var result=JSON.parse_string(encoded)
     if not result is Dictionary:return
+    if photo_analysis_job.get("id","")!=ticket:
+        _cleanup_photo_analysis(result)
+        return
+    var job=photo_analysis_job
+    photo_analysis_job={}
     if job.project==project_id:
         if result.has("error"):_message(str(result.error))
         elif job.role=="character":_finish_character_analysis(job,result)
         elif job.role=="object_3d":_finish_object_analysis(job,result)
         elif job.role=="object_views":_object_view_complete(job,result)
-    # All temporary native result files are generated in the app cache.
-    for key in ["atlas","mask","depth"]:
-        var p=str(result.get(key,""))
-        if not p.is_empty() and p.get_file().begins_with("director-"):
-            DirAccess.remove_absolute(p)
+    _cleanup_photo_analysis(result)
+
+func _cleanup_photo_analysis(result: Dictionary) -> void:
+    # All native temporary images are consumed before the worker starts.
+    var paths=[]
+    for key in ["atlas","mask","depth","face_mask","face_depth"]:paths.append(result.get(key,""))
+    if result.get("body_masks",{}) is Dictionary:paths.append_array(result.body_masks.values() if result.has("body_masks") else [])
+    for path in paths:
+        var p=str(path)
+        if not p.is_empty() and p.get_file().begins_with("director-"):DirAccess.remove_absolute(p)
 
 func _finish_character_analysis(job: Dictionary,result: Dictionary) -> void:
     var item=_find(job.actor)
@@ -3275,14 +3293,114 @@ func _finish_character_analysis(job: Dictionary,result: Dictionary) -> void:
     if not save_scene():
         _message("Photo appearance applied, but autosave failed.")
         return
-    var message="Character reference saved."
+    if _begin_character_volume(job,item,result):return
+    var message="Character reference preview saved (not a reconstructed 3D character)."
     message+=" Face fitted automatically." if changed_face else " Face not confidently detected; use Fit face."
     message+=" Measured photo appearance applied to the rig." if changed_clothes else " Clothing not recovered."
     if result.get("views_used",[]) is Array and not result.get("views_used",[]).is_empty():message+=" %d view(s) analysed." % result.views_used.size()
     if result.get("unsupported_clothes",false):message+=" Skirt/dress shape uses approximate geometry."
     message+=" Unseen regions and body geometry are estimates."
     if result.has("clothing_error"):message+=" "+str(result.clothing_error)
+    if result.has("volume_error"):message+=" 3D scan not completed: "+str(result.volume_error)
     _message(message)
+
+func _begin_character_volume(job: Dictionary,item: Dictionary,result: Dictionary) -> bool:
+    var masks=result.get("body_masks",{})
+    if not masks is Dictionary:return false
+    var observations={}
+    var used={}
+    for role in MultiViewObject.ROLES:
+        if not masks.has(role) or not item.get("photo_views",{}).has(role):return false
+        if used.has(item.photo_views[role]):
+            _message("Assign a different full-body photograph for every direction. Reference preview only.")
+            return true
+        used[item.photo_views[role]]=true
+        var photo=Image.load_from_file(item.photo_views[role])
+        var mask=Image.load_from_file(str(masks[role]))
+        if photo==null or photo.is_empty() or mask==null or mask.is_empty():return false
+        observations[role]={"photo":photo,"mask":mask}
+    var bind=CharacterVolume.capture(item.node)
+    if bind.is_empty():
+        _message("Cannot bind this rig; photo reference preview only.")
+        return true
+    var detail={"front_points":result.get("front_points",[]),"points":result.get("points",[])}
+    if result.has("face_mask"):
+        detail.photo=Image.load_from_file(Appearance.face_photo(item))
+        detail.mask=Image.load_from_file(str(result.face_mask))
+    if result.has("face_depth"):detail.depth=Image.load_from_file(str(result.face_depth))
+    job.role="character_volume"
+    job.views=item.photo_views.duplicate(true)
+    photo_analysis_job=job
+    character_volume_bind=bind
+    character_volume_thread=Thread.new()
+    _message("Building and rigging the poseable 3D character from four photos…")
+    if character_volume_thread.start(func():return CharacterVolume.build(observations,detail,bind))!=OK:
+        character_volume_thread=null
+        character_volume_bind={}
+        photo_analysis_job={}
+        _message("Could not start 3D reconstruction; reference preview only.")
+    return true
+
+func _poll_character_volume() -> void:
+    if character_volume_thread==null or character_volume_thread.is_alive():return
+    var result: Dictionary=character_volume_thread.wait_to_finish()
+    character_volume_thread=null
+    var bind=character_volume_bind
+    character_volume_bind={}
+    var job=photo_analysis_job
+    photo_analysis_job={}
+    if job.get("role","")!="character_volume" or job.get("project","")!=project_id:return
+    var item=_find(job.actor)
+    if item.is_empty() or item.kind!="actor" or item.get("photo_views",{})!=job.views or (job.instance!=0 and item.node.get_instance_id()!=job.instance) or not _identity_edit_allowed(job.actor) or capturing or guide_batch_active:
+        _message("3D reconstruction discarded because the actor or project changed, or a shot is busy.")
+        return
+    if not result.has("mesh"):
+        _message("3D reconstruction rejected: "+str(result.get("error","Cannot align photo views."))+" Reference preview only.")
+        return
+    var temporary=ProjectSettings.globalize_path("user://director_character_"+job.id+".glb")
+    if not CharacterVolume.save_glb(result.mesh,bind,temporary):
+        DirAccess.remove_absolute(temporary)
+        _message("The reconstructed rig could not be exported; reference preview only.")
+        return
+    var stored=_copy_asset(temporary,"glb",CharacterVolume.MAX_FILE_BYTES)
+    DirAccess.remove_absolute(temporary)
+    var data=_scan_data(stored,item.preset,item.node)
+    if data.is_empty():
+        _message("The reconstructed rig did not pass saved-asset verification; reference preview only.")
+        return
+    item.scan_asset=stored
+    timeline.set_actor_scan(item.id,stored)
+    _apply_actor_appearance(item)
+    _refresh_items()
+    var description="Poseable four-view 3D character saved. Photo-derived body, clothing and hair silhouette; unseen surfaces estimated."
+    if result.get("face_depth",false):description+=" Photo-derived facial relief applied."
+    if not item.get("wardrobe",{}).is_empty():description+=" Clear the wardrobe override to display the scan."
+    _message(description if save_scene() else "3D character installed; autosave failed. Save the project now.")
+
+func _scan_data(path: String,preset: String,actor: Node3D=null) -> Dictionary:
+    if path.is_empty() or not FileAccess.file_exists(path):return {}
+    var cache_key=preset+"|"+path
+    if scan_cache.has(cache_key):return scan_cache[cache_key]
+    var detached: Node3D
+    if actor==null:
+        var asset=loaded_assets.get(preset)
+        if asset==null:asset=load("res://assets/"+preset+".glb")
+        if not asset is PackedScene:return {}
+        detached=asset.instantiate()
+        actor=detached
+    var rigs=actor.find_children("*","Skeleton3D",true,false)
+    var data=CharacterVolume.read_glb(path,rigs[0]) if not rigs.is_empty() else {}
+    if detached!=null:detached.free()
+    if not data.is_empty():
+        if scan_cache.size()>=4:scan_cache.clear()
+        scan_cache[cache_key]=data
+    return data
+
+func _clear_scan(item: Dictionary) -> void:
+    if not item.has("scan_asset"):return
+    item.erase("scan_asset")
+    CharacterVolume.remove(item.node)
+    timeline.set_actor_scan(item.id,"")
 
 func _finish_object_analysis(job: Dictionary,result: Dictionary) -> void:
     if capturing or guide_batch_active or items.size()>=MAX_ITEMS:
@@ -3356,6 +3474,7 @@ func _assign_actor_reference(actor_id: String,path: String) -> bool:
     # Update editable scene boundaries/keyframes only. Never mutate a saved
     # immutable request, result, clip or revision history.
     if item.get("reference","")!=path:
+        _clear_scan(item)
         PhotoCharacter.reset(item.node)
         FaceRegistration.project(item.node,[],null)
         item.erase("photo_points")
@@ -3397,6 +3516,9 @@ func _fit_photo() -> void:
     var item=_find(selected_id)
     if item.is_empty() or item.kind!="actor" or not FileAccess.file_exists(Appearance.face_photo(item)):
         _message("Choose an actor and a front-facing character photo first.")
+        return
+    if item.has("scan_asset"):
+        _message("This character has a registered 3D surface. Reimport its photographs to rebuild the face.")
         return
     var image=Image.load_from_file(Appearance.face_photo(item))
     if image==null or image.is_empty():return
@@ -3471,8 +3593,15 @@ func _set_actor_wardrobe(actor_id: String,value: Dictionary) -> bool:
     return true
 
 func _apply_actor_appearance(item: Dictionary) -> void:
-    PhotoCharacter.reset(item.node)
     var wardrobe: Dictionary=item.get("wardrobe",{})
+    if wardrobe.is_empty() and item.has("scan_asset"):
+        var data=_scan_data(item.scan_asset,item.preset,item.node)
+        var previous=item.node.find_child(CharacterVolume.MESH_NAME,true,false)
+        if not data.is_empty() and (previous!=null and previous.mesh==data.mesh or CharacterVolume.install(item.node,data)):
+            FacePose.apply(item.node,item.get("face",{}))
+            return
+    CharacterVolume.remove(item.node)
+    PhotoCharacter.reset(item.node)
     var display=wardrobe.duplicate(true)
     var atlas: Image=null
     if not str(item.get("asset","")).is_empty():
@@ -6088,6 +6217,7 @@ func _exchange_original_request_path(record: Dictionary) -> String:
 # Readiness must be re-established for every dispatch, including a restart.
 # Neither a connected socket nor an ABI number proves guide conditioning.
 func _render_block_reason() -> String:
+    if photo_analysis_job.get("role","") in ["character","character_volume"]:return "Wait for character photo reconstruction to finish."
     # A build-wide permanent block prevents even a paired, ABI-verified phone
     # from consuming the shot calendar. Gate the actual render on an active
     # authenticated phone session and its validated native H3 settings instead.

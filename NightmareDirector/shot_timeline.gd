@@ -217,6 +217,15 @@ func identity_issues() -> Array[Dictionary]:
 func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: Variant=null,views: Variant=null) -> bool:
     if actor_id.is_empty() or not Appearance.valid_reference(path):return false
     if views!=null and not Appearance.valid_photo_views(views,path):return false
+    # Identity changes cannot retain the previous person's geometry.
+    for shot in shots:
+        var states=[shot.start,shot.end]
+        for key in shot.keyframes:states.append(key.scene)
+        for state in states:
+            for actor in state.items:
+                if actor.get("kind")=="actor" and actor.get("id")==actor_id and actor.has("scan_asset") and (actor.get("reference","")!=path or (views!=null and actor.get("photo_views",{})!=views)):
+                    set_actor_scan(actor_id,"")
+                    break
     var found=false
     for shot in shots:
         var states=[shot.start,shot.end]
@@ -235,6 +244,24 @@ func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: V
                         if views.is_empty():actor.erase("photo_views")
                         else:actor.photo_views=views.duplicate(true)
                     found=true
+    return found
+
+# A changed reconstructed surface invalidates the corresponding rendered
+# pose guidance, including the shared boundary of continuous shots.
+func set_actor_scan(actor_id: String,path: String) -> bool:
+    var found=false
+    for shot in shots:
+        var boundaries=[{"scene":shot.start,"owner":shot,"key":"start_guide"},{"scene":shot.end,"owner":shot,"key":"end_guide"}]
+        for key in shot.keyframes:boundaries.append({"scene":key.scene,"owner":key,"key":"guide"})
+        for boundary in boundaries:
+            for actor in boundary.scene.items:
+                if actor.get("kind")!="actor" or actor.get("id")!=actor_id:continue
+                if not path.is_empty() and not Appearance.valid_scan(path,actor.get("photo_views",{}),actor.get("reference","")):continue
+                if actor.get("scan_asset","")!=path:
+                    if path.is_empty():actor.erase("scan_asset")
+                    else:actor.scan_asset=path
+                    boundary.owner[boundary.key]=""
+                found=true
     return found
 
 func wardrobe_notes_for_shot(index: int,actor_list: Variant=null) -> String:
@@ -441,6 +468,10 @@ func wire_dict() -> Dictionary:
     wire.erase("source_workflow")
     var actor_list=null
     for i in range(wire.shots.size()):
+        var states=[wire.shots[i].start,wire.shots[i].end]
+        for key in wire.shots[i].keyframes:states.append(key.scene)
+        for state in states:
+            for item in state.items:item.erase("scan_asset")
         var action=action_for_shot(i,actor_list)
         if action!=wire.shots[i].action:
             if actor_list==null:actor_list=characters()

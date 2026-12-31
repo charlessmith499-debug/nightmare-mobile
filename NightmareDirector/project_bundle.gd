@@ -19,7 +19,7 @@ static func _map_scene(scene: Dictionary, mapping: Dictionary, assets: Dictionar
     if not _add_asset(bg,mapping,assets):return false
     if bg!="":scene.background=mapping[bg]
     for item in scene.items:
-        for key in ["reference","asset"]:
+        for key in ["reference","asset","scan_asset"]:
             var path=str(item.get(key,""))
             if not _add_asset(path,mapping,assets):return false
             if path!="":item[key]=mapping[path]
@@ -76,6 +76,7 @@ static func write(path: String, timeline, scene: Dictionary, soundtrack: String)
     var data=timeline.wire_dict()
     var mapping={};var assets={}
     var current=scene.duplicate(true)
+    for item in current.items:item.erase("scan_asset")
     if not _map_scene(current,mapping,assets):return "Export failed: missing scene asset."
     # Character identity references are stored on the timeline, not necessarily
     # among the scene items. Bundle them explicitly before writing the H3 graph.
@@ -224,7 +225,7 @@ static func _restore_scene_paths(scene: Variant,mapping: Dictionary) -> bool:
     scene.background=background
     for item in scene.items:
         if not item is Dictionary:return false
-        for key in ["reference","asset"]:
+        for key in ["reference","asset","scan_asset"]:
             var path=_restore_path(item.get(key,""),mapping)
             if path==null:return false
             if item.has(key) or path!="":item[key]=path
