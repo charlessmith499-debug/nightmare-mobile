@@ -3793,8 +3793,10 @@ func _apply_actor_appearance(item: Dictionary) -> void:
         atlas=Image.load_from_file(item.asset)
     if PhotoCharacter.valid_atlas(atlas):
         var cut=PhotoCharacter.garment_cut(atlas)
-        if not display.has("top") and (not cut.is_empty() or PhotoCharacter.has_slot(atlas,1) or PhotoCharacter.has_slot(atlas,2)):
-            display.top=cut if not cut.is_empty() else "shirt"
+        # A face/body reference does not authorize inventing a shirt.
+        # Only a positively identified garment cut may change the outfit.
+        if not display.has("top") and not cut.is_empty():
+            display.top=cut
     Appearance.apply_garments(item.node,display)
     if PhotoCharacter.detailed(atlas) and PhotoCharacter.has_slot(atlas,4):
         var hair=item.node.find_child("Hair",true,false) as MeshInstance3D
