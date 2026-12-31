@@ -133,7 +133,8 @@ func _run():
     editor._open_phone_workflow(candle_packet)
     assert(editor.timeline.shots.size()==2)
     var candle_scene=editor.snapshot()
-    assert(candle_scene.items.size()==3)
+    assert(candle_scene.items.size()==4)
+    assert(editor._find("prop_bed").preset=="Bed")
     var woman=editor._find("actor_s1")
     assert(woman.preset=="slim_woman" and woman.subject=="S1")
     assert(woman.wardrobe.top=="white t-shirt" and woman.wardrobe.bottom=="blue jeans")
@@ -141,8 +142,16 @@ func _run():
     assert(editor._find("prop_nightstand").preset=="Nightstand")
     assert(editor._find("prop_candle").preset=="Candle")
     for shot in editor.timeline.shots:
-        assert(shot.start.items.size()==3 and shot.end.items.size()==3)
+        assert(shot.start.items.size()==4 and shot.end.items.size()==4)
         assert(shot.start.items[0].id=="actor_s1")
+    var group_graph=graph.duplicate(true)
+    group_graph.nodes[0].params.prompt="summary: Two women in a bedroom.\ndetailed_description:\n[Shot 1] Two women approach the nightstand.\n[Shot 2] Two women turn."
+    var group_scene=Importer.draft_scene(group_graph,{"items":[]},[])
+    assert(group_scene.items.size()==4)
+    assert(group_scene.items[0].id=="actor_s1" and group_scene.items[1].id=="actor_s2")
+    assert(group_scene.items[0].preset=="slim_woman" and group_scene.items[1].preset=="slim_woman")
+    group_scene.items[0].position=[3,0,2]
+    assert(Importer.draft_scene(group_graph,group_scene,[])==group_scene)
     print("DIRECTOR_CANDLE_SCENE_DRAFT_PASSED")
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
