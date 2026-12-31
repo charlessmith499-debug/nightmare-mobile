@@ -144,7 +144,7 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
         var body=gender.search(description)
         if body==null or seen.has(subject) or draft.items.size()>=32:continue
         seen[subject]=true
-        var preset="slim_woman" if body.get_string(1).to_lower() in ["woman","female"] else "slim_man"
+        var preset="slim_woman" if body.get_string(1).to_lower() in ["woman","female"] else ("muscular_man" if "muscular" in description.to_lower() else "slim_man")
         var wardrobe={}
         for clothing in garment.search_all(description):
             var noun=clothing.get_string(2).to_lower()
@@ -164,12 +164,20 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
         props[name]=true
         var preset=name.capitalize()
         draft.items.append({"id":"prop_"+name.replace(" ","_"),"kind":"prop","preset":preset,"label":preset,"position":[2.0+float(props.size()-1)*0.8,0,-1.0],"rotation":[0,0,0],"scale":1.0})
-    # A bedroom implies a bed, but never invent an environment photo.
+    # Furnish recognized settings using editable primitives only. Never
+    # fabricate an environment photograph or overwrite imported scenery.
     var context=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt))
     var bedroom=RegEx.new()
     bedroom.compile("(?i)\\bbedroom\\b")
     if bedroom.search(context)!=null and not props.has("bed") and draft.items.size()<32:
         draft.items.append({"id":"prop_bed","kind":"prop","preset":"Bed","label":"Bed","position":[-2.0,0,-2.0],"rotation":[0,0,0],"scale":1.0})
+    var dining=RegEx.new()
+    dining.compile("(?i)\\b(dining room|dining area)\\b")
+    if dining.search(context)!=null:
+        if not props.has("table") and draft.items.size()<32:
+            draft.items.append({"id":"prop_table","kind":"prop","preset":"Table","label":"Table","position":[0,0,-2.0],"rotation":[0,0,0],"scale":1.0})
+        if not props.has("chair") and draft.items.size()<32:
+            draft.items.append({"id":"prop_chair","kind":"prop","preset":"Chair","label":"Chair","position":[0,0,-1.2],"rotation":[0,0,0],"scale":1.0})
     return draft
 
 static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
