@@ -4150,6 +4150,12 @@ func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Arra
         if item.id!=prop_id and item.has("grip") and item.grip.actor_id==actor_id and item.grip.hand==side:return false
         if item.get("support",{}).get("id","")==prop_id:return false
     if prop.has("grip") and prop.grip.actor_id!=actor_id:return false
+    # Repositioning an existing grip must not accumulate another finger curl.
+    if prop.has("grip"):
+        var previous_grip: Dictionary=prop.grip
+        var previous_actor=_find(str(previous_grip.get("actor_id","")))
+        if not previous_actor.is_empty():
+            ContactPose.restore_fingers(_rig(previous_actor),previous_grip.get("finger_rest",{}))
     var original_fingers=ContactPose.close_fingers(_rig(actor),side)
     prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis) if offset.is_empty() else offset.duplicate(true)}
     if not original_fingers.is_empty():prop.grip["finger_rest"]=original_fingers
