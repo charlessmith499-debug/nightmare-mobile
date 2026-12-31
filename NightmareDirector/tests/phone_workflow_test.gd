@@ -125,6 +125,25 @@ func _run():
     var backup=Bundle.read_backup(archive,editor.ASSET_DIR)
     assert(not backup.is_empty() and backup.timeline.source_workflow.photos.size()==2)
     assert(FileAccess.file_exists(backup.timeline.source_workflow.photos[0].asset))
+    # Exercise the actual receiver with an explicitly identified actor and
+    # named props. All shot boundaries must share the same editable IDs.
+    var candle_packet=packet.duplicate(true)
+    candle_packet.name="Bedroom candle"
+    candle_packet.graph.nodes[0].params.prompt="subject_definitions:\nS1: woman wearing a white T-shirt and blue jeans.\nsummary:\nBedroom.\ndetailed_description:\n[Shot 1] S1 walks to the nightstand and opens the drawer.\n[Shot 2] S1 retrieves the candle with her right hand."
+    editor._open_phone_workflow(candle_packet)
+    assert(editor.timeline.shots.size()==2)
+    var candle_scene=editor.snapshot()
+    assert(candle_scene.items.size()==3)
+    var woman=editor._find("actor_s1")
+    assert(woman.preset=="slim_woman" and woman.subject=="S1")
+    assert(woman.wardrobe.top=="white t-shirt" and woman.wardrobe.bottom=="blue jeans")
+    assert(not woman.reference.is_empty())
+    assert(editor._find("prop_nightstand").preset=="Nightstand")
+    assert(editor._find("prop_candle").preset=="Candle")
+    for shot in editor.timeline.shots:
+        assert(shot.start.items.size()==3 and shot.end.items.size()==3)
+        assert(shot.start.items[0].id=="actor_s1")
+    print("DIRECTOR_CANDLE_SCENE_DRAFT_PASSED")
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
     simple.nodes[0].params.prompt="Walk forward."
