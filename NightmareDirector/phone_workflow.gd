@@ -95,6 +95,51 @@ static func sections_of(source: String) -> Dictionary:
         sections[key]=source.substr(match.get_end(),end-match.get_end()).strip_edges()
     return sections
 
+
+# Draft only explicitly described actors and supported props. Unknown body
+# types remain unassigned rather than guessing from a name or photograph.
+static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> Dictionary:
+    var spec=describe(graph)
+    if spec.is_empty():return scene
+    var draft=scene.duplicate(true)
+    if not draft.get("items",[]).is_empty():return draft
+    var sections=sections_of(spec.prompt)
+    var definitions=str(sections.get("subject_definitions",""))
+    var actor_pattern=RegEx.new()
+    actor_pattern.compile("(?im)^\\s*(S[1-9][0-9]*)\\s*(?::|=| is )\\s*(.+)$")
+    var gender=RegEx.new()
+    gender.compile("(?i)\\b(woman|female|man|male)\\b")
+    var garment=RegEx.new()
+    garment.compile("(?i)\\b(?:(white|black|blue|red|gray|grey|green|brown|navy|pink)\\s+)?(t-shirt|t shirt|hoodie|shirt|jeans|pants|trousers|sneakers|shoes)\\b")
+    var seen={}
+    for match in actor_pattern.search_all(definitions):
+        var subject=match.get_string(1).to_upper()
+        var description=match.get_string(2)
+        var body=gender.search(description)
+        if body==null or seen.has(subject) or draft.items.size()>=32:continue
+        seen[subject]=true
+        var preset="slim_woman" if body.get_string(1).to_lower() in ["woman","female"] else "slim_man"
+        var wardrobe={}
+        for clothing in garment.search_all(description):
+            var noun=clothing.get_string(2).to_lower()
+            var field="bottom" if noun in ["jeans","pants","trousers"] else ("footwear" if noun in ["sneakers","shoes"] else "top")
+            wardrobe[field]=clothing.get_string().to_lower()
+        var reference=""
+        var role="reference" if subject=="S1" else ("reference_character_2" if subject=="S2" else "")
+        for photo in photos:
+            if role!="" and role in spec.roles.get(photo.node,[]):reference=photo.asset
+        draft.items.append({"id":"actor_"+subject.to_lower(),"kind":"actor","preset":preset,"label":subject,"subject":subject,"position":[float(draft.items.size())*1.2,0,0],"rotation":[0,0,0],"scale":1.0,"reference":reference,"wardrobe":wardrobe})
+    var prop_pattern=RegEx.new()
+    prop_pattern.compile("(?i)\\b(nightstand|candle|bed|chair|table|couch|baseball bat|spatula|floor lamp)\\b")
+    var props={}
+    for match in prop_pattern.search_all(str(sections.get("detailed_description",spec.prompt))):
+        var name=match.get_string().to_lower()
+        if props.has(name) or draft.items.size()>=32:continue
+        props[name]=true
+        var preset=name.capitalize()
+        draft.items.append({"id":"prop_"+name.replace(" ","_"),"kind":"prop","preset":preset,"label":preset,"position":[2.0+float(props.size()-1)*0.8,0,-1.0],"rotation":[0,0,0],"scale":1.0})
+    return draft
+
 static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
     var spec=describe(graph)
     if spec.is_empty():return false
