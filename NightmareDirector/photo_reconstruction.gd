@@ -19,24 +19,44 @@ static func build(photo: Image,mask: Image,depth: Image) -> ArrayMesh:
     mask.resize(w,h,Image.INTERPOLATE_BILINEAR)
     depth.resize(w,h,Image.INTERPOLATE_BILINEAR)
     var selected={}
-    var lo=1.0;var hi=0.0
     var xmin=w;var xmax=0;var ymin=h;var ymax=0
     for y in range(h):
         for x in range(w):
             if mask.get_pixel(x,y).r<.5:continue
             selected[Vector2i(x,y)]=true
-            var z=depth.get_pixel(x,y).r
-            lo=minf(lo,z);hi=maxf(hi,z)
             xmin=mini(xmin,x);xmax=maxi(xmax,x+1);ymin=mini(ymin,y);ymax=maxi(ymax,y+1)
     if selected.size()<MIN_CELLS or selected.size()>=w*h*.98:return null
     # Preserve silhouette holes and separated visible components.
     var width=float(xmax-xmin)/w*aspect
     var height=float(ymax-ymin)/h
     var unit=.9/maxf(width,height)
+    # A single bad depth pixel or noisy depth posterization must not
+    # become a long spike. Median filtering only uses foreground cells,
+    # retaining the silhouette instead of blurring background into it.
+    var smooth_depth={}
+    var distribution: Array[float]=[]
+    for cell in selected:
+        var samples: Array[float]=[]
+        for dy in range(-1,2):
+            for dx in range(-1,2):
+                var near: Vector2i=cell+Vector2i(dx,dy)
+                if selected.has(near):samples.append(depth.get_pixel(near.x,near.y).r)
+        samples.sort()
+        var value: float=samples[samples.size()/2]
+        smooth_depth[cell]=value
+        distribution.append(value)
+    distribution.sort()
+    var lo=distribution[int((distribution.size()-1)*.05)]
+    var hi=distribution[int((distribution.size()-1)*.95)]
     var span=hi-lo
     if span<.015:return null # flat/invalid depth must not masquerade as reconstruction
     var extent=maxf(width,height)*unit
-    var thickness=maxf(.06,minf(width,height)*unit*.62)
+    var short_extent=minf(width,height)*unit
+    # Single-view depth is relative, not metric. In particular, a narrow
+    # spoon should not be extruded by half of its LENGTH. Constrain the
+    # inferred depth and back thickness using the transverse silhouette.
+    var relief=minf(extent*.30,short_extent*.7)
+    var thickness=maxf(.008,minf(extent*.28,short_extent*.32))
     var front={};var rear={};var uv={}
     var corners=[Vector2i.ZERO,Vector2i(1,0),Vector2i(1,1),Vector2i(0,1)]
     var neighbours=[Vector2i(0,-1),Vector2i(1,0),Vector2i(0,1),Vector2i(-1,0)]
@@ -48,11 +68,11 @@ static func build(photo: Image,mask: Image,depth: Image) -> ArrayMesh:
             for offset in [Vector2i(-1,-1),Vector2i(0,-1),Vector2i(-1,0),Vector2i.ZERO]:
                 var p: Vector2i=v+offset
                 if selected.has(p):
-                    total+=depth.get_pixel(p.x,p.y).r;n+=1
+                    total+=float(smooth_depth[p]);n+=1
             var normalized=clampf((total/maxi(n,1)-lo)/span,0,1)
             var px=(float(v.x)-(xmin+xmax)*.5)/w*aspect*unit
             var py=float(ymax-v.y)/h*unit
-            var z=(normalized-.5)*extent*.52
+            var z=(normalized-.5)*relief
             # Front geometry is constrained by predicted inverse-depth.
             # Rear geometry is an inferred, shallower continuation of it.
             var local_thickness=thickness*(.35+.65*normalized)

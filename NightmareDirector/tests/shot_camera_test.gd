@@ -251,6 +251,43 @@ func _run():
     assert(editor.set_background(""))
     assert(not editor.render_background_rect.visible and editor.render_background_rect.texture==null)
     DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+    # Field regression: Reset View must recover malformed saved orbit
+    # fields, below-floor views and stale angles without editing any shot.
+    var original_scene=editor.snapshot()
+    var original_shot: Transform3D=editor.render_camera.global_transform
+    var original_fov: float=editor.render_camera.fov
+    var broken=original_scene.duplicate(true)
+    broken.camera={"yaw":NAN,"pitch":-.1,"distance":18,"target":[0,.1,0]}
+    assert(editor.restore_snapshot(broken))
+    assert(editor.camera.global_position.is_finite() and editor.camera.position.y>=.15)
+    assert(editor.render_camera.global_transform.is_equal_approx(original_shot))
+    assert(is_equal_approx(editor.render_camera.fov,original_fov))
+    editor.camera_target=Vector3(0,.15,0)
+    editor.camera_pitch=-.1
+    editor.camera_distance=18
+    editor._update_camera()
+    assert(editor.camera.position.y>=.149)
+    editor.camera_target=Vector3(80,.8,80)
+    editor.camera_yaw=PI
+    editor.frame_all()
+    assert(editor.camera_target.distance_to(Vector3(0,1,0))<4)
+    assert(editor.render_camera.global_transform.is_equal_approx(original_shot))
+    assert(editor.get_viewport().get_camera_3d()==editor.camera)
+    # A new shot or a changed boundary must not force the artist's editor
+    # orbit to match the previous shot's saved navigation state.
+    editor.timeline=Timeline.new()
+    editor.timeline.append_shot(editor.snapshot(),true)
+    editor.shot_index=0
+    editor.camera_yaw=.65
+    editor.camera_pitch=.45
+    editor._update_camera()
+    var current_view: Transform3D=editor.camera.global_transform
+    editor._load_boundary("start")
+    assert(editor.camera.global_transform.is_equal_approx(current_view))
+    editor.timeline.append_shot(editor.snapshot(),false)
+    editor._switch_shot(1)
+    assert(editor.camera.global_transform.is_equal_approx(current_view))
+    print("DIRECTOR_RESET_VIEW_AND_SHOT_NAVIGATION_PASSED")
     editor._nudge_render_camera(Vector3(3,1,0))
     editor._new_project()
     assert(not editor.render_preview_panel.visible)

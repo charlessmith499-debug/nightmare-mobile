@@ -221,6 +221,38 @@ func _run():
     assert(editor.place_actor_on_surface(actor_id,imported,authored+Vector3(.13,0,.25)))
     _verify_support(editor,actor_id,imported)
     assert(Contact.valid_scene(editor.snapshot()))
+    # The first finger hits the prop; the second finger changes only
+    # its size and rotation. The editor zoom and shot camera are unchanged.
+    var box_id: String=editor.add_prop("Box",Vector3(0,0,3))
+    editor.camera_target=Vector3(0,.4,3)
+    editor.camera_yaw=0
+    editor.camera_pitch=.35
+    editor.camera_distance=3.5
+    editor._update_camera()
+    await physics_frame
+    await process_frame
+    var box=editor._find(box_id)
+    var box_screen: Vector2=editor.camera.unproject_position(box.node.to_global(Vector3(0,.2,0)))
+    var finger=box_screen+Vector2(65,0)
+    var rotated=box_screen+Vector2(95,65)
+    var previous_camera: Transform3D=editor.camera.global_transform
+    var previous_shot: Transform3D=editor.render_camera.global_transform
+    assert(editor._stage_touch(box_screen) and editor._stage_touch(finger))
+    _touch(editor,0,box_screen,true)
+    assert(editor.selected_id==box_id and editor.moving)
+    _touch(editor,1,finger,true)
+    assert(editor.pinch_item_id==box_id)
+    _drag(editor,1,rotated,rotated-finger)
+    assert(box.node.scale.x>1.5)
+    assert(absf(box.node.rotation.y)>.3)
+    _touch(editor,1,rotated,false)
+    _touch(editor,0,box_screen,false)
+    assert(editor.camera.global_transform.is_equal_approx(previous_camera))
+    assert(editor.render_camera.global_transform.is_equal_approx(previous_shot))
+    var prop_scene=editor.snapshot()
+    assert(editor.restore_snapshot(prop_scene))
+    assert(editor._find(box_id).node.scale.x>1.5)
+    print("DIRECTOR_TOUCH_PROP_PINCH_AND_ROTATION_PASSED")
     print("DIRECTOR_TOUCH_IMPORTED_SURFACE_DROP_PASSED")
     print("DIRECTOR_TOUCH_SURFACE_DROP_REPOSITION_PASSED")
     quit(0)

@@ -52,6 +52,24 @@ func _run():
     for count in edges.values():assert(count==2)
     var flat=depth.duplicate();flat.fill(Color.WHITE)
     assert(Reconstruction.build(photo,mask,flat)==null)
+    # Slender-object field regression: noisy inverse-depth must not
+    # stretch a utensil's back by half its entire length.
+    var narrow_mask=Image.create_empty(96,96,false,Image.FORMAT_RGBA8)
+    narrow_mask.fill(Color.BLACK)
+    var noisy=Image.create_empty(96,96,false,Image.FORMAT_RGBA8)
+    noisy.fill(Color.BLACK)
+    for y in range(8,88):
+        for x in range(44,52):
+            narrow_mask.set_pixel(x,y,Color.WHITE)
+            var z=.25+float(y-8)*.004
+            if (x+y*13)%17==0:z=1.0
+            noisy.set_pixel(x,y,Color(z,z,z))
+    var utensil=Reconstruction.build(photo,narrow_mask,noisy)
+    assert(utensil!=null)
+    var utensil_bounds=utensil.get_aabb()
+    assert(utensil_bounds.size.y>.85)
+    assert(utensil_bounds.size.z<.13)
+    print("DIRECTOR_SLENDER_PROP_DEPTH_SPIKE_REGRESSION_PASSED")
     var path=ProjectSettings.globalize_path("user://reconstruction_test.glb")
     assert(Reconstruction.save_glb(photo,mask,depth,path))
     var state=GLTFState.new()
@@ -176,6 +194,7 @@ func _editor_integration(photo: Image,mask: Image,depth: Image,atlas: Image) -> 
     assert(editor.items.size()==count+1)
     var obj: Dictionary=editor._find(editor.selected_id)
     assert(obj.preset=="Custom" and obj.asset.ends_with(".glb"))
+    assert(is_equal_approx(obj.node.scale.x,.5))
     var collider=obj.node.find_children("*","CollisionShape3D",true,false)[0] as CollisionShape3D
     assert(collider.shape is ConcavePolygonShape3D)
     assert(editor.restore_snapshot(editor.snapshot()))

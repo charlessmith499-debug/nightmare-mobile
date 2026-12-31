@@ -146,7 +146,10 @@ func apply(settings: Dictionary,with_photo: bool) -> void:
 func update_view() -> void:
     if not is_instance_valid(edit_camera):return
     var in_front=edit_camera.global_position.z>WALL_Z+.12
-    walls.visible=not photo_active and in_front
+    # The wall is a decoration, not an obstruction to editing. Hide it
+    # when the orbit looks beyond it (otherwise distant items are occluded).
+    var orbit_target: Vector3=edit_camera.get_meta("director_orbit_target",Vector3.ZERO)
+    walls.visible=not photo_active and in_front and orbit_target.z>WALL_Z+.12
     var show_mirror=walls.visible and options.mirror
     mirror.visible=show_mirror
     mirror_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if show_mirror else SubViewport.UPDATE_DISABLED

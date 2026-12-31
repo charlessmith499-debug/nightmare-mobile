@@ -91,6 +91,11 @@ var joint_rotation: Array[SpinBox] = []
 var joint_lock_button: Button
 var joint_controls_updating = false
 var scene_controls: VBoxContainer
+var actor_controls: VBoxContainer
+var object_controls: VBoxContainer
+var camera_controls: VBoxContainer
+var transform_controls: VBoxContainer
+var photo_settings_button: Button
 var shot_controls: VBoxContainer
 var shot_index=-1
 var pose_frame: SpinBox
@@ -141,6 +146,14 @@ var touch_points: Dictionary={}
 var primary_touch=-1
 var pinch_distance=0.0
 var pinch_camera_distance=0.0
+var pinch_item_id=""
+var pinch_item_instance=0
+var pinch_item_scale=1.0
+var pinch_item_turn=0.0
+var pinch_start_angle=0.0
+var pinch_center=Vector2.ZERO
+var pinch_changed=false
+var pinch_indices: Array[int]=[]
 var pointer_start=Vector2.ZERO
 var pointer_started_at=0
 var pointer_moved=false
@@ -511,47 +524,59 @@ func _create_ui():
     title.text = "NIGHTMARE DIRECTOR"
     title.add_theme_font_size_override("font_size",16)
     top.add_child(title)
-    # Keep everyday editing and transport controls visible. Less-frequent
-    # project/import tools live in an explicit, collapsible edge section,
-    # not an opaque inspector covering the 3D canvas.
-    var project_row = VBoxContainer.new()
-    top.add_child(project_row)
-    # Put the disclosure first: on short landscape screens a bottom-placed
-    # More tools button falls below the visible scroll viewport.
+    # Group-level tabs stay above the open section so the user never
+    # scrolls through project commands just to get to Bluetooth or shots.
+    var toolbar_tabs=HFlowContainer.new()
+    top.add_child(toolbar_tabs)
+    var project_row=VBoxContainer.new()
+    project_row.name="ProjectTools"
+    var scene_row=VBoxContainer.new()
+    scene_row.name="SceneTools"
+    var connection_row=VBoxContainer.new()
+    connection_row.name="ConnectionTools"
+    var quick_row=VBoxContainer.new()
+    quick_row.name="ShotTools"
+    var extra_tools=VBoxContainer.new()
+    extra_tools.name="AdditionalEditorTools"
+    var groups=[project_row,scene_row,connection_row,quick_row,extra_tools]
+    var group_names=["Project","Scene","Bluetooth","Shots","Imports"]
+    for group in groups:top.add_child(group)
+    for i in range(groups.size()):
+        var group=groups[i]
+        _button(toolbar_tabs,group_names[i],func():
+            var was_visible: bool=group.visible
+            for section in groups:section.visible=false
+            group.visible=not was_visible
+            top_outer.scroll_vertical=0
+            call_deferred("_fit_ui")
+        )
+        group.visible=group==scene_row
     _button(project_row,"New",_new_project_from_toolbar)
     _button(project_row,"Open",func(): _pick_file("project"))
     _button(project_row,"Save",_save_project_as)
-    _button(project_row,"Add actor",_add_actor_from_toolbar)
-    _button(project_row,"Add scene",_add_scene_from_toolbar)
-    _button(project_row,"Props",_choose_prop_from_toolbar)
-    _button(project_row,"Camera",_toggle_render_camera_preview)
-    _button(project_row,"Lock joint",_choose_joint_lock_from_toolbar)
-    _button(project_row,"Connect",_connect_bridge)
-    _button(project_row,"Disconnect",_disconnect_bridge)
-    _button(project_row,"Transmit",_render_project)
-    _button(project_row,"Receive",_receive_from_phone)
-    var extra_tools=VBoxContainer.new()
-    extra_tools.name="AdditionalEditorTools"
-    extra_tools.visible=false
-
-    top.add_child(extra_tools)
-    var more_tools_button=_button(project_row,"More tools",func(): extra_tools.visible=not extra_tools.visible; call_deferred("_fit_ui"))
-    project_row.move_child(more_tools_button,0)
+    _button(project_row,"Recover",load_scene)
+    _button(project_row,"Backup ZIP",_save_editable_backup)
+    _button(scene_row,"Add actor",_add_actor_from_toolbar)
+    _button(scene_row,"Add scene",_add_scene_from_toolbar)
+    _button(scene_row,"Props",_choose_prop_from_toolbar)
+    _button(scene_row,"Camera",_toggle_render_camera_preview)
+    _button(scene_row,"Lock joint",_choose_joint_lock_from_toolbar)
+    _button(scene_row,"Reset view",_reset_view_from_toolbar)
+    _button(connection_row,"Connect",_connect_bridge)
+    _button(connection_row,"Disconnect",_disconnect_bridge)
+    _button(connection_row,"Transmit",_render_project)
+    _button(connection_row,"Receive",_receive_from_phone)
     _button(extra_tools,"Quick start",_quick_start_prototype)
-    _button(extra_tools,"Recover",load_scene)
-    _button(extra_tools,"Backup ZIP",_save_editable_backup)
     _button(extra_tools,"Character image",func(): _pick_file("character"))
     _button(extra_tools,"Import text",_paste_shot_text)
     _button(extra_tools,"H3 prompts",_open_prompt_workspace)
     _button(extra_tools,"Soundtrack",func(): _pick_file("soundtrack"))
     _button(extra_tools,"Background",_background_menu)
-    # Compact shot controls remain usable with the detailed inspector closed,
-    # leaving the 3D stage visible while editing a multi-shot film.
-    var quick_row=VBoxContainer.new()
-    top.add_child(quick_row)
     quick_shot_menu=OptionButton.new()
-    quick_shot_menu.custom_minimum_size=Vector2(150,40)
-    quick_shot_menu.tooltip_text="Choose the active shot without opening the inspector"
+    quick_shot_menu.custom_minimum_size=Vector2(0,44)
+    quick_shot_menu.fit_to_longest_item=false
+    quick_shot_menu.clip_text=true
+    quick_shot_menu.tooltip_text="Choose the active shot"
     quick_row.add_child(quick_shot_menu)
     quick_shot_menu.item_selected.connect(_quick_select_shot)
     _button(quick_row,"New shot",func():_new_shot(false))
@@ -564,15 +589,17 @@ func _create_ui():
     quick_row.add_child(quick_render_status)
     var addrow = VBoxContainer.new()
     addrow.add_theme_constant_override("separation",4)
-    # The primary edge rail already scrolls. A nested 70-pixel scroll area
-    # traps the actor/prop selectors and hides their actions on touch devices.
     extra_tools.add_child(addrow)
     actor_menu = OptionButton.new()
-    actor_menu.custom_minimum_size = Vector2(154,48)
+    actor_menu.custom_minimum_size = Vector2(0,48)
+    actor_menu.fit_to_longest_item=false
+    actor_menu.clip_text=true
     for label in PRESETS: actor_menu.add_item(label)
     addrow.add_child(actor_menu)
     prop_menu = OptionButton.new()
-    prop_menu.custom_minimum_size = Vector2(135,48)
+    prop_menu.custom_minimum_size = Vector2(0,48)
+    prop_menu.fit_to_longest_item=false
+    prop_menu.clip_text=true
     for label in PROP_NAMES: prop_menu.add_item(label)
     addrow.add_child(prop_menu)
     _button(addrow,"Add object",_add_selected_object)
@@ -590,6 +617,8 @@ func _create_ui():
     _button(tabs,"Shots / audio",func(): _show_panel(true))
     scene_controls=VBoxContainer.new()
     var controls_scroll = ScrollContainer.new()
+    controls_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+    controls_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
     controls_scroll.custom_minimum_size = Vector2(0, 150)
     controls_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
     bottom.add_child(controls_scroll)
@@ -600,36 +629,42 @@ func _create_ui():
     shot_controls=VBoxContainer.new()
     panel_stack.add_child(shot_controls)
     shot_controls.hide()
-    var itemrow = HFlowContainer.new()
+    var itemrow = VBoxContainer.new()
     scene_controls.add_child(itemrow)
     item_menu = OptionButton.new()
-    item_menu.custom_minimum_size = Vector2(220,48)
+    item_menu.custom_minimum_size = Vector2(0,48)
+    item_menu.fit_to_longest_item=false
+    item_menu.clip_text=true
     itemrow.add_child(item_menu)
     item_menu.item_selected.connect(func(i): if i>=0 and i<items.size(): _select(items[i].id))
-    _button(itemrow,"Photo object settings",_edit_photo_prop)
-    _button(itemrow,"Duplicate",duplicate_selected)
-    _button(itemrow,"Remove",remove_selected)
-    _button(itemrow,"Frame all",frame_all)
-    _button(itemrow,"Move shot camera",_place_render_camera_at_editor)
+    _button(itemrow,"Reset view",_reset_view_from_toolbar)
     _button(itemrow,"Select shot camera",_toggle_render_camera_preview)
-    _button(itemrow,"Camera up",func(): _nudge_render_camera(Vector3(0,0.1,0)))
-    _button(itemrow,"Camera down",func(): _nudge_render_camera(Vector3(0,-0.1,0)))
-    _button(itemrow,"Camera left",func(): _nudge_render_camera(Vector3(-0.1,0,0)))
-    _button(itemrow,"Camera right",func(): _nudge_render_camera(Vector3(0.1,0,0)))
-    _button(itemrow,"Track actor",func(): _track_subjects(false))
-    _button(itemrow,"Track group",func(): _track_subjects(true))
-    _button(itemrow,"Stop tracking",_stop_tracking)
+    camera_controls=VBoxContainer.new()
+    scene_controls.add_child(camera_controls)
+    _button(camera_controls,"Move shot camera",_place_render_camera_at_editor)
+    _button(camera_controls,"Camera up",func(): _nudge_render_camera(Vector3(0,0.1,0)))
+    _button(camera_controls,"Camera down",func(): _nudge_render_camera(Vector3(0,-0.1,0)))
+    _button(camera_controls,"Camera left",func(): _nudge_render_camera(Vector3(-0.1,0,0)))
+    _button(camera_controls,"Camera right",func(): _nudge_render_camera(Vector3(0.1,0,0)))
+    _button(camera_controls,"Track group",func(): _track_subjects(true))
+    _button(camera_controls,"Stop tracking",_stop_tracking)
     var camera_row=HFlowContainer.new()
-    scene_controls.add_child(camera_row)
+    camera_controls.add_child(camera_row)
     for camera_field in ["Shot pitch","Shot yaw","Shot roll","Shot FOV"]:
         var field=_spin(camera_row,camera_field,10.0 if camera_field=="Shot FOV" else -180.0,120.0 if camera_field=="Shot FOV" else 180.0,1.0)
         shot_camera_fields.append(field)
         field.value_changed.connect(func(_v): _apply_shot_camera_fields())
     _refresh_shot_camera_fields()
-    _button(itemrow,"◀ View",func(): camera_yaw-=0.35; _update_camera())
-    _button(itemrow,"View ▶",func(): camera_yaw+=0.35; _update_camera())
+    transform_controls=VBoxContainer.new()
+    scene_controls.add_child(transform_controls)
+    _button(transform_controls,"Duplicate",duplicate_selected)
+    _button(transform_controls,"Remove",remove_selected)
+    var precise=VBoxContainer.new()
+    _button(transform_controls,"Precise placement",func(): precise.visible=not precise.visible)
+    transform_controls.add_child(precise)
+    precise.hide()
     var transform_row = HFlowContainer.new()
-    scene_controls.add_child(transform_row)
+    precise.add_child(transform_row)
     for labelled in ["X","Height","Depth"]:
         var sp = _spin(transform_row,labelled,-12,12,0.05)
         positions.append(sp)
@@ -640,40 +675,54 @@ func _create_ui():
         rot.value_changed.connect(func(_v): _apply_fields())
     scale_box = _spin(transform_row,"Scale",0.25,3.0,0.05)
     scale_box.value_changed.connect(func(_v): _apply_fields())
-    var identity_row=HFlowContainer.new()
-    scene_controls.add_child(identity_row)
+    object_controls=VBoxContainer.new()
+    scene_controls.add_child(object_controls)
+    photo_settings_button=_button(object_controls,"Photo object settings",_edit_photo_prop)
+    _button(object_controls,"Edit support marker",_edit_support_marker)
+    _button(object_controls,"Release hand grip",_release_grip)
+    actor_controls=VBoxContainer.new()
+    scene_controls.add_child(actor_controls)
     name_field=LineEdit.new()
     name_field.placeholder_text="Character name"
-    name_field.custom_minimum_size=Vector2(150,44)
-    identity_row.add_child(name_field)
+    name_field.custom_minimum_size=Vector2(0,44)
+    actor_controls.add_child(name_field)
     name_field.text_submitted.connect(func(_v): _set_name())
-    _button(identity_row,"Set name",_set_name)
-    _button(identity_row,"Character photo",func(): _pick_file("character"))
-    _button(identity_row,"Fit face",_fit_photo)
-    _button(identity_row,"Character wardrobe",_edit_wardrobe)
+    _button(actor_controls,"Set name",_set_name)
+    _button(actor_controls,"Character photo",func(): _pick_file("character"))
+    _button(actor_controls,"Fit face",_fit_photo)
+    _button(actor_controls,"Character wardrobe",_edit_wardrobe)
+    _button(actor_controls,"Track actor",func(): _track_subjects(false))
     support_menu=OptionButton.new()
-    support_menu.custom_minimum_size=Vector2(140,44)
-    identity_row.add_child(support_menu)
-    _button(identity_row,"Edit support marker",_edit_support_marker)
-    _button(identity_row,"Pose on object",_pose_on_object)
-    _button(identity_row,"Release support",_release_support)
-    _button(identity_row,"Attach hand grip",_edit_grip)
-    _button(identity_row,"Release hand grip",_release_grip)
-    _button(identity_row,"Reset pose",_reset_pose)
-    _button(identity_row,"Pose from shot text",_pose_from_shot_text)
-    _button(identity_row,"Paste pose instruction",_paste_pose_instruction)
-    _button(identity_row,"Facial expression",_edit_actor_face)
-    var joint_row=HFlowContainer.new()
-    scene_controls.add_child(joint_row)
+    support_menu.custom_minimum_size=Vector2(0,44)
+    support_menu.fit_to_longest_item=false
+    support_menu.clip_text=true
+    actor_controls.add_child(support_menu)
+    _button(actor_controls,"Pose on object",_pose_on_object)
+    _button(actor_controls,"Release support",_release_support)
+    _button(actor_controls,"Attach hand grip",_edit_grip)
+    _button(actor_controls,"Reset pose",_reset_pose)
+    _button(actor_controls,"Pose from shot text",_pose_from_shot_text)
+    _button(actor_controls,"Paste pose instruction",_paste_pose_instruction)
+    _button(actor_controls,"Facial expression",_edit_actor_face)
+    # Joint selection is independent of the optional numeric adjustments.
+    var joint_controls=VBoxContainer.new()
+    actor_controls.add_child(joint_controls)
     joint_menu=OptionButton.new()
-    joint_menu.custom_minimum_size=Vector2(150,44)
-    joint_row.add_child(joint_menu)
+    joint_menu.custom_minimum_size=Vector2(0,44)
+    joint_menu.fit_to_longest_item=false
+    joint_menu.clip_text=true
+    joint_controls.add_child(joint_menu)
     joint_menu.item_selected.connect(func(_index): _refresh_joint_controls())
+    joint_lock_button=_button(joint_controls,"Lock joint",_toggle_joint_lock)
+    var precise_joint=HFlowContainer.new()
+    _button(joint_controls,"Joint angles",func(): precise_joint.visible=not precise_joint.visible)
+    joint_controls.add_child(precise_joint)
+    precise_joint.hide()
     for axis in ["Joint X","Joint Y","Joint Z"]:
-        var joint_spin=_spin(joint_row,axis,-180,180,1)
+        var joint_spin=_spin(precise_joint,axis,-180,180,1)
         joint_rotation.append(joint_spin)
         joint_spin.value_changed.connect(func(_value): _apply_joint_rotation())
-    joint_lock_button=_button(joint_row,"Lock joint",_toggle_joint_lock)
+    _refresh_context_controls()
     _build_shot_ui()
     status = Label.new()
     status.text = "Select an actor or object to edit its position."
@@ -960,6 +1009,7 @@ func _new_project() -> void:
     shot_index = -1
     soundtrack_path = ""
     _reset_shot_camera()
+    frame_all()
     set_background("")
     _refresh_items()
     _select("")
@@ -1034,7 +1084,7 @@ func _button(parent: Container, text: String, action: Callable):
     var b = Button.new()
     b.text = text
     # Keep edge-rail actions compact so the 3D canvas stays usable.
-    b.custom_minimum_size = Vector2(0,34)
+    b.custom_minimum_size = Vector2(0,44)
     b.add_theme_font_size_override("font_size",13)
     b.pressed.connect(action)
     parent.add_child(b)
@@ -1306,6 +1356,15 @@ func _refresh_items():
                 support_menu.set_item_metadata(support_menu.item_count-1,e.id)
                 if e.id==previous:support_menu.select(support_menu.item_count-1)
 
+func _refresh_context_controls() -> void:
+    if not is_instance_valid(camera_controls):return
+    var item=_find(selected_id)
+    camera_controls.visible=render_preview
+    transform_controls.visible=not render_preview and not item.is_empty()
+    actor_controls.visible=not render_preview and item.get("kind")=="actor"
+    object_controls.visible=not render_preview and item.get("kind")=="prop"
+    photo_settings_button.visible=item.get("preset")==PhotoProp.PRESET
+
 func _select(id: String):
     _set_render_camera_selected(false)
     var q=_find(id)
@@ -1324,11 +1383,15 @@ func _select(id: String):
         scale_box.value=q.node.scale.x
         selection_marker.visible=true
         selection_marker.position=q.node.position+Vector3(0,.012,0)
-        _message("Selected: "+q.label)
-    else:selection_marker.visible=false
+        _message("Selected: "+q.label+(" · drag to move, pinch to resize, twist to rotate" if q.kind=="prop" else " · drag joints to pose"))
+    else:
+        selection_marker.visible=false
+        item_menu.select(-1)
     updating=false
     _refresh_joint_menu()
     _refresh_support_marker_preview()
+    _refresh_context_controls()
+    if q.get("kind")=="prop":_message("Selected: "+q.label+" · drag to move, pinch to resize, twist to rotate")
 
 func _apply_fields():
     if updating:return
@@ -1495,7 +1558,10 @@ func _set_render_camera_selected(value: bool) -> void:
     if value and not selected_id.is_empty():_select("")
     render_preview=value
     render_preview_panel.visible=value
-    if value:_refresh_render_viewport_size()
+    _refresh_context_controls()
+    if value:
+        _show_panel(false)
+        _refresh_render_viewport_size()
     if not capturing:render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if value else SubViewport.UPDATE_DISABLED
     render_camera_marker.material_override=material(Color("#f3c65f") if value else Color("#86c5ed"))
     _refresh_support_marker_preview()
@@ -1504,24 +1570,108 @@ func _set_render_camera_selected(value: bool) -> void:
 func _toggle_render_camera_preview() -> void:
     _set_render_camera_selected(not render_preview)
 
+# Editor navigation is independent of the authored shot camera. A stale,
+# invalid or below-floor orbit must never make the scene unrecoverable.
+func _editor_view_defaults() -> void:
+    camera_yaw=.12
+    camera_pitch=.25
+    camera_distance=6.0
+    camera_target=Vector3(0,.85,0)
+    camera.fov=39.0
+
 func _update_camera():
-    camera_pitch=clamp(camera_pitch,-.1,1.1)
-    camera_distance=clamp(camera_distance,2.0,18.0)
+    if not camera_target.is_finite() or not is_finite(camera_yaw) or not is_finite(camera_pitch) or not is_finite(camera_distance):
+        _editor_view_defaults()
+    camera_yaw=wrapf(camera_yaw,-PI,PI)
+    camera_pitch=clampf(camera_pitch,-.1,1.1)
+    camera_distance=clampf(camera_distance,2.0,180.0)
+    # The oak floor is front-facing. A shallow negative pitch at a
+    # wide zoom can put the camera below it and blank the viewport.
+    camera_target=camera_target.clamp(Vector3(-100,.15,-100),Vector3(100,100,100))
+    var minimum_pitch=asin(clampf((.15-camera_target.y)/camera_distance,-1.0,1.0))
+    camera_pitch=maxf(camera_pitch,minimum_pitch)
     var offset=Vector3(sin(camera_yaw)*cos(camera_pitch),sin(camera_pitch),cos(camera_yaw)*cos(camera_pitch))*camera_distance
     camera.position=camera_target+offset
     camera.look_at(camera_target)
+    camera.set_meta("director_orbit_target",camera_target)
+    camera.make_current()
+
+func _reset_view_from_toolbar() -> void:
+    frame_all()
+    if save_scene():_message("Editor view reset and saved. Shot camera unchanged.")
 
 func frame_all():
-    if items.is_empty():return
-    var mn=Vector3(INF,INF,INF); var mx=-mn
-    for i in items:
-        var p=i.node.position
-        mn=mn.min(p+Vector3(-.6,0,-.4));mx=mx.max(p+Vector3(.6,1.8, .4)*i.node.scale)
-    camera_target=(mn+mx)*.5
-    # Include viewport and room for controls, not only center points.
-    var span=mx-mn
-    camera_distance=max(4.5,max(span.x,span.y)*2.25+span.z*.5)
+    _editor_view_defaults()
+    var bounds=AABB()
+    var first=true
+    for item in items:
+        if not is_instance_valid(item.node):continue
+        var b: AABB=item.node.global_transform*_mesh_bounds(item.node)
+        if not b.position.is_finite() or not b.size.is_finite() or b.size.length()<.001:continue
+        bounds=b if first else bounds.merge(b)
+        first=false
+    if not first:
+        camera_target=bounds.get_center()
+        # A bounding sphere fits even if the items are turned or tall.
+        # Use the narrower visible stage dimension, not the entire viewport.
+        var stage_rect=_edge_layout(get_viewport().get_visible_rect(),controls_expanded).stage
+        var full_size=get_viewport().get_visible_rect().size
+        var fraction=minf(stage_rect.size.x/full_size.x,stage_rect.size.y/full_size.y)
+        var aspect=full_size.x/full_size.y
+        var half_fov=deg_to_rad(camera.fov*.5)
+        var fit_angle=atan(tan(half_fov)*minf(1.0,aspect)*maxf(.25,fraction))
+        camera_distance=maxf(4.5,bounds.size.length()*.5/maxf(.05,sin(fit_angle))*1.1)
     _update_camera()
+    if is_instance_valid(studio_room):studio_room.update_view()
+    _message("Editor view reset. Shot camera unchanged.")
+
+func _restore_editor_view(cam: Variant) -> void:
+    # View state is optional, not project content. Recover old saved scenes
+    # with broken/missing orbit fields instead of rejecting their poses.
+    if not cam is Dictionary:
+        frame_all()
+        return
+    var target=cam.get("target")
+    if not target is Array or target.size()!=3:
+        frame_all()
+        return
+    var values=[cam.get("yaw"),cam.get("pitch"),cam.get("distance"),cam.get("fov",39)]
+    values.append_array(target)
+    for v in values:
+        if not (v is int or v is float) or not is_finite(float(v)):
+            frame_all()
+            return
+    var restored_target=Vector3(target[0],target[1],target[2])
+    if restored_target.abs().length()>200 or float(cam.distance)<2.0 or float(cam.distance)>180.0 or float(cam.fov if cam.has("fov") else 39)<10 or float(cam.get("fov",39))>120:
+        frame_all()
+        return
+    camera_yaw=float(cam.yaw)
+    camera_pitch=float(cam.pitch)
+    camera_distance=float(cam.distance)
+    camera_target=restored_target
+    camera.fov=float(cam.get("fov",39))
+    _update_camera()
+    _ensure_editor_view_visible()
+
+func _ensure_editor_view_visible() -> void:
+    # Avoid a blank view on restore, while preserving close-up views where
+    # the item's center may be outside the screen but its face/limb is not.
+    if items.is_empty():return
+    var viewport=get_viewport().get_visible_rect()
+    for item in items:
+        var bounds: AABB=item.node.global_transform*_mesh_bounds(item.node)
+        if not bounds.position.is_finite() or not bounds.size.is_finite():continue
+        if bounds.has_point(camera.global_position):return
+        var rect=Rect2()
+        var projected=false
+        for i in range(8):
+            var point=bounds.get_endpoint(i)
+            if camera.is_position_behind(point):continue
+            var pixel=camera.unproject_position(point)
+            rect=rect.expand(pixel) if projected else Rect2(pixel,Vector2.ZERO)
+            projected=true
+        if projected and viewport.intersects(rect,true):return
+    frame_all()
 
 func _ground_at(screen: Vector2, height: float) -> Variant:
     var start=camera.project_ray_origin(screen)
@@ -1886,6 +2036,7 @@ func _pointer_begin(screen: Vector2,double_tap: bool=false) -> void:
     if _try_begin_joint_drag(screen,double_tap):return
     if hit.has("collider") and hit.collider.has_meta("director_id"):
         _select(str(hit.collider.get_meta("director_id")))
+        _show_panel(false)
         var q=_find(selected_id)
         if q.kind=="actor":
             if _try_begin_joint_drag(screen,double_tap):return
@@ -1955,8 +2106,14 @@ func _pointer_end(screen: Vector2,allow_drop: bool=true) -> void:
     drop_candidate={}
     _update_touch_targets()
 
-func _input(_event):
-    if capturing or guide_batch_active:get_viewport().set_input_as_handled()
+func _input(event):
+    if capturing or guide_batch_active:
+        get_viewport().set_input_as_handled()
+        return
+    # A drag beginning in the stage belongs to that gesture until its
+    # finger is lifted, even if it crosses an edge control or preview.
+    if (event is InputEventScreenDrag or (event is InputEventScreenTouch and not event.pressed)) and touch_points.has(event.index):
+        _unhandled_input(event)
 
 func _unhandled_input(event):
     if capturing or guide_batch_active:return
@@ -1969,14 +2126,33 @@ func _unhandled_input(event):
                 var repeated=event.double_tap or (Time.get_ticks_msec()-last_tap_time<350 and event.position.distance_to(last_tap_position)<32)
                 _pointer_begin(event.position,repeated)
             elif touch_points.size()==2:
+                # Lock the gesture to the item touched by the FIRST finger.
+                # Pinching empty stage still zooms/pans the editor.
+                var item=_find(selected_id)
+                var object_gesture=moving and item.get("kind")=="prop"
                 _pointer_end(event.position,false)
-                var points=touch_points.values()
-                pinch_distance=maxf(1.0,points[0].distance_to(points[1]))
+                pinch_indices.assign(touch_points.keys())
+                var a: Vector2=touch_points[pinch_indices[0]]
+                var b: Vector2=touch_points[pinch_indices[1]]
+                pinch_distance=maxf(1.0,a.distance_to(b))
                 pinch_camera_distance=camera_distance
+                pinch_start_angle=(b-a).angle()
+                pinch_center=(a+b)*.5
+                pinch_changed=false
+                pinch_item_id=item.id if object_gesture else ""
+                pinch_item_instance=item.node.get_instance_id() if object_gesture else 0
+                if object_gesture:
+                    pinch_item_scale=item.node.scale.x
+                    pinch_item_turn=item.node.rotation.y
         elif touch_points.has(event.index):
             touch_points.erase(event.index)
             if pinch_distance>0:
-                if touch_points.is_empty():pinch_distance=0;primary_touch=-1
+                if touch_points.is_empty():
+                    if pinch_changed and not pinch_item_id.is_empty():save_scene()
+                    pinch_distance=0
+                    pinch_item_id=""
+                    pinch_indices.clear()
+                    primary_touch=-1
             elif event.index==primary_touch:
                 _pointer_end(event.position,not event.canceled)
                 primary_touch=-1
@@ -1985,11 +2161,27 @@ func _unhandled_input(event):
     if event is InputEventScreenDrag:
         if not touch_points.has(event.index):return
         touch_points[event.index]=event.position
-        if pinch_distance>0 and touch_points.size()>=2:
-            var points=touch_points.values()
-            var distance=maxf(1.0,points[0].distance_to(points[1]))
-            camera_distance=pinch_camera_distance*pinch_distance/distance
-            _update_camera()
+        if pinch_distance>0 and pinch_indices.size()==2 and touch_points.has(pinch_indices[0]) and touch_points.has(pinch_indices[1]):
+            var a: Vector2=touch_points[pinch_indices[0]]
+            var b: Vector2=touch_points[pinch_indices[1]]
+            var distance=maxf(1.0,a.distance_to(b))
+            var center=(a+b)*.5
+            if not pinch_item_id.is_empty():
+                var item=_find(pinch_item_id)
+                if not item.is_empty() and item.node.get_instance_id()==pinch_item_instance and not _has_world_pin_dependency(item) and not item.has("grip"):
+                    item.node.scale=Vector3.ONE*clampf(pinch_item_scale*distance/pinch_distance,.25,3.0)
+                    item.node.rotation.y=pinch_item_turn+wrapf((b-a).angle()-pinch_start_angle,-PI,PI)
+                    _sync_contacts()
+                    _select(item.id)
+                    pinch_changed=true
+            else:
+                camera_distance=pinch_camera_distance*pinch_distance/distance
+                _update_camera()
+                # Pan in the camera image plane using the center motion.
+                var pan=camera.project_position(pinch_center,camera_distance)-camera.project_position(center,camera_distance)
+                camera_target+=pan
+                pinch_center=center
+                _update_camera()
         elif pinch_distance==0 and event.index==primary_touch:
             _pointer_move(event.position,event.relative)
         get_viewport().set_input_as_handled()
@@ -2024,7 +2216,7 @@ func snapshot() -> Dictionary:
     if not tracked_subjects.is_empty():scene.shot_camera.track=tracked_subjects.duplicate()
     return scene
 
-func restore_snapshot(data: Dictionary) -> bool:
+func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
     if data.get("schema",0)!=1 or not FacePose.valid_scene(data) or not ContactPose.valid_scene(data) or not Appearance.valid_scene(data) or not Timeline.valid_shot_camera(data) or not Studio.valid_scene(data) or data.items.size()>MAX_ITEMS:return false
     var ids={}
     for row in data.items:
@@ -2082,11 +2274,10 @@ func restore_snapshot(data: Dictionary) -> bool:
         if i.id.begins_with("item_") and i.id.substr(5).is_valid_int():
             next_id=max(next_id,int(i.id.substr(5))+1)
     _apply_background(restored_background,background_image,data.get("studio",Studio.defaults(not restored_background.is_empty())))
-    var cam=data.get("camera",{})
-    if cam.has("target"):
-        camera_yaw=float(cam.yaw);camera_pitch=float(cam.pitch);camera_distance=float(cam.distance)
-        camera_target=Vector3(cam.target[0],cam.target[1],cam.target[2]);camera.fov=float(cam.get("fov",39))
+    if restore_editor_view:_restore_editor_view(data.get("camera",{}))
+    else:
         _update_camera()
+        _ensure_editor_view_visible()
     # Validate before replacing the editable scene. Legacy scenes lacking a
     # shot camera get a deterministic default instead of inheriting the
     # previous shot's position/FOV.
@@ -2694,9 +2885,10 @@ func _finish_object_analysis(job: Dictionary,result: Dictionary) -> void:
     if id.is_empty():
         _message("Reconstructed mesh could not be loaded.")
         return
+    _find(id).node.scale=Vector3.ONE*.5
     _select(id)
     _show_panel(false)
-    _message("3D object added. Rotate and scale it; unseen surfaces are estimated." if save_scene() else "3D object added; autosave failed.")
+    _message("3D object added. Pinch or twist it with two fingers; unseen surfaces are estimated." if save_scene() else "3D object added; autosave failed.")
 
 func _identity_edit_allowed(actor_id: String) -> bool:
     var manifest=exchange_manifest
@@ -4151,10 +4343,12 @@ func _show_panel(shots: bool):
     call_deferred("_fit_ui")
 
 func _build_shot_ui():
-    var row=HFlowContainer.new()
+    var row=VBoxContainer.new()
     shot_controls.add_child(row)
     shot_menu=OptionButton.new()
-    shot_menu.custom_minimum_size=Vector2(150,44)
+    shot_menu.custom_minimum_size=Vector2(0,44)
+    shot_menu.fit_to_longest_item=false
+    shot_menu.clip_text=true
     row.add_child(shot_menu)
     shot_menu.item_selected.connect(_switch_shot)
     _button(row,"Move earlier",func():_move_selected_shot(-1))
@@ -4165,14 +4359,18 @@ func _build_shot_ui():
     _button(row,"Load end",func(): _load_boundary("end"))
     _button(row,"Set start",func(): _capture_boundary("start"))
     _button(row,"Set end",func(): _capture_boundary("end"))
-    var pose_row=HFlowContainer.new()
+    var pose_row=VBoxContainer.new()
+    _button(shot_controls,"Keyframes & poses",func():pose_row.visible=not pose_row.visible)
     shot_controls.add_child(pose_row)
+    pose_row.hide()
     pose_frame=_spin(pose_row,"Pose position",1,54,1)
     pose_frame.tooltip_text="Normalized into the selected phone shot duration (1–54 of the authoring timeline)."
     pose_frame.value=27
     pose_note=_line(pose_row,"Pose action / note")
     key_menu=OptionButton.new()
-    key_menu.custom_minimum_size=Vector2(130,44)
+    key_menu.custom_minimum_size=Vector2(0,44)
+    key_menu.fit_to_longest_item=false
+    key_menu.clip_text=true
     pose_row.add_child(key_menu)
     key_menu.item_selected.connect(func(i):
         if i>0:pose_frame.value=int(key_menu.get_item_metadata(i));_load_keyframe()
@@ -4194,8 +4392,10 @@ func _build_shot_ui():
     action_field.placeholder_text="Only this shot's action"
     action_field.custom_minimum_size=Vector2(100,68)
     shot_controls.add_child(action_field)
-    var details=HFlowContainer.new()
+    var details=VBoxContainer.new()
+    _button(shot_controls,"Dialogue, audio & H3",func():details.visible=not details.visible)
     shot_controls.add_child(details)
+    details.hide()
     camera_field=_line(details,"Camera movement")
     dialogue_field=_line(details,"Dialogue notes / pasted text")
     _button(details,"Map dialogue speakers",_map_dialogue_speakers)
@@ -4207,8 +4407,10 @@ func _build_shot_ui():
     _button(details,"H3 sections",_h3_sections)
     _button(details,"Paste shot text",_paste_shot_text)
     _button(details,"Preview prompt",_preview_prompt)
-    var exchange_row=HFlowContainer.new()
+    var exchange_row=VBoxContainer.new()
+    _button(shot_controls,"Render & corrections",func():exchange_row.visible=not exchange_row.visible)
     shot_controls.add_child(exchange_row)
+    exchange_row.hide()
     _button(exchange_row,"Render",_render_project)
     _button(exchange_row,"Pause queue",_pause_schedule)
     _button(exchange_row,"Stop shot for correction",_request_shot_correction)
@@ -4218,7 +4420,7 @@ func _build_shot_ui():
     _button(exchange_row,"Revise checkpoint",_exchange_revise_selected)
 
 func _line(parent: Container,hint: String) -> LineEdit:
-    var f=LineEdit.new();f.placeholder_text=hint;f.custom_minimum_size=Vector2(190,44)
+    var f=LineEdit.new();f.placeholder_text=hint;f.custom_minimum_size=Vector2(0,44)
     parent.add_child(f)
     return f
 
@@ -4450,7 +4652,7 @@ func _switch_shot(index: int):
         var original=spin_preview_base.duplicate(true)
         spin_preview_base={}
         spin_preview_context=""
-        if not restore_snapshot(original):
+        if not restore_snapshot(original,false):
             _message("Could not restore spin preview before switching shots.")
             return
     _commit_fields()
@@ -4486,7 +4688,7 @@ func _new_shot(new_scene: bool):
 func _load_boundary(side: String):
     if guide_batch_active:return
     if shot_index<0:return
-    if restore_snapshot(timeline.shots[shot_index][side]):_message("Loaded shot "+str(shot_index+1)+" "+side)
+    if restore_snapshot(timeline.shots[shot_index][side],false):_message("Loaded shot "+str(shot_index+1)+" "+side)
     else:_message("Could not restore shot boundary.")
 
 func _capture_boundary(side: String):
@@ -4995,7 +5197,7 @@ func _load_keyframe():
     if guide_batch_active:return
     var key=timeline.get_keyframe(shot_index,int(pose_frame.value))
     if key.is_empty():_message("No pose at that frame.");return
-    if restore_snapshot(key.scene):
+    if restore_snapshot(key.scene,false):
         pose_note.text=key.note
         _message("Loaded intermediate pose.")
 func _remove_keyframe():

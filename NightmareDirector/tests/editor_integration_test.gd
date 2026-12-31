@@ -136,27 +136,39 @@ func _run() -> void:
                 assert(layout.stage.size.x>=safe_rect.size.x*.45)
             else:
                 assert(layout.stage.size.y>=safe_rect.size.y*.40)
-    # Correction 7: everyday controls remain exposed while optional import
-    # tools and selectors start collapsed and can be reached by touch.
+    # Tablet field feedback supersedes the old long scrolling action list.
+    # One tab opens one group; all bridge commands are adjacent and reachable.
     var extras=editor.find_child("AdditionalEditorTools",true,false)
-    assert(extras is VBoxContainer)
-    assert(not extras.visible)
-    assert(labels.has("More tools"))
-    # The disclosure must be reachable without scrolling past a full rail
-    # of actions on a landscape tablet.
-    assert(labels["More tools"].get_index()==0)
-    for action in ["New","Open","Save","Add actor","Add scene","Props","Camera","Lock joint","Connect","Disconnect","Transmit","Receive"]:
+    assert(extras is VBoxContainer and not extras.visible)
+    for group in ["Project","Scene","Bluetooth","Shots","Imports"]:
+        assert(labels[group].is_visible_in_tree())
+    for action in ["Add actor","Add scene","Props","Camera","Lock joint"]:
         assert(labels[action].is_visible_in_tree())
-    labels["More tools"].pressed.emit()
+    labels["Bluetooth"].pressed.emit()
+    for action in ["Connect","Disconnect","Transmit","Receive"]:
+        assert(labels[action].is_visible_in_tree())
+        assert(labels[action].get_parent()==editor.find_child("ConnectionTools",true,false))
+    assert(not labels["Add actor"].is_visible_in_tree())
+    labels["Project"].pressed.emit()
+    for action in ["New","Open","Save","Recover","Backup ZIP"]:
+        assert(labels[action].is_visible_in_tree())
+    assert(not labels["Connect"].is_visible_in_tree())
+    labels["Imports"].pressed.emit()
     assert(extras.visible)
     assert(editor.actor_menu.is_visible_in_tree())
     assert(editor.prop_menu.is_visible_in_tree())
-    labels["More tools"].pressed.emit()
+    labels["Imports"].pressed.emit()
     assert(not extras.visible)
-    # Actor and prop selectors must be children of the main scrolling rail,
-    # not trapped in a second 70px scroll viewport.
+    labels["Scene"].pressed.emit()
     assert(editor.actor_menu.get_parent()==editor.prop_menu.get_parent())
     assert(editor.actor_menu.get_parent().get_parent() is VBoxContainer)
+    editor._select(editor.items[0].id)
+    assert(editor.actor_controls.visible and not editor.object_controls.visible and not editor.camera_controls.visible)
+    editor._select(editor.items[2].id)
+    assert(not editor.actor_controls.visible and editor.object_controls.visible and not editor.camera_controls.visible)
+    editor._set_render_camera_selected(true)
+    assert(editor.camera_controls.visible and not editor.actor_controls.visible and not editor.object_controls.visible)
+    editor._select(editor.items[0].id)
     for obsolete in ["Pairing","Prepare exchange","Send shot file","Read result file","Check incoming","Preview ending","Assembly file","Start/stop shot bridge"]:
         assert(not labels.has(obsolete))
     # The approved complete prompt workspace must remain available with the
