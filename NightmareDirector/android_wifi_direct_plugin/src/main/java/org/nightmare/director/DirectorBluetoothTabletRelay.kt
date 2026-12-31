@@ -147,19 +147,36 @@ internal class DirectorBluetoothTabletRelay(
                 return
             }
             check(device.bondState == BluetoothDevice.BOND_BONDED)
-            val opened = device.createRfcommSocketToServiceRecord(DirectorBluetoothWire.RENDEZVOUS_UUID)
-            socket = opened
-            synchronized(lock) {
-                if (!active(ticket) || allowedAddress != device.address) { opened.close(); return }
-                rendezvous = opened
+            // The phone's rendezvous service may be starting while the
+            // tablet is already listening. Retry the same bonded peer instead
+            // of requiring another tap after one transient socket failure.
+            val retryUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+            var acknowledged = false
+            while (active(ticket) && !acknowledged && System.nanoTime() < retryUntil) {
+                if (synchronized(lock) { radio?.remoteDevice?.address == device.address }) return
+                val opened = device.createRfcommSocketToServiceRecord(DirectorBluetoothWire.RENDEZVOUS_UUID)
+                socket = opened
+                synchronized(lock) {
+                    if (!active(ticket) || allowedAddress != device.address) { opened.close(); return }
+                    rendezvous = opened
+                }
+                val deadline = timer.schedule({ runCatching { opened.close() } }, 12, TimeUnit.SECONDS)
+                try {
+                    opened.connect()
+                    DirectorBluetoothWire.requestConnection(opened.outputStream)
+                    DirectorBluetoothWire.readConnectionAcknowledgement(opened.inputStream)
+                    acknowledged = true
+                } catch (failure: Exception) {
+                    if (!active(ticket) || device.bondState != BluetoothDevice.BOND_BONDED) throw failure
+                    if (System.nanoTime() >= retryUntil) throw failure
+                    Thread.sleep(750)
+                } finally {
+                    deadline.cancel(false)
+                    runCatching { opened.close() }
+                    synchronized(lock) { if (rendezvous === opened) rendezvous = null }
+                }
             }
-            val deadline = timer.schedule({ runCatching { opened.close() } }, 20, TimeUnit.SECONDS)
-            try {
-                opened.connect()
-                DirectorBluetoothWire.requestConnection(opened.outputStream)
-                DirectorBluetoothWire.readConnectionAcknowledgement(opened.inputStream)
-            } finally { deadline.cancel(false) }
-            notify(ticket) {
+            if (acknowledged) notify(ticket) {
                 if (synchronized(lock) { radio == null }) status("Phone accepted the connection request; authenticating.")
             }
         } catch (e: Exception) {
