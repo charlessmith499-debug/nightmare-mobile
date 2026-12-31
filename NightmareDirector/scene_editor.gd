@@ -1,7 +1,7 @@
 extends Node3D
 ## Isolated scene editor prototype. Keeps independent actors/props in an editable scene graph.
 const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
-const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch"]
+const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch","Nightstand","Candle"]
 const MAX_ITEMS = 32
 const MIN_PROP_SCALE = .005
 const MAX_ITEM_SCALE = 3.0
@@ -1389,6 +1389,15 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "", 
     var size = Vector3(.55,.55,.55)
     var center = Vector3(0,.275,0)
     match kind:
+        "Nightstand":
+            box(root,Vector3(.48,.58,.42),Vector3(0,.32,0),wood)
+            box(root,Vector3(.44,.18,.035),Vector3(0,.46,.22),wood.darkened(.15))
+            box(root,Vector3(.12,.025,.04),Vector3(0,.46,.25),metal)
+            size=Vector3(.48,.61,.50);center=Vector3(0,.305,0)
+        "Candle":
+            box(root,Vector3(.055,.15,.055),Vector3(0,.075,0),Color("#eee4ce"))
+            box(root,Vector3(.005,.015,.005),Vector3(0,.157,0),Color("#302820"))
+            size=Vector3(.055,.165,.055);center=Vector3(0,.0825,0)
         "Bed":
             box(root,Vector3(1.55,.25,2.05),Vector3(0,.225,0),wood)
             box(root,Vector3(1.49,.19,1.99),Vector3(0,.445,0),Color("#d5d4cd"))
@@ -6122,6 +6131,7 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         if "reference_environment" in spec.roles.get(image.node,[]):
             scene.background=asset
             scene.studio=Studio.defaults(true)
+    scene=PhoneWorkflow.draft_scene(graph,scene,photos)
     var candidate=Timeline.new()
     if not PhoneWorkflow.populate(candidate,graph,scene):
         _message("Workflow prompt could not be converted; current project unchanged.")
@@ -6140,7 +6150,7 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         if DirAccess.rename_absolute(inbox,archived)!=OK:
             _message("Workflow opened; receipt retained for recovery.")
             return
-    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots, "+str(photos.size())+" photos. Add and pose actors; use Character Image to assign workflow photos."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
+    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots, "+str(photos.size())+" photos. Refine draft actors and props; use Character Image to assign additional photos."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
 
 func _exchange_poll_incoming():
     var dir=DirAccess.open(EXCHANGE_INCOMING)
