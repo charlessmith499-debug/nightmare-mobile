@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 internal class DirectorNativeFilePicker(
     private val activity: () -> Activity?,
     private val selected: (String) -> Unit,
+    private val selectedPhotos: (List<String>) -> Unit,
     private val cancelled: () -> Unit,
     private val saved: () -> Unit,
     private val onError: (String, Boolean) -> Unit,
@@ -50,7 +51,7 @@ internal class DirectorNativeFilePicker(
             val ticket = checkNotNull(requests.begin(DirectorFileRequestGate.Operation.Import(role)))
             try {
                 val host = activity() ?: error("Android activity unavailable")
-                if (role.gallery) launchGallery(host, ticket.code)
+                if (role.gallery) launchGallery(host, ticket.code, role == DirectorFileRole.CHARACTER)
                 else host.startActivityForResult(documentIntent(role), ticket.code)
             } catch (failure: Exception) {
                 fail(ticket, "Could not open native picker", failure)
@@ -65,7 +66,7 @@ internal class DirectorNativeFilePicker(
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
-    private fun launchGallery(host: Activity, code: Int) {
+    private fun launchGallery(host: Activity, code: Int, multiple: Boolean) {
         // On Samsung, ACTION_PICK addressed to Gallery opens its album/photo UI,
         // rather than DocumentsUI or the generic Android Photo Picker.
         val samsung = listOf(
@@ -73,14 +74,21 @@ internal class DirectorNativeFilePicker(
                 .setPackage(SAMSUNG_GALLERY),
             Intent(Intent.ACTION_PICK).setType("image/*").setPackage(SAMSUNG_GALLERY)
         )
-        val candidates = samsung.toMutableList()
-        // A non-Samsung Android device or a disabled Gallery can still use
-        // the native photo picker; never fall back to Godot's folder browser.
-        if (Build.VERSION.SDK_INT >= 33) candidates.add(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"))
+        val candidates = mutableListOf<Intent>()
+        // The platform Photo Picker has an explicit multi-pick contract.
+        // Samsung Gallery remains the first choice for all single-photo
+        // operations, and a fallback for multi-pick on older devices.
+        val platform = if (Build.VERSION.SDK_INT >= 33) Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*").apply {
+            if (multiple) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 5)
+        } else null
+        if (multiple && platform != null) candidates.add(platform)
+        candidates.addAll(samsung)
+        if (!multiple && platform != null) candidates.add(platform)
         candidates.add(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
         for (intent in candidates) {
             try {
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (multiple && intent.action != MediaStore.ACTION_PICK_IMAGES) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 host.startActivityForResult(intent, code)
                 return
             } catch (_: ActivityNotFoundException) {
@@ -127,14 +135,17 @@ internal class DirectorNativeFilePicker(
     fun activityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         main.post {
             val ticket = requests.claim(requestCode) ?: return@post
-            // Gallery implementations can return the single selection as ClipData.
-            val uri = data?.data ?: data?.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+            val clip = data?.clipData
+            val uris = if (clip != null) {
+                (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
+            } else listOfNotNull(data?.data)
             if (resultCode != Activity.RESULT_OK) {
                 if (requests.finish(ticket)) cancelled()
                 return@post
             }
-            if (uri == null) {
-                fail(ticket, "Native picker returned no file", null)
+            val multi = (ticket.operation as? DirectorFileRequestGate.Operation.Import)?.role == DirectorFileRole.CHARACTER
+            if (uris.isEmpty() || uris.size > (if (multi) 5 else 1)) {
+                fail(ticket, if (multi) "Choose one to five photographs" else "Choose exactly one file", null)
                 return@post
             }
             val host = activity()
@@ -145,13 +156,13 @@ internal class DirectorNativeFilePicker(
             val resolver = host.contentResolver
             val cacheDir = File(host.cacheDir, "director_imports")
             worker.execute {
-                var imported: File? = null
+                val imported = mutableListOf<File>()
                 try {
                     when (val operation = ticket.operation) {
-                        is DirectorFileRequestGate.Operation.Import -> imported = stageImport(resolver, cacheDir, uri, operation.role)
+                        is DirectorFileRequestGate.Operation.Import -> for (uri in uris) imported.add(stageImport(resolver, cacheDir, uri, operation.role))
                         is DirectorFileRequestGate.Operation.Save -> {
                             // Storage Access Framework owns the user-selected location, not a guessed storage path.
-                            resolver.openOutputStream(uri, "wt").use { output ->
+                            resolver.openOutputStream(uris.single(), "wt").use { output ->
                                 requireNotNull(output) { "Cannot open selected destination" }
                                 operation.source.inputStream().use { input ->
                                     copyDirectorFile(input, output, Long.MAX_VALUE)
@@ -160,15 +171,16 @@ internal class DirectorNativeFilePicker(
                             }
                         }
                     }
-                    val result = imported
+                    val result = imported.toList()
                     main.post {
                         if (!requests.finish(ticket)) {
-                            result?.delete()
-                        } else if (result != null) selected(result.absolutePath)
+                            result.forEach { it.delete() }
+                        } else if (result.size > 1) selectedPhotos(result.map { it.absolutePath })
+                        else if (result.size == 1) selected(result.single().absolutePath)
                         else saved()
                     }
                 } catch (failure: Exception) {
-                    imported?.delete()
+                    imported.forEach { it.delete() }
                     main.post { fail(ticket, "Native file operation failed", failure) }
                 }
             }

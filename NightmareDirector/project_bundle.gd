@@ -23,6 +23,10 @@ static func _map_scene(scene: Dictionary, mapping: Dictionary, assets: Dictionar
             var path=str(item.get(key,""))
             if not _add_asset(path,mapping,assets):return false
             if path!="":item[key]=mapping[path]
+        for role in item.get("photo_views",{}):
+            var path=str(item.photo_views[role])
+            if not _add_asset(path,mapping,assets):return false
+            item.photo_views[role]=mapping[path]
     return true
 
 static func _zip_entry(zip: ZIPPacker, name: String, bytes: PackedByteArray) -> bool:
@@ -224,6 +228,11 @@ static func _restore_scene_paths(scene: Variant,mapping: Dictionary) -> bool:
             var path=_restore_path(item.get(key,""),mapping)
             if path==null:return false
             if item.has(key) or path!="":item[key]=path
+        if not item.get("photo_views",{}) is Dictionary:return false
+        for role in item.get("photo_views",{}):
+            var path=_restore_path(item.photo_views[role],mapping)
+            if path==null:return false
+            item.photo_views[role]=path
     return true
 
 static func _restore_project_paths(project: Variant,mapping: Dictionary) -> bool:

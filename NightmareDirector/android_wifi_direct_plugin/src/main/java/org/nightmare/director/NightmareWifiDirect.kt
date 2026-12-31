@@ -31,6 +31,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         DirectorNativeFilePicker(
             activity = { activity },
             selected = { path -> emitSignal("android_file_selected", path) },
+            selectedPhotos = { paths -> emitSignal("android_character_photos_selected", org.json.JSONArray(paths).toString()) },
             cancelled = { emitSignal("android_file_cancelled") },
             saved = { emitSignal("android_file_saved") },
             onError = { message, terminal -> emitSignal("android_file_error", message, terminal) },
@@ -56,6 +57,9 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun analyse_director_photo(id: String, role: String, path: String) =
         photoDelegate.value.start(id, role, path)
+
+    @UsedByGodot
+    fun analyse_director_character_views(id: String, views: String) = photoDelegate.value.startViews(id, views)
 
     @UsedByGodot fun start_bluetooth_listener(token: String) { bluetooth.listen(token) }
     @UsedByGodot fun start_bluetooth_bridge(token: String) { bluetooth.start(token) }
@@ -123,6 +127,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
         SignalInfo("bluetooth_status", String::class.java),
         SignalInfo("bluetooth_error", String::class.java),
         SignalInfo("android_file_selected", String::class.java),
+        SignalInfo("android_character_photos_selected", String::class.java),
         SignalInfo("android_file_cancelled"),
         SignalInfo("android_file_saved"),
         SignalInfo("android_file_error", String::class.java, Boolean::class.javaObjectType),

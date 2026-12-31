@@ -154,6 +154,13 @@ jobs:
           grep -F DIRECTOR_3D_MESH_AND_RIGGED_PHOTO_TEXTURE_PASSED /tmp/director_reconstruction.log
           grep -F DIRECTOR_PHOTO_EDITOR_INTEGRATION_PASSED /tmp/director_reconstruction.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_reconstruction.log; then exit 1; fi
+      - name: Verify five-view character import, fitted skin and portable identity assets
+        run: |
+          set -euo pipefail
+          timeout 90s xvfb-run -a -s "-screen 0 1280x800x24" env LIBGL_ALWAYS_SOFTWARE=1 ./Godot_v4.4.1-stable_linux.x86_64 --path NightmareDirector --rendering-method gl_compatibility --audio-driver Dummy --script res://tests/character_views_test.gd 2>&1 | tee /tmp/director_character_views.log
+          grep -F DIRECTOR_MULTI_VIEW_CHARACTER_PERSISTENCE_AND_RIG_PASSED /tmp/director_character_views.log
+          grep -F DIRECTOR_MULTI_VIEW_DIRECTIONAL_PIXELS_PASSED /tmp/director_character_views.log
+          if grep -Ei 'SCRIPT ERROR|SHADER ERROR|Parse Error|Assertion failed' /tmp/director_character_views.log; then exit 1; fi
       - name: Verify photo-object import, guide pixels, real mannequin contacts and portable projects
         run: |
           set -euo pipefail

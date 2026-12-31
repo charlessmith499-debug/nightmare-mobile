@@ -71,6 +71,7 @@ func _run():
     var editor_source=FileAccess.get_file_as_string("res://scene_editor.gd")
     assert(not editor_source.contains('wifi_direct.has_method("pick_android_file")'))
     assert(not editor_source.contains('wifi_direct.has_method("save_android_file")'))
+    assert(not editor_source.contains('wifi_direct.has_method("analyse_director_character_views")'))
     # A missing or incompatible plugin fails closed without leaving a request busy.
     assert(not editor._launch_native_pick("character",a,project,instance_id))
     assert(not editor._native_save_file(red,"project.json"))
@@ -187,7 +188,11 @@ func _run():
     assert(not editor.timeline.set_boundary(0,"end",invalid))
     # Conflicting legacy references may be inspected but never exported or sent.
     var conflict=editor.timeline.to_dict()
-    _actor(conflict.shots[0].keyframes[0].scene,a).reference=ref_b
+    # Keep the new explicit front-view metadata coherent while injecting
+    # the original conflicting identity regression.
+    var conflicting_actor=_actor(conflict.shots[0].keyframes[0].scene,a)
+    conflicting_actor.reference=ref_b
+    if conflicting_actor.has("photo_views"):conflicting_actor.photo_views.front=ref_b
     assert(imported.from_dict(conflict))
     assert(not imported.identity_issues().is_empty())
     var destination="user://appearance_test_"+str(Time.get_ticks_usec())+".zip"

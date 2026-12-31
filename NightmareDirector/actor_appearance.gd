@@ -7,6 +7,19 @@ const WARDROBE_LABELS={"top":"top","bottom":"bottom","footwear":"footwear","acce
 static func valid_reference(value: Variant) -> bool:
     return value is String and value.length()<=2048 and not value.contains("\n") and not value.contains("\r")
 
+const PHOTO_VIEWS=["front","left","right","back","face"]
+
+static func valid_photo_views(value: Variant,primary: String) -> bool:
+    if not value is Dictionary or value.size()>PHOTO_VIEWS.size():return false
+    if value.is_empty():return true
+    if primary.is_empty() or value.get("front","")!=primary:return false
+    for role in value:
+        if role not in PHOTO_VIEWS or not valid_reference(value[role]) or value[role].is_empty() or value[role].get_extension().to_lower() not in ["png","jpg","jpeg","webp"]:return false
+    return true
+
+static func face_photo(item: Dictionary) -> String:
+    return item.get("photo_views",{}).get("face",item.get("reference",""))
+
 static func valid_wardrobe(value: Variant) -> bool:
     if not value is Dictionary or value.size()>WARDROBE_FIELDS.size():return false
     for key in value:
@@ -28,6 +41,7 @@ static func valid_scene(scene: Variant) -> bool:
     if not scene is Dictionary or not scene.get("items") is Array:return false
     for item in scene.items:
         if not item is Dictionary:return false
+        if item.has("photo_views") and (item.get("kind")!="actor" or not valid_photo_views(item.photo_views,item.get("reference",""))):return false
         if item.has("photo_points") and (item.get("kind")!="actor" or item.get("reference","")=="" or not preload("res://face_registration.gd").valid(item.photo_points)):return false
         if item.has("wardrobe") and (item.get("kind")!="actor" or not valid_wardrobe(item.wardrobe)):return false
         if item.get("kind")=="actor" and item.get("asset","")!="" and (not valid_reference(item.asset) or item.asset.get_extension().to_lower()!="png" or item.get("reference","").is_empty()):return false

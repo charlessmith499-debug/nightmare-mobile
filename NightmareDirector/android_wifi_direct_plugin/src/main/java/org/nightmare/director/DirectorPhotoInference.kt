@@ -55,7 +55,12 @@ internal class DirectorPhotoInference(
         val CLOTHES = Model("atr-clothes",
             "https://huggingface.co/Xenova/segformer_b2_clothes/resolve/b8b2954822bb860d731403ef2c0ccfdda45ec7b1/onnx/model_quantized.onnx",
             "2b18fbdd196a7ee12702c2fceaa6f812fe70d1154573a43bd62667b9157ee48d", 35_000_000)
-        const val TILE = 128
+        // Atlas v2: four measured directions, six columns including skin,
+        // hair and garment-cut metadata. Older projects keep their v1 atlas.
+        const val TILE = 384
+        const val COLUMNS = 6
+        val DIRECTIONS = listOf("front", "left", "right", "back")
+        val VIEWS = DIRECTIONS + "face"
         val MEAN = floatArrayOf(.485f,.456f,.406f)
         val STD = floatArrayOf(.229f,.224f,.225f)
     }
@@ -71,7 +76,11 @@ internal class DirectorPhotoInference(
     private fun checkActive() { check(!closed.get() && !Thread.currentThread().isInterrupted) { "Photo analysis cancelled" } }
 
     fun start(id: String, role: String, path: String) {
-        if (!id.matches(Regex("[0-9]{1,24}")) || role !in setOf("character","object_3d")) return
+        if (role == "character") {
+            startViews(id, JSONObject().put("front", path).toString())
+            return
+        }
+        if (!id.matches(Regex("[0-9]{1,24}")) || role != "object_3d") return
         if (closed.get() || !busy.compareAndSet(false,true)) {
             finish(id,JSONObject().put("error","Another photo is being analysed"))
             return
@@ -83,17 +92,8 @@ internal class DirectorPhotoInference(
                 val outputs = mutableListOf<File>()
                 try {
                     checkActive()
-                    val input=File(path).canonicalFile
-                    require(input.path.startsWith(app.filesDir.canonicalPath + File.separator) ||
-                        input.path.startsWith(app.cacheDir.canonicalPath + File.separator)) { "Invalid private photo path" }
-                    require(input.isFile && input.length() in 1..33_554_432L)
-                    val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-                    BitmapFactory.decodeFile(input.path,opts)
-                    require(opts.outWidth in 1..2048 && opts.outHeight in 1..2048) { "Photo must be at most 2048 pixels per side" }
-                    val photo=requireNotNull(BitmapFactory.decodeFile(input.path)) { "Could not decode photo" }
-                    val result=try {
-                        if(role=="character") character(app,id,photo,outputs) else reconstruct(app,id,photo,outputs)
-                    } finally { photo.recycle() }
+                    val photo=decodePrivate(app,path)
+                    val result=try { reconstruct(app,id,photo,outputs) } finally { photo.recycle() }
                     checkActive()
                     finish(id,result)
                 } catch (e: Exception) {
@@ -285,52 +285,259 @@ internal class DirectorPhotoInference(
         }
     }
 
-    private fun character(app: Context,id: String,photo: Bitmap,outputs: MutableList<File>): JSONObject {
-        announce(id,"Finding face landmarks")
-        val face=runCatching { landmarks(photo) }.getOrDefault(FaceResult(JSONArray(),0))
-        require(face.count<=1) { "Multiple faces detected. Choose a photo containing only the selected actor." }
-        val points=face.points
-        // If a face is too small or turned away, retain the original identity
-        // but don't guess or stamp a bogus face onto a different person.
-        val result=JSONObject().put("points",points)
-        try {
-            val parsed=infer(app,id,CLOTHES,photo,512)
-            val map=labels(parsed)
-            val atlas=Bitmap.createBitmap(3*TILE,TILE,Bitmap.Config.ARGB_8888)
-            var count=0
-            try {
-                val groups=listOf(setOf(4,7,17),setOf(5,6,8),setOf(9,10))
-                for(slot in groups.indices) {
-                    if(fillTile(atlas,slot,photo,map,parsed.w,parsed.h,groups[slot]))count++
-                }
-                if(count>0) {
-                    val path=temp(app,outputs,"director-clothes-")
-                    path.outputStream().use { check(atlas.compress(Bitmap.CompressFormat.PNG,100,it)) }
-                    result.put("atlas",path.path).put("garment_count",count)
-                }
-            } finally { atlas.recycle() }
-        } catch (e: Exception) {
-            result.put("clothing_error",e.message?.take(200) ?: "Clothing analysis failed")
-        }
-        return result
+    private fun decodePrivate(app: Context,path: String): Bitmap {
+        val input=File(path).canonicalFile
+        require(input.path.startsWith(app.filesDir.canonicalPath + File.separator) ||
+            input.path.startsWith(app.cacheDir.canonicalPath + File.separator)) { "Invalid private photo path" }
+        require(input.isFile && input.length() in 1..33_554_432L)
+        val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+        BitmapFactory.decodeFile(input.path,opts)
+        require(opts.outWidth in 1..2048 && opts.outHeight in 1..2048) { "Photo must be at most 2048 pixels per side" }
+        return requireNotNull(BitmapFactory.decodeFile(input.path)) { "Could not decode photo" }
     }
 
-    /** Extract visible clothing, filling occluded areas only with the garment's
-     * measured median-like mean colour. No skin or background pixels are copied. */
-    private fun fillTile(atlas: Bitmap,slot: Int,photo: Bitmap,map: IntArray,w: Int,h: Int,group: Set<Int>): Boolean {
+    fun startViews(id: String, encoded: String) {
+        if (!id.matches(Regex("[0-9]{1,24}"))) return
+        val views = runCatching {
+            require(encoded.length <= 16384)
+            val obj = JSONObject(encoded)
+            require(obj.length() in 1..5 && obj.has("front"))
+            obj.keys().asSequence().associateWith { key ->
+                require(key in VIEWS)
+                obj.getString(key).also { require(it.length in 1..2048) }
+            }
+        }.getOrElse { finish(id,JSONObject().put("error","Assign a front photo and up to four optional views.")); return }
+        if (closed.get() || !busy.compareAndSet(false,true)) {
+            finish(id,JSONObject().put("error","Another photo is being analysed")); return
+        }
+        val app=context()?.applicationContext
+        if (app==null) { busy.set(false);finish(id,JSONObject().put("error","Android activity unavailable"));return }
+        try {
+            worker.execute {
+                val outputs=mutableListOf<File>()
+                try {
+                    val result=character(app,id,views,outputs)
+                    checkActive()
+                    finish(id,result)
+                } catch (e: Exception) {
+                    outputs.forEach { it.delete() }
+                    finish(id,JSONObject().put("error",e.message?.take(240) ?: "Character analysis failed"))
+                } catch (_: OutOfMemoryError) {
+                    outputs.forEach { it.delete() }
+                    finish(id,JSONObject().put("error","Not enough memory to analyse the selected photos. Try fewer views."))
+                } finally { busy.set(false) }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            busy.set(false);finish(id,JSONObject().put("error","Photo analysis unavailable"))
+        }
+    }
+
+    private fun character(app: Context,id: String,views: Map<String,String>,outputs: MutableList<File>): JSONObject {
+        val errors=JSONArray()
+        val result=JSONObject().put("points",JSONArray()).put("views_used",JSONArray())
+        val atlas=Bitmap.createBitmap(COLUMNS*TILE,DIRECTIONS.size*TILE,Bitmap.Config.ARGB_8888)
+        var count=0
+        var faceFound=false
+        val depthRatios=mutableListOf<Float>()
+        val faceRole=if(views.containsKey("face")) "face" else "front"
+        try {
+            // One decoded image and one inference session at a time; no
+            // cross-person averaging and no network access to user photos.
+            for(role in VIEWS) {
+                val path=views[role] ?: continue
+                checkActive()
+                announce(id,"Analysing "+role+" photo ("+(VIEWS.filter { views.containsKey(it) }.indexOf(role)+1)+"/"+views.size+")")
+                val photo=decodePrivate(app,path)
+                try {
+                    if(role==faceRole) {
+                        val face=runCatching { landmarks(photo) }.getOrDefault(FaceResult(JSONArray(),0))
+                        require(face.count<=1) { "Multiple faces detected. Select photos of one actor only." }
+                        result.put("points",face.points)
+                        faceFound=face.points.length()==6
+                    }
+                    try {
+                        val parsed=infer(app,id,CLOTHES,photo,512)
+                        val map=labels(parsed)
+                        val row=if(role=="face") 0 else DIRECTIONS.indexOf(role)
+                        val colors=photoPixels(photo)
+                        var any=false
+                        if(role==faceRole && faceFound) {
+                            val metrics=faceMetrics(map,parsed.w,parsed.h,result.getJSONArray("points"))
+                            if(metrics!=null) {
+                                atlas.setPixel(5*TILE+1,0,Color.rgb(
+                                    (metrics.first/3f*255).roundToInt().coerceIn(0,255),
+                                    (metrics.second/1.5f*255).roundToInt().coerceIn(0,255),0))
+                            }
+                        }
+                        if(role=="left" || role=="right") {
+                            profileRatio(map,parsed.w,parsed.h,photo.width,photo.height)?.let { depthRatios.add(it) }
+                        }
+                        if(role!="face") {
+                            val groups=listOf(setOf(4,7,17),setOf(5,6,8),setOf(9,10))
+                            for(slot in groups.indices) {
+                                if(fillTile(atlas,row,slot,colors,photo.width,photo.height,map,parsed.w,parsed.h,groups[slot])) {
+                                    count++;any=true
+                                }
+                            }
+                            torsoRatio(map,parsed.w,parsed.h,photo.width,photo.height)?.let { ratio ->
+                                atlas.setPixel(5*TILE+3,row*TILE,Color.rgb((ratio/1.5f*255).roundToInt().coerceIn(0,255),0,0))
+                            }
+                            if(role=="front") {
+                                val cut=garmentCut(map,parsed.w,parsed.h)
+                                atlas.setPixel(5*TILE,0,cut)
+                                if(cut==Color.GREEN) result.put("unsupported_clothes",true)
+                            }
+                        }
+                        // Skin and hair swatches are derived from labelled
+                        // pixels, not guessed from the mannequin or backdrop.
+                        if(fillTile(atlas,row,3,colors,photo.width,photo.height,map,parsed.w,parsed.h,setOf(11,12,13,14,15),swatch=true)) {
+                            count++;any=true
+                        }
+                        // Hair receives its own observed texture, including
+                        // highlights and colour variation. A cropped face
+                        // close-up must not replace a complete front view.
+                        if(role!="face" || Color.alpha(atlas.getPixel(4*TILE+TILE/2,TILE/2))==0) {
+                            if(fillTile(atlas,row,4,colors,photo.width,photo.height,map,parsed.w,parsed.h,setOf(2))) {
+                                count++;any=true
+                                if(role!="face") hairTail(map,parsed.w,parsed.h)?.let { tail ->
+                                    atlas.setPixel(5*TILE+4,row*TILE,Color.rgb((tail/2f*255).roundToInt().coerceIn(0,255),0,0))
+                                }
+                            }
+                        }
+                        if(any) result.getJSONArray("views_used").put(role)
+                    } catch (e: Exception) {
+                        checkActive()
+                        errors.put(role + ": " + (e.message?.take(100) ?: "Parsing failed"))
+                    }
+                } finally { photo.recycle() }
+            }
+            // Store a bounded side-face width/height observation in the
+            // atlas metadata, independent of the selected front close-up.
+            if(depthRatios.isNotEmpty()) {
+                val ratio=depthRatios.average().toFloat()
+                atlas.setPixel(5*TILE+2,0,Color.rgb((ratio*255).roundToInt().coerceIn(0,255),0,0))
+            }
+            if(count>0) {
+                val path=temp(app,outputs,"director-clothes-")
+                path.outputStream().use { check(atlas.compress(Bitmap.CompressFormat.PNG,100,it)) }
+                result.put("atlas",path.path).put("garment_count",count)
+            }
+            if(errors.length()>0) result.put("clothing_error",errors.join("; "))
+            result.put("face_fitted",faceFound)
+            return result
+        } finally { atlas.recycle() }
+    }
+
+    // Measured front-face width relative to eye span and the ratio of
+    // lower jaw width to cheek width. Reject tiny/oblique segmentation
+    // rather than allowing unreliable contours to warp the rig.
+    private fun faceMetrics(map: IntArray,w: Int,h: Int,points: JSONArray): Pair<Float,Float>? {
+        if(points.length()!=6) return null
+        val eyeSpan=(points.getDouble(2)-points.getDouble(0))*w
+        val eyeY=(points.getDouble(1)+points.getDouble(3))*.5*h
+        val mouthY=points.getDouble(5)*h
+        val delta=mouthY-eyeY
+        if(eyeSpan<8 || delta<5) return null
+        fun bandWidth(y: Double): Double {
+            val widths=mutableListOf<Int>()
+            val radius=maxOf(1,(delta*.12).roundToInt())
+            for(row in (y.roundToInt()-radius).coerceAtLeast(0)..(y.roundToInt()+radius).coerceAtMost(h-1)) {
+                var left=w;var right=-1;var n=0
+                for(x in 0 until w)if(map[row*w+x]==11){left=minOf(left,x);right=maxOf(right,x);n++}
+                if(right-left>=5 && n>=(right-left)*.65) widths.add(right-left+1)
+            }
+            return if(widths.isEmpty())0.0 else widths.sorted()[widths.size/2].toDouble()
+        }
+        val cheek=bandWidth(eyeY+delta*.45)
+        val jaw=bandWidth(eyeY+delta*1.12)
+        if(cheek/eyeSpan !in 1.35..2.7 || jaw/cheek !in .4..1.12) return null
+        return (cheek/eyeSpan).toFloat() to (jaw/cheek).toFloat()
+    }
+    private fun profileRatio(map: IntArray,w: Int,h: Int,pw: Int,ph: Int): Float? {
+        var left=w;var right=-1;var top=h;var bottom=-1;var n=0
+        for(y in 0 until h)for(x in 0 until w)if(map[y*w+x]==11) {
+            left=minOf(left,x);right=maxOf(right,x);top=minOf(top,y);bottom=maxOf(bottom,y);n++
+        }
+        if(bottom-top<12 || right-left<5 || n<30)return null
+        val ratio=((right-left+1f)/w*pw)/((bottom-top+1f)/h*ph)
+        return ratio.takeIf { it in 0.28f..0.95f }
+    }
+
+    // Measure the central lower chest of a complete visible top. Reject
+    // crops or fragmented regions; this is a bounded shell-fit observation,
+    // not an estimate of the person's hidden anatomy under the garment.
+    private fun torsoRatio(map: IntArray,w: Int,h: Int,pw: Int,ph: Int): Float? {
+        var x0=w;var x1=-1;var y0=h;var y1=-1
+        for(y in 0 until h)for(x in 0 until w)if(map[y*w+x]==4) {
+            x0=minOf(x0,x);x1=maxOf(x1,x);y0=minOf(y0,y);y1=maxOf(y1,y)
+        }
+        if(y1-y0<15 || x1-x0<8 || x0==0 || y0==0 || x1==w-1 || y1==h-1)return null
+        val widths=mutableListOf<Int>()
+        val center=(x0+x1)/2
+        for(y in y0+(y1-y0)*5/10..y0+(y1-y0)*7/10) {
+            if(map[y*w+center]!=4)continue
+            var a=center;var b=center
+            while(a>0 && map[y*w+a-1]==4)a--
+            while(b<w-1 && map[y*w+b+1]==4)b++
+            if(b-a>=5)widths.add(b-a+1)
+        }
+        if(widths.size<3)return null
+        val ratio=((widths.sorted()[widths.size/2]+0f)/w*pw)/((y1-y0+1f)/h*ph)
+        return ratio.takeIf { it in 0.25f..1.5f }
+    }
+
+    /** Hair hanging below the labelled chin, in face-height units. A
+     * cropped/hat-obscured subject cannot establish a reliable length. */
+    private fun hairTail(map: IntArray,w: Int,h: Int): Float? {
+        var faceTop=h;var faceBottom=-1;var hairTop=h;var hairBottom=-1;var hair=0
+        for(y in 0 until h)for(x in 0 until w)when(map[y*w+x]) {
+            11 -> { faceTop=minOf(faceTop,y);faceBottom=maxOf(faceBottom,y) }
+            2 -> { hairTop=minOf(hairTop,y);hairBottom=maxOf(hairBottom,y);hair++ }
+        }
+        if(faceBottom-faceTop<10 || hair<20 || hairTop==0 || hairBottom==h-1)return null
+        return ((hairBottom-faceBottom).toFloat()/(faceBottom-faceTop)).coerceIn(0f,2f)
+    }
+
+    private fun photoPixels(photo: Bitmap): IntArray =
+        IntArray(photo.width*photo.height).also { photo.getPixels(it,0,photo.width,0,0,photo.width,photo.height) }
+
+    // A skirt/dress needs a different mesh (report approximation). Short
+    // sleeves are inferred only when parsed bare arms reach the upper half
+    // of the upper garment; unknown stays neutral long-sleeve geometry.
+    private fun garmentCut(map: IntArray,w: Int,h: Int): Int {
+        if(map.count { it==5 || it==7 } >= maxOf(20,w*h/200)) return Color.GREEN
+        var y0=h;var y1=-1;var top=0
+        for(y in 0 until h) for(x in 0 until w) if(map[y*w+x]==4) {
+            y0=minOf(y0,y);y1=maxOf(y1,y);top++
+        }
+        if(top<20 || y1<=y0) return Color.BLUE
+        var arm=0
+        for(y in y0..(y0+(y1-y0)/2))for(x in 0 until w)if(map[y*w+x] in 14..15)arm++
+        return if(arm>maxOf(8,top/14)) Color.RED else Color.BLUE
+    }
+
+    /** Sample full-resolution photograph pixels using the semantic mask.
+     * Gaps only receive measured region colour, never background or skin
+     * stamped onto clothing. Missing observations remain transparent. */
+    private fun fillTile(atlas: Bitmap,row: Int,slot: Int,px: IntArray,pw: Int,ph: Int,
+                         map: IntArray,w: Int,h: Int,group: Set<Int>,swatch: Boolean=false): Boolean {
         var x0=w;var y0=h;var x1=-1;var y1=-1;var r=0L;var g=0L;var b=0L;var count=0
-        fun sample(x: Int,y: Int): Int = photo.getPixel(((x+.5f)/w*photo.width).toInt().coerceIn(0,photo.width-1),
-            ((y+.5f)/h*photo.height).toInt().coerceIn(0,photo.height-1))
+        fun sample(x: Int,y: Int): Int = px[y.coerceIn(0,ph-1)*pw+x.coerceIn(0,pw-1)]
         for(y in 0 until h)for(x in 0 until w)if(map[y*w+x] in group) {
             x0=minOf(x0,x);x1=maxOf(x1,x);y0=minOf(y0,y);y1=maxOf(y1,y)
-            val c=sample(x,y);r+=Color.red(c);g+=Color.green(c);b+=Color.blue(c);count++
+            val c=sample(((x+.5f)/w*pw).toInt(),((y+.5f)/h*ph).toInt())
+            r+=Color.red(c);g+=Color.green(c);b+=Color.blue(c);count++
         }
-        if(count<maxOf(20,w*h/500) || x1-x0<3 || y1-y0<3)return false
+        if(count<maxOf(20,w*h/(if(swatch) 1000 else 500)) || x1-x0<3 || y1-y0<3)return false
         val fill=Color.rgb((r/count).toInt(),(g/count).toInt(),(b/count).toInt())
+        val tile=IntArray(TILE*TILE)
         for(y in 0 until TILE)for(x in 0 until TILE) {
-            val sx=x0+(x*(x1-x0)/(TILE-1));val sy=y0+(y*(y1-y0)/(TILE-1))
-            atlas.setPixel(slot*TILE+x,y,if(map[sy*w+sx] in group)sample(sx,sy) else fill)
+            val mx=x0+(x.toFloat()/(TILE-1))*(x1-x0)
+            val my=y0+(y.toFloat()/(TILE-1))*(y1-y0)
+            tile[y*TILE+x]=if(!swatch && map[my.roundToInt()*w+mx.roundToInt()] in group)
+                sample(((mx+.5f)/w*pw).toInt(),((my+.5f)/h*ph).toInt()) else fill
         }
+        atlas.setPixels(tile,0,TILE,slot*TILE,row*TILE,TILE,TILE)
         return true
     }
 
