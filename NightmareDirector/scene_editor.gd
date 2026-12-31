@@ -2092,9 +2092,12 @@ func _touch_pose_attempt(item: Dictionary,context: Dictionary,goal: Vector3,delt
         var pitch_limit=.85 if spine_joint else 1.25
         var offset=Quaternion(y_axis.normalized(),clampf(-delta.x*.006,-yaw_limit,yaw_limit))*Quaternion(x_axis.normalized(),clampf(-delta.y*.008,-pitch_limit,pitch_limit))
         var desired=(offset*base).normalized()
-        var rest=rig.get_bone_rest(index).basis.orthonormalized().get_rotation_quaternion()
-        var angle=rest.angle_to(desired)
-        if angle>deg_to_rad(100):desired=rest.slerp(desired,deg_to_rad(100)/angle)
+        if spine_joint:
+            desired=TouchPose.constrained_spine(rig.get_bone_name(index),desired)
+        else:
+            var rest=rig.get_bone_rest(index).basis.orthonormalized().get_rotation_quaternion()
+            var angle=rest.angle_to(desired)
+            if angle>deg_to_rad(100):desired=rest.slerp(desired,deg_to_rad(100)/angle)
         rig.set_bone_pose_rotation(index,desired)
         rig.force_update_all_bone_transforms()
         changed=true
