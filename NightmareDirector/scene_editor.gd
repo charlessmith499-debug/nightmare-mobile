@@ -299,6 +299,9 @@ func _wifi_direct_initialize() -> void:
     wifi_direct.bluetooth_ready.connect(_bluetooth_ready)
     wifi_direct.bluetooth_status.connect(_bluetooth_status)
     wifi_direct.bluetooth_error.connect(_bluetooth_error)
+    # An opened tablet is ready to receive from the phone, without a
+    # second Connect or chooser action. Android requests permission once.
+    _start_bluetooth_listener(false)
 
 func _wifi_direct_permissions_ready() -> void:
     _message("Wi-Fi Direct permission granted; create group to connect")
@@ -1032,28 +1035,39 @@ func _quick_start_prototype() -> void:
     _new_shot(true)
     _message("Prototype scene ready: pose both actors, Set end, then Render.")
 
-func _connect_bridge() -> void:
-    if bridge_wanted and director_bridge.server.is_listening():
-        _message("Bluetooth bridge already started. Disconnect to choose a different phone.")
-        return
+func _start_bluetooth_listener(choose: bool) -> void:
     bridge_wanted=true
     wifi_direct_wanted=false
     bridge_pairing_requested=false
     if wifi_direct==null or not wifi_direct.has_signal("bluetooth_ready"):
-        _message("Bluetooth requires the native Android plugin.");return
-    wifi_direct_ready=false
-    bridge_token=Crypto.new().generate_random_bytes(24).hex_encode()
-    var err=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,"127.0.0.1",EXCHANGE_PROCESSED)
-    if err!=OK:
-        _bluetooth_error("Could not start the private shot server: "+str(err))
+        _message("Bluetooth requires the native Android plugin.")
         return
-    wifi_direct.start_bluetooth_bridge(bridge_token)
-    _message("Choose the paired phone in the Bluetooth dialog.")
+    # Keep one private data server and token for the lifetime of the
+    # connection, whether the phone or tablet initiated it.
+    if not director_bridge.server.is_listening():
+        wifi_direct_ready=false
+        bridge_token=Crypto.new().generate_random_bytes(24).hex_encode()
+        var err=director_bridge.start(bridge_token,EXCHANGE_INCOMING,EXCHANGE_OUTGOING,"127.0.0.1",EXCHANGE_PROCESSED)
+        if err!=OK:
+            _bluetooth_error("Could not start the private shot server: "+str(err))
+            return
+    if choose:
+        wifi_direct.start_bluetooth_bridge(bridge_token)
+        _message("Choose the paired phone. Nightmare Mobile will connect automatically.")
+    else:
+        wifi_direct.start_bluetooth_listener(bridge_token)
+        _message("Ready to connect from either device.")
+
+func _connect_bridge() -> void:
+    if director_bridge.peer_authenticated:
+        _message("Bluetooth already connected. Disconnect before choosing a different phone.")
+        return
+    _start_bluetooth_listener(true)
 
 func _bluetooth_ready() -> void:
     if not bridge_wanted or not director_bridge.server.is_listening():return
     wifi_direct_ready=true
-    _message("Bluetooth bridge ready. Connect from the paired phone.")
+    _message("Bluetooth ready. Tap Connect on either device.")
 
 func _bluetooth_status(message: String) -> void:
     if bridge_wanted:_message(message)

@@ -10,7 +10,14 @@ class BluetoothDouble extends RefCounted:
     signal bluetooth_error(message: String)
     var token=""
     var stopped=false
+    var listens=0
+    var choices=0
+    func start_bluetooth_listener(value: String):
+        listens+=1
+        token=value
+        bluetooth_ready.emit()
     func start_bluetooth_bridge(value: String):
+        choices+=1
         token=value
         bluetooth_ready.emit()
     func stop_bluetooth_bridge():
@@ -628,11 +635,16 @@ func _run() -> void:
     var bluetooth=BluetoothDouble.new()
     editor.wifi_direct=bluetooth
     bluetooth.bluetooth_ready.connect(editor._bluetooth_ready)
-    editor._connect_bridge()
+    editor._start_bluetooth_listener(false)
     assert(editor.bridge_wanted and editor.wifi_direct_ready)
+    assert(bluetooth.listens==1 and bluetooth.choices==0)
     assert(not editor.wifi_direct_wanted and editor.wifi_direct_address.is_empty())
     assert(editor.director_bridge.server.is_listening() and bluetooth.token==editor.bridge_token)
     assert(bluetooth.token.length()==48)
+    var original_session=editor.bridge_token
+    editor._connect_bridge()
+    assert(bluetooth.choices==1 and bluetooth.listens==1)
+    assert(editor.bridge_token==original_session and bluetooth.token==original_session)
     editor._disconnect_bridge()
     assert(bluetooth.stopped and not editor.director_bridge.server.is_listening() and editor.bridge_token.is_empty())
     editor.wifi_direct=null

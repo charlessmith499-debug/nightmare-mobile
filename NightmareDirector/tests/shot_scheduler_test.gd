@@ -17,7 +17,7 @@ class CaptureFixture extends FixtureEditor:
     var pose={"schema":1,"items":[]}
     func snapshot() -> Dictionary:
         return pose.duplicate(true)
-    func restore_snapshot(data: Dictionary) -> bool:
+    func restore_snapshot(data: Dictionary, _restore_editor_view: bool=true) -> bool:
         pose=data.duplicate(true)
         return true
     func _capture_guide() -> String:

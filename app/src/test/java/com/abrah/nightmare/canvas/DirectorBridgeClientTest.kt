@@ -22,6 +22,24 @@ class DirectorBridgeClientTest {
         writer.flush()
     }
 
+    @Test fun rendezvousRequestAndResponseHaveBoundedIndependentMarkers() {
+        val request = java.io.ByteArrayOutputStream()
+        DirectorBluetoothWire.requestConnection(request)
+        request.write(42)
+        val input = java.io.ByteArrayInputStream(request.toByteArray())
+        DirectorBluetoothWire.readConnectionRequest(input)
+        assertEquals(42, input.read())
+        val ack = java.io.ByteArrayOutputStream()
+        DirectorBluetoothWire.acknowledgeConnection(ack)
+        DirectorBluetoothWire.readConnectionAcknowledgement(java.io.ByteArrayInputStream(ack.toByteArray()))
+        assertThrows(java.io.IOException::class.java) {
+            DirectorBluetoothWire.readConnectionRequest(java.io.ByteArrayInputStream(ack.toByteArray()))
+        }
+        assertThrows(java.io.IOException::class.java) {
+            DirectorBluetoothWire.readConnectionAcknowledgement(java.io.ByteArrayInputStream(ByteArray(0)))
+        }
+    }
+
     @Test fun rejectsMalformedPairingBeforeOpeningSocket() {
         assertThrows(IllegalArgumentException::class.java) {
             DirectorBridgeClient.connect(

@@ -48,6 +48,59 @@ func _run() -> void:
     assert(client.get_status()==StreamPeerTCP.STATUS_CONNECTED)
     assert((await pair(bridge,client,token)).get("type")=="ACK")
     assert(bridge.peer_authenticated)
+    # Real phone workflow bytes go over the same authenticated socket in
+    # bounded chunks. Lose the socket halfway through and resume by hash.
+    var importer=preload("res://phone_workflow.gd")
+    var photo=Image.create_empty(128,128,false,Image.FORMAT_RGB8)
+    photo.set_data(128,128,false,Image.FORMAT_RGB8,Crypto.new().generate_random_bytes(128*128*3))
+    var workflow_png=photo.save_png_to_buffer()
+    var workflow={"version":1,"id":"ba".repeat(16),"name":"Workflow transfer test","graph":{"format":2,"nodes":[
+        {"id":"p","type":"core.prompt","params":{"prompt":"Walk forward."},"inputs":{}},
+        {"id":"ref","type":"core.image","params":{"uri":"/phone/photo.png"},"inputs":{}},
+        {"id":"h3","type":"h3.sample","params":{},"inputs":{"prompt":"p:prompt","reference":"ref:image"}}]},
+        "images":[{"node":"ref","base64":Marshalls.raw_to_base64(workflow_png),"sha256":importer.digest(workflow_png)}],"missing":[]}
+    assert(importer.validate_envelope(workflow))
+    var wire=JSON.stringify(workflow).to_utf8_buffer()
+    assert(wire.size()>Bridge.Media.CHUNK_BYTES*2)
+    var upload={"id":workflow.id,"sha256":importer.digest(wire),"bytes":wire.size()}
+    assert((await request(bridge,client,token,"WORKFLOW_BEGIN",upload)).next_offset==0)
+    var chunk=upload.duplicate()
+    chunk.offset=0
+    chunk.base64=Marshalls.raw_to_base64(wire.slice(0,Bridge.Media.CHUNK_BYTES))
+    assert((await request(bridge,client,token,"WORKFLOW_CHUNK",chunk)).next_offset==Bridge.Media.CHUNK_BYTES)
+    assert((await request(bridge,client,token,"WORKFLOW_CHUNK",chunk)).next_offset==Bridge.Media.CHUNK_BYTES)
+    assert((await request(bridge,client,token,"WORKFLOW_COMMIT",upload)).type=="ERROR")
+    client.disconnect_from_host()
+    for i in range(120):
+        bridge.poll()
+        await process_frame
+        if bridge.peer==null:break
+    client=StreamPeerTCP.new()
+    assert(client.connect_to_host("127.0.0.1",Bridge.PORT)==OK)
+    for i in range(120):
+        client.poll()
+        bridge.poll()
+        if client.get_status()==StreamPeerTCP.STATUS_CONNECTED:break
+        await process_frame
+    assert((await pair(bridge,client,token)).type=="ACK")
+    assert((await request(bridge,client,token,"WORKFLOW_BEGIN",upload)).next_offset==Bridge.Media.CHUNK_BYTES)
+    var bad_upload=upload.duplicate()
+    bad_upload.sha256="0".repeat(64)
+    assert((await request(bridge,client,token,"WORKFLOW_BEGIN",bad_upload)).type=="ERROR")
+    for offset in range(Bridge.Media.CHUNK_BYTES,wire.size(),Bridge.Media.CHUNK_BYTES):
+        chunk.offset=offset
+        chunk.base64=Marshalls.raw_to_base64(wire.slice(offset,mini(offset+Bridge.Media.CHUNK_BYTES,wire.size())))
+        assert((await request(bridge,client,token,"WORKFLOW_CHUNK",chunk)).next_offset==mini(offset+Bridge.Media.CHUNK_BYTES,wire.size()))
+    assert((await request(bridge,client,token,"WORKFLOW_COMMIT",upload)).complete)
+    var workflow_file="PHONE_WORKFLOW_"+workflow.id+".json"
+    assert(FileAccess.get_file_as_bytes(incoming.path_join(workflow_file))==wire)
+    assert(DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(processed))==OK)
+    assert(DirAccess.rename_absolute(incoming.path_join(workflow_file),processed.path_join(workflow_file))==OK)
+    assert((await request(bridge,client,token,"WORKFLOW_BEGIN",upload)).complete)
+    assert((await request(bridge,client,token,"WORKFLOW_COMMIT",upload)).complete)
+    assert(not FileAccess.file_exists(incoming.path_join(workflow_file)))
+    DirAccess.remove_absolute(processed.path_join(workflow_file))
+    print("DIRECTOR_RESUMABLE_WORKFLOW_TRANSFER_PASSED")
     client.put_data((JSON.stringify({"bridge_version":1,"token":token,"type":"PULL"})+"\n").to_utf8_buffer())
     var response=""
     for i in range(120):

@@ -57,6 +57,7 @@ class NightmareWifiDirect(godot: Godot) : GodotPlugin(godot) {
     fun analyse_director_photo(id: String, role: String, path: String) =
         photoDelegate.value.start(id, role, path)
 
+    @UsedByGodot fun start_bluetooth_listener(token: String) { bluetooth.listen(token) }
     @UsedByGodot fun start_bluetooth_bridge(token: String) { bluetooth.start(token) }
     @UsedByGodot fun stop_bluetooth_bridge() { if (bluetoothDelegate.isInitialized()) bluetooth.stop() }
 

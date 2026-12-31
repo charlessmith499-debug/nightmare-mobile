@@ -409,6 +409,14 @@ fun HarnessScreen(
             androidx.compose.ui.platform.LocalContext.current.applicationContext as android.app.Application,
         ),
     )
+    val directorNearbyPermission = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) directorBridge.startListening() else directorBridge.permissionDenied()
+    }
+    LaunchedEffect(directorBridge) {
+        directorBridge.initialBluetoothPermission()?.let { directorNearbyPermission.launch(it) }
+    }
     var directorBridgeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var directorRuntimeOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val directorH3 = vm.canvas.workflow.graph.nodes.singleOrNull {

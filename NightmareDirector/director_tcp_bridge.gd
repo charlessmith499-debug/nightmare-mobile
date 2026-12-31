@@ -149,6 +149,12 @@ func poll() -> void:
             _receive_control_state(message, "RENDER_STATUS")
         elif message.get("type")=="PHONE_WORKFLOW":
             _reply(_receive_phone_workflow(message.get("payload")))
+        elif message.get("type")=="WORKFLOW_BEGIN":
+            _reply(_workflow_begin(message.get("payload")))
+        elif message.get("type")=="WORKFLOW_CHUNK":
+            _reply(_workflow_chunk(message.get("payload")))
+        elif message.get("type")=="WORKFLOW_COMMIT":
+            _reply(_workflow_commit(message.get("payload")))
         elif message.get("type")=="H3_SETTINGS":
             _receive_control_state(message, "H3_SETTINGS")
         elif message.get("type")=="SHOT_LEASE_STATE":
@@ -803,16 +809,137 @@ func _remove_matching_outgoing(project: String, shot: String, revision: int) -> 
         if queued is Dictionary and queued.get("type")=="SHOT_READY" and str(queued.get("project_id",""))==project and str(queued.get("shot_id",""))==shot and queued.get("revision",0)==revision:
             if directory.remove(filename)==OK:leases.erase(filename)
 
+# Large workflow/photo transfers use the same bounded chunk size as shot
+# media. A private partial file and descriptor survive socket loss; only the
+# complete hash-verified and semantically validated envelope becomes visible
+# to Receive. The one-message legacy handler remains available.
+const WORKFLOW_MAX_BYTES=24*1024*1024
+const WORKFLOW_MAX_PARTS=8
+
+func _workflow_descriptor(payload: Variant) -> Dictionary:
+    if not payload is Dictionary or not _ascii_token(payload.get("id"),"0123456789abcdef",32) or payload.id.length()!=32 or not Media.sha_valid(payload.get("sha256")) or not Media.integer(payload.get("bytes"),1,WORKFLOW_MAX_BYTES):return {}
+    return {"id":payload.id,"sha256":payload.sha256,"bytes":int(payload.bytes)}
+
+func _workflow_final(d: Dictionary) -> int:
+    var name="PHONE_WORKFLOW_"+d.id+".json"
+    var paths=[incoming_dir.path_join(name)]
+    if not processed_dir.is_empty():paths.append(processed_dir.path_join(name))
+    for path in paths:
+        if FileAccess.file_exists(path):
+            return 1 if FileAccess.get_sha256(path)==d.sha256 else -1
+    return 0
+
+func _workflow_partial(d: Dictionary) -> String:
+    return incoming_dir.path_join("workflow_parts").path_join(d.id+".part")
+
+func _workflow_ack(kind: String,d: Dictionary,offset: int,complete: bool=false) -> Dictionary:
+    return {"type":"ACK","for":kind,"id":d.id,"sha256":d.sha256,"bytes":d.bytes,"next_offset":offset,"complete":complete}
+
+func _workflow_error(reason: String) -> Dictionary:
+    return {"type":"ERROR","reason":reason}
+
+func _workflow_begin(payload: Variant) -> Dictionary:
+    var d=_workflow_descriptor(payload)
+    if d.is_empty():return _workflow_error("Invalid workflow descriptor")
+    var committed=_workflow_final(d)
+    if committed==1:return _workflow_ack("WORKFLOW_BEGIN",d,d.bytes,true)
+    if committed<0:return _workflow_error("Workflow transfer ID already used")
+    var path=_workflow_partial(d)
+    var folder=path.get_base_dir()
+    if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))!=OK:return _workflow_error("Could not create workflow staging")
+    var descriptor="%s:%d" % [d.sha256,d.bytes]
+    var meta=path+".meta"
+    if FileAccess.file_exists(meta):
+        if FileAccess.get_file_as_string(meta)!=descriptor:return _workflow_error("Workflow transfer ID already staged")
+    else:
+        # Bound retained incomplete uploads; discard abandoned partials only
+        # after seven days, never a committed project or active transfer.
+        var count=0
+        var dir=DirAccess.open(folder)
+        if dir==null:return _workflow_error("Could not open workflow staging")
+        for name in dir.get_files():
+            if not name.ends_with(".part.meta"):continue
+            var staged=folder.path_join(name)
+            if Time.get_unix_time_from_system()-FileAccess.get_modified_time(staged)>604800:
+                DirAccess.remove_absolute(ProjectSettings.globalize_path(staged.trim_suffix(".meta")))
+                DirAccess.remove_absolute(ProjectSettings.globalize_path(staged))
+            else:count+=1
+        if count>=WORKFLOW_MAX_PARTS:return _workflow_error("Too many incomplete workflow transfers")
+        if not _write_bytes(meta,descriptor.to_utf8_buffer()):return _workflow_error("Could not stage workflow descriptor")
+    if not FileAccess.file_exists(path):return _workflow_ack("WORKFLOW_BEGIN",d,0)
+    var file=FileAccess.open(path,FileAccess.READ_WRITE)
+    if file==null:return _workflow_error("Could not resume workflow staging")
+    var length=file.get_length()
+    if length>d.bytes or (length==d.bytes and FileAccess.get_sha256(path)!=d.sha256):
+        if file.resize(0)!=OK:return _workflow_error("Could not reset damaged workflow staging")
+        length=0
+    var offset=length if length==d.bytes else length-length%Media.CHUNK_BYTES
+    if length!=offset and file.resize(offset)!=OK:return _workflow_error("Could not recover interrupted workflow chunk")
+    file.close()
+    return _workflow_ack("WORKFLOW_BEGIN",d,offset)
+
+func _workflow_chunk(payload: Variant) -> Dictionary:
+    var d=_workflow_descriptor(payload)
+    if d.is_empty() or not Media.integer(payload.get("offset"),0,int(d.get("bytes",1))-1):return _workflow_error("Invalid workflow chunk")
+    var offset=int(payload.offset)
+    if offset%Media.CHUNK_BYTES!=0:return _workflow_error("Invalid workflow chunk offset")
+    var count=mini(Media.CHUNK_BYTES,int(d.bytes)-offset)
+    if not payload.get("base64") is String or payload.base64.length()!=ceili(count/3.0)*4:return _workflow_error("Invalid workflow chunk size")
+    var bytes=Marshalls.base64_to_raw(payload.base64)
+    if bytes.size()!=count:return _workflow_error("Invalid workflow chunk data")
+    var path=_workflow_partial(d)
+    if not FileAccess.file_exists(path+".meta") or FileAccess.get_file_as_string(path+".meta")!="%s:%d" % [d.sha256,d.bytes]:return _workflow_error("Begin workflow transfer first")
+    var file=FileAccess.open(path,FileAccess.READ_WRITE if FileAccess.file_exists(path) else FileAccess.WRITE_READ)
+    if file==null or offset>file.get_length():return _workflow_error("Workflow chunk is out of sequence")
+    file.seek(offset)
+    if offset<file.get_length():
+        if file.get_length()<offset+count:
+            if file.resize(offset)!=OK:return _workflow_error("Could not recover incomplete chunk")
+        elif file.get_buffer(count)!=bytes:return _workflow_error("Conflicting workflow chunk")
+    if file.get_length()==offset:
+        file.seek(offset)
+        file.store_buffer(bytes)
+        file.flush()
+        if file.get_error()!=OK or file.get_length()!=offset+count:return _workflow_error("Could not save workflow chunk")
+    var next=file.get_length()
+    file.close()
+    return _workflow_ack("WORKFLOW_CHUNK",d,next)
+
+func _workflow_commit(payload: Variant) -> Dictionary:
+    var d=_workflow_descriptor(payload)
+    if d.is_empty():return _workflow_error("Invalid workflow descriptor")
+    var committed=_workflow_final(d)
+    if committed==1:return _workflow_ack("WORKFLOW_COMMIT",d,d.bytes,true)
+    if committed<0:return _workflow_error("Workflow transfer ID already used")
+    var path=_workflow_partial(d)
+    if not FileAccess.file_exists(path+".meta") or FileAccess.get_file_as_string(path+".meta")!="%s:%d" % [d.sha256,d.bytes] or not FileAccess.file_exists(path):return _workflow_error("Workflow upload not staged")
+    var file=FileAccess.open(path,FileAccess.READ)
+    if file==null or file.get_length()!=d.bytes:return _workflow_error("Workflow upload incomplete")
+    file.close()
+    if FileAccess.get_sha256(path)!=d.sha256:
+        DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+        return _workflow_error("Workflow hash mismatch; retry transfer")
+    var raw=FileAccess.get_file_as_string(path)
+    var envelope=JSON.parse_string(raw)
+    if not envelope is Dictionary or envelope.get("id")!=d.id:return _workflow_error("Invalid workflow envelope")
+    var reply=_receive_phone_workflow(envelope,raw)
+    if reply.get("type")!="ACK":return reply
+    # Raw UTF-8 is retained on commit, allowing an exact digest comparison
+    # even after the scene is opened and the envelope moves to processed.
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(path+".meta"))
+    return _workflow_ack("WORKFLOW_COMMIT",d,d.bytes,true)
+
 # Explicit phone-originated project transfer. Persist before ACK, but never
 # replace the active editor project or enqueue a render from the network.
-func _receive_phone_workflow(payload: Variant) -> Dictionary:
+func _receive_phone_workflow(payload: Variant, raw_content: String="") -> Dictionary:
     var importer=preload("res://phone_workflow.gd")
     if not payload is Dictionary or JSON.stringify(payload).to_utf8_buffer().size()>importer.MAX_TRANSFER_BYTES or not importer.validate_envelope(payload):
         return {"type":"ERROR","reason":"Invalid or unsupported H3 workflow transfer"}
     var filename="PHONE_WORKFLOW_"+payload.id+".json"
     var dest=incoming_dir.path_join(filename)
     var archived=processed_dir.path_join(filename) if not processed_dir.is_empty() else ""
-    var content=JSON.stringify(payload)
+    var content=JSON.stringify(payload) if raw_content.is_empty() else raw_content
     for existing in [dest,archived]:
         if not existing.is_empty() and FileAccess.file_exists(existing):
             if FileAccess.get_file_as_string(existing)!=content:return {"type":"ERROR","reason":"Workflow transfer ID already used"}

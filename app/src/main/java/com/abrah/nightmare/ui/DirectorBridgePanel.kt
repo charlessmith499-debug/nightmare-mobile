@@ -104,6 +104,23 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
         ).also { link = it }
     }
 
+    /** App startup, not panel opening, arms the low-cost receiver. */
+    fun startListening() {
+        runCatching { connection().listen() }.onFailure { message = it.message.orEmpty() }
+    }
+
+    /** First-launch OS permission only: no duplicate device selection. */
+    fun initialBluetoothPermission(): String? {
+        val app = getApplication<Application>()
+        if (!app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH)) return null
+        val needed = permissionToRequest()
+        if (needed == null) { startListening(); return null }
+        val prefs = app.getSharedPreferences("director_bluetooth_peer", 0)
+        if (prefs.getBoolean("permission_requested", false)) return null
+        prefs.edit().putBoolean("permission_requested", true).apply()
+        return needed
+    }
+
     fun permissionToRequest(): String? = try {
         val active = connection()
         if (active.hasPermission()) null else active.requiredPermission()
@@ -190,10 +207,10 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             mediaMessage = ""
             mediaBusy = false
             active.connect(address.trim())
-            message = "Connecting to the selected paired tablet. Tap Connect on the tablet first."
+            message = "Connecting to the selected paired tablet…"
         } catch (_: Exception) {
             disconnect()
-            message = "Choose the paired tablet and tap Connect on it first."
+            message = "Choose a paired tablet and make sure Nightmare Director is open."
         }
     }
 
@@ -268,7 +285,9 @@ class DirectorBridgeViewModel(application: Application) : AndroidViewModel(appli
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val payload = DirectorWorkflowTransfer.prepare(getApplication<Application>(), name, json)
-                    active.transmitWorkflow(payload)
+                    active.transmitWorkflow(payload) { percent ->
+                        main.post { if (ticket == mediaEpoch) mediaMessage = "Transmitting workflow… $percent%" }
+                    }
                     val missing = payload.getJSONArray("missing").length()
                     "Workflow delivered. Tap Receive on the tablet." +
                         if (missing > 0) " $missing source photo(s) unavailable." else ""
@@ -309,20 +328,15 @@ fun DirectorBridgePanel(
     pickupPaused: Boolean,
     onDismiss: () -> Unit,
 ) {
-    // Pairing credentials remain only in this dialog and the active session.
-    var deviceAddress by remember { mutableStateOf("") }
+    // Connect opens the paired-device list; tapping a device connects
+    // directly. Incoming connections are accepted even with this panel closed.
+    var choosing by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) bridge.discover() else bridge.permissionDenied()
+        if (granted) { bridge.startListening(); bridge.discover() } else bridge.permissionDenied()
     }
     fun discover() {
         val needed = bridge.permissionToRequest()
         if (needed != null) permission.launch(needed) else bridge.discover()
-    }
-    // Opening this opt-in bridge panel starts discovery automatically.
-    // A connected or recovering session must never be interrupted by scanning.
-    LaunchedEffect(bridge) {
-        if (!bridge.connected && bridge.state != "connecting_group" &&
-            bridge.state != "waiting_for_group") discover()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -361,31 +375,21 @@ fun DirectorBridgePanel(
                 ) { Text("Receive") }
                 Text(if (pickupPaused) "Director pickup paused. Receive stages media only; use the phone's normal Run control to resume."
                     else "The tablet owns the shot calendar and starts rendering automatically. Stop generation using the phone's normal Run controls.")
-                Text("Pair the phone and tablet in Samsung Bluetooth Settings first. On the tablet, tap Connect and select this phone, then choose the tablet here.")
-                StudioOutlinedButton(
-                    onClick = { discover() },
+                Text("Pair both devices in Android Bluetooth Settings once. With both apps open, tap Connect on either device and choose the other.")
+                StudioButton(
+                    onClick = { choosing = true; discover() },
                     enabled = !bridge.connected && bridge.state != "connecting_group" && bridge.state != "waiting_for_group",
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Refresh paired devices")
-                }
-                for (device in bridge.devices) {
-                    StudioOutlinedButton(
-                        onClick = { deviceAddress = device.address },
-                        enabled = !bridge.connected,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (deviceAddress == device.address) "${device.name} (selected)" else device.name) }
-                }
-                StudioButton(
-                    onClick = {
-                        val needed = bridge.permissionToRequest()
-                        if (needed != null) permission.launch(needed)
-                        else bridge.connect(deviceAddress)
-                    },
-                    enabled = !bridge.connected && bridge.state != "connecting_group" &&
-                        deviceAddress.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
                 ) { Text("Connect") }
+                if (choosing && !bridge.connected && bridge.state != "connecting_group" && bridge.state != "waiting_for_group") {
+                    if (bridge.devices.isEmpty()) Text("No paired devices found. Check Android Bluetooth Settings.")
+                    for (device in bridge.devices) {
+                        StudioOutlinedButton(
+                            onClick = { choosing = false; bridge.connect(device.address) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(device.name) }
+                    }
+                }
                 StudioOutlinedButton(onClick = bridge::disconnect, modifier = Modifier.fillMaxWidth()) {
                     Text("Disconnect")
                 }

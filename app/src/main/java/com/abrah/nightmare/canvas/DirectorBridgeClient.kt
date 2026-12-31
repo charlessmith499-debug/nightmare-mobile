@@ -97,7 +97,7 @@ class DirectorBridgeClient private constructor(
 
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
-        require(type in setOf("PULL", "PHONE_WORKFLOW", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "FRAME_CHUNK", "SHOT_LEASE_STATE", "CANCEL_POLL", "SHOT_CANCEL_ACK")) {
+        require(type in setOf("PULL", "PHONE_WORKFLOW", "WORKFLOW_BEGIN", "WORKFLOW_CHUNK", "WORKFLOW_COMMIT", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "ASSEMBLY_AUDIO_CHUNK", "FRAME_CHUNK", "SHOT_LEASE_STATE", "CANCEL_POLL", "SHOT_CANCEL_ACK")) {
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("bridge_version", PROTOCOL_VERSION).put("token", token).put("type", type)
@@ -107,7 +107,15 @@ class DirectorBridgeClient private constructor(
                 request.put("images", payload.getJSONArray("images"))
             } else request.put("payload", payload)
         }
-        return sendRequest(request, if (type == "PULL") MAX_QUEUED_REPLY_CHARS else MAX_CONTROL_REPLY_CHARS)
+        // Final validation includes PNG decoding and an atomic disk commit on
+        // the tablet; keep a bounded but adequate timeout for that one step.
+        val previousTimeout = socket.soTimeout
+        if (type == "WORKFLOW_COMMIT") socket.soTimeout = maxOf(previousTimeout, 90_000)
+        try {
+            return sendRequest(request, if (type == "PULL") MAX_QUEUED_REPLY_CHARS else MAX_CONTROL_REPLY_CHARS)
+        } finally {
+            if (!socket.isClosed) runCatching { socket.soTimeout = previousTimeout }
+        }
     }
 
     private fun sendRequest(request: JSONObject, maxReplyChars: Int): JSONObject {
@@ -125,10 +133,57 @@ class DirectorBridgeClient private constructor(
         }
         val line = replyBytes.toByteArray().toString(Charsets.UTF_8).trimEnd('\r')
         val reply = JSONObject(line)
-        require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED", "ASSET_CHUNK")) {
+        require(reply.optString("type") in setOf("EMPTY", "QUEUED", "ACK", "ERROR", "RECEIVED", "ASSET_CHUNK", "ASSEMBLY_AUDIO_CHUNK")) {
             "Unexpected Director reply"
         }
         return reply
+    }
+
+    /** Send a portable workflow in hash-bound resumable chunks. Each chunk
+     * has its own ACK; unrelated control exchanges can interleave safely.
+     * Recalling this method with the exact payload resumes its durable prefix. */
+    fun uploadWorkflow(payload: JSONObject, progress: (Int) -> Unit = {}): JSONObject {
+        val id = payload.getString("id")
+        require(Regex("[a-f0-9]{32}").matches(id))
+        val content = payload.toString().toByteArray(Charsets.UTF_8)
+        require(content.size in 1..24 * 1024 * 1024)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(content)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        val descriptor = JSONObject().put("id", id).put("sha256", hash).put("bytes", content.size)
+        fun acknowledged(reply: JSONObject, kind: String): Int {
+            check(reply.optString("type") == "ACK" && reply.optString("for") == kind &&
+                reply.optString("id") == id && reply.optString("sha256") == hash &&
+                (reply.opt("bytes") as? Number)?.toDouble() == content.size.toDouble()) {
+                reply.optString("reason", "Director did not acknowledge $kind")
+            }
+            val offset = reply.opt("next_offset") as? Number ?: error("Invalid workflow acknowledgement")
+            val next = offset.toDouble()
+            check(next.isFinite() && next == next.toInt().toDouble() && next in 0.0..content.size.toDouble())
+            val n = next.toInt()
+            check(n == content.size || n % DirectorMediaTransfer.CHUNK_BYTES == 0)
+            return n
+        }
+        val begin = exchange("WORKFLOW_BEGIN", descriptor)
+        var offset = acknowledged(begin, "WORKFLOW_BEGIN")
+        progress((offset.toLong() * 100 / content.size).toInt().coerceAtMost(99))
+        if (begin.optBoolean("complete")) {
+            check(offset == content.size)
+            progress(100)
+            return begin
+        }
+        while (offset < content.size) {
+            val end = minOf(offset + DirectorMediaTransfer.CHUNK_BYTES, content.size)
+            val part = java.util.Base64.getEncoder().encodeToString(content.copyOfRange(offset, end))
+            val next = JSONObject(descriptor.toString()).put("offset", offset).put("base64", part)
+            val ack = acknowledged(exchange("WORKFLOW_CHUNK", next), "WORKFLOW_CHUNK")
+            check(ack >= end) { "Director did not retain the workflow chunk" }
+            offset = ack
+            progress((offset.toLong() * 100 / content.size).toInt().coerceAtMost(99))
+        }
+        val committed = exchange("WORKFLOW_COMMIT", descriptor)
+        check(acknowledged(committed, "WORKFLOW_COMMIT") == content.size && committed.optBoolean("complete"))
+        progress(100)
+        return committed
     }
 
     fun pull(): JSONObject = exchange("PULL")

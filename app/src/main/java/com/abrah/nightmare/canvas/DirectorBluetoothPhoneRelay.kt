@@ -70,7 +70,18 @@ internal class DirectorBluetoothPhoneRelay(private val context: Context, private
 
     /** Called once on the phone's I/O worker, before publishing a session. */
     fun start(): String {
-        val (first, shared) = openRadio()
+        val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+        var prepared: Pair<BluetoothSocket, String>? = null
+        var failure: Exception? = null
+        while (!closed && prepared == null) {
+            try { prepared = openRadio() }
+            catch (e: Exception) {
+                failure = e
+                if (closed || System.nanoTime() >= limit) break
+                Thread.sleep(750)
+            }
+        }
+        val (first, shared) = prepared ?: throw (failure ?: java.io.IOException("Bluetooth connection cancelled"))
         token = shared
         synchronized(guard) {
             check(!closed)
@@ -87,6 +98,7 @@ internal class DirectorBluetoothPhoneRelay(private val context: Context, private
         try {
             while (!closed) {
                 val local = listener.accept()
+                local.tcpNoDelay = true
                 synchronized(guard) {
                     if (closed) { local.close(); return }
                     tcp = local

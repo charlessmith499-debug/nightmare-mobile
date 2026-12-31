@@ -388,6 +388,35 @@ class DirectorMediaTransferTest {
                 if (line.contains("DIRECTOR_LOOPBACK_READY")) break
             }
             val pairing = """{"bridge_version":1,"transport":"wifi_direct","host":"127.0.0.1","port":47651,"token":"loopback-fixture-123"}"""
+            // Interrupted actual phone-to-tablet workflow upload. Resume
+            // through the production client without pulling/rendering a shot.
+            val graph = JSONObject("""{"format":2,"nodes":[{"id":"p","type":"core.prompt","params":{"prompt":""},"inputs":{}},{"id":"h3","type":"h3.sample","params":{},"inputs":{"prompt":"p:prompt"}}]}""")
+            graph.getJSONArray("nodes").getJSONObject(0).getJSONObject("params")
+                .put("prompt", "Walk forward. ".repeat(7000))
+            val workflow = JSONObject().put("version", 1).put("id", "ab".repeat(16))
+                .put("name", "Interrupted workflow").put("graph", graph)
+                .put("images", JSONArray()).put("missing", JSONArray())
+            val content = workflow.toString().toByteArray(Charsets.UTF_8)
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(content)
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            val descriptor = JSONObject().put("id", workflow.getString("id"))
+                .put("sha256", digest).put("bytes", content.size)
+            val chunkSize = DirectorMediaTransfer.CHUNK_BYTES
+            DirectorBridgeClient.connect(pairing).use { client ->
+                assertEquals(0, client.exchange("WORKFLOW_BEGIN", descriptor).getInt("next_offset"))
+                val first = JSONObject(descriptor.toString()).put("offset", 0)
+                    .put("base64", Base64.getEncoder().encodeToString(content.copyOfRange(0, chunkSize)))
+                assertEquals(chunkSize, client.exchange("WORKFLOW_CHUNK", first).getInt("next_offset"))
+            }
+            DirectorBridgeClient.connect(pairing).use { client ->
+                val progress = mutableListOf<Int>()
+                assertTrue(client.uploadWorkflow(workflow) { progress.add(it) }.getBoolean("complete"))
+                assertTrue(progress.first() > 0)
+                assertEquals(100, progress.last())
+                assertTrue(client.uploadWorkflow(workflow).getBoolean("complete"))
+            }
+            val filename = "PHONE_WORKFLOW_" + workflow.getString("id") + ".json"
+            assertArrayEquals(content, directory.walk().single { it.name == filename }.readBytes())
             val result = JSONObject().put("type","SHOT_COMPLETE").put("version",1).put("project_id","p")
                 .put("shot_id","shot_0001").put("revision",2).put("clip_uri","phone://clip")
                 .put("ending_frames", JSONArray().put("end.png"))
