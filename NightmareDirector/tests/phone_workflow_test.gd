@@ -22,6 +22,49 @@ func _run():
     image.fill(Color.BLUE)
     var bytes=image.save_png_to_buffer()
     var packet={"version":1,"id":"0123456789abcdef0123456789abcdef","name":"Saved tango","graph":graph,"images":[{"node":"ref","base64":Marshalls.raw_to_base64(bytes),"sha256":Importer.digest(bytes)},{"node":"environment","base64":Marshalls.raw_to_base64(bytes),"sha256":Importer.digest(bytes)}],"missing":[]}
+    # Simulate an interrupted authenticated Bluetooth transfer. The tablet
+    # must preserve the durable chunk prefix across a new bridge instance,
+    # reject conflicting retries and commit the exact original bytes.
+    var resumed=packet.duplicate(true)
+    resumed.id="abcdef0123456789abcdef0123456789"
+    resumed.graph.nodes[0].params.prompt=prompt+"\\n"+("Long-running shot detail. ".repeat(4500))
+    var encoded=JSON.stringify(resumed).to_utf8_buffer()
+    var descriptor={"id":resumed.id,"sha256":Importer.digest(encoded),"bytes":encoded.size()}
+    var staging=Bridge.new()
+    staging.incoming_dir="user://workflow_resume_test"
+    staging.processed_dir=""
+    DirAccess.make_dir_recursive_absolute(staging.incoming_dir)
+    var partial=staging._workflow_partial(descriptor)
+    DirAccess.remove_absolute(partial)
+    DirAccess.remove_absolute(partial+".meta")
+    DirAccess.remove_absolute(staging.incoming_dir.path_join("PHONE_WORKFLOW_"+resumed.id+".json"))
+    assert(encoded.size()>staging.Media.CHUNK_BYTES)
+    assert(staging._workflow_begin(descriptor).next_offset==0)
+    var chunk_size=staging.Media.CHUNK_BYTES
+    var first={"id":resumed.id,"sha256":descriptor.sha256,"bytes":encoded.size(),"offset":0,"base64":Marshalls.raw_to_base64(encoded.slice(0,chunk_size))}
+    assert(staging._workflow_chunk(first).next_offset==chunk_size)
+    var reconnected=Bridge.new()
+    reconnected.incoming_dir=staging.incoming_dir
+    reconnected.processed_dir=""
+    assert(reconnected._workflow_begin(descriptor).next_offset==chunk_size)
+    assert(reconnected._workflow_chunk(first).next_offset==chunk_size)
+    var conflicting=first.duplicate(true)
+    var corrupted=encoded.slice(0,chunk_size)
+    corrupted[0]=corrupted[0]^1
+    conflicting.base64=Marshalls.raw_to_base64(corrupted)
+    assert(reconnected._workflow_chunk(conflicting).type=="ERROR")
+    var offset=chunk_size
+    while offset<encoded.size():
+        var end=mini(offset+chunk_size,encoded.size())
+        var part={"id":resumed.id,"sha256":descriptor.sha256,"bytes":encoded.size(),"offset":offset,"base64":Marshalls.raw_to_base64(encoded.slice(offset,end))}
+        assert(reconnected._workflow_chunk(part).next_offset==end)
+        offset=end
+    assert(reconnected._workflow_commit(descriptor).complete)
+    assert(reconnected._workflow_begin(descriptor).complete)
+    assert(reconnected._workflow_commit(descriptor).complete)
+    assert(FileAccess.get_sha256(staging.incoming_dir.path_join("PHONE_WORKFLOW_"+resumed.id+".json"))==descriptor.sha256)
+    DirAccess.remove_absolute(staging.incoming_dir.path_join("PHONE_WORKFLOW_"+resumed.id+".json"))
+    print("DIRECTOR_BLUETOOTH_WORKFLOW_RESUME_AND_IDEMPOTENT_COMMIT_PASSED")
     assert(Importer.validate_envelope(packet))
     assert(Importer.validate_envelope(JSON.parse_string(JSON.stringify(packet))))
     var bad=packet.duplicate(true);bad.images[0].sha256="wrong"
