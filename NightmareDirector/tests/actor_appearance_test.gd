@@ -69,6 +69,9 @@ func _run():
     # double does expose its own methods, so enforce this native ABI rule
     # separately instead of letting the test double conceal a production bug.
     var editor_source=FileAccess.get_file_as_string("res://scene_editor.gd")
+    # Ambiguous atlas body slots must not fabricate an unrequested shirt.
+    assert(not editor_source.contains('display.top=cut if not cut.is_empty() else "shirt"'))
+    assert(editor_source.contains('if not display.has("top") and not cut.is_empty():'))
     assert(not editor_source.contains('wifi_direct.has_method("pick_android_file")'))
     assert(not editor_source.contains('wifi_direct.has_method("save_android_file")'))
     assert(not editor_source.contains('wifi_direct.has_method("analyse_director_character_views")'))
