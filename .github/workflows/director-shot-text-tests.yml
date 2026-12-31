@@ -94,6 +94,14 @@ jobs:
           grep -F DIRECTOR_TOUCH_SURFACE_DROP_REPOSITION_PASSED /tmp/director_touch.log
           grep -F DIRECTOR_TOUCH_IMPORTED_SURFACE_DROP_PASSED /tmp/director_touch.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_touch.log; then exit 1; fi
+      - name: Verify reachable tablet menus, slider controls, floor drag and real photo Apply input
+        run: |
+          set -euo pipefail
+          timeout 90s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/tablet_control_access_test.gd 2>&1 | tee /tmp/director_tablet_controls.log
+          grep -F DIRECTOR_REAL_CONTROL_SCROLL_LAYOUT_PASSED /tmp/director_tablet_controls.log
+          grep -F DIRECTOR_FLOOR_DRAG_AND_SLIDER_REGRESSION_PASSED /tmp/director_tablet_controls.log
+          grep -F DIRECTOR_PHOTO_ASSIGNMENT_APPLY_BUTTON_PASSED /tmp/director_tablet_controls.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_tablet_controls.log; then exit 1; fi
       - name: Run isolated shot camera selection and aspect regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/shot_camera_test.gd
       - name: Run Director checkpoint persistence and recovery regressions

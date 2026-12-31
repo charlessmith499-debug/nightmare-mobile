@@ -143,32 +143,34 @@ func _run() -> void:
                 assert(layout.stage.size.x>=safe_rect.size.x*.45)
             else:
                 assert(layout.stage.size.y>=safe_rect.size.y*.40)
-    # Tablet field feedback supersedes the old long scrolling action list.
-    # One tab opens one group; all bridge commands are adjacent and reachable.
+    # All tools remains available, and selecting a category exposes every
+    # relevant action without hiding unrelated groups behind tiny tabs.
     var extras=editor.find_child("AdditionalEditorTools",true,false)
-    assert(extras is VBoxContainer and not extras.visible)
-    for group in ["Project","Scene","Bluetooth","Shots","Imports"]:
-        assert(labels[group].is_visible_in_tree())
+    assert(extras is VBoxContainer and extras.visible)
+    assert(editor.tools_tabs.item_count==6)
     for action in ["Add actor","Add scene","Props","Camera","Lock joint"]:
         assert(labels[action].is_visible_in_tree())
-    labels["Bluetooth"].pressed.emit()
+    editor.tools_tabs.select(3)
+    editor.tools_tabs.item_selected.emit(3)
     for action in ["Connect","Disconnect","Transmit","Receive"]:
         assert(labels[action].is_visible_in_tree())
         assert(labels[action].get_parent()==editor.find_child("ConnectionTools",true,false))
     assert(not labels["Add actor"].is_visible_in_tree())
-    labels["Project"].pressed.emit()
+    editor.tools_tabs.select(1)
+    editor.tools_tabs.item_selected.emit(1)
     for action in ["New","Open","Save","Recover","Backup ZIP"]:
         assert(labels[action].is_visible_in_tree())
     assert(not labels["Connect"].is_visible_in_tree())
-    labels["Imports"].pressed.emit()
+    editor.tools_tabs.select(5)
+    editor.tools_tabs.item_selected.emit(5)
     assert(extras.visible)
+    assert(labels["Import GLB"].visible and labels["Import Object"].visible)
+    editor.tools_tabs.select(2)
+    editor.tools_tabs.item_selected.emit(2)
     assert(editor.actor_menu.is_visible_in_tree())
     assert(editor.prop_menu.is_visible_in_tree())
-    labels["Imports"].pressed.emit()
-    assert(not extras.visible)
-    labels["Scene"].pressed.emit()
     assert(editor.actor_menu.get_parent()==editor.prop_menu.get_parent())
-    assert(editor.actor_menu.get_parent().get_parent() is VBoxContainer)
+    editor._show_tool_group(0)
     # Collapsing both panels must really release touchable viewport space.
     editor._toggle_tools()
     editor._toggle_controls()
