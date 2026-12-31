@@ -84,6 +84,15 @@ func _run():
     assert(official_timeline.shots.size()==2 and official_timeline.shots[1].action=="Dance.")
     assert(official_timeline.music=="Tango" and official_timeline.ambience=="Snow falling")
     assert(official_timeline.summary.contains("Both actors stay in frame."))
+    # A legacy prompt with a broken shot header must still arrive as an
+    # editable shot rather than losing the entire received workflow.
+    var legacy=graph.duplicate(true)
+    legacy.nodes[0].params.prompt="summary: Keep the dancer in frame.\\ndetailed_description:\\n[Shot 1] Approach.\\n[Shot 1] Turn.\\nnon_diegetic_music: Tango"
+    var legacy_timeline=Timeline.new()
+    assert(Importer.populate(legacy_timeline,legacy,editor.snapshot()))
+    assert(not legacy_timeline.shots.is_empty())
+    assert(legacy_timeline.original_pasted_text==legacy.nodes[0].params.prompt)
+    print("DIRECTOR_LEGACY_WORKFLOW_FALLBACK_PASSED")
     assert(Importer.photo_label(graph,"ref").begins_with("Character 1"))
     DirAccess.remove_absolute(archive)
     DirAccess.remove_absolute(bridge.processed_dir.path_join(name))
