@@ -48,6 +48,16 @@ func _run():
     for count in edges.values():assert(count==2)
     var arrays=mesh.surface_get_arrays(0)
     var atlas=mesh.surface_get_material(0).albedo_texture.get_image()
+    # A reconstructed object must not acquire black seams where adjacent
+    # view tiles meet; all four tile gutters repeat the real edge colors.
+    for role in Multi.ROLES:
+        var index=Multi.ROLES.find(role)
+        var start=Vector2i(index%2,index/2)*(Multi.TILE+2*Multi.PAD)+Vector2i(Multi.PAD,Multi.PAD)
+        var expected={"front":Color.RED,"back":Color.BLUE,"left":Color.GREEN,"right":Color.YELLOW}[role]
+        assert(atlas.get_pixelv(start-Vector2i.ONE).is_equal_approx(expected))
+        assert(atlas.get_pixelv(start+Vector2i(Multi.TILE,Multi.TILE)).is_equal_approx(expected))
+        assert(atlas.get_pixelv(start+Vector2i(-1,Multi.TILE/2)).is_equal_approx(expected))
+    print("DIRECTOR_MULTIVIEW_TEXTURE_SEAMS_PASSED")
     var colors={}
     for uv in arrays[Mesh.ARRAY_TEX_UV]:
         var px=Vector2i(uv*Vector2(atlas.get_size()))
