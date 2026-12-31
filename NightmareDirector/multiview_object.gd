@@ -145,19 +145,6 @@ static func build(observations: Dictionary,grid: int=GRID,tile_size: int=TILE) -
     # camera tilt or incorrect role assignment; do not invent geometry.
     if maxf(views.front.aspect,views.back.aspect)/minf(views.front.aspect,views.back.aspect)>1.35:return null
     if maxf(views.left.aspect,views.right.aspect)/minf(views.left.aspect,views.right.aspect)>1.35:return null
-    # A high-detail silhouette (holes, handles, narrow legs) requires more
-    # carving samples than a box. Adapt the lattice to the actual masks,
-    # not to a fixed object category, while retaining the memory cap.
-    var edge_count=0
-    for role in ROLES:
-        var matte: Image=views[role].mask
-        for y in range(1,127):
-            for x in range(1,127):
-                var inside=matte.get_pixel(x,y).r>=.5
-                if inside!=(matte.get_pixel(x+1,y).r>=.5):edge_count+=1
-                if inside!=(matte.get_pixel(x,y+1).r>=.5):edge_count+=1
-    if edge_count>1250:grid=maxi(grid,80)
-    elif edge_count>850:grid=maxi(grid,68)
     var height=.9/maxf(1.0,maxf((views.front.aspect+views.back.aspect)*.5,(views.left.aspect+views.right.aspect)*.5))
     var width=height*(views.front.aspect+views.back.aspect)*.5
     var depth=height*(views.left.aspect+views.right.aspect)*.5
