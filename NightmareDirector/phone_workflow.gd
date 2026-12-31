@@ -111,10 +111,26 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
     gender.compile("(?i)\\b(woman|female|man|male)\\b")
     var garment=RegEx.new()
     garment.compile("(?i)\\b(?:(white|black|blue|red|gray|grey|green|brown|navy|pink)\\s+)?(t-shirt|t shirt|hoodie|shirt|jeans|pants|trousers|sneakers|shoes)\\b")
-    var seen={}
+    var candidates: Array[Dictionary]=[]
     for match in actor_pattern.search_all(definitions):
-        var subject=match.get_string(1).to_upper()
-        var description=match.get_string(2)
+        candidates.append({"subject":match.get_string(1).to_upper(),"description":match.get_string(2)})
+    # Only infer unnamed actors from explicit singular introductions. Do not
+    # count repeated mentions across shots or infer gender from a name.
+    if candidates.is_empty() and definitions.strip_edges().is_empty():
+        var introduction=RegEx.new()
+        introduction.compile("(?i)\\b(?:a|one)\\s+(?:(?:young|adult|slim|muscular)\\s+)?(woman|man|female dancer|male dancer)\\b[^.!;\\n]*")
+        var prose=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt))
+        var introduced={}
+        for match in introduction.search_all(prose):
+            var body_name=match.get_string(1).to_lower()
+            var category="female" if body_name in ["woman","female dancer"] else "male"
+            if introduced.has(category):continue
+            introduced[category]=true
+            candidates.append({"subject":"S"+str(candidates.size()+1),"description":match.get_string()})
+    var seen={}
+    for candidate in candidates:
+        var subject: String=candidate.subject
+        var description: String=candidate.description
         var body=gender.search(description)
         if body==null or seen.has(subject) or draft.items.size()>=32:continue
         seen[subject]=true
@@ -132,7 +148,7 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
     var prop_pattern=RegEx.new()
     prop_pattern.compile("(?i)\\b(nightstand|candle|bed|chair|table|couch|baseball bat|spatula|floor lamp)\\b")
     var props={}
-    for match in prop_pattern.search_all(str(sections.get("detailed_description",spec.prompt))):
+    for match in prop_pattern.search_all((str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt)))):
         var name=match.get_string().to_lower()
         if props.has(name) or draft.items.size()>=32:continue
         props[name]=true
