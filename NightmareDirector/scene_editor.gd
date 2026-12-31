@@ -5555,19 +5555,63 @@ func _master_h3_prompt():
     editor.text=timeline.original_pasted_text
     dialog.add_child(editor);add_child(dialog)
     dialog.confirmed.connect(func():
-        var result=H3PromptImport.apply(timeline,editor.text,snapshot())
-        if not result.ok:
-            _message(result.error)
-        else:
-            _refresh_shots()
-            if not save_scene():
-                _message("H3 sections imported, but automatic project recovery save failed.")
-            else:
-                _message("Updated "+str(result.sections.size())+" H3 sections and "+str(result.shots)+" numbered shots. Existing pose guides retained.")
+        _apply_master_prompt(editor.text)
         dialog.queue_free()
     )
     dialog.canceled.connect(dialog.queue_free)
     dialog.popup_centered_ratio(.9)
+
+# A complete prompt on a new, empty stage constructs editable actors and
+# furnishings before the first shot is captured. Existing projects, guides
+# and manual poses always use the non-destructive text update path.
+func _apply_master_prompt(source: String) -> bool:
+    _commit_fields()
+    var before=snapshot()
+    var draft=before
+    var sections=H3PromptImport.split_sections(source)
+    if timeline.shots.is_empty() and before.items.is_empty() and sections.has("detailed_description"):
+        draft=PhoneWorkflow.draft_prompt(source,before)
+    if draft.items.is_empty() or draft==before:
+        var result=H3PromptImport.apply(timeline,source,before)
+        if not result.ok:
+            _message(result.error)
+            return false
+        _refresh_shots()
+        if not save_scene():
+            _message("H3 sections imported, but automatic project recovery save failed.")
+        else:
+            _message("Updated "+str(result.sections.size())+" H3 sections and "+str(result.shots)+" numbered shots. Existing pose guides retained.")
+        return true
+    if exchange_manifest.get("schedule","")=="running" or capturing or guide_batch_active or not photo_analysis_job.is_empty():
+        _message("Finish existing work before drafting a scene.")
+        return false
+    # Parse into an independent timeline before touching the stage. Rejected
+    # shot numbering or an unavailable mesh must not replace editable state.
+    var candidate=Timeline.new()
+    if not candidate.from_dict(timeline.to_dict()):return false
+    var result=H3PromptImport.apply(candidate,source,draft)
+    if not result.ok:
+        _message(result.error)
+        return false
+    if result.shots==0:
+        _message("Add numbered shots to construct a draft scene.")
+        return false
+    if not restore_snapshot(draft):
+        restore_snapshot(before)
+        _message("Could not construct the draft scene; previous project retained.")
+        return false
+    frame_all()
+    var built=snapshot()
+    for shot in candidate.shots:
+        shot.start=built.duplicate(true)
+        shot.end=built.duplicate(true)
+    timeline=candidate
+    _refresh_shots()
+    if not save_scene():
+        _message("Draft scene created, but automatic project recovery save failed.")
+    else:
+        _message("Created "+str(draft.items.size())+" editable scene items and "+str(result.shots)+" shots. Review draft positions and assign character photos before rendering.")
+    return true
 
 func _h3_sections():
     _commit_fields()
@@ -6122,7 +6166,7 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
     scene.background=""
     scene.studio=Studio.defaults(false)
     scene.next_id=1
-    scene.shot_camera.erase("track")
+    scene.shot_camera={"position":[0,2,5],"rotation":[-rad_to_deg(atan(0.2)),0,0],"fov":39}
     var photos=[]
     for image in payload.get("images",[]):
         var asset=_store_asset(Marshalls.base64_to_raw(image.base64),"png")
@@ -6142,6 +6186,11 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         return
     var project={"schema":3,"project_id":_new_project_id(),"scene":scene,"timeline":candidate.to_dict(),"soundtrack":""}
     if not _apply_loaded_project(project,false):return
+    frame_all()
+    var built=snapshot()
+    for shot in timeline.shots:
+        shot.start=built.duplicate(true)
+        shot.end=built.duplicate(true)
     if not save_scene():
         _message("Workflow opened but recovery save failed; received file retained.")
         return

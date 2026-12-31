@@ -153,6 +153,75 @@ func _run():
     group_scene.items[0].position=[3,0,2]
     assert(Importer.draft_scene(group_graph,group_scene,[])==group_scene)
     print("DIRECTOR_CANDLE_SCENE_DRAFT_PASSED")
+    # A fresh tablet project can construct geometry directly from a pasted
+    # master prompt without needing an invented graph or a phone transfer.
+    editor._new_project()
+    var local_prompt="subject_definitions:\nS2: woman wearing a white hoodie and blue jeans.\nS1: muscular man wearing a black hoodie and blue jeans.\nsummary: A bedroom with a candle on the nightstand, a floor lamp and a baseball bat.\nretention_analysis: Retain identities.\ndetailed_description:\n[Shot 1] S1 approaches S2.\n[Shot 2] S2 turns.\noverall_soundscape: Quiet room.\nnon_diegetic_music: None."
+    var blank=editor.snapshot()
+    var invalid=local_prompt.replace("[Shot 2]","[Shot 1]")
+    assert(not editor._apply_master_prompt(invalid))
+    assert(editor.items.is_empty() and editor.timeline.shots.is_empty() and editor.snapshot()==blank)
+    assert(editor._apply_master_prompt(local_prompt))
+    assert(editor.timeline.shots.size()==2 and editor.timeline.original_pasted_text==local_prompt)
+    assert(editor.items.size()==7)
+    assert(editor.items[0].id=="actor_s1" and editor.items[1].id=="actor_s2")
+    var lead=editor._find("actor_s1")
+    var follower=editor._find("actor_s2")
+    assert(lead.preset=="muscular_man" and follower.preset=="slim_woman")
+    assert(lead.wardrobe.top=="black hoodie" and follower.wardrobe.top=="white hoodie")
+    assert(is_equal_approx(lead.node.position.x,-0.6) and is_equal_approx(follower.node.position.x,0.6))
+    var lamp=editor._find("prop_floor_lamp")
+    var bat=editor._find("prop_baseball_bat")
+    assert(lamp.preset=="Floor lamp" and bat.preset=="Baseball bat")
+    var candle=editor._find("prop_candle")
+    var nightstand=editor._find("prop_nightstand")
+    assert(is_equal_approx(candle.node.position.y,0.61))
+    assert(is_equal_approx(candle.node.position.x,nightstand.node.position.x) and is_equal_approx(candle.node.position.z,nightstand.node.position.z))
+    var opening=editor.snapshot()
+    for shot in editor.timeline.shots:
+        assert(shot.start==opening and shot.end==opening)
+    var local_saved=editor._read_saved_project(editor._project_save_path())
+    assert(local_saved.scene.items.size()==7 and local_saved.timeline.shots.size()==2)
+    # Explicit manual changes and stable identities survive subsequent pastes.
+    lead.node.position=Vector3(-2,0,1)
+    var changed=editor.snapshot()
+    assert(editor.timeline.set_boundary(0,"start",changed,""))
+    var before_edit=editor.timeline.shots[0].start.duplicate(true)
+    assert(editor._apply_master_prompt(local_prompt.replace("approaches","greets")))
+    assert(editor.timeline.shots[0].action=="S1 greets S2.")
+    assert(editor.timeline.shots[0].start==before_edit)
+    assert(editor._find("actor_s1").node.position==Vector3(-2,0,1))
+    assert(editor.items.size()==7)
+    var mixed=Importer.draft_prompt("summary: A muscular adult man wearing a black hoodie and a woman wearing a white hoodie in a dining room.",{"items":[]})
+    assert(mixed.items.size()==4)
+    assert(mixed.items[0].preset=="muscular_man" and mixed.items[0].wardrobe.top=="black hoodie")
+    assert(mixed.items[1].preset=="slim_woman" and mixed.items[1].wardrobe.top=="white hoodie")
+    var unassigned=Importer.draft_prompt("subject_definitions:\nS1: woman without a shirt.\nS2: dancer.",{"items":[]})
+    assert(unassigned.items.size()==1 and not unassigned.items[0].wardrobe.has("top"))
+    print("DIRECTOR_LOCAL_PROMPT_SCENE_CONSTRUCTION_PASSED")
+    # A new received workflow must not inherit an unrelated shot camera.
+    # Two explicitly mapped reference images follow the numbered subjects,
+    # even when the subject declarations are written in reverse order.
+    var pair=packet.duplicate(true)
+    pair.name="Two actor references"
+    pair.graph.nodes[0].params.prompt="subject_definitions:\nS2: woman wearing a white hoodie.\nS1: muscular man wearing a black hoodie.\ndetailed_description:\n[Shot 1] Approach.\n[Shot 2] Dance."
+    pair.graph.nodes[3].inputs.erase("reference_environment")
+    pair.graph.nodes[3].inputs.reference_character_2="environment:image"
+    var other=Image.create_empty(64,64,false,Image.FORMAT_RGBA8)
+    other.fill(Color.RED)
+    var other_bytes=other.save_png_to_buffer()
+    pair.images[1].base64=Marshalls.raw_to_base64(other_bytes)
+    pair.images[1].sha256=Importer.digest(other_bytes)
+    editor.render_camera.position=Vector3(8,9,10)
+    editor._open_phone_workflow(pair)
+    assert(editor.items.size()==2 and editor.snapshot().background=="")
+    assert(editor._find("actor_s1").reference==editor.timeline.source_workflow.photos[0].asset)
+    assert(editor._find("actor_s2").reference==editor.timeline.source_workflow.photos[1].asset)
+    assert(editor._find("actor_s1").reference!=editor._find("actor_s2").reference)
+    assert(editor.render_camera.position==Vector3(0,2,5))
+    assert(editor.timeline.shots[0].start.shot_camera.position==[0.0,2.0,5.0])
+    assert(editor.timeline.shots[1].start.items==editor.snapshot().items)
+    print("DIRECTOR_DRAFT_REFERENCE_AND_CAMERA_PASSED")
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
     simple.nodes[0].params.prompt="Walk forward."

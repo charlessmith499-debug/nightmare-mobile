@@ -101,9 +101,20 @@ static func sections_of(source: String) -> Dictionary:
 static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> Dictionary:
     var spec=describe(graph)
     if spec.is_empty():return scene
+    var references={}
+    for photo in photos:
+        for role in spec.roles.get(photo.node,[]):
+            if role=="reference":references["S1"]=photo.asset
+            elif role=="reference_character_2":references["S2"]=photo.asset
+    return draft_prompt(spec.prompt,scene,references)
+
+# Shared scene construction for the phone importer and the tablet's own
+# master-prompt editor. Reference assignments are explicit subject IDs, never
+# position-based guesses; an occupied stage is never automatically replaced.
+static func draft_prompt(prompt: String, scene: Dictionary, references: Dictionary={}) -> Dictionary:
     var draft=scene.duplicate(true)
     if not draft.get("items",[]).is_empty():return draft
-    var sections=sections_of(spec.prompt)
+    var sections=sections_of(prompt)
     var definitions=str(sections.get("subject_definitions",""))
     var actor_pattern=RegEx.new()
     actor_pattern.compile("(?im)^\\s*(S[1-9][0-9]*)\\s*(?::|=| is )\\s*(.+)$")
@@ -114,29 +125,44 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
     var candidates: Array[Dictionary]=[]
     for match in actor_pattern.search_all(definitions):
         candidates.append({"subject":match.get_string(1).to_upper(),"description":match.get_string(2)})
-    # Only infer unnamed actors from explicit singular introductions. Do not
-    # count repeated mentions across shots or infer gender from a name.
+    # Infer unnamed actors only from explicit introductions. Consider all
+    # introductions in reading order, including mixed-gender groups.
     if candidates.is_empty() and definitions.strip_edges().is_empty():
         var introduction=RegEx.new()
-        introduction.compile("(?i)\\b(?:a|one)\\s+(?:(?:young|adult|slim|muscular)\\s+)?(woman|man|female dancer|male dancer)\\b[^.!;\\n]*")
-        var prose=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt))
-        var introduced={}
+        introduction.compile("(?i)\\b(?:a|one)\\s+(?:(?:young|adult|slim|muscular|older)\\s+)*(woman|man|female dancer|male dancer)\\b")
+        var prose=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt))
+        var introductions: Array[Dictionary]=[]
+        for match in introduction.search_all(prose):
+            var category="female" if match.get_string(1).to_lower() in ["woman","female dancer"] else "male"
+            introductions.append({"offset":match.get_start(),"end":match.get_end(),"category":category,"count":1,"description":match.get_string()})
         var groups=RegEx.new()
         groups.compile("(?i)\\b(two|three|four|[2-4])\\s+(women|men|female dancers|male dancers)\\b")
         for group in groups.search_all(prose):
             var category="female" if group.get_string(2).to_lower() in ["women","female dancers"] else "male"
-            if introduced.has(category):continue
-            introduced[category]=true
             var count_word=group.get_string(1).to_lower()
             var count=int({"two":2,"three":3,"four":4}.get(count_word,count_word.to_int()))
-            for i in range(count):
-                candidates.append({"subject":"S"+str(candidates.size()+1),"description":category})
-        for match in introduction.search_all(prose):
-            var body_name=match.get_string(1).to_lower()
-            var category="female" if body_name in ["woman","female dancer"] else "male"
-            if introduced.has(category):continue
-            introduced[category]=true
-            candidates.append({"subject":"S"+str(candidates.size()+1),"description":match.get_string()})
+            introductions.append({"offset":group.get_start(),"end":group.get_end(),"category":category,"count":count,"description":category})
+        introductions.sort_custom(func(a,b):return a.offset<b.offset)
+        var introduced={}
+        for i in range(introductions.size()):
+            var entry=introductions[i]
+            if introduced.has(entry.category):continue
+            introduced[entry.category]=true
+            var description=entry.description
+            # Do not absorb the other actor's wardrobe, or descriptions
+            # from later sentences/shots, when deriving a singular actor.
+            if entry.count==1:
+                var limit=introductions[i+1].offset if i+1<introductions.size() else prose.length()
+                var tail=prose.substr(entry.end,limit-entry.end)
+                var stop=RegEx.new()
+                stop.compile("[.;!\\n]")
+                var boundary=stop.search(tail)
+                if boundary!=null:tail=tail.left(boundary.get_start())
+                description+=tail
+            for j in range(entry.count):
+                candidates.append({"subject":"S"+str(candidates.size()+1),"description":description})
+    # Stable, numbered identities irrespective of declaration ordering.
+    candidates.sort_custom(func(a,b):return int(a.subject.substr(1))<int(b.subject.substr(1)))
     var seen={}
     for candidate in candidates:
         var subject: String=candidate.subject
@@ -146,27 +172,33 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
         seen[subject]=true
         var preset="slim_woman" if body.get_string(1).to_lower() in ["woman","female"] else ("muscular_man" if "muscular" in description.to_lower() else "slim_man")
         var wardrobe={}
+        var negative=RegEx.new()
+        negative.compile("(?i)\\b(?:no|without|not wearing|not in)\\s+(?:a |an |the )?$")
         for clothing in garment.search_all(description):
+            if negative.search(description.left(clothing.get_start()))!=null:continue
             var noun=clothing.get_string(2).to_lower()
             var field="bottom" if noun in ["jeans","pants","trousers"] else ("footwear" if noun in ["sneakers","shoes"] else "top")
             wardrobe[field]=clothing.get_string().to_lower()
-        var reference=""
-        var role="reference" if subject=="S1" else ("reference_character_2" if subject=="S2" else "")
-        for photo in photos:
-            if role!="" and role in spec.roles.get(photo.node,[]):reference=photo.asset
+        var reference=str(references.get(subject,""))
         draft.items.append({"id":"actor_"+subject.to_lower(),"kind":"actor","preset":preset,"label":subject,"subject":subject,"position":[float(draft.items.size())*1.2,0,0],"rotation":[0,0,0],"scale":1.0,"reference":reference,"wardrobe":wardrobe})
+    # Center the actors as a group so an opening camera is not dominated
+    # by empty stage. Keep their independent stable transforms editable.
+    var actor_count=draft.items.size()
+    for i in range(actor_count):
+        draft.items[i].position[0]=(float(i)-float(actor_count-1)*0.5)*1.2
     var prop_pattern=RegEx.new()
     prop_pattern.compile("(?i)\\b(nightstand|candle|bed|chair|table|couch|baseball bat|spatula|floor lamp)\\b")
     var props={}
-    for match in prop_pattern.search_all((str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt)))):
+    for match in prop_pattern.search_all((str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt)))):
         var name=match.get_string().to_lower()
         if props.has(name) or draft.items.size()>=32:continue
         props[name]=true
-        var preset=name.capitalize()
+        # These strings must match the actual editor's built-in presets.
+        var preset=name.capitalize() if name not in ["baseball bat","floor lamp"] else ("Baseball bat" if name=="baseball bat" else "Floor lamp")
         draft.items.append({"id":"prop_"+name.replace(" ","_"),"kind":"prop","preset":preset,"label":preset,"position":[2.0+float(props.size()-1)*0.8,0,-1.0],"rotation":[0,0,0],"scale":1.0})
     # Furnish recognized settings using editable primitives only. Never
     # fabricate an environment photograph or overwrite imported scenery.
-    var context=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt))
+    var context=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt))
     var bedroom=RegEx.new()
     bedroom.compile("(?i)\\bbedroom\\b")
     if bedroom.search(context)!=null and not props.has("bed") and draft.items.size()<32:
@@ -178,7 +210,43 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
             draft.items.append({"id":"prop_table","kind":"prop","preset":"Table","label":"Table","position":[0,0,-2.0],"rotation":[0,0,0],"scale":1.0})
         if not props.has("chair") and draft.items.size()<32:
             draft.items.append({"id":"prop_chair","kind":"prop","preset":"Chair","label":"Chair","position":[0,0,-1.2],"rotation":[0,0,0],"scale":1.0})
+    _layout_draft_props(draft,context)
     return draft
+
+# Place furnishings in an editable opening layout rather than in a line
+# that collides with actors. Only infer a raised object when the text
+# explicitly places it on a supported surface. Heights match add_prop().
+static func _layout_draft_props(draft: Dictionary, context: String) -> void:
+    var lookup={}
+    var count=0
+    for item in draft.items:
+        if item.kind=="actor":count+=1
+        else:lookup[item.preset]=item
+    var side=maxf(1.6,float(count-1)*0.6+0.9)
+    var positions={
+        "Bed":[-side,0,-2.0],
+        "Nightstand":[-side+1.15,0,-2.45] if lookup.has("Bed") else [-side,0,-1.2],
+        "Table":[side,0,-2.0],
+        "Chair":[side,0,-1.15] if lookup.has("Table") else [side,0,-0.8],
+        "Couch":[0,0,-3.4],
+        "Floor lamp":[side+0.8,0,-3.0]
+    }
+    var loose=0
+    for item in draft.items:
+        if item.kind!="prop":continue
+        if positions.has(item.preset):item.position=positions[item.preset]
+        else:
+            item.position=[side+0.6+float(loose%3)*0.5,0,-0.3-floorf(float(loose)/3.0)*0.5]
+            loose+=1
+    if lookup.has("Candle"):
+        var placed=RegEx.new()
+        placed.compile("(?i)\\bcandle\\b\\s+(?:(?:rests|sits|stands|is)\\s+)?on\\s+(?:the |a )?(nightstand|table)\\b")
+        var match=placed.search(context)
+        if match!=null:
+            var support=match.get_string(1).capitalize()
+            if lookup.has(support):
+                var base=lookup[support].position
+                lookup.Candle.position=[base[0],0.61 if support=="Nightstand" else 0.795,base[2]]
 
 static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
     var spec=describe(graph)

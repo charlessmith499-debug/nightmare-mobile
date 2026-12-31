@@ -6,10 +6,13 @@ static func split_sections(source: String) -> Dictionary:
     for line in source.replace("\r\n","\n").replace("\r","\n").split("\n"):
         var trimmed=line.strip_edges()
         var lower=trimmed.to_lower()
-        var key=lower.trim_suffix(":")
-        if lower.ends_with(":") and key in HEADERS:
+        var separator=lower.find(":")
+        var key=lower.substr(0,separator).strip_edges() if separator>=0 else ""
+        if key in HEADERS:
             current=key
             if not found.has(key):found[key]=""
+            var inline=trimmed.substr(separator+1).strip_edges()
+            if not inline.is_empty():found[key]+=inline+"\n"
             continue
         if current!="":
             found[current]+=line+"\n"
@@ -20,7 +23,11 @@ static func numbered_shots(description: String) -> Array[Dictionary]:
     var current: Dictionary={}
     var section="action"
     var shot_number=0
-    for line in description.replace("\r\n","\n").replace("\r","\n").split("\n"):
+    # The phone's master prompts also allow an action on the marker line.
+    var inline_marker=RegEx.new()
+    inline_marker.compile("(?im)^(\\s*\\[shot [0-9]+\\])[ \\t]+(\\S.*)$")
+    var normalized=inline_marker.sub(description.replace("\r\n","\n").replace("\r","\n"),"$1\n$2",true)
+    for line in normalized.split("\n"):
         var stripped=line.strip_edges()
         var lower=stripped.to_lower()
         var marker=false
