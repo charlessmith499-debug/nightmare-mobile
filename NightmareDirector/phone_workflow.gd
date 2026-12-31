@@ -121,6 +121,16 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
         introduction.compile("(?i)\\b(?:a|one)\\s+(?:(?:young|adult|slim|muscular)\\s+)?(woman|man|female dancer|male dancer)\\b[^.!;\\n]*")
         var prose=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt))
         var introduced={}
+        var groups=RegEx.new()
+        groups.compile("(?i)\\b(two|three|four|[2-4])\\s+(women|men|female dancers|male dancers)\\b")
+        for group in groups.search_all(prose):
+            var category="female" if group.get_string(2).to_lower() in ["women","female dancers"] else "male"
+            if introduced.has(category):continue
+            introduced[category]=true
+            var count_word=group.get_string(1).to_lower()
+            var count=int({"two":2,"three":3,"four":4}.get(count_word,count_word.to_int()))
+            for i in range(count):
+                candidates.append({"subject":"S"+str(candidates.size()+1),"description":category})
         for match in introduction.search_all(prose):
             var body_name=match.get_string(1).to_lower()
             var category="female" if body_name in ["woman","female dancer"] else "male"
@@ -154,6 +164,12 @@ static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> 
         props[name]=true
         var preset=name.capitalize()
         draft.items.append({"id":"prop_"+name.replace(" ","_"),"kind":"prop","preset":preset,"label":preset,"position":[2.0+float(props.size()-1)*0.8,0,-1.0],"rotation":[0,0,0],"scale":1.0})
+    # A bedroom implies a bed, but never invent an environment photo.
+    var context=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",spec.prompt))
+    var bedroom=RegEx.new()
+    bedroom.compile("(?i)\\bbedroom\\b")
+    if bedroom.search(context)!=null and not props.has("bed") and draft.items.size()<32:
+        draft.items.append({"id":"prop_bed","kind":"prop","preset":"Bed","label":"Bed","position":[-2.0,0,-2.0],"rotation":[0,0,0],"scale":1.0})
     return draft
 
 static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
