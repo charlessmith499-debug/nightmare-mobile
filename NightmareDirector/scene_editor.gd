@@ -2298,9 +2298,11 @@ func _start_floor_drag(item: Dictionary,screen: Vector2) -> void:
     if forward.length_squared()<.001:forward=Vector3.UP.cross(right)
     var depth=maxf(.5,camera.global_position.distance_to(item.node.global_position))
     var height=maxf(1.0,get_viewport().get_visible_rect().size.y)
-    var gain=clampf(1.4*depth*tan(deg_to_rad(camera.fov*.5))/height,.001,.018)
-    var depth_gain=gain/maxf(.55,absf(camera.global_basis.z.y))
-    floor_drag={"id":item.id,"instance":item.node.get_instance_id(),"screen":screen,"position":item.node.position,"right":right,"forward":forward,"gain":gain,"depth_gain":minf(depth_gain,.025)}
+    var gain=clampf(.70*depth*tan(deg_to_rad(camera.fov*.5))/height,.0005,.009)
+    # Keep depth movement slower than lateral movement on shallow camera angles.
+    # The former .025 cap made imported props jump several metres per swipe.
+    var depth_gain=minf(gain*.75,.006)
+    floor_drag={"id":item.id,"instance":item.node.get_instance_id(),"screen":screen,"position":item.node.position,"right":right,"forward":forward,"gain":gain,"depth_gain":depth_gain}
     moving=true
 
 func _check_long_press() -> void:
