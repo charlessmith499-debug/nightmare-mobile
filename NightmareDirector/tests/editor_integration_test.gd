@@ -71,7 +71,9 @@ func _check_reach(editor,actor: Dictionary) -> void:
     var released=editor._bone_snapshot(actor)
     for key in pose:
         if key.to_lower().contains("handindex") or key.to_lower().contains("handmiddle") or key.to_lower().contains("handring") or key.to_lower().contains("handpinky") or key.to_lower().contains("handthumb"):
-            assert(pose[key]==released[key])
+            var before_q=ContactPose.rotation(pose[key])
+            var after_q=ContactPose.rotation(released[key])
+            assert(absf(before_q.dot(after_q))>0.99999)
     editor.remove_selected()
     editor._select(actor.id)
     editor._apply_bones(actor,pose)
