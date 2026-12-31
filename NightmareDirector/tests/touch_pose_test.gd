@@ -30,6 +30,17 @@ func _verify_support(editor,actor_id: String,prop_id: String):
     assert(Touch.world(rig,Contact.pelvis(rig)).distance_to(prop.node.to_global(Contact.point(actor.support.anchor)))<.006)
 
 func _run():
+    # Each vertebral segment bends locally; lumbar axial twist is more
+    # restricted than thoracic twist, without changing unrelated joints.
+    var requested=Quaternion.from_euler(Vector3(.9,.9,.8))
+    var lumbar=Touch.constrained_spine("Spine",requested).get_euler()
+    var thoracic=Touch.constrained_spine("Spine2",requested).get_euler()
+    assert(absf(lumbar.x)<=deg_to_rad(38.0)+.001)
+    assert(absf(lumbar.y)<=deg_to_rad(12.0)+.001)
+    assert(absf(lumbar.z)<=deg_to_rad(24.0)+.001)
+    assert(absf(thoracic.y)>absf(lumbar.y))
+    assert(Touch.constrained_spine("LeftArm",requested).is_equal_approx(requested))
+    print("DIRECTOR_ANATOMICAL_SPINE_LIMITS_PASSED")
     var editor=load("res://main.tscn").instantiate()
     editor.skip_project_restore=true
     root.add_child(editor)
