@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "approved_source_sha": "05e15a89412626bc899e74fd0bd0c8eaf21fec44",
+  "verified_application_source_sha": "3a4e7da66bfc44e7d1415bc9dfb7115fca4ad2d2",
+  "approval": "ALL APPROVED FEATURES VERIFIED",
+  "preflight_run": "53022194478",
+  "production_run": "52997601394",
+  "importer_run": "52997601389",
+  "bridge_run": "53021197628",
+  "godot_run": "53021197631",
+  "tablet_plugin_run": "53014572019"
+}
