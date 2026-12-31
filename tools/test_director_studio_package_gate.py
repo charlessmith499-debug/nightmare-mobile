@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "tools/director_package_gate.sh"
 APPROVAL = ".github/director-package-approval.json"
+TABLET_APPROVAL = ".github/director-tablet-package-approval.json"
 WORKFLOWS = {
     "1": "director-h3-studio-integration.yml",
     "2": "nightmare-director-h3-import.yml",
@@ -71,11 +72,11 @@ class StudioPackageGateTest(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", message)
 
-    def approve(self, source=None, phrase="ALL APPROVED FEATURES VERIFIED", extra_change=False):
+    def approve(self, source=None, phrase="ALL APPROVED FEATURES VERIFIED", extra_change=False, record_path=APPROVAL):
         record = dict(schema=1, approved_source_sha=source or self.git("rev-parse", "HEAD"),
             approval=phrase, preflight_run="6", production_run="1", importer_run="2", bridge_run="3",
             godot_run="4", tablet_plugin_run="5")
-        self.write(APPROVAL, json.dumps(record))
+        self.write(record_path, json.dumps(record))
         if extra_change:
             self.write("app/phone", "untested phone code\n")
         self.commit("request approved package")
@@ -150,12 +151,28 @@ class StudioPackageGateTest(unittest.TestCase):
         self.assert_blocked()
         self.assert_blocked(GITHUB_REF="refs/heads/main")
 
+    def test_tablet_only_approval_does_not_authorize_phone(self):
+        self.approve(record_path=TABLET_APPROVAL)
+        self.assert_blocked()
+        result = self.run_gate(DIRECTOR_ALLOW_TABLET_ONLY="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_tablet_only_approval_cannot_include_source_changes(self):
+        self.approve(record_path=TABLET_APPROVAL, extra_change=True)
+        self.assert_blocked(DIRECTOR_ALLOW_TABLET_ONLY="1")
+
     def test_workflows_only_trigger_pushes_on_explicit_approval_file(self):
         for name in ("nightmare-director-phone-android.yml", "nightmare-director-android.yml"):
             workflow = (ROOT / ".github/workflows" / name).read_text()
             triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             self.assertEqual(triggers.count("paths:"), 1)
-            self.assertIn("paths: ['" + APPROVAL + "']", triggers)
+            if name == "nightmare-director-android.yml":
+                self.assertIn("paths: ['" + APPROVAL + "', '" + TABLET_APPROVAL + "']", triggers)
+                self.assertIn('DIRECTOR_ALLOW_TABLET_ONLY: "1"', workflow)
+            else:
+                self.assertIn("paths: ['" + APPROVAL + "']", triggers)
+                self.assertNotIn(TABLET_APPROVAL, workflow)
+                self.assertNotIn("DIRECTOR_ALLOW_TABLET_ONLY", workflow)
             self.assertIn("run: bash tools/director_package_gate.sh studio115", workflow)
 
 

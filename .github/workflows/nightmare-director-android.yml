@@ -3,7 +3,7 @@ name: Nightmare Director Android Bluetooth build (explicit approval only)
 on:
   push:
     branches: [nightmare-director-wifidirect-build]
-    paths: ['.github/director-package-approval.json']
+    paths: ['.github/director-package-approval.json', '.github/director-tablet-package-approval.json']
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -51,6 +51,7 @@ jobs:
       - name: Require explicit approval and verified production phone and tablet sources
         env:
           GH_TOKEN: ${{ github.token }}
+          DIRECTOR_ALLOW_TABLET_ONLY: "1"
           APPROVED_SHA: ${{ inputs.approved_source_sha }}
           APPROVAL: ${{ inputs.approval }}
           PREFLIGHT_RUN: ${{ inputs.preflight_run }}
@@ -146,7 +147,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: NightmareDirector-WiFiDirect-debug-apk
-          run-id: 52656260502
+          run-id: 53015683014
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prior-tablet
       - name: Recover signer from last successful tablet APK

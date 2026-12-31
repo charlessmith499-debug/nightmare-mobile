@@ -8,6 +8,11 @@ test "${GITHUB_REF:-}" = refs/heads/nightmare-director-wifidirect-build
 # Ordinary code/recipe pushes cannot trigger packaging.
 if [[ "${1:-}" == studio115 && "${GITHUB_EVENT_NAME:-}" == push ]]; then
     record=.github/director-package-approval.json
+    # Tablet-only records are accepted exclusively by the tablet recipe.
+    changed="$(git diff --name-only "$GITHUB_SHA^" "$GITHUB_SHA")"
+    if [[ "${DIRECTOR_ALLOW_TABLET_ONLY:-}" == 1 && "$changed" == .github/director-tablet-package-approval.json ]]; then
+        record=.github/director-tablet-package-approval.json
+    fi
     metadata="$(git show "$GITHUB_SHA:$record")"
     jq -e 'type == "object" and .schema == 1' <<<"$metadata" >/dev/null
     source="$(jq -er '.approved_source_sha | select(test("^[0-9a-f]{40}$"))' <<<"$metadata")"
