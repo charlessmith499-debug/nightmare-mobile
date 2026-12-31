@@ -2084,7 +2084,13 @@ func _touch_pose_attempt(item: Dictionary,context: Dictionary,goal: Vector3,delt
         if parent>=0:parent_world=(parent_world*rig.get_bone_global_pose(parent).basis).orthonormalized()
         var x_axis=parent_world.inverse()*camera.global_basis.x
         var y_axis=parent_world.inverse()*camera.global_basis.y
-        var offset=Quaternion(y_axis.normalized(),clampf(-delta.x*.008,-1.25,1.25))*Quaternion(x_axis.normalized(),clampf(-delta.y*.008,-1.25,1.25))
+        # Spine controls flex the selected vertebral segment; never rotate
+        # the actor root or use camera orbit as a substitute for torso bend.
+        # Twist is deliberately narrower than flexion to avoid spinning.
+        var spine_joint=rig.get_bone_name(index).to_lower().contains("spine")
+        var yaw_limit=.35 if spine_joint else 1.25
+        var pitch_limit=.85 if spine_joint else 1.25
+        var offset=Quaternion(y_axis.normalized(),clampf(-delta.x*.006,-yaw_limit,yaw_limit))*Quaternion(x_axis.normalized(),clampf(-delta.y*.008,-pitch_limit,pitch_limit))
         var desired=(offset*base).normalized()
         var rest=rig.get_bone_rest(index).basis.orthonormalized().get_rotation_quaternion()
         var angle=rest.angle_to(desired)
