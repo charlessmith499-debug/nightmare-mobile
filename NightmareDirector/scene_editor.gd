@@ -3,6 +3,9 @@ extends Node3D
 const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
 const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch"]
 const MAX_ITEMS = 32
+const MIN_PROP_SCALE = .005
+const MAX_ITEM_SCALE = 3.0
+const MIN_ACTOR_SCALE = .25
 # A dedicated visual layer keeps editor-only gizmos out of the shot image,
 # without hiding them from the editor during preview or guide capture.
 const EDITOR_GIZMO_LAYER = 1 << 19
@@ -20,6 +23,7 @@ const FaceRegistration=preload("res://face_registration.gd")
 const Appearance = preload("res://actor_appearance.gd")
 const PhotoCharacter=preload("res://photo_character.gd")
 const PhotoReconstruction=preload("res://photo_reconstruction.gd")
+const MultiViewObject=preload("res://multiview_object.gd")
 const AnatomyDisplay=preload("res://anatomy_display.gd")
 const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
@@ -46,6 +50,7 @@ var android_pick_target = ""
 var android_pick_project = ""
 var android_pick_actor_instance = 0
 var photo_analysis_job: Dictionary={}
+var object_volume_thread: Thread
 var android_save_pending = false
 var wifi_direct: Object
 var wifi_direct_address = ""
@@ -167,6 +172,16 @@ var drag_offset = Vector3.ZERO
 var top_panel: PanelContainer
 var bottom_panel: PanelContainer
 var controls_expanded = false
+var tools_expanded = true
+var tools_tabs: HFlowContainer
+var tools_scroll: ScrollContainer
+var tools_toggle: Button
+var inspector_tabs: HFlowContainer
+var inspector_scroll: ScrollContainer
+var inspector_toggle: Button
+var size_readout: Label
+var slider_grabber: ImageTexture
+var camera_pick_body: StaticBody3D
 var selection_marker: MeshInstance3D
 var support_marker_preview: Node3D
 var actor_reference_thumbnails: Dictionary={}
@@ -229,6 +244,7 @@ func _ready():
     set_process(true)
 
 func _process(_delta):
+    _poll_object_volume()
     if is_instance_valid(studio_room):studio_room.update_view()
     _update_touch_targets()
     _check_long_press()
@@ -278,6 +294,7 @@ func _refresh_bridge_status() -> void:
         bridge_status_label.text=snapshot
 
 func _exit_tree():
+    if object_volume_thread!=null and object_volume_thread.is_started():object_volume_thread.wait_to_finish()
     director_bridge.stop()
     if wifi_direct!=null and OS.get_name()=="Android":wifi_direct.stop_bluetooth_bridge()
 
@@ -486,7 +503,7 @@ func _create_stage():
     var aim=box(render_camera_marker,Vector3(.025,.025,.7),Vector3(0,0,-.62),Color("#86c5ed"))
     aim.layers=EDITOR_GIZMO_LAYER
     render_camera_marker.global_transform = render_camera.global_transform
-    var camera_pick_body = StaticBody3D.new()
+    camera_pick_body = StaticBody3D.new()
     camera_pick_body.set_meta("director_camera_marker",true)
     render_camera_marker.add_child(camera_pick_body)
     var camera_pick_shape = CollisionShape3D.new()
@@ -494,6 +511,9 @@ func _create_stage():
     camera_pick_box.size = Vector3(0.55,0.55,0.55)
     camera_pick_shape.shape = camera_pick_box
     camera_pick_body.add_child(camera_pick_shape)
+    render_camera_marker.hide()
+    camera_pick_body.collision_layer=0
+    camera_pick_body.collision_mask=0
     selection_marker = MeshInstance3D.new()
     var tor = TorusMesh.new()
     tor.inner_radius = 0.37
@@ -516,23 +536,19 @@ func _create_ui():
     top_panel = PanelContainer.new()
     ui.add_child(top_panel)
     top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-    var top_outer=ScrollContainer.new()
-    # A narrow landscape rail must scroll vertically; horizontal scrolling
-    # hid controls beyond the screen edge instead of exposing them.
-    top_outer.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
-    top_outer.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
-    top_panel.add_child(top_outer)
+    var top_layout=VBoxContainer.new()
+    top_panel.add_child(top_layout)
+    tools_toggle=_button(top_layout,"Hide tools",_toggle_tools)
+    tools_tabs=HFlowContainer.new()
+    top_layout.add_child(tools_tabs)
+    tools_scroll=ScrollContainer.new()
+    tools_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+    tools_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
+    tools_scroll.size_flags_vertical=Control.SIZE_EXPAND_FILL
+    top_layout.add_child(tools_scroll)
     var top = VBoxContainer.new()
     top.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-    top_outer.add_child(top)
-    var title = Label.new()
-    title.text = "NIGHTMARE DIRECTOR"
-    title.add_theme_font_size_override("font_size",16)
-    top.add_child(title)
-    # Group-level tabs stay above the open section so the user never
-    # scrolls through project commands just to get to Bluetooth or shots.
-    var toolbar_tabs=HFlowContainer.new()
-    top.add_child(toolbar_tabs)
+    tools_scroll.add_child(top)
     var project_row=VBoxContainer.new()
     project_row.name="ProjectTools"
     var scene_row=VBoxContainer.new()
@@ -548,11 +564,11 @@ func _create_ui():
     for group in groups:top.add_child(group)
     for i in range(groups.size()):
         var group=groups[i]
-        _button(toolbar_tabs,group_names[i],func():
+        _button(tools_tabs,group_names[i],func():
             var was_visible: bool=group.visible
             for section in groups:section.visible=false
             group.visible=not was_visible
-            top_outer.scroll_vertical=0
+            tools_scroll.scroll_vertical=0
             call_deferred("_fit_ui")
         )
         group.visible=group==scene_row
@@ -615,15 +631,16 @@ func _create_ui():
     bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
     var bottom = VBoxContainer.new()
     bottom_panel.add_child(bottom)
-    var tabs=HFlowContainer.new()
-    bottom.add_child(tabs)
-    _button(tabs,"Controls",_toggle_controls)
-    _button(tabs,"Scene / pose",func(): _show_panel(false))
-    _button(tabs,"Shots / audio",func(): _show_panel(true))
+    inspector_toggle=_button(bottom,"Hide controls",_toggle_controls)
+    inspector_tabs=HFlowContainer.new()
+    bottom.add_child(inspector_tabs)
+    _button(inspector_tabs,"Scene / pose",func(): _show_panel(false))
+    _button(inspector_tabs,"Shots / audio",func(): _show_panel(true))
     scene_controls=VBoxContainer.new()
     var controls_scroll = ScrollContainer.new()
     controls_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
     controls_scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_AUTO
+    inspector_scroll=controls_scroll
     controls_scroll.custom_minimum_size = Vector2(0, 150)
     controls_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
     bottom.add_child(controls_scroll)
@@ -653,7 +670,7 @@ func _create_ui():
     _button(camera_controls,"Camera right",func(): _nudge_render_camera(Vector3(0.1,0,0)))
     _button(camera_controls,"Track group",func(): _track_subjects(true))
     _button(camera_controls,"Stop tracking",_stop_tracking)
-    var camera_row=HFlowContainer.new()
+    var camera_row=VBoxContainer.new()
     camera_controls.add_child(camera_row)
     for camera_field in ["Shot pitch","Shot yaw","Shot roll","Shot FOV"]:
         var field=_spin(camera_row,camera_field,10.0 if camera_field=="Shot FOV" else -180.0,120.0 if camera_field=="Shot FOV" else 180.0,1.0)
@@ -662,13 +679,16 @@ func _create_ui():
     _refresh_shot_camera_fields()
     transform_controls=VBoxContainer.new()
     scene_controls.add_child(transform_controls)
-    _button(transform_controls,"Duplicate",duplicate_selected)
-    _button(transform_controls,"Remove",remove_selected)
+    scale_box = _spin(transform_controls,"Size (scale)",MIN_ACTOR_SCALE,MAX_ITEM_SCALE,.005,true)
+    scale_box.value_changed.connect(func(_v): _apply_fields())
+    size_readout=Label.new()
+    size_readout.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    transform_controls.add_child(size_readout)
     var precise=VBoxContainer.new()
     _button(transform_controls,"Precise placement",func(): precise.visible=not precise.visible)
     transform_controls.add_child(precise)
     precise.hide()
-    var transform_row = HFlowContainer.new()
+    var transform_row = VBoxContainer.new()
     precise.add_child(transform_row)
     for labelled in ["X","Height","Depth"]:
         var sp = _spin(transform_row,labelled,-12,12,0.05)
@@ -678,10 +698,11 @@ func _create_ui():
         var rot = _spin(transform_row,labelled,-360,360,5)
         rotation_boxes.append(rot)
         rot.value_changed.connect(func(_v): _apply_fields())
-    scale_box = _spin(transform_row,"Scale",0.25,3.0,0.05)
-    scale_box.value_changed.connect(func(_v): _apply_fields())
+    _button(transform_controls,"Duplicate",duplicate_selected)
+    _button(transform_controls,"Remove",remove_selected)
     object_controls=VBoxContainer.new()
     scene_controls.add_child(object_controls)
+    _button(object_controls,"Place on floor",_place_selected_on_floor)
     photo_settings_button=_button(object_controls,"Photo object settings",_edit_photo_prop)
     _button(object_controls,"Edit support marker",_edit_support_marker)
     _button(object_controls,"Release hand grip",_release_grip)
@@ -719,7 +740,7 @@ func _create_ui():
     joint_controls.add_child(joint_menu)
     joint_menu.item_selected.connect(func(_index): _refresh_joint_controls())
     joint_lock_button=_button(joint_controls,"Lock joint",_toggle_joint_lock)
-    var precise_joint=HFlowContainer.new()
+    var precise_joint=VBoxContainer.new()
     _button(joint_controls,"Joint angles",func(): precise_joint.visible=not precise_joint.visible)
     joint_controls.add_child(precise_joint)
     precise_joint.hide()
@@ -817,15 +838,17 @@ func _edge_layout(safe: Rect2,expanded: bool) -> Dictionary:
     if safe.size.y>safe.size.x:
         # In portrait, use top and bottom strips. Two side rails otherwise
         # consume most of the narrow dimension and obstruct joint dragging.
-        var top_height=minf(150.0,height*.17)
-        var bottom_height=minf(230.0,height*.27) if expanded else minf(110.0,height*.16)
+        var top_height=minf(150.0,height*.17) if tools_expanded else 52.0
+        var bottom_height=minf(230.0,height*.27) if expanded else 52.0
         leading=Rect2(safe.position+Vector2(margin,margin),Vector2(width,top_height))
         trailing=Rect2(Vector2(leading.position.x,safe.end.y-margin-bottom_height),Vector2(width,bottom_height))
         stage_rect=Rect2(Vector2(leading.position.x,leading.end.y+margin),Vector2(width,maxf(1.0,trailing.position.y-leading.end.y-2.0*margin)))
     else:
         var rail_width=minf(230.0,maxf(1.0,(safe.size.x-4.0*margin)*.23))
-        leading=Rect2(safe.position+Vector2(margin,margin),Vector2(rail_width,height))
-        trailing=Rect2(Vector2(safe.end.x-margin-rail_width,leading.position.y),Vector2(rail_width,height))
+        var tools_width=rail_width if tools_expanded else minf(104,rail_width)
+        var inspector_width=rail_width if expanded else minf(104,rail_width)
+        leading=Rect2(safe.position+Vector2(margin,margin),Vector2(tools_width,height if tools_expanded else 52.0))
+        trailing=Rect2(Vector2(safe.end.x-margin-inspector_width,leading.position.y),Vector2(inspector_width,height if expanded else 52.0))
         stage_rect=Rect2(Vector2(leading.end.x+margin,leading.position.y),Vector2(maxf(1.0,trailing.position.x-leading.end.x-2.0*margin),height))
     var preview_size=Vector2(minf(340.0,stage_rect.size.x),minf(240.0,stage_rect.size.y*.4))
     var preview=Rect2(Vector2(stage_rect.get_center().x-preview_size.x*.5,stage_rect.end.y-preview_size.y),preview_size)
@@ -846,13 +869,14 @@ func _fit_ui():
     bottom_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
     top_panel.custom_minimum_size=Vector2.ZERO
     bottom_panel.custom_minimum_size=Vector2.ZERO
-    var top_scroll=top_panel.get_child(0) as ScrollContainer
-    if top_scroll!=null:
-        top_scroll.custom_minimum_size=Vector2.ZERO
-    for child in bottom_panel.get_child(0).get_children():
-        if child is ScrollContainer:
-            child.custom_minimum_size=Vector2.ZERO
-            child.visible=controls_expanded
+    tools_scroll.custom_minimum_size=Vector2.ZERO
+    inspector_scroll.custom_minimum_size=Vector2.ZERO
+    tools_tabs.visible=tools_expanded
+    tools_scroll.visible=tools_expanded
+    inspector_tabs.visible=controls_expanded
+    inspector_scroll.visible=controls_expanded
+    status.visible=controls_expanded
+    bridge_status_label.visible=controls_expanded
     top_panel.position=layout.leading.position
     top_panel.size=layout.leading.size
     bottom_panel.position=layout.trailing.position
@@ -1090,11 +1114,15 @@ func _disconnect_bridge() -> void:
     if wifi_direct!=null and wifi_direct.has_signal("bluetooth_ready"):wifi_direct.stop_bluetooth_bridge()
     _message("Bridge disconnected. Connect again for fresh pairing details; saved shots are preserved.")
 
+func _toggle_tools() -> void:
+    tools_expanded=not tools_expanded
+    tools_toggle.text="Hide tools" if tools_expanded else "Tools"
+    _fit_ui()
+
 func _toggle_controls() -> void:
-    controls_expanded = not controls_expanded
-    for child in bottom_panel.get_child(0).get_children():
-        if child is ScrollContainer: child.visible = controls_expanded
-    call_deferred("_fit_ui")
+    controls_expanded=not controls_expanded
+    inspector_toggle.text="Hide controls" if controls_expanded else "Edit"
+    _fit_ui()
 
 func _button(parent: Container, text: String, action: Callable):
     var b = Button.new()
@@ -1106,16 +1134,65 @@ func _button(parent: Container, text: String, action: Callable):
     parent.add_child(b)
     return b
 
-func _spin(parent: Container, title: String, mn: float, mx: float, inc: float) -> SpinBox:
+func _slider_style(color: Color) -> StyleBoxFlat:
+    var style=StyleBoxFlat.new()
+    style.bg_color=color
+    style.set_corner_radius_all(6)
+    style.content_margin_top=6
+    style.content_margin_bottom=6
+    return style
+
+# Retain the existing SpinBox API and share its Range with a real,
+# full-width touch slider. All programmatic edits update both controls
+# without duplicate callbacks or rounded/clamped intermediate values.
+func _spin(parent: Container, title: String, mn: float, mx: float, inc: float, logarithmic: bool=false) -> SpinBox:
     var group = VBoxContainer.new()
+    group.size_flags_horizontal=Control.SIZE_EXPAND_FILL
     var label = Label.new(); label.text = title
     group.add_child(label)
     var field = SpinBox.new()
     field.min_value = mn; field.max_value = mx; field.step = inc
-    field.custom_minimum_size = Vector2(104,48)
-    group.add_child(field)
+    field.custom_minimum_size = Vector2(64,48)
+    field.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+    field.get_line_edit().add_theme_font_size_override("font_size",17)
+    var numbers=HBoxContainer.new()
+    group.add_child(numbers)
+    var minus=_button(numbers,"−",func(): field.value-=field.step)
+    minus.name="StepDown"
+    minus.custom_minimum_size=Vector2(44,48)
+    numbers.add_child(field)
+    var plus=_button(numbers,"+",func(): field.value+=field.step)
+    plus.name="StepUp"
+    plus.custom_minimum_size=Vector2(44,48)
+    var slider=HSlider.new()
+    slider.name="TouchSlider"
+    slider.custom_minimum_size=Vector2(156,48)
+    slider.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+    if slider_grabber==null:
+        var knob=Image.create_empty(36,36,false,Image.FORMAT_RGBA8)
+        knob.fill(Color.TRANSPARENT)
+        for y in range(36):
+            for x in range(36):
+                var distance=Vector2(x-17.5,y-17.5).length()
+                if distance<=17.5:knob.set_pixel(x,y,Color("#f5db82") if distance<=15 else Color("#2c3035"))
+        slider_grabber=ImageTexture.create_from_image(knob)
+    slider.add_theme_icon_override("grabber",slider_grabber)
+    slider.add_theme_icon_override("grabber_highlight",slider_grabber)
+    slider.add_theme_stylebox_override("slider",_slider_style(Color("#545d64")))
+    slider.add_theme_stylebox_override("grabber_area",_slider_style(Color("#9e8850")))
+    slider.add_theme_stylebox_override("grabber_area_highlight",_slider_style(Color("#c8aa61")))
+    group.add_child(slider)
+    field.share(slider)
+    field.exp_edit=logarithmic
     parent.add_child(group)
     return field
+
+func _set_spin_editable(field: SpinBox,value: bool) -> void:
+    field.editable=value
+    var row=field.get_parent()
+    row.get_node("StepDown").disabled=not value
+    row.get_node("StepUp").disabled=not value
+    row.get_parent().get_node("TouchSlider").editable=value
 
 func _auto_position() -> Vector3:
     var n = items.size()
@@ -1396,9 +1473,11 @@ func _select(id: String):
         rotation_boxes[0].value=q.node.rotation_degrees.x
         rotation_boxes[1].value=q.node.rotation_degrees.y
         rotation_boxes[2].value=q.node.rotation_degrees.z
+        scale_box.min_value=MIN_PROP_SCALE if q.kind=="prop" else MIN_ACTOR_SCALE
         scale_box.value=q.node.scale.x
+        _refresh_size_readout(q)
         selection_marker.visible=true
-        selection_marker.position=q.node.position+Vector3(0,.012,0)
+        _position_selection_marker(q)
         _message("Selected: "+q.label+(" · drag to move, pinch to resize, twist to rotate" if q.kind=="prop" else " · drag joints to pose"))
     else:
         selection_marker.visible=false
@@ -1421,7 +1500,13 @@ func _apply_fields():
     if not q.has("grip") and not ContactPose.locked_support(support):
         q.node.position=Vector3(positions[0].value,positions[1].value,positions[2].value)
     q.node.rotation_degrees=Vector3(rotation_boxes[0].value,rotation_boxes[1].value,rotation_boxes[2].value)
+    var previous_scale: float=q.node.scale.x
+    var previous_bounds: AABB=q.node.global_transform*_mesh_bounds(q.node) if q.kind=="prop" else AABB()
     q.node.scale=Vector3.ONE*scale_box.value
+    # Scale changes should retain ground contact instead of shrinking an
+    # object in mid-air. Explicit height edits and attached props stay put.
+    if q.kind=="prop" and not q.has("grip") and not is_equal_approx(previous_scale,q.node.scale.x) and absf(previous_bounds.position.y)<.01:
+        _ground_prop(q)
     if q.has("grip"):
         var actor=_find(q.grip.actor_id)
         if not actor.is_empty():
@@ -1435,7 +1520,39 @@ func _apply_fields():
     positions[0].value=q.node.position.x
     positions[1].value=q.node.position.y
     positions[2].value=q.node.position.z
+    _refresh_size_readout(q)
+    _position_selection_marker(q)
     updating=false
+
+func _position_selection_marker(item: Dictionary) -> void:
+    if item.get("kind")=="prop":
+        var bounds: AABB=item.node.global_transform*_mesh_bounds(item.node)
+        var radius=clampf(maxf(bounds.size.x,bounds.size.z)*.7,.045,2.0)
+        selection_marker.scale=Vector3.ONE*(radius/.39)
+        selection_marker.position=Vector3(bounds.get_center().x,bounds.position.y+.012,bounds.get_center().z)
+    else:
+        selection_marker.scale=Vector3.ONE
+        selection_marker.position=item.node.position+Vector3(0,.012,0)
+
+func _refresh_size_readout(item: Dictionary) -> void:
+    if not is_instance_valid(size_readout):return
+    size_readout.visible=item.get("kind")=="prop"
+    if size_readout.visible:
+        var dimensions: Vector3=_mesh_bounds(item.node).size*item.node.scale.abs()
+        size_readout.text="Size: %.1f × %.1f × %.1f cm" % [dimensions.x*100,dimensions.y*100,dimensions.z*100]
+
+func _ground_prop(item: Dictionary) -> void:
+    var bounds: AABB=item.node.global_transform*_mesh_bounds(item.node)
+    if bounds.position.is_finite() and bounds.size.is_finite():
+        item.node.position.y-=bounds.position.y
+
+func _place_selected_on_floor() -> void:
+    var item=_find(selected_id)
+    if item.get("kind")!="prop" or item.has("grip") or _has_world_pin_dependency(item):return
+    _ground_prop(item)
+    _sync_contacts()
+    _select(item.id)
+    save_scene()
 
 func move_item(id: String,pos: Vector3):
     var e=_find(id)
@@ -1580,6 +1697,8 @@ func _set_render_camera_selected(value: bool) -> void:
         _show_panel(false)
         _refresh_render_viewport_size()
     if not capturing:render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if value else SubViewport.UPDATE_DISABLED
+    render_camera_marker.visible=value
+    camera_pick_body.collision_layer=1 if value else 0
     render_camera_marker.material_override=material(Color("#f3c65f") if value else Color("#86c5ed"))
     _refresh_support_marker_preview()
     if value:_message("Shot camera selected. Drag its marker or adjust the controls.")
@@ -2075,7 +2194,7 @@ func _pointer_begin(screen: Vector2,double_tap: bool=false) -> void:
     if _try_begin_joint_drag(screen,double_tap):return
     if hit.has("collider") and hit.collider.has_meta("director_id"):
         _select(str(hit.collider.get_meta("director_id")))
-        _show_panel(false)
+        if controls_expanded:_show_panel(false)
         var q=_find(selected_id)
         if q.kind=="actor":
             if _try_begin_joint_drag(screen,double_tap):return
@@ -2210,8 +2329,10 @@ func _unhandled_input(event):
             if not pinch_item_id.is_empty():
                 var item=_find(pinch_item_id)
                 if not item.is_empty() and item.node.get_instance_id()==pinch_item_instance and not _has_world_pin_dependency(item) and not item.has("grip"):
-                    item.node.scale=Vector3.ONE*clampf(pinch_item_scale*distance/pinch_distance,.25,3.0)
+                    var old_bounds: AABB=item.node.global_transform*_mesh_bounds(item.node)
+                    item.node.scale=Vector3.ONE*clampf(pinch_item_scale*distance/pinch_distance,MIN_PROP_SCALE,MAX_ITEM_SCALE)
                     item.node.rotation.y=pinch_item_turn+wrapf((b-a).angle()-pinch_start_angle,-PI,PI)
+                    if absf(old_bounds.position.y)<.01:_ground_prop(item)
                     _sync_contacts()
                     _select(item.id)
                     pinch_changed=true
@@ -2274,7 +2395,7 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
         if not angles is Array or angles.size()!=3:return false
         for a in angles:
             if (not a is int and not a is float) or not is_finite(float(a)):return false
-        if not is_finite(scale) or scale<.25 or scale>3:return false
+        if not is_finite(scale) or scale<(MIN_PROP_SCALE if kind=="prop" else MIN_ACTOR_SCALE) or scale>MAX_ITEM_SCALE:return false
         if preset=="Custom" and not FileAccess.file_exists(row.get("asset","")):return false
         if preset==PhotoProp.PRESET and PhotoProp.load_image(row.get("asset",""))==null:return false
         if row.get("reference","")!="" and not FileAccess.file_exists(row.reference):return false
@@ -2730,7 +2851,7 @@ func _edit_studio() -> void:
         var field=_spin(row,["Horizontal (%)","Vertical (%)","Zoom (%)","Rotation (°)"][i],[-100,-100,25,-180][i],[100,100,400,180][i],1)
         field.name=["BackgroundX","BackgroundY","BackgroundZoom","BackgroundRotation"][i]
         field.value=[initial.offset[0]*100,initial.offset[1]*100,initial.zoom*100,initial.rotation][i]
-        field.editable=not image_path.is_empty()
+        _set_spin_editable(field,not image_path.is_empty())
         fields.append(field)
     var hint=Label.new()
     hint.text="Imported photo framing is shared by the editor and shot camera. The grid and mirror never appear in shot guides."
@@ -2796,8 +2917,8 @@ func _pick_file(role: String, gallery_only: bool=false):
         return
     var dialog=FileDialog.new()
     dialog.access=FileDialog.ACCESS_FILESYSTEM
-    dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILES if role=="character" else FileDialog.FILE_MODE_OPEN_FILE
-    dialog.title="Select character photographs (1–5)" if role=="character" else "Select "+role
+    dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILES if role in ["character","object_image","object_3d"] else FileDialog.FILE_MODE_OPEN_FILE
+    dialog.title="Select character photographs (1–5)" if role=="character" else ("Select one or four object photographs" if role in ["object_image","object_3d"] else "Select "+role)
     if role=="project":dialog.filters=PackedStringArray(["*.json, *.zip ; Director project or editable backup"])
     elif role=="result":dialog.filters=PackedStringArray(["*.json ; Director JSON"])
     elif role=="object":dialog.filters=PackedStringArray(["*.glb ; Self-contained 3D object"])
@@ -2809,9 +2930,10 @@ func _pick_file(role: String, gallery_only: bool=false):
         _accept_picked_file(role,target,path,requested_project,target_instance)
         dialog.queue_free()
     )
-    if role=="character":
+    if role in ["character","object_image","object_3d"]:
         dialog.files_selected.connect(func(paths):
-            _character_photos_chosen(Array(paths),target,requested_project,target_instance)
+            if role=="character":_character_photos_chosen(Array(paths),target,requested_project,target_instance)
+            else:_object_photos_chosen(Array(paths),requested_project)
             dialog.queue_free()
         )
     dialog.popup_centered_ratio(.9)
@@ -2856,14 +2978,135 @@ func _android_file_selected(path: String):
     if not path.is_empty():_accept_picked_file(role,target,path,requested_project,target_instance)
 
 func _android_character_photos_selected(encoded: String) -> void:
-    if android_pick_role!="character":return
+    if android_pick_role not in ["character","object_image","object_3d"]:return
+    var role=android_pick_role
     var target=android_pick_target
     var requested_project=android_pick_project
     var target_instance=android_pick_actor_instance
     _clear_android_file_request()
     var paths=JSON.parse_string(encoded)
     if not paths is Array:_message("Could not read selected photographs.");return
-    _character_photos_chosen(paths,target,requested_project,target_instance)
+    if role=="character":_character_photos_chosen(paths,target,requested_project,target_instance)
+    else:_object_photos_chosen(paths,requested_project)
+
+func _object_photos_chosen(paths: Array,requested_project: String) -> void:
+    if requested_project!=project_id or not photo_analysis_job.is_empty() or capturing or guide_batch_active:return
+    if paths.size()==1:
+        _accept_picked_file("object_image","",str(paths[0]),requested_project)
+        return
+    if paths.size()!=4:
+        _message("Choose one photo for an estimated shape, or four photos: front, left, right and back.")
+        return
+    var assets=[]
+    for path in paths:
+        if not path is String:_message("Invalid object photograph.");return
+        var stored=import_photo(path)
+        if stored.is_empty() or stored in assets:_message("Choose four different photographs of the same object.");return
+        assets.append(stored)
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Object photographs"
+    dialog.ok_button_text="Build 3D object"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    var help=Label.new()
+    help.text="Assign four upright views of the same object: front, left, right and back. Keep the whole object visible and the camera level."
+    help.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(help)
+    var choices=[]
+    for i in range(4):
+        var row=HBoxContainer.new()
+        var thumbnail=TextureRect.new()
+        thumbnail.custom_minimum_size=Vector2(72,72)
+        thumbnail.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+        thumbnail.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+        thumbnail.texture=_actor_reference_thumbnail(assets[i])
+        row.add_child(thumbnail)
+        var choice=OptionButton.new()
+        choice.custom_minimum_size.y=52
+        choice.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+        for view in ["Front","Left side","Right side","Back"]:choice.add_item(view)
+        choice.select(i)
+        row.add_child(choice)
+        choices.append(choice)
+        layout.add_child(row)
+    dialog.add_child(layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        if requested_project!=project_id or not photo_analysis_job.is_empty():
+            help.text="The project changed or photo analysis is busy.";return
+        var views={}
+        for i in range(4):
+            var role: String=MultiViewObject.ROLES[choices[i].selected]
+            if views.has(role):help.text="Assign a different direction to each photo.";return
+            views[role]=assets[i]
+        if not _start_multiview_object(views):help.text="Object analysis unavailable.";return
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    dialog.popup_centered(Vector2i(420,490))
+
+func _start_multiview_object(views: Dictionary) -> bool:
+    if not photo_analysis_job.is_empty() or views.size()!=4 or not is_instance_valid(wifi_direct) or not wifi_direct.has_signal("photo_analysis_complete"):return false
+    for role in MultiViewObject.ROLES:
+        if not views.has(role) or not FileAccess.file_exists(views[role]):return false
+    photo_analysis_job={"role":"object_views","project":project_id,"views":views.duplicate(true),"masks":{},"view_index":0}
+    _request_object_view()
+    return true
+
+func _request_object_view() -> void:
+    if photo_analysis_job.get("role","")!="object_views":return
+    if photo_analysis_job.project!=project_id or not is_instance_valid(wifi_direct):
+        photo_analysis_job={};return
+    var index: int=photo_analysis_job.view_index
+    var role: String=MultiViewObject.ROLES[index]
+    var ticket=str(Time.get_ticks_usec())
+    photo_analysis_job.id=ticket
+    _message("Analysing "+role+" object photograph (%d/4)…" % (index+1))
+    wifi_direct.analyse_director_photo(ticket,"object_mask",ProjectSettings.globalize_path(photo_analysis_job.views[role]))
+
+func _object_view_complete(job: Dictionary,result: Dictionary) -> void:
+    var role: String=MultiViewObject.ROLES[job.view_index]
+    var mask=Image.load_from_file(str(result.get("mask","")))
+    if mask==null or mask.is_empty():_message("No reliable silhouette for the "+role+" photo.");return
+    job.masks[role]=mask
+    job.view_index+=1
+    if job.view_index<4:
+        photo_analysis_job=job
+        # Native worker clears busy before completing the next deferred job.
+        call_deferred("_request_object_view")
+        return
+    if capturing or guide_batch_active or items.size()>=MAX_ITEMS:
+        _message("Object reconstruction finished analysis, but the scene is busy or full.");return
+    var observations={}
+    for view in MultiViewObject.ROLES:
+        var photo=Image.load_from_file(job.views[view])
+        if photo==null or photo.is_empty():_message("Object photo unavailable.");return
+        observations[view]={"photo":photo,"mask":job.masks[view]}
+    _message("Building a shared 3D volume from four silhouettes…")
+    # The worker creates only private resources, never active scene nodes.
+    # Poll on the main thread; install and serialize the mesh there.
+    photo_analysis_job=job
+    object_volume_thread=Thread.new()
+    if object_volume_thread.start(func():return MultiViewObject.build(observations))!=OK:
+        object_volume_thread=null
+        photo_analysis_job={}
+        _message("Could not start the local 3D reconstruction.")
+
+func _poll_object_volume() -> void:
+    if object_volume_thread==null or object_volume_thread.is_alive():return
+    var mesh=object_volume_thread.wait_to_finish() as ArrayMesh
+    object_volume_thread=null
+    var job=photo_analysis_job
+    photo_analysis_job={}
+    if job.get("role","")!="object_views" or job.get("project","")!=project_id:return
+    if capturing or guide_batch_active or items.size()>=MAX_ITEMS:
+        _message("Object reconstruction completed while the scene was busy. Retry import.");return
+    var temporary=ProjectSettings.globalize_path("user://director_reconstruction_"+job.id+".glb")
+    if not MultiViewObject.save_mesh_glb(mesh,temporary):
+        DirAccess.remove_absolute(temporary)
+        _message("Cannot align these four silhouettes. Retake level, uncropped photographs of the same object.")
+        return
+    _install_reconstructed_object(temporary,true)
 
 func _character_photos_chosen(paths: Array,target: String,requested_project: String,target_instance: int) -> void:
     var item=_find(target)
@@ -3002,6 +3245,7 @@ func _photo_analysis_complete(ticket: String,encoded: String) -> void:
         if result.has("error"):_message(str(result.error))
         elif job.role=="character":_finish_character_analysis(job,result)
         elif job.role=="object_3d":_finish_object_analysis(job,result)
+        elif job.role=="object_views":_object_view_complete(job,result)
     # All temporary native result files are generated in the app cache.
     for key in ["atlas","mask","depth"]:
         var p=str(result.get(key,""))
@@ -3052,6 +3296,9 @@ func _finish_object_analysis(job: Dictionary,result: Dictionary) -> void:
         _message("No usable 3D shape found. Try a clear single-object photo with visible depth.")
         DirAccess.remove_absolute(temporary)
         return
+    _install_reconstructed_object(temporary,false)
+
+func _install_reconstructed_object(temporary: String,multi: bool) -> void:
     var asset=_copy_asset(temporary,"glb")
     DirAccess.remove_absolute(temporary)
     if asset.is_empty():
@@ -3061,10 +3308,13 @@ func _finish_object_analysis(job: Dictionary,result: Dictionary) -> void:
     if id.is_empty():
         _message("Reconstructed mesh could not be loaded.")
         return
-    _find(id).node.scale=Vector3.ONE*.5
+    var imported=_find(id)
+    imported.node.scale=Vector3.ONE*.5
+    _ground_prop(imported)
     _select(id)
     _show_panel(false)
-    _message("3D object added. Pinch or twist it with two fingers; unseen surfaces are estimated." if save_scene() else "3D object added; autosave failed.")
+    var description="Four-view 3D object added. Unseen concavities are estimated." if multi else "3D object added. Unseen surfaces are estimated."
+    _message(description+" Pinch or twist to resize or rotate." if save_scene() else "3D object added; autosave failed.")
 
 func _identity_edit_allowed(actor_id: String) -> bool:
     var manifest=exchange_manifest
@@ -3405,7 +3655,7 @@ func _refresh_joint_controls() -> void:
         angles=joint.rig.get_bone_pose_rotation(joint.index).get_euler()*180.0/PI
         locked=joint.item.get("locked_joints",{}).has(joint.name)
     for i in range(joint_rotation.size()):
-        joint_rotation[i].editable=not joint.is_empty() and not locked
+        _set_spin_editable(joint_rotation[i],not joint.is_empty() and not locked)
         joint_rotation[i].value=[angles.x,angles.y,angles.z][i]
     if joint_lock_button!=null:
         joint_lock_button.disabled=joint.is_empty()

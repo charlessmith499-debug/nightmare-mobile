@@ -4,6 +4,71 @@ extends RefCounted
 ## Scale is provisional; a single image contains no absolute distance.
 const MAX_GRID=96
 const MIN_CELLS=12
+const NEIGHBOURS=[Vector2i(0,-1),Vector2i(1,0),Vector2i(0,1),Vector2i(-1,0)]
+const CORNERS=[Vector2i.ZERO,Vector2i(1,0),Vector2i(1,1),Vector2i(0,1)]
+
+# Silhouette noise must not become separate floating GLB fragments. Keep
+# genuine disconnected parts (e.g. two handles) and interior holes.
+static func _clean_mask(selected: Dictionary,w: int,h: int,mask: Image) -> Dictionary:
+    var remaining=selected.duplicate()
+    var clean={}
+    var minimum=maxi(4,roundi(selected.size()*.001))
+    while not remaining.is_empty():
+        var seed: Vector2i=remaining.keys()[0]
+        var queue: Array[Vector2i]=[seed]
+        remaining.erase(seed)
+        var next=0
+        while next<queue.size():
+            var cell=queue[next]
+            next+=1
+            for delta in NEIGHBOURS:
+                var neighbour: Vector2i=cell+delta
+                if remaining.has(neighbour):
+                    remaining.erase(neighbour)
+                    queue.append(neighbour)
+        if queue.size()>=minimum:
+            for cell in queue:clean[cell]=true
+    # A diagonally touching pair of pixels would create a bow-tie vertex
+    # where two solids meet at one point. Bridge the higher-confidence
+    # adjacent cell, rather than generating that non-manifold corner.
+    for y in range(h-1):
+        for x in range(w-1):
+            var a=Vector2i(x,y);var b=a+Vector2i.RIGHT
+            var c=a+Vector2i.DOWN;var d=c+Vector2i.RIGHT
+            var gap: Array[Vector2i]=[]
+            if clean.has(a) and clean.has(d) and not clean.has(b) and not clean.has(c):gap=[b,c]
+            elif clean.has(b) and clean.has(c) and not clean.has(a) and not clean.has(d):gap=[a,d]
+            if not gap.is_empty():
+                var first=mask.get_pixel(gap[0].x,gap[0].y).r
+                var second=mask.get_pixel(gap[1].x,gap[1].y).r
+                clean[gap[0] if first>=second else gap[1]]=true
+    return clean
+
+static func _boundary_positions(selected: Dictionary) -> Dictionary:
+    var boundary={}
+    for cell in selected:
+        for i in range(4):
+            if selected.has(cell+NEIGHBOURS[i]):continue
+            var a: Vector2i=cell+CORNERS[i]
+            var b: Vector2i=cell+CORNERS[(i+1)%4]
+            if not boundary.has(a):boundary[a]=[]
+            if not boundary.has(b):boundary[b]=[]
+            boundary[a].append(b);boundary[b].append(a)
+    var positions={}
+    for v in boundary:positions[v]=Vector2(v)
+    # Relax contour vertices, but never by half a cell: preservation of
+    # narrow handles and ring holes is more important than rounding away
+    # their exact silhouette. Both shell sides share the SAME vertices.
+    for iteration in range(2):
+        var next=positions.duplicate()
+        for v in boundary:
+            var adjacent: Array=boundary[v]
+            if adjacent.size()!=2:continue
+            var target: Vector2=(positions[adjacent[0]]+positions[adjacent[1]])*.5
+            next[v]=Vector2(v)+(positions[v].lerp(target,.42)-Vector2(v)).limit_length(.38)
+        positions=next
+    return positions
+
 
 static func _triangle(tool: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,ua: Vector2,ub: Vector2,uc: Vector2) -> void:
     tool.set_uv(ua);tool.add_vertex(a)
@@ -24,7 +89,9 @@ static func build(photo: Image,mask: Image,depth: Image) -> ArrayMesh:
         for x in range(w):
             if mask.get_pixel(x,y).r<.5:continue
             selected[Vector2i(x,y)]=true
-            xmin=mini(xmin,x);xmax=maxi(xmax,x+1);ymin=mini(ymin,y);ymax=maxi(ymax,y+1)
+    selected=_clean_mask(selected,w,h,mask)
+    for cell in selected:
+        xmin=mini(xmin,cell.x);xmax=maxi(xmax,cell.x+1);ymin=mini(ymin,cell.y);ymax=maxi(ymax,cell.y+1)
     if selected.size()<MIN_CELLS or selected.size()>=w*h*.98:return null
     # Preserve silhouette holes and separated visible components.
     var width=float(xmax-xmin)/w*aspect
@@ -58,27 +125,40 @@ static func build(photo: Image,mask: Image,depth: Image) -> ArrayMesh:
     var relief=minf(extent*.30,short_extent*.7)
     var thickness=maxf(.008,minf(extent*.28,short_extent*.32))
     var front={};var rear={};var uv={}
-    var corners=[Vector2i.ZERO,Vector2i(1,0),Vector2i(1,1),Vector2i(0,1)]
-    var neighbours=[Vector2i(0,-1),Vector2i(1,0),Vector2i(0,1),Vector2i(-1,0)]
+    var corners=CORNERS
+    var neighbours=NEIGHBOURS
+    var boundary=_boundary_positions(selected)
     for cell in selected:
         for delta in corners:
             var v: Vector2i=cell+delta
             if front.has(v):continue
             var total=0.0;var n=0
+            var inside=Vector2.ZERO
             for offset in [Vector2i(-1,-1),Vector2i(0,-1),Vector2i(-1,0),Vector2i.ZERO]:
                 var p: Vector2i=v+offset
                 if selected.has(p):
                     total+=float(smooth_depth[p]);n+=1
+                    inside+=Vector2(p)+Vector2(.5,.5)
             var normalized=clampf((total/maxi(n,1)-lo)/span,0,1)
-            var px=(float(v.x)-(xmin+xmax)*.5)/w*aspect*unit
-            var py=float(ymax-v.y)/h*unit
+            var rounded: Vector2=boundary.get(v,Vector2(v))
+            var px=(rounded.x-(xmin+xmax)*.5)/w*aspect*unit
+            var py=(ymax-rounded.y)/h*unit
             var z=(normalized-.5)*relief
             # Front geometry is constrained by predicted inverse-depth.
             # Rear geometry is an inferred, shallower continuation of it.
             var local_thickness=thickness*(.35+.65*normalized)
+            if boundary.has(v):local_thickness*=.75
             front[v]=Vector3(px,py,z+local_thickness*.5)
             rear[v]=Vector3(px,py,z-local_thickness*.5)
-            uv[v]=Vector2(float(v.x)/w,float(v.y)/h)
+            # Bias edge texels inward so filtered photo background is not
+            # projected on the narrow walls of the reconstructed object.
+            var texel=rounded.lerp(inside/maxi(1,n),.65) if boundary.has(v) else rounded
+            uv[v]=Vector2(texel.x/w,texel.y/h)
+    var bottom=INF
+    for v in front:bottom=minf(bottom,front[v].y)
+    for v in front:
+        front[v]-=Vector3(0,bottom,0)
+        rear[v]-=Vector3(0,bottom,0)
     var tool=SurfaceTool.new()
     tool.begin(Mesh.PRIMITIVE_TRIANGLES)
     tool.set_smooth_group(0)

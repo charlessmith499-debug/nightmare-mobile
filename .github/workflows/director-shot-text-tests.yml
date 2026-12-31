@@ -20,6 +20,7 @@ on:
       - 'NightmareDirector/touch_pose_overlay.gd'
       - 'NightmareDirector/photo_prop.gd'
       - 'NightmareDirector/photo_reconstruction.gd'
+      - 'NightmareDirector/multiview_object.gd'
       - 'NightmareDirector/phone_workflow.gd'
       - 'NightmareDirector/photo_character.gd'
       - 'NightmareDirector/studio_environment.gd'
@@ -154,6 +155,13 @@ jobs:
           grep -F DIRECTOR_3D_MESH_AND_RIGGED_PHOTO_TEXTURE_PASSED /tmp/director_reconstruction.log
           grep -F DIRECTOR_PHOTO_EDITOR_INTEGRATION_PASSED /tmp/director_reconstruction.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_reconstruction.log; then exit 1; fi
+      - name: Verify four-view volumetric object reconstruction and native mask import flow
+        run: |
+          set -euo pipefail
+          timeout 120s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/multiview_object_test.gd 2>&1 | tee /tmp/director_object_views.log
+          grep -F DIRECTOR_FOUR_VIEW_CLOSED_VOLUME_AND_ALL_TEXTURES_PASSED /tmp/director_object_views.log
+          grep -F DIRECTOR_FOUR_VIEW_IMPORT_ROUNDTRIP_PASSED /tmp/director_object_views.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_object_views.log; then exit 1; fi
       - name: Verify five-view character import, fitted skin and portable identity assets
         run: |
           set -euo pipefail

@@ -9,12 +9,26 @@ phone rendering and the Bluetooth protocol are unchanged.
   and human parsing extracts visible fabric textures for top, lower
   garments and footwear. Explicit per-shot wardrobe edits still override
   the relevant slot. If face detection fails, use **Fit face**.
-- Open **Props → Import Object** and choose a clear isolated object.
-  The tablet segments its silhouette (BiRefNet-lite when memory and disk permit, otherwise the existing lightweight U²-Net), estimates relative depth, generates
+- Open **Props → Import Object** and choose one photograph or four
+  photographs of the same isolated object. Four photographs should show
+  front, left, right and back with the object upright, fully visible
+  and a level camera. Assign directions in the thumbnail dialog.
+  The four-view path segments each view, aligns their silhouette bounds,
+  intersects the four silhouettes in a shared voxel volume, extracts a
+  closed triangulated surface, projects textures from the actual views,
+  and automatically places the resulting GLB on the floor. It does not
+  require four depth-model runs. The editor stays responsive during the
+  bounded mesh-build worker. Unsupported/misaligned silhouettes are
+  rejected instead of silently falling back to a flat image.
+  With one photograph, the tablet segments its silhouette (BiRefNet-lite when memory and disk permit, otherwise the existing lightweight U²-Net), estimates relative depth, generates
   a closed triangle mesh, embeds the texture in GLB and adds the GLB as
   an ordinary editable object. Rotate, move and scale it; for furniture,
   choose a seated/lying support surface on the reconstructed mesh.
-  Reconstruction starts automatically after choosing the photograph. Existing
+  Single-photo reconstruction starts automatically after choosing the photograph.
+  Use the always-visible Size slider, tap its numeric field, or pinch/twist
+  the selected prop. The scale can reach 0.5% of the initial mesh size;
+  current provisional dimensions are displayed in centimeters. Place on
+  floor aligns the lowest geometry point to the studio floor. Existing
   flat photo props in saved projects remain editable, but new object photos
   are never imported as flat proxies. **Import GLB** still accepts existing
   3D model files.
@@ -24,6 +38,11 @@ phone rendering and the Bluetooth protocol are unchanged.
   a rectangular photo prop.
 
 ## Accuracy limits
+
+Four-view reconstruction is a silhouette visual hull, not a calibrated
+photogrammetric scan. Concave details not visible in any silhouette remain
+inferred; photographs from arbitrary elevations or different poses are not
+supported. Absolute physical scale needs manual adjustment.
 
 Single-view reconstruction cannot observe the exact rear, hidden sides,
 absolute dimensions, or interior. This is a depth-derived closed mesh with

@@ -80,7 +80,7 @@ internal class DirectorPhotoInference(
             startViews(id, JSONObject().put("front", path).toString())
             return
         }
-        if (!id.matches(Regex("[0-9]{1,24}")) || role != "object_3d") return
+        if (!id.matches(Regex("[0-9]{1,24}")) || role !in setOf("object_3d", "object_mask")) return
         if (closed.get() || !busy.compareAndSet(false,true)) {
             finish(id,JSONObject().put("error","Another photo is being analysed"))
             return
@@ -93,7 +93,7 @@ internal class DirectorPhotoInference(
                 try {
                     checkActive()
                     val photo=decodePrivate(app,path)
-                    val result=try { reconstruct(app,id,photo,outputs) } finally { photo.recycle() }
+                    val result=try { reconstruct(app,id,photo,outputs,role=="object_3d") } finally { photo.recycle() }
                     checkActive()
                     finish(id,result)
                 } catch (e: Exception) {
@@ -234,7 +234,7 @@ internal class DirectorPhotoInference(
         return infer(app,id,MASK,photo,320,true) to false
     }
 
-    private fun reconstruct(app: Context,id: String,photo: Bitmap,outputs: MutableList<File>): JSONObject {
+    private fun reconstruct(app: Context,id: String,photo: Bitmap,outputs: MutableList<File>,includeDepth: Boolean): JSONObject {
         // Preserve an existing transparent cutout. Otherwise segment the salient subject.
         var transparent=false;var visible=false
         val sampled=Bitmap.createScaledBitmap(photo,128,128,true)
@@ -246,6 +246,7 @@ internal class DirectorPhotoInference(
             else subjectMask(app,id,photo)
         val maskPath=temp(app,outputs,"director-mask-");grayscale(mask,maskPath,absolute)
         checkActive()
+        if (!includeDepth) return JSONObject().put("mask",maskPath.path)
         val depth=infer(app,id,DEPTH,photo,518)
         val depthPath=temp(app,outputs,"director-depth-");grayscale(depth,depthPath)
         return JSONObject().put("mask",maskPath.path).put("depth",depthPath.path)

@@ -169,6 +169,31 @@ func _run() -> void:
     labels["Scene"].pressed.emit()
     assert(editor.actor_menu.get_parent()==editor.prop_menu.get_parent())
     assert(editor.actor_menu.get_parent().get_parent() is VBoxContainer)
+    # Collapsing both panels must really release touchable viewport space.
+    editor._toggle_tools()
+    editor._toggle_controls()
+    await process_frame
+    await process_frame
+    assert(not editor.tools_scroll.visible and not editor.inspector_scroll.visible)
+    assert(editor.top_panel.size.y<=60 and editor.bottom_panel.size.y<=60)
+    editor._toggle_tools()
+    editor._toggle_controls()
+    editor._select(editor.items[2].id)
+    var touch_slider=editor.scale_box.get_parent().get_parent().get_node("TouchSlider") as HSlider
+    assert(touch_slider!=null and touch_slider.custom_minimum_size.y>=48)
+    assert(touch_slider.get_theme_icon("grabber").get_size().x>=36)
+    assert(touch_slider.min_value<=.01 and touch_slider.exp_edit)
+    var prop_id: String=editor.selected_id
+    var prop: Dictionary=editor._find(prop_id)
+    touch_slider.value=.025
+    assert(is_equal_approx(prop.node.scale.x,.025) and is_equal_approx(editor.scale_box.value,.025))
+    var tiny_scene: Dictionary=editor.snapshot()
+    assert(editor.restore_snapshot(tiny_scene))
+    assert(is_equal_approx(editor._find(prop_id).node.scale.x,.025))
+    editor._select(prop_id)
+    editor.scale_box.value=1.0
+    editor._place_selected_on_floor()
+    print("DIRECTOR_TOUCH_SLIDERS_COLLAPSE_AND_SMALL_PROP_PASSED")
     editor._select(editor.items[0].id)
     assert(editor.actor_controls.visible and not editor.object_controls.visible and not editor.camera_controls.visible)
     editor._select(editor.items[2].id)

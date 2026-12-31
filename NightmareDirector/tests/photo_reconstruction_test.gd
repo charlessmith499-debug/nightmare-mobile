@@ -70,6 +70,35 @@ func _run():
     assert(utensil_bounds.size.y>.85)
     assert(utensil_bounds.size.z<.13)
     print("DIRECTOR_SLENDER_PROP_DEPTH_SPIKE_REGRESSION_PASSED")
+    # Ring-like foreground: discard detached matte specks, keep the open
+    # center, round staircase corners, and retain a closed shell.
+    var ring_mask=Image.create_empty(96,96,false,Image.FORMAT_RGBA8)
+    ring_mask.fill(Color.BLACK)
+    for y in range(96):
+        for x in range(96):
+            var radius=Vector2(x-47.5,y-47.5).length()
+            if radius>16 and radius<31:ring_mask.set_pixel(x,y,Color.WHITE)
+    ring_mask.set_pixel(2,2,Color.WHITE)
+    var ring=Reconstruction.build(photo,ring_mask,depth)
+    assert(ring!=null)
+    var ring_bounds=ring.get_aabb()
+    assert(absf(ring_bounds.position.y)<.00001)
+    assert(absf(ring_bounds.size.x-ring_bounds.size.y)<.02)
+    var ring_faces=ring.get_faces()
+    var ring_edges={}
+    var center=ring_bounds.get_center()
+    var ray_origin=Vector3(center.x,center.y,ring_bounds.end.z+1)
+    for i in range(0,ring_faces.size(),3):
+        assert(Geometry3D.ray_intersects_triangle(ray_origin,Vector3.FORWARD,ring_faces[i],ring_faces[i+1],ring_faces[i+2])==null)
+        for j in range(3):
+            var a=str(ring_faces[i+j]);var b=str(ring_faces[i+(j+1)%3])
+            var key=a+"|"+b if a<b else b+"|"+a
+            ring_edges[key]=ring_edges.get(key,0)+1
+    for count in ring_edges.values():assert(count==2)
+    var clean=Reconstruction._clean_mask({Vector2i(4,4):true},96,96,ring_mask)
+    assert(clean.is_empty())
+    print("DIRECTOR_RING_HOLE_AND_CLEAN_CONTOUR_PASSED")
+
     var path=ProjectSettings.globalize_path("user://reconstruction_test.glb")
     assert(Reconstruction.save_glb(photo,mask,depth,path))
     var state=GLTFState.new()
@@ -195,6 +224,7 @@ func _editor_integration(photo: Image,mask: Image,depth: Image,atlas: Image) -> 
     var obj: Dictionary=editor._find(editor.selected_id)
     assert(obj.preset=="Custom" and obj.asset.ends_with(".glb"))
     assert(is_equal_approx(obj.node.scale.x,.5))
+    assert(absf((obj.node.global_transform*editor._mesh_bounds(obj.node)).position.y)<.001)
     var collider=obj.node.find_children("*","CollisionShape3D",true,false)[0] as CollisionShape3D
     assert(collider.shape is ConcavePolygonShape3D)
     assert(editor.restore_snapshot(editor.snapshot()))

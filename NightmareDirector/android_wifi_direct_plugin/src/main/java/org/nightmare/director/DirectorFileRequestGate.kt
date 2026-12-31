@@ -19,6 +19,12 @@ internal enum class DirectorFileRole(val gallery: Boolean, val mime: String, val
         fun fromRole(role: String): DirectorFileRole? = values().firstOrNull { it.name.lowercase(Locale.ROOT) == role }
     }
 
+    val maxPhotos: Int get() = when(this) {
+        CHARACTER -> 5
+        OBJECT_IMAGE, OBJECT_3D -> 4
+        else -> 1
+    }
+
     fun extension(displayName: String, contentType: String): String? {
         val mimeType = contentType.substringBefore(';').trim().lowercase(Locale.ROOT)
         val extension = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)

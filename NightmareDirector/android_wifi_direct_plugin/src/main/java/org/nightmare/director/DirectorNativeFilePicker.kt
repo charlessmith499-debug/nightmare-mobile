@@ -51,7 +51,7 @@ internal class DirectorNativeFilePicker(
             val ticket = checkNotNull(requests.begin(DirectorFileRequestGate.Operation.Import(role)))
             try {
                 val host = activity() ?: error("Android activity unavailable")
-                if (role.gallery) launchGallery(host, ticket.code, role == DirectorFileRole.CHARACTER)
+                if (role.gallery) launchGallery(host, ticket.code, role.maxPhotos)
                 else host.startActivityForResult(documentIntent(role), ticket.code)
             } catch (failure: Exception) {
                 fail(ticket, "Could not open native picker", failure)
@@ -66,7 +66,8 @@ internal class DirectorNativeFilePicker(
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
-    private fun launchGallery(host: Activity, code: Int, multiple: Boolean) {
+    private fun launchGallery(host: Activity, code: Int, maxPhotos: Int) {
+        val multiple = maxPhotos > 1
         // On Samsung, ACTION_PICK addressed to Gallery opens its album/photo UI,
         // rather than DocumentsUI or the generic Android Photo Picker.
         val samsung = listOf(
@@ -79,7 +80,7 @@ internal class DirectorNativeFilePicker(
         // Samsung Gallery remains the first choice for all single-photo
         // operations, and a fallback for multi-pick on older devices.
         val platform = if (Build.VERSION.SDK_INT >= 33) Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*").apply {
-            if (multiple) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 5)
+            if (multiple) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, maxPhotos)
         } else null
         if (multiple && platform != null) candidates.add(platform)
         candidates.addAll(samsung)
@@ -143,9 +144,9 @@ internal class DirectorNativeFilePicker(
                 if (requests.finish(ticket)) cancelled()
                 return@post
             }
-            val multi = (ticket.operation as? DirectorFileRequestGate.Operation.Import)?.role == DirectorFileRole.CHARACTER
-            if (uris.isEmpty() || uris.size > (if (multi) 5 else 1)) {
-                fail(ticket, if (multi) "Choose one to five photographs" else "Choose exactly one file", null)
+            val maxPhotos = (ticket.operation as? DirectorFileRequestGate.Operation.Import)?.role?.maxPhotos ?: 1
+            if (uris.isEmpty() || uris.size > maxPhotos) {
+                fail(ticket, if (maxPhotos > 1) "Choose up to $maxPhotos photographs" else "Choose exactly one file", null)
                 return@post
             }
             val host = activity()

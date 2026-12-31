@@ -38,9 +38,13 @@ func _run():
     assert(editor.render_camera.cull_mask & editor.EDITOR_GIZMO_LAYER==0)
     assert(editor.selection_marker.layers==editor.EDITOR_GIZMO_LAYER)
     assert(editor.render_camera_marker.layers==editor.EDITOR_GIZMO_LAYER)
+    assert(not editor.render_camera_marker.visible and editor.camera_pick_body.collision_layer==0)
     for part in editor.render_camera_marker.find_children("*","MeshInstance3D",true,false):
         assert(part.layers==editor.EDITOR_GIZMO_LAYER)
-    # Project the actual marker into the editor and exercise its pick callback.
+    # Camera markers are hidden and unpickable until the user enters camera mode.
+    # Enter via the existing Camera action, then exercise the pick callback.
+    editor._toggle_render_camera_preview()
+    assert(editor.render_camera_marker.visible and editor.camera_pick_body.collision_layer!=0)
     editor.render_camera.position=Vector3(0,1.4,1.4)
     editor.render_camera.rotation=Vector3.ZERO
     editor._sync_render_camera_marker()
@@ -221,7 +225,7 @@ func _run():
         assert(corner.g>corner.r+.1 and corner.g>corner.b+.1)
         assert(center.r>center.g+.06 and center.r>center.b+.06)
         assert(not editor.render_preview and editor.camera.current)
-        assert(editor.render_camera_marker.visible and editor.render_viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED)
+        assert(not editor.render_camera_marker.visible and editor.render_viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED)
         # Capture exactly the same view while the preview is open; the
         # editor remains independent and live preview resumes afterwards.
         editor._set_render_camera_selected(true)
