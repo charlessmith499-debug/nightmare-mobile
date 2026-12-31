@@ -159,6 +159,32 @@ static func hand_marker(rig: Skeleton3D,side: String) -> Dictionary:
     var origin=hand.origin if count==0 else hand.origin.lerp(center/float(count),0.55)
     return {"transform":Transform3D(hand.basis.orthonormalized(),origin),"palm":count>0,"bone":rig.get_bone_name(index)}
 
+# Curl available finger chains toward the held object. This is an authored
+# grip pose, not a collision solver; missing finger bones remain untouched.
+# Return the original local rotations for lossless release.
+static func close_fingers(rig: Skeleton3D,side: String,angle: float=.65) -> Dictionary:
+    var saved={}
+    if rig==null or side not in HANDS:return saved
+    var prefix=side.capitalize()+"Hand"
+    for finger in ["Thumb","Index","Middle","Ring","Pinky"]:
+        for segment in range(1,4):
+            var index=bone(rig,prefix+finger+str(segment))
+            if index<0:continue
+            var original=rig.get_bone_pose_rotation(index)
+            saved[rig.get_bone_name(index)]=[original.x,original.y,original.z,original.w]
+            var amount=angle*(.65 if finger=="Thumb" else 1.0)*(1.0 if segment==1 else .75)
+            rig.set_bone_pose_rotation(index,(original*Quaternion(Vector3.RIGHT,amount)).normalized())
+    rig.force_update_all_bone_transforms()
+    return saved
+
+static func restore_fingers(rig: Skeleton3D,saved: Dictionary) -> void:
+    if rig==null:return
+    for name in saved:
+        var index=bone(rig,str(name))
+        if index>=0 and valid_rotation(saved[name]):
+            rig.set_bone_pose_rotation(index,rotation(saved[name]))
+    rig.force_update_all_bone_transforms()
+
 static func anchored(marker: Transform3D,offset: Array,anchor: Array,size: float) -> Transform3D:
     var basis=(marker.basis.orthonormalized()*Basis(rotation(offset))).scaled(Vector3.ONE*size)
     return Transform3D(basis,marker.origin-basis*point(anchor))
