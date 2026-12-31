@@ -44,12 +44,12 @@ func _run():
     assert(Multi.build(incomplete)==null)
     # An isolated mask artifact must not stretch the reconstructed hull
     # or create a detached 3D fragment.
-    var noisy=views.duplicate(true)
-    var bad_mask: Image=noisy["front"]["mask"].duplicate()
+    var noisy_views=views.duplicate(true)
+    var bad_mask: Image=noisy_views["front"]["mask"].duplicate()
     bad_mask.set_pixel(10,10,Color.WHITE)
-    noisy["front"]["mask"]=bad_mask
+    noisy_views["front"]["mask"]=bad_mask
     var clean_front=Multi._prepare(views["front"]["photo"],views["front"]["mask"])
-    var noisy_front=Multi._prepare(noisy["front"]["photo"],bad_mask)
+    var noisy_front=Multi._prepare(noisy_views["front"]["photo"],bad_mask)
     assert(not clean_front.is_empty() and not noisy_front.is_empty())
     assert(is_equal_approx(clean_front.aspect,noisy_front.aspect))
     assert(clean_front.crop.is_equal_approx(noisy_front.crop))
