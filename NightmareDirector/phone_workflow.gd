@@ -107,7 +107,14 @@ static func populate(timeline, graph: Dictionary, scene: Dictionary) -> bool:
     var sections=sections_of(normalized)
     var detailed=str(sections.get("detailed_description",normalized))
     var parsed=ShotText.parse(detailed)
-    if parsed.get("error","")!="" or parsed.shots.is_empty():return false
+    # Older phone workflows may contain freeform instructions or malformed
+    # shot markers. Preserve the original prompt as one editable shot rather
+    # than rejecting an otherwise valid graph after Bluetooth transfer.
+    if parsed.get("error","")!="" or parsed.get("shots",[]).is_empty():
+        var fallback=detailed.strip_edges()
+        if fallback.is_empty():fallback=normalized.strip_edges()
+        if fallback.is_empty():return false
+        parsed={"preamble":"","shots":[{"action":fallback,"camera":"","dialogue":"","sound":"","transition":"cut"}]}
     for key in sections:timeline.prompt_sections[key]=sections[key]
     timeline.summary=sections.get("summary",timeline.summary)
     timeline.ambience=sections.get("overall_soundscape",timeline.ambience)
