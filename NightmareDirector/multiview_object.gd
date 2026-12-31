@@ -181,6 +181,25 @@ static func build(observations: Dictionary,grid: int=GRID,tile_size: int=TILE) -
         var i=ROLES.find(role)
         var origin=Vector2i(i%2,i/2)*(tile_size+2*PAD)+Vector2i(PAD,PAD)
         atlas.blit_rect(views[role].tile,Rect2i(0,0,tile_size,tile_size),origin)
+    # Replicate each source tile's edge texels into its padding. Without
+    # this, bilinear filtering and mipmaps blend black atlas gaps onto
+    # the reconstructed object's seams when it rotates.
+    for role in ROLES:
+        var index=ROLES.find(role)
+        var start=Vector2i(index%2,index/2)*(tile_size+2*PAD)+Vector2i(PAD,PAD)
+        for edge in range(tile_size):
+            for pad in range(1,PAD+1):
+                atlas.set_pixel(start.x-pad,start.y+edge,atlas.get_pixel(start.x,start.y+edge))
+                atlas.set_pixel(start.x+tile_size-1+pad,start.y+edge,atlas.get_pixel(start.x+tile_size-1,start.y+edge))
+                atlas.set_pixel(start.x+edge,start.y-pad,atlas.get_pixel(start.x+edge,start.y))
+                atlas.set_pixel(start.x+edge,start.y+tile_size-1+pad,atlas.get_pixel(start.x+edge,start.y+tile_size-1))
+        for dy in range(1,PAD+1):
+            for dx in range(1,PAD+1):
+                for sx in [-1,1]:
+                    for sy in [-1,1]:
+                        var edge_x=start.x if sx<0 else start.x+tile_size-1
+                        var edge_y=start.y if sy<0 else start.y+tile_size-1
+                        atlas.set_pixel(edge_x+sx*dx,edge_y+sy*dy,atlas.get_pixel(edge_x,edge_y))
     var mat=StandardMaterial3D.new()
     mat.albedo_texture=ImageTexture.create_from_image(atlas)
     mat.roughness=.86
