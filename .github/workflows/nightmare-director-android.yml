@@ -147,8 +147,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: NightmareDirector-WiFiDirect-debug-apk
-          # Last signed tablet: version 5, compatible permanent signer.
-          run-id: 53022282834
+          # Last signed tablet: version 6, compatible permanent signer.
+          run-id: 53204372753
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prior-tablet
       - name: Recover signer from last successful tablet APK
