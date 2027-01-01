@@ -117,21 +117,31 @@ static func draft_prompt(prompt: String, scene: Dictionary, references: Dictiona
     if not draft.get("items",[]).is_empty():return draft
     var sections=sections_of(prompt)
     var definitions=str(sections.get("subject_definitions",""))
-    var actor_pattern=RegEx.new()
-    actor_pattern.compile("(?im)^\\s*(S[1-9][0-9]*)\\s*(?::|=| is )\\s*(.+)$")
     var gender=RegEx.new()
     gender.compile("(?i)\\b(woman|female|man|male)\\b")
     var garment=RegEx.new()
-    garment.compile("(?i)\\b(?:(white|black|blue|red|gray|grey|green|brown|navy|pink)\\s+)?(t-shirt|t shirt|hoodie|shirt|jeans|pants|trousers|sneakers|shoes)\\b")
-    var candidates: Array[Dictionary]=[]
-    for match in actor_pattern.search_all(definitions):
-        candidates.append({"subject":match.get_string(1).to_upper(),"description":match.get_string(2)})
+    garment.compile("(?i)\\b((?:(?:plain|solid|dark|light)\\s+)?(?:(?:white|black|blue|red|gray|grey|green|brown|navy|pink|beige|tan|purple|yellow|orange)\\s+)?)(t-shirt|t shirt|hoodie|sweatshirt|jacket|blazer|shirt|jeans|pants|trousers|shorts|skirt|sneakers|boots|shoes|baseball cap|hat)\\b")
+    var candidates=_numbered_cast(definitions)
+    # A silent H3 scene has no *speaking* subjects, not necessarily no
+    # visual actors. Explicit numbered descriptions still take priority.
+    var prose=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt))
+    var silent=RegEx.new()
+    silent.compile("(?i)^(?:n/a|none)(?:[. ]*|\\s*[-–:]\\s*no speaking characters? (?:is|are) defined[.]?)$")
+    var no_definitions=definitions.strip_edges().is_empty() or silent.search(definitions.strip_edges())!=null
+    var explicit=_described_cast(prose)
+    if candidates.is_empty() and no_definitions:
+        for subject in explicit:
+            candidates.append({"subject":subject,"description":explicit[subject]})
+    else:
+        for candidate in candidates:
+            # Only supplement an explicit subject by its own descriptor.
+            # Mentioning another actor in an action is not a body definition.
+            candidate["supplement"]=explicit.get(candidate.subject,"")
     # Infer unnamed actors only from explicit introductions. Consider all
     # introductions in reading order, including mixed-gender groups.
-    if candidates.is_empty() and definitions.strip_edges().is_empty():
+    if candidates.is_empty() and no_definitions:
         var introduction=RegEx.new()
         introduction.compile("(?i)\\b(?:a|one)\\s+(?:(?:young|adult|slim|muscular|older)\\s+)*(woman|man|female dancer|male dancer)\\b")
-        var prose=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt))
         var introductions: Array[Dictionary]=[]
         for match in introduction.search_all(prose):
             var category="female" if match.get_string(1).to_lower() in ["woman","female dancer"] else "male"
@@ -168,18 +178,19 @@ static func draft_prompt(prompt: String, scene: Dictionary, references: Dictiona
     for candidate in candidates:
         var subject: String=candidate.subject
         var description: String=candidate.description
+        var supplement: String=candidate.get("supplement","")
         var body=gender.search(description)
+        if body==null:
+            body=gender.search(supplement)
+        elif gender.search(supplement)!=null and (body.get_string(1).to_lower() in ["woman","female"])!=(gender.search(supplement).get_string(1).to_lower() in ["woman","female"]):
+            supplement=""
         if body==null or seen.has(subject) or draft.items.size()>=32:continue
         seen[subject]=true
-        var preset="slim_woman" if body.get_string(1).to_lower() in ["woman","female"] else ("muscular_man" if "muscular" in description.to_lower() else "slim_man")
-        var wardrobe={}
-        var negative=RegEx.new()
-        negative.compile("(?i)\\b(?:no|without|not wearing|not in)\\s+(?:a |an |the )?$")
-        for clothing in garment.search_all(description):
-            if negative.search(description.left(clothing.get_start()))!=null:continue
-            var noun=clothing.get_string(2).to_lower()
-            var field="bottom" if noun in ["jeans","pants","trousers"] else ("footwear" if noun in ["sneakers","shoes"] else "top")
-            wardrobe[field]=clothing.get_string().to_lower()
+        var preset="slim_woman" if body.get_string(1).to_lower() in ["woman","female"] else ("muscular_man" if "muscular" in (description+" "+supplement).to_lower() else "slim_man")
+        var wardrobe=_draft_wardrobe(supplement,garment)
+        wardrobe.merge(_draft_wardrobe(description,garment),true)
+        for field in wardrobe.keys():
+            if wardrobe[field]=="":wardrobe.erase(field)
         var reference=str(references.get(subject,""))
         draft.items.append({"id":"actor_"+subject.to_lower(),"kind":"actor","preset":preset,"label":subject,"subject":subject,"position":[float(draft.items.size())*1.2,0,0],"rotation":[0,0,0],"scale":1.0,"reference":reference,"wardrobe":wardrobe})
     # Center the actors as a group so an opening camera is not dominated
@@ -195,6 +206,52 @@ static func draft_prompt(prompt: String, scene: Dictionary, references: Dictiona
         draft.studio.setting=location
     _draft_furnishings(draft,context,location)
     return draft
+
+# Numbered declaration blocks can wrap across lines and can use common
+# Subject 1 / [S1] / bullet syntax. Stop at the next declaration rather
+# than accidentally consuming another person's identity or clothes.
+static func _numbered_cast(definitions: String) -> Array[Dictionary]:
+    var pattern=RegEx.new()
+    pattern.compile("(?im)^[ \t]*(?:[-*][ \t]+)?(?:\\[)?(?:S|Subject[ \t]+)([1-9][0-9]*)(?:\\])?[ \t]*(?::|=|[ \t]+is[ \t]+|$)[ \t]*")
+    var blocks=pattern.search_all(definitions)
+    var candidates: Array[Dictionary]=[]
+    for i in range(blocks.size()):
+        var block=blocks[i]
+        var end=blocks[i+1].get_start() if i+1<blocks.size() else definitions.length()
+        candidates.append({"subject":"S"+block.get_string(1),"description":definitions.substr(block.get_end(),end-block.get_end()).strip_edges()})
+    return candidates
+
+# Match explicit visual descriptors, not action sentences such as "S1
+# approaches the woman". Parenthesized and declarative forms are accepted
+# only when the descriptor begins with a stated body category.
+static func _described_cast(prose: String) -> Dictionary:
+    var pattern=RegEx.new()
+    var body="(?:(?:an?|the|adult|young|older|slim|muscular)[ \t]+)*(?:woman|man|female|male)\\b"
+    pattern.compile("(?i)\\bS([1-9][0-9]*)[ \t]*(?:\\(("+body+"[^)\\n]*)\\)|(?:is[ \t]+|:[ \t]*|,[ \t]+)("+body+"(?:(?!\\bS[1-9][0-9]*\\b)[^.;!\\n])*))")
+    var next_subject=RegEx.new()
+    next_subject.compile("(?i)\\b(?:and[ \t]+)?S[1-9][0-9]*\\b")
+    var described={}
+    for match in pattern.search_all(prose):
+        var subject="S"+match.get_string(1)
+        if described.has(subject):continue
+        var description=match.get_string(2) if match.get_string(2)!="" else match.get_string(3)
+        var boundary=next_subject.search(description)
+        if boundary!=null:description=description.left(boundary.get_start())
+        described[subject]=description
+    return described
+
+static func _draft_wardrobe(description: String, garment: RegEx) -> Dictionary:
+    var wardrobe={}
+    var negative=RegEx.new()
+    negative.compile("(?i)\\b(?:no|without|not wearing|not in)\\s+(?:a |an |the )?$")
+    for clothing in garment.search_all(description):
+        var noun=clothing.get_string(2).to_lower()
+        var field="top"
+        if noun in ["jeans","pants","trousers","shorts","skirt"]:field="bottom"
+        elif noun in ["sneakers","boots","shoes"]:field="footwear"
+        elif noun in ["baseball cap","hat"]:field="accessories"
+        wardrobe[field]="" if negative.search(description.left(clothing.get_start()))!=null else clothing.get_string().to_lower()
+    return wardrobe
 
 # A new, explicitly cut scene should not drag furnishings from a later
 # location into the opening. Keep consecutive shots in the opening segment.
@@ -223,29 +280,48 @@ static func _append_prop(draft: Dictionary,preset: String,id: String,label: Stri
 
 static func _draft_furnishings(draft: Dictionary,context: String,location: String) -> void:
     var prop_pattern=RegEx.new()
-    prop_pattern.compile("(?i)\\b(nightstand|candle|bed|chair|table|couch|baseball bat|spatula|floor lamp|park bench|(?:gas )?street[ -]?lamps?)\\b")
+    prop_pattern.compile("(?i)\\b(nightstands?|candles?|beds?|chairs?|tables?|couch(?:es)?|sofas?|baseball bats?|spatulas?|floor lamps?|park bench(?:es)?|(?:gas )?street[ -]?lamps?|boxes|box|balls?)\\b")
+    var quantity=RegEx.new()
+    quantity.compile("(?i)\\b(one|two|three|four|five|six|[1-6])(?:[ \t]+(?:small|large|wooden|ornate|lit|unlit))*[ \t]+$")
+    var negative=RegEx.new()
+    negative.compile("(?i)\\b(?:no|without|not a|not an)[ \t]+(?:(?:a|an|any|the|small|large|wooden|ornate|lit|unlit)[ \t]+)*$")
+    var words={"one":1,"two":2,"three":3,"four":4,"five":5,"six":6}
     var props={}
+    var excluded={}
     for match in prop_pattern.search_all(context):
-        var name=match.get_string().to_lower()
-        if "street" in name:
-            # A plural request has two individually editable lamps, rather
-            # than one baked-in backdrop. Repeated mentions are deduplicated.
-            var count=2 if name.ends_with("s") else 1
-            for i in range(int(props.get("streetlamp",0)),count):
-                _append_prop(draft,"Gas streetlamp","prop_streetlamp_"+str(i+1),"Gas streetlamp "+str(i+1))
-            props.streetlamp=maxi(count,int(props.get("streetlamp",0)))
+        var noun=match.get_string().to_lower()
+        var name=noun
+        if "street" in noun:name="streetlamp"
+        elif noun in ["couches","sofas","sofa"]:name="couch"
+        elif noun=="park benches":name="park bench"
+        elif noun=="boxes":name="box"
+        elif noun.ends_with("s"):name=noun.trim_suffix("s")
+        var prefix=context.left(match.get_start())
+        if negative.search(prefix)!=null:
+            excluded[name]=true
             continue
-        if props.has(name):continue
-        props[name]=true
-        var preset=name.substr(0,1).to_upper()+name.substr(1)
-        _append_prop(draft,preset,"prop_"+name.replace(" ","_"))
-    if location=="bedroom" and not props.has("bed"):
-        _append_prop(draft,"Bed","prop_bed")
+        var amount=quantity.search(prefix)
+        var count=2 if name=="streetlamp" and noun.ends_with("s") else 1
+        if amount!=null:
+            var number=amount.get_string(1).to_lower()
+            count=int(words.get(number,number.to_int()))
+        props[name]=maxi(count,int(props.get(name,0)))
+    # Built-in furnishings are defaults, never additions specifically
+    # excluded by the author. Repeated shot mentions do not inflate counts.
+    if location=="bedroom" and not excluded.has("bed") and not props.has("bed"):
+        props.bed=1
     if location=="dining_room":
-        if not props.has("table"):_append_prop(draft,"Table","prop_table")
-        if not props.has("chair"):_append_prop(draft,"Chair","prop_chair")
-    if location=="living_room" and not props.has("couch"):
-        _append_prop(draft,"Couch","prop_couch")
+        if not excluded.has("table") and not props.has("table"):props.table=1
+        if not excluded.has("chair") and not props.has("chair"):props.chair=1
+    if location=="living_room" and not excluded.has("couch") and not props.has("couch"):
+        props.couch=1
+    for name in props:
+        var preset="Gas streetlamp" if name=="streetlamp" else name.substr(0,1).to_upper()+name.substr(1)
+        var prefix="prop_"+name.replace(" ","_")
+        for i in range(props[name]):
+            var suffix="_"+str(i+1) if i>0 or name=="streetlamp" else ""
+            var label=preset+(" "+str(i+1) if props[name]>1 else "")
+            _append_prop(draft,preset,prefix+suffix,label)
     _layout_draft_props(draft,context)
 
 # Used only while constructing a brand-new timeline. A cut with a recognized
@@ -272,7 +348,7 @@ static func _layout_draft_props(draft: Dictionary, context: String) -> void:
     var count=0
     for item in draft.items:
         if item.kind=="actor":count+=1
-        else:lookup[item.preset]=item
+        elif not lookup.has(item.preset):lookup[item.preset]=item
     var side=maxf(1.6,float(count-1)*0.6+0.9)
     var positions={
         "Bed":[-side,0,-2.0],
@@ -285,12 +361,24 @@ static func _layout_draft_props(draft: Dictionary, context: String) -> void:
     }
     var loose=0
     var streetlamp=0
+    var copies={}
     for item in draft.items:
         if item.kind!="prop":continue
         if item.preset=="Gas streetlamp":
             item.position=[(-1.0 if streetlamp%2==0 else 1.0)*maxf(2.25,side),0,-1.8-floorf(float(streetlamp)/2.0)*2.0]
             streetlamp+=1
-        elif positions.has(item.preset):item.position=positions[item.preset]
+        elif positions.has(item.preset):
+            var copy_index=int(copies.get(item.preset,0))
+            item.position=positions[item.preset].duplicate()
+            if copy_index>0:
+                # Each repeated furnishing is independently accessible.
+                # Put extra chairs beside the first, larger furniture farther
+                # back instead of stacking overlapping meshes.
+                if item.preset=="Chair":
+                    item.position[0]+=float(copy_index)*0.65
+                else:
+                    item.position[2]-=float(copy_index)*2.6
+            copies[item.preset]=copy_index+1
         else:
             item.position=[side+0.6+float(loose%3)*0.5,0,-0.3-floorf(float(loose)/3.0)*0.5]
             loose+=1

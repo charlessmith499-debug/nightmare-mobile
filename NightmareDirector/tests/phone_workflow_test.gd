@@ -224,6 +224,62 @@ func _run():
     assert(editor.timeline.shots[0].start.shot_camera.position==[0.0,2.0,5.0])
     assert(editor.timeline.shots[1].start.items==editor.snapshot().items)
     print("DIRECTOR_DRAFT_REFERENCE_AND_CAMERA_PASSED")
+    # The production phone prompt enhancer emits this exact subject header
+    # for silent scenes. Visual actors and their photos still belong in the
+    # scene, even without speakers. The explicit numbered descriptions are
+    # deliberately reversed to catch order-dependent identity assignment.
+    var silent=pair.duplicate(true)
+    silent.name="Silent H3 scene"
+    var silent_prompt="subject_definitions:\nN/A - no speaking character is defined.\nsummary: S2 (adult woman wearing a plain white hoodie, blue jeans and sneakers). S1 (adult man wearing a dark hoodie, blue jeans and dark shoes). A dining room with two chairs, a table, a ball, two boxes and no candle.\ndetailed_description:\n[Shot 1] S1 approaches S2 beside the two chairs.\n[Shot 2] S2 turns toward S1.\noverall_soundscape: Quiet.\nnon_diegetic_music: None."
+    silent.graph.nodes[0].params.prompt=silent_prompt
+    editor._open_phone_workflow(silent)
+    assert(editor.timeline.original_pasted_text==silent_prompt)
+    assert(editor.timeline.source_workflow.graph==silent.graph)
+    assert(editor.timeline.shots.size()==2 and editor.items.size()==8)
+    var silent_lead=editor._find("actor_s1")
+    var silent_follower=editor._find("actor_s2")
+    assert(silent_lead.preset=="slim_man" and silent_follower.preset=="slim_woman")
+    assert(silent_lead.reference==editor.timeline.source_workflow.photos[0].asset)
+    assert(silent_follower.reference==editor.timeline.source_workflow.photos[1].asset)
+    assert(silent_lead.reference!=silent_follower.reference)
+    assert(silent_lead.wardrobe=={"top":"dark hoodie","bottom":"blue jeans","footwear":"dark shoes"})
+    assert(silent_follower.wardrobe=={"top":"plain white hoodie","bottom":"blue jeans","footwear":"sneakers"})
+    assert(editor._find("prop_candle").is_empty())
+    assert(editor._find("prop_ball").preset=="Ball")
+    assert(editor._find("prop_box_2").node.position!=editor._find("prop_box").node.position)
+    assert(editor._find("prop_chair_2").node.position!=editor._find("prop_chair").node.position)
+    assert(editor._find("prop_chair_3").is_empty())
+    var silent_opening=editor.snapshot()
+    for shot in editor.timeline.shots:
+        assert(shot.start==silent_opening and shot.end==silent_opening)
+    editor._find("prop_chair_2").node.position.x+=1.5
+    var manual_silent=editor.snapshot()
+    assert(editor.timeline.set_boundary(0,"start",manual_silent,""))
+    assert(editor._apply_master_prompt(silent_prompt.replace("turns toward","greets")))
+    assert(editor.snapshot()==manual_silent and editor.timeline.shots[0].start==manual_silent)
+    assert(editor.timeline.source_workflow.graph==silent.graph)
+    var silent_saved=editor._read_saved_project(editor._project_save_path())
+    assert(silent_saved.scene.items.size()==manual_silent.items.size())
+    for i in range(manual_silent.items.size()):
+        var original=manual_silent.items[i]
+        var recovered=silent_saved.scene.items[i]
+        assert(recovered.id==original.id and recovered.get("reference","")==original.get("reference",""))
+        assert(recovered.get("wardrobe",{})==original.get("wardrobe",{}))
+        for axis in range(3):assert(is_equal_approx(float(recovered.position[axis]),float(original.position[axis])))
+    assert(silent_saved.timeline.source_workflow.photos.size()==2)
+    # Multiline declarations and subject-local descriptors: unnamed photo
+    # details are not guessed, and actions are not mistaken for a cast.
+    var multiline=Importer.draft_prompt("subject_definitions:\n- Subject 2:\n  adult woman wearing a white hoodie and baseball cap.\n- [S1]:\n  Picture 1, retain identity.\nS3: dancer.\nsummary: S1 is a muscular man wearing a black hoodie.\ndetailed_description: S3 approaches the woman.",{"items":[]},{"S1":"one.png","S2":"two.png"})
+    assert(multiline.items.size()==2 and multiline.items[0].preset=="muscular_man" and multiline.items[1].preset=="slim_woman")
+    assert(multiline.items[0].wardrobe.top=="black hoodie" and multiline.items[1].wardrobe.accessories=="baseball cap")
+    assert(multiline.items[0].reference=="one.png" and multiline.items[1].reference=="two.png")
+    var prose_only=Importer.draft_prompt("subject_definitions: N/A - no speaking character is defined.\nsummary: A man wearing a dark hoodie and a woman wearing a white hoodie.\ndetailed_description: [Shot 1] A man and a woman dance.",{"items":[]})
+    assert(prose_only.items.size()==2 and prose_only.items[0].preset=="slim_man" and prose_only.items[1].preset=="slim_woman")
+    var excluded=Importer.draft_prompt("summary: An empty bedroom with no bed and no candle.",{"items":[]})
+    assert(not excluded.items.any(func(item):return item.preset in ["Bed","Candle"]))
+    var unknown=Importer.draft_prompt("subject_definitions: N/A - no speaking character is defined.\nsummary: S1 walks.",{"items":[]},{"S1":"one.png"})
+    assert(unknown.items.is_empty())
+    print("DIRECTOR_SILENT_H3_CAST_AND_EDITABLE_FURNISHINGS_PASSED")
     # Multiple explicitly cut locations are constructed independently, while
     # continuous shots inherit the precise preceding end and actor records.
     editor._new_project()
