@@ -212,9 +212,16 @@ func identity_issues() -> Array[Dictionary]:
                     elif known[id][field]!=value:
                         var issue={"actor_id":id,"shot":index+1,"field":field}
                         if issue not in issues:issues.append(issue)
+                for role in actor.get("photo_views",{}):
+                    var field="photo_"+str(role)
+                    var value=actor.photo_views[role]
+                    if not known[id].has(field):known[id][field]=value
+                    elif known[id][field]!=value:
+                        var issue={"actor_id":id,"shot":index+1,"field":field}
+                        if issue not in issues:issues.append(issue)
     return issues
 
-func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: Variant=null,views: Variant=null) -> bool:
+func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: Variant=null,views: Variant=null,manual_face: Variant=null) -> bool:
     if actor_id.is_empty() or not Appearance.valid_reference(path):return false
     if views!=null and not Appearance.valid_photo_views(views,path):return false
     # Identity changes cannot retain the previous person's geometry.
@@ -228,11 +235,14 @@ func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: V
                     break
     var found=false
     for shot in shots:
-        var states=[shot.start,shot.end]
-        for key in shot.keyframes:states.append(key.scene)
-        for state in states:
-            for actor in state.items:
+        var boundaries=[{"scene":shot.start,"owner":shot,"key":"start_guide"},{"scene":shot.end,"owner":shot,"key":"end_guide"}]
+        for key in shot.keyframes:boundaries.append({"scene":key.scene,"owner":key,"key":"guide"})
+        for boundary in boundaries:
+            for actor in boundary.scene.items:
                 if actor.get("kind")=="actor" and actor.get("id")==actor_id:
+                    var before=actor.duplicate(true)
+                    if actor.get("reference","")!=path:
+                        actor.erase("manual_face_fit")
                     if actor.get("reference","")!=path and views==null:
                         actor.erase("photo_views")
                         if atlas==null:actor.erase("asset")
@@ -243,7 +253,36 @@ func set_actor_reference(actor_id: String,path: String,points: Array=[],atlas: V
                     if views!=null:
                         if views.is_empty():actor.erase("photo_views")
                         else:actor.photo_views=views.duplicate(true)
+                    if manual_face!=null:
+                        if manual_face and path!="":actor.manual_face_fit=true
+                        else:actor.erase("manual_face_fit")
+                    # Reference identity metadata alone does not change a
+                    # pose-guide image. Invalidate only a changed visible
+                    # face registration or photographic atlas.
+                    if actor.get("photo_points",[])!=before.get("photo_points",[]) or actor.get("asset","")!=before.get("asset",""):boundary.owner[boundary.key]=""
                     found=true
+    return found
+
+# Identity corrections apply to each editable pose of this actor, never
+# another actor and never wardrobe, face expression, contacts or bones.
+# Display mode alone is not part of the H3 pose-guide appearance.
+func set_actor_personalization(actor_id: String,fit: Dictionary,mode: String) -> bool:
+    if actor_id.is_empty() or not Appearance.Fit.valid(fit) or mode not in Appearance.Fit.MODES:return false
+    var packed=Appearance.Fit.packed(fit)
+    var found=false
+    for shot in shots:
+        var boundaries=[{"scene":shot.start,"owner":shot,"key":"start_guide"},{"scene":shot.end,"owner":shot,"key":"end_guide"}]
+        for key in shot.keyframes:boundaries.append({"scene":key.scene,"owner":key,"key":"guide"})
+        for boundary in boundaries:
+            for actor in boundary.scene.items:
+                if actor.get("kind")!="actor" or actor.get("id")!=actor_id:continue
+                if actor.get("appearance_fit",{})!=packed:
+                    if packed.is_empty():actor.erase("appearance_fit")
+                    else:actor.appearance_fit=packed.duplicate(true)
+                    boundary.owner[boundary.key]=""
+                if mode=="photo":actor.erase("appearance_mode")
+                else:actor.appearance_mode=mode
+                found=true
     return found
 
 # A changed reconstructed surface invalidates the corresponding rendered
@@ -471,7 +510,9 @@ func wire_dict() -> Dictionary:
         var states=[wire.shots[i].start,wire.shots[i].end]
         for key in wire.shots[i].keyframes:states.append(key.scene)
         for state in states:
-            for item in state.items:item.erase("scan_asset")
+            for item in state.items:
+                item.erase("scan_asset")
+                item.erase("appearance_mode")
         var action=action_for_shot(i,actor_list)
         if action!=wire.shots[i].action:
             if actor_list==null:actor_list=characters()

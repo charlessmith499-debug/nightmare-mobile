@@ -26,6 +26,14 @@ static func has_slot(image: Image,slot: int) -> bool:
         if has_tile(image,slot,row):return true
     return false
 
+static func has_body_skin(image: Image) -> bool:
+    if not detailed(image):return false
+    # V2 atlases written before the observation flag retain their existing
+    # behaviour; a face-only swatch must not tint unseen body regions.
+    for row in range(ROWS):
+        if has_tile(image,3,row) and image.get_pixel(5*DETAIL+5,row*DETAIL).a>.5:return true
+    return false
+
 static func garment_cut(image: Image) -> String:
     if not detailed(image):return "shirt" if has_slot(image,0) else ""
     if not has_slot(image,0):return ""
@@ -258,7 +266,7 @@ static func apply(root: Node3D,image: Image,wardrobe: Dictionary) -> bool:
                 part.material_overlay=null
                 changed=true
                 continue
-            if name.begins_with("Skin_") and has_slot(image,3) and (has_slot(image,0) or has_slot(image,1)):
+            if (name.begins_with("Skin_") or name=="AnatomyBody") and has_slot(image,3) and (has_body_skin(image) or has_slot(image,0) or has_slot(image,1) or has_slot(image,2)):
                 _remember(part)
                 part.material_override=_matte(measured_color(image,3,Color("#687D89")))
                 part.material_overlay=null

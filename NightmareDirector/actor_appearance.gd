@@ -1,6 +1,7 @@
 extends RefCounted
 # An identity reference is independent of per-pose clothing intent. This
 # does not claim photo projection, cloth simulation, or a native render.
+const Fit=preload("res://character_fit.gd")
 const WARDROBE_FIELDS=["top","bottom","footwear","accessories"]
 const WARDROBE_LABELS={"top":"top","bottom":"bottom","footwear":"footwear","accessories":"accessories"}
 
@@ -49,6 +50,9 @@ static func valid_scene(scene: Variant) -> bool:
     if not scene is Dictionary or not scene.get("items") is Array:return false
     for item in scene.items:
         if not item is Dictionary:return false
+        if item.has("appearance_fit") and (item.get("kind")!="actor" or not Fit.valid(item.appearance_fit)):return false
+        if item.has("appearance_mode") and (item.get("kind")!="actor" or item.appearance_mode not in Fit.MODES):return false
+        if item.has("manual_face_fit") and (item.get("kind")!="actor" or not item.manual_face_fit is bool or (item.manual_face_fit and item.get("reference","")=="")):return false
         if item.has("photo_views") and (item.get("kind")!="actor" or not valid_photo_views(item.photo_views,item.get("reference",""))):return false
         if item.has("scan_asset") and (item.get("kind")!="actor" or not valid_scan(item.scan_asset,item.get("photo_views",{}),item.get("reference",""))):return false
         if item.has("photo_points") and (item.get("kind")!="actor" or item.get("reference","")=="" or not preload("res://face_registration.gd").valid(item.photo_points)):return false
@@ -69,7 +73,7 @@ static func describe(value: Dictionary) -> String:
 # These meshes already have bind poses for the imported Mixamo skeleton.
 # The exposed skin around the sleeves differs for each cut. Showing every
 # variant at once causes overlapping fabric and hands in the guide PNG.
-static func apply_garments(root: Node3D, wardrobe: Dictionary) -> void:
+static func apply_garments(root: Node3D, wardrobe: Dictionary, observed: Variant=null) -> void:
     var parts={}
     for mesh in root.find_children("*","MeshInstance3D",true,false):
         if mesh.skin!=null:parts[str(mesh.name)]=mesh
@@ -85,13 +89,30 @@ static func apply_garments(root: Node3D, wardrobe: Dictionary) -> void:
     elif "shirt" in top or "trouser" in bottom or "jeans" in bottom or "pants" in bottom or shoes!="":
         cut="shirt"
     var separates=cut in ["tee","shirt"]
-    var anatomical=parts.has("AnatomyBody") and wardrobe.is_empty()
+    var partial=false
+    var visible_slots=[]
+    if observed is Dictionary and cut!="formal":
+        var has_top=observed.get("top",false) or top!=""
+        var has_bottom=observed.get("bottom",false) or bottom!=""
+        var has_shoes=observed.get("footwear",false) or shoes!=""
+        # The atlas may describe only a face, trousers, or shoes. Never
+        # invent a shirt, trousers or shoes just to fill a complete outfit.
+        # The anatomical base supplies unobserved regions in neutral form.
+        partial=not (has_top and has_bottom and has_shoes)
+        if has_top:
+            if cut=="original":cut="shirt"
+            visible_slots.append("Top_"+cut)
+        if has_bottom:visible_slots.append("Trousers")
+        if has_shoes:visible_slots.append("Shoes")
+        if not partial and cut=="original":cut="shirt"
+        separates=true
+    var anatomical=parts.has("AnatomyBody") and (partial or wardrobe.is_empty())
     if parts.has("AnatomyBody"):parts.AnatomyBody.visible=anatomical
     if parts.has("Hair"):
         var head=root.find_child("Body",true,false) as MeshInstance3D
         parts.Hair.visible=not anatomical or (head!=null and head.has_meta("neutral_mesh") and head.mesh!=head.get_meta("neutral_mesh"))
-    var visible=[] if anatomical else ["Skin_"+cut]
-    if not anatomical:
+    var visible=visible_slots if partial else ([] if anatomical else ["Skin_"+cut])
+    if not anatomical and not partial:
         if separates:visible.append_array(["Top_"+cut,"Trousers","Shoes"])
         else:visible.append("Outfit_"+cut)
     for key in parts:
@@ -116,5 +137,7 @@ static func _cloth_color(text: String,fallback: Color) -> Color:
     for word in text.replace(","," ").split(" ",false):
         if word in ["black","white","gray","grey","brown","navy","red","blue","green","yellow","pink","purple","orange","teal","beige","tan","silver","gold","maroon","olive"]:
             return Color.from_string(word,fallback)
+    if "dark" in text.split(" "):return fallback.darkened(.35)
+    if "light" in text.split(" "):return fallback.lightened(.35)
     return fallback
 

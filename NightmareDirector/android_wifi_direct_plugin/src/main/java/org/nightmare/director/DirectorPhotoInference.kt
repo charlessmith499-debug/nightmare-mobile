@@ -431,6 +431,12 @@ internal class DirectorPhotoInference(
                         // pixels, not guessed from the mannequin or backdrop.
                         if(fillTile(atlas,row,3,colors,photo.width,photo.height,map,parsed.w,parsed.h,setOf(11,12,13,14,15),swatch=true)) {
                             count++;any=true
+                            // A face-only skin swatch is not evidence of
+                            // exposed body skin. Mark reliable arm/leg
+                            // observations separately from the face tile.
+                            if(role!="face" && DirectorCharacterMask.hasBodySkin(map)) {
+                                atlas.setPixel(5*TILE+5,row*TILE,Color.WHITE)
+                            }
                         }
                         // Hair receives its own observed texture, including
                         // highlights and colour variation. A cropped face

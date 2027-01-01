@@ -9,6 +9,11 @@ internal object DirectorCharacterMask {
     private val headLabels=setOf(1,2,3,11)
     private val trunkLabels=setOf(4,5,6,7,11,14,15,17)
     private val lowerLabels=setOf(5,6,7,8,9,10,12,13)
+    // ATR 12/13 = legs and 14/15 = arms. A face label (11) or a
+    // few isolated segmentation pixels cannot establish body skin.
+    fun hasBodySkin(map: IntArray): Boolean =
+        map.count { it in 12..15 } >= maxOf(24,map.size/200)
+
     fun gateMatte(map: IntArray, w: Int, h: Int, matte: FloatArray, mw: Int, mh: Int, absolute: Boolean): FloatArray {
         require(map.size==w*h && matte.size==mw*mh)
         val lo=matte.minOrNull()!!; val hi=matte.maxOrNull()!!

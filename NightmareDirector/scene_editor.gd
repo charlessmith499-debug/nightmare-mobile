@@ -21,6 +21,7 @@ const PhotoProp = preload("res://photo_prop.gd")
 const Studio = preload("res://studio_environment.gd")
 const FaceRegistration=preload("res://face_registration.gd")
 const Appearance = preload("res://actor_appearance.gd")
+const CharacterFit = preload("res://character_fit.gd")
 const PhotoCharacter=preload("res://photo_character.gd")
 const PhotoReconstruction=preload("res://photo_reconstruction.gd")
 const MultiViewObject=preload("res://multiview_object.gd")
@@ -51,6 +52,7 @@ var android_pick_target = ""
 var android_pick_project = ""
 var android_pick_actor_instance = 0
 var photo_analysis_job: Dictionary={}
+var imported_actor_photo_queue: Array[Dictionary]=[]
 var object_volume_thread: Thread
 var character_volume_thread: Thread
 var character_volume_bind: Dictionary={}
@@ -254,6 +256,7 @@ func _ready():
 func _process(_delta):
     _poll_object_volume()
     _poll_character_volume()
+    _advance_imported_actor_photos()
     if is_instance_valid(studio_room):studio_room.update_view()
     _update_touch_targets()
     _check_long_press()
@@ -727,6 +730,7 @@ func _create_ui():
     _button(actor_controls,"Set name",_set_name)
     _button(actor_controls,"Character photo",func(): _pick_file("character"))
     _button(actor_controls,"Fit face",_fit_photo)
+    _button(actor_controls,"Appearance & body fit",_edit_actor_personalization)
     _button(actor_controls,"Character wardrobe",_edit_wardrobe)
     _button(actor_controls,"Track actor",func(): _track_subjects(false))
     support_menu=OptionButton.new()
@@ -1711,6 +1715,9 @@ func duplicate_selected():
         new_item["subject"]=q.get("subject","")
         new_item["reference"]=q.get("reference","")
         if q.has("photo_views"):new_item.photo_views=q.photo_views.duplicate(true)
+        if q.has("appearance_fit"):new_item.appearance_fit=q.appearance_fit.duplicate(true)
+        if q.has("appearance_mode"):new_item.appearance_mode=q.appearance_mode
+        if q.has("manual_face_fit"):new_item.manual_face_fit=q.manual_face_fit
         new_item["asset"]=q.get("asset","")
         if q.has("scan_asset"):new_item.scan_asset=q.scan_asset
         if q.has("photo_points"):_restore_photo_points(new_item,q.photo_points)
@@ -2618,6 +2625,9 @@ func snapshot() -> Dictionary:
         if i.kind=="actor" and i.has("photo_views"):rows.back()["photo_views"]=i.photo_views.duplicate(true)
         if i.kind=="actor" and i.has("scan_asset"):rows.back()["scan_asset"]=i.scan_asset
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
+        if i.kind=="actor" and i.has("appearance_fit"):rows.back()["appearance_fit"]=i.appearance_fit.duplicate(true)
+        if i.kind=="actor" and i.has("appearance_mode"):rows.back()["appearance_mode"]=i.appearance_mode
+        if i.kind=="actor" and i.has("manual_face_fit"):rows.back()["manual_face_fit"]=i.manual_face_fit
         if i.kind=="prop" and i.has("photo_prop"):rows.back()["photo_prop"]=i.photo_prop.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
         if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
@@ -2677,6 +2687,9 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
         if row.has("photo_views"):q.photo_views=row.photo_views.duplicate(true)
         if q.kind=="actor":
             q["asset"]=row.get("asset","")
+            if row.has("appearance_fit"):q.appearance_fit=row.appearance_fit.duplicate(true)
+            if row.has("appearance_mode"):q.appearance_mode=row.appearance_mode
+            if row.has("manual_face_fit"):q.manual_face_fit=row.manual_face_fit
             if row.has("scan_asset"):q.scan_asset=row.scan_asset
             if row.has("photo_points"):_restore_photo_points(q,row.photo_points)
             _set_actor_wardrobe(id,row.get("wardrobe",{}))
@@ -2930,6 +2943,7 @@ func _apply_loaded_project(data: Dictionary,recovered: bool) -> bool:
         restore_snapshot(previous)
         _message("Saved project scene invalid")
         return false
+    imported_actor_photo_queue.clear()
     timeline=candidate
     soundtrack_path=str(data.get("soundtrack",""))
     # Legacy saves did not have a project identity; allocate a fresh one rather
@@ -3422,7 +3436,7 @@ func _character_photos_chosen(paths: Array,target: String,requested_project: Str
     if (not requested_project.is_empty() and requested_project!=project_id) or item.is_empty() or item.kind!="actor" or (target_instance!=0 and item.node.get_instance_id()!=target_instance):
         _message("The selected actor or project changed; photos ignored.")
         return
-    if not _identity_edit_allowed(target) or not photo_analysis_job.is_empty():
+    if not _identity_edit_allowed(target) or not photo_analysis_job.is_empty() or capturing or guide_batch_active:
         _message("Finish the current analysis or unlock the actor first.")
         return
     if paths.is_empty() or paths.size()>5:
@@ -3446,7 +3460,7 @@ func _character_photos_chosen(paths: Array,target: String,requested_project: Str
     dialog.title="Character photographs"
     var layout=VBoxContainer.new()
     var tip=Label.new()
-    tip.text="Assign each view, then tap Apply photos below to build the character. For a poseable 3D scan: front, left, right and back, full body, same clothing and A-pose (arms slightly out, feet apart). Optional face close-up. Fewer views create only a reference preview. Left/right are the person's own sides."
+    tip.text="Assign each view, then tap Apply photos below to build the character. For a poseable 3D scan: front, left, right and back, full body, same clothing and A-pose (arms slightly out, feet apart). Optional face close-up. One to three views fit the existing poseable rig; unseen geometry is estimated. Left/right are the person's own sides."
     tip.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
     layout.add_child(tip)
     var retained=CheckBox.new()
@@ -3502,18 +3516,27 @@ func _apply_character_views(target: String,views: Dictionary,requested_project: 
     if not Appearance.valid_photo_views(views,primary) or primary.is_empty():return false
     for path in views.values():
         if _actor_reference_thumbnail(path)==null:return false
-    if not _assign_actor_reference(target,primary):return false
     var previous_face=Appearance.face_photo(item)
+    var previous_points: Array=item.get("photo_points",[]).duplicate()
+    var manual_face: bool=item.get("manual_face_fit",false)
+    if not _assign_actor_reference(target,primary):return false
     if previous_face!=views.get("face",primary):
+        CharacterFit.clear_fit(item.node)
         PhotoCharacter.reset(item.node)
         FaceRegistration.project(item.node,[],null)
         item.erase("photo_points")
+        item.erase("manual_face_fit")
     if item.get("photo_views",{})!=views:
         item.erase("asset")
         _clear_scan(item)
     item.photo_views=views.duplicate(true)
+    # Replacing the full-body front while retaining the dedicated face
+    # reference must retain its manually authored landmark registration.
+    if previous_face==Appearance.face_photo(item):
+        if not previous_points.is_empty():item.photo_points=previous_points
+        if manual_face:item.manual_face_fit=true
     if item.has("photo_points"):_restore_photo_points(item,item.photo_points)
-    timeline.set_actor_reference(target,primary,item.get("photo_points",[]),item.get("asset",""),views)
+    timeline.set_actor_reference(target,primary,item.get("photo_points",[]),item.get("asset",""),views,item.get("manual_face_fit",false))
     _apply_actor_appearance(item)
     if not save_scene():
         _message("Character reference photos applied, but autosave failed.")
@@ -3583,16 +3606,21 @@ func _finish_character_analysis(job: Dictionary,result: Dictionary) -> void:
         if not stored.is_empty():
             item.asset=stored
             changed_clothes=true
-    if FaceRegistration.valid(points):changed_face=_set_photo_points(item,points)
-    elif changed_clothes and item.has("photo_points"):_restore_photo_points(item,item.photo_points)
-    timeline.set_actor_reference(item.id,item.reference,item.get("photo_points",[]),item.get("asset",""),item.get("photo_views",{}))
+    # Late or repeated automatic analysis must not overwrite a manually
+    # registered face (including an explicit reset to the neutral face).
+    if FaceRegistration.valid(points) and not item.get("manual_face_fit",false):
+        changed_face=_set_photo_points(item,points,false)
+    elif changed_clothes and item.has("photo_points"):
+        changed_face=_restore_photo_points(item,item.photo_points)
+    timeline.set_actor_reference(item.id,item.reference,item.get("photo_points",[]),item.get("asset",""),item.get("photo_views",{}),item.get("manual_face_fit",false))
     _apply_actor_appearance(item)
     if not save_scene():
         _message("Photo appearance applied, but autosave failed.")
         return
     if _begin_character_volume(job,item,result):return
-    var message="Character reference preview saved (not a reconstructed 3D character)."
-    message+=" Face fitted automatically." if changed_face else " Face not confidently detected; use Fit face."
+    var message="Photographic fit on the existing poseable actor saved (not a four-view 3D scan)."
+    if item.get("manual_face_fit",false):message+=" Manual face fit retained."
+    else:message+=" Face fitted automatically." if changed_face else " Face not confidently detected; use Fit face."
     message+=" Measured photo appearance applied to the rig." if changed_clothes else " Clothing not recovered."
     if result.get("views_used",[]) is Array and not result.get("views_used",[]).is_empty():message+=" %d view(s) analysed." % result.views_used.size()
     if result.get("unsupported_clothes",false):message+=" Skirt/dress shape uses approximate geometry."
@@ -3621,12 +3649,17 @@ func _begin_character_volume(job: Dictionary,item: Dictionary,result: Dictionary
         _message("Cannot bind this rig; photo reference preview only.")
         return true
     var detail={"front_points":result.get("front_points",[]),"points":result.get("points",[])}
+    if item.get("manual_face_fit",false):
+        detail.points=item.get("photo_points",[]).duplicate()
+        if Appearance.face_photo(item)==item.reference:detail.front_points=detail.points.duplicate()
     if result.has("face_mask"):
         detail.photo=Image.load_from_file(Appearance.face_photo(item))
         detail.mask=Image.load_from_file(str(result.face_mask))
     if result.has("face_depth"):detail.depth=Image.load_from_file(str(result.face_depth))
     job.role="character_volume"
     job.views=item.photo_views.duplicate(true)
+    job.face_points=item.get("photo_points",[]).duplicate()
+    job.manual_face=item.get("manual_face_fit",false)
     photo_analysis_job=job
     character_volume_bind=bind
     character_volume_thread=Thread.new()
@@ -3650,6 +3683,9 @@ func _poll_character_volume() -> void:
     var item=_find(job.actor)
     if item.is_empty() or item.kind!="actor" or item.get("photo_views",{})!=job.views or (job.instance!=0 and item.node.get_instance_id()!=job.instance) or not _identity_edit_allowed(job.actor) or capturing or guide_batch_active:
         _message("3D reconstruction discarded because the actor or project changed, or a shot is busy.")
+        return
+    if job.get("face_points",[])!=item.get("photo_points",[]) or job.get("manual_face",false)!=item.get("manual_face_fit",false):
+        _message("Face fit changed during reconstruction. Kept the edited fitted actor; apply photographs again to rebuild its scan.")
         return
     if not result.has("mesh"):
         _message("3D reconstruction rejected: "+str(result.get("error","Cannot align photo views."))+" Reference preview only.")
@@ -3771,15 +3807,17 @@ func _assign_actor_reference(actor_id: String,path: String) -> bool:
     # Update editable scene boundaries/keyframes only. Never mutate a saved
     # immutable request, result, clip or revision history.
     if item.get("reference","")!=path:
+        CharacterFit.clear_fit(item.node)
         _clear_scan(item)
         PhotoCharacter.reset(item.node)
         FaceRegistration.project(item.node,[],null)
         item.erase("photo_points")
+        item.erase("manual_face_fit")
         item.erase("asset")
         item.erase("photo_views")
         item.reference=path
         _apply_actor_appearance(item)
-    timeline.set_actor_reference(actor_id,path,item.get("photo_points",[]),item.get("asset",""),item.get("photo_views",{}))
+    timeline.set_actor_reference(actor_id,path,item.get("photo_points",[]),item.get("asset",""),item.get("photo_views",{}),item.get("manual_face_fit",false))
     item.reference=path
     _refresh_items()
     _message("Identity reference cleared for "+item.label if path.is_empty() else "Identity photo assigned to "+item.label+" across its editable shots.")
@@ -3787,6 +3825,7 @@ func _assign_actor_reference(actor_id: String,path: String) -> bool:
 
 func _restore_photo_points(item: Dictionary,points: Array) -> bool:
     var photo=Appearance.face_photo(item)
+    CharacterFit.clear_fit(item.node)
     PhotoCharacter.reset(item.node)
     var texture: Texture2D
     if not points.is_empty():
@@ -3802,10 +3841,11 @@ func _restore_photo_points(item: Dictionary,points: Array) -> bool:
     else:item.photo_points=points.duplicate()
     return true
 
-func _set_photo_points(item: Dictionary,points: Array) -> bool:
+func _set_photo_points(item: Dictionary,points: Array,manual: bool=true) -> bool:
     if item.is_empty() or item.kind!="actor" or not _identity_edit_allowed(item.id):return false
     if not _restore_photo_points(item,points):return false
-    timeline.set_actor_reference(item.id,item.reference,points)
+    if manual:item.manual_face_fit=true
+    timeline.set_actor_reference(item.id,item.reference,points,null,null,item.get("manual_face_fit",false))
     _apply_actor_appearance(item)
     return true
 
@@ -3890,12 +3930,15 @@ func _set_actor_wardrobe(actor_id: String,value: Dictionary) -> bool:
     return true
 
 func _apply_actor_appearance(item: Dictionary) -> void:
+    CharacterFit.clear_fit(item.node)
     var wardrobe: Dictionary=item.get("wardrobe",{})
     if wardrobe.is_empty() and item.has("scan_asset"):
         var data=_scan_data(item.scan_asset,item.preset,item.node)
         var previous=item.node.find_child(CharacterVolume.MESH_NAME,true,false)
         if not data.is_empty() and (previous!=null and previous.mesh==data.mesh or CharacterVolume.install(item.node,data)):
             FacePose.apply(item.node,item.get("face",{}))
+            CharacterFit.apply(item.node,item.get("appearance_fit",{}))
+            CharacterFit.display(item.node,item.get("appearance_mode","photo"))
             return
     CharacterVolume.remove(item.node)
     PhotoCharacter.reset(item.node)
@@ -3909,11 +3952,164 @@ func _apply_actor_appearance(item: Dictionary) -> void:
         # Only a positively identified garment cut may change the outfit.
         if not display.has("top") and not cut.is_empty():
             display.top=cut
-    Appearance.apply_garments(item.node,display)
+    var observed=null
+    if PhotoCharacter.detailed(atlas):
+        observed={"top":PhotoCharacter.has_slot(atlas,0),"bottom":PhotoCharacter.has_slot(atlas,1),"footwear":PhotoCharacter.has_slot(atlas,2)}
+    Appearance.apply_garments(item.node,display,observed)
     if PhotoCharacter.detailed(atlas) and PhotoCharacter.has_slot(atlas,4):
         var hair=item.node.find_child("Hair",true,false) as MeshInstance3D
         if hair!=null:hair.visible=true
     if PhotoCharacter.valid_atlas(atlas):PhotoCharacter.apply(item.node,atlas,wardrobe)
+    CharacterFit.apply(item.node,item.get("appearance_fit",{}))
+    CharacterFit.display(item.node,item.get("appearance_mode","photo"))
+
+# Stable actor identity adjustments are shared across editable shots.
+# Display-only mode changes never recalculate meshes or change guides.
+func _set_actor_personalization(actor_id: String,fit: Dictionary,mode: String) -> bool:
+    var item=_find(actor_id)
+    if item.get("kind")!="actor" or not CharacterFit.valid(fit) or mode not in CharacterFit.MODES or capturing or guide_batch_active:return false
+    var packed=CharacterFit.packed(fit)
+    var changed=item.get("appearance_fit",{})!=packed
+    if changed and not _identity_edit_allowed(actor_id):return false
+    if packed.is_empty():item.erase("appearance_fit")
+    else:item.appearance_fit=packed
+    if mode=="photo":item.erase("appearance_mode")
+    else:item.appearance_mode=mode
+    if changed:_apply_actor_appearance(item)
+    else:CharacterFit.display(item.node,mode)
+    timeline.set_actor_personalization(actor_id,packed,mode)
+    return true
+
+func _edit_actor_personalization() -> void:
+    var item=_find(selected_id)
+    if item.get("kind")!="actor":_message("Select an actor first.");return
+    var actor_id: String=item.id
+    var instance: int=item.node.get_instance_id()
+    var project=project_id
+    var original: Dictionary=item.get("appearance_fit",{}).duplicate(true)
+    var dialog=ConfirmationDialog.new()
+    dialog.name="ActorPersonalization"
+    dialog.title="Appearance & body fit — "+item.label
+    dialog.ok_button_text="Save personalized actor"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    var status=Label.new()
+    status.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    var views: Dictionary=item.get("photo_views",{}).duplicate(true)
+    if not views.has("front") and item.get("reference","")!="":views.front=item.reference
+    status.text="No identity photo assigned." if views.is_empty() else "Identity photos ("+str(views.size())+"): "+", ".join(views.keys())
+    layout.add_child(status)
+    var view_row=HBoxContainer.new()
+    layout.add_child(view_row)
+    for role in Appearance.PHOTO_VIEWS:
+        if not views.has(role):continue
+        var column=VBoxContainer.new()
+        view_row.add_child(column)
+        var thumb=TextureRect.new()
+        thumb.custom_minimum_size=Vector2(48,64)
+        thumb.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+        thumb.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+        thumb.texture=_actor_reference_thumbnail(views[role])
+        column.add_child(thumb)
+        var name=Label.new()
+        name.text=role.capitalize()
+        column.add_child(name)
+    var mode=_category_selector(layout,"AppearanceDisplay",["Photographic appearance","Gray fitted actor","Photo + rig wire"])
+    mode.select(CharacterFit.MODES.find(item.get("appearance_mode","photo")))
+    var tip=Label.new()
+    tip.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    tip.text="Fit the visible surface without changing joint positions, contacts or the actor's identity. Gray and rig views are for editing; shot guides keep the photographic appearance."
+    layout.add_child(tip)
+    var ranges={}
+    var scanned=item.has("scan_asset")
+    for key in CharacterFit.RANGES:
+        var label=Label.new()
+        label.text={"width":"Torso width","depth":"Torso depth","hair_length":"Hair length"}[key]
+        layout.add_child(label)
+        var slider=HSlider.new()
+        slider.name="Fit_"+key
+        slider.min_value=CharacterFit.RANGES[key][0]
+        slider.max_value=CharacterFit.RANGES[key][1]
+        slider.step=.01
+        slider.value=original.get(key,1.0)
+        slider.custom_minimum_size.y=48
+        slider.editable=not (scanned and key=="hair_length")
+        var row=HBoxContainer.new()
+        slider.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+        var value=Label.new()
+        value.text="%d%%" % roundi(slider.value*100)
+        slider.value_changed.connect(func(v):value.text="%d%%" % roundi(v*100))
+        row.add_child(slider)
+        row.add_child(value)
+        layout.add_child(row)
+        ranges[key]=slider
+    var colors={}
+    var toggles={}
+    for key in ["skin","hair"]:
+        var row=HBoxContainer.new()
+        layout.add_child(row)
+        var check=CheckBox.new()
+        check.name="FitUse_"+key
+        check.text=key.capitalize()+" color override"
+        check.button_pressed=original.has(key)
+        check.disabled=scanned
+        check.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+        row.add_child(check)
+        var picker=ColorPickerButton.new()
+        picker.name="FitColor_"+key
+        picker.edit_alpha=false
+        picker.color=Color.html(original[key]) if original.has(key) else (Color("#b78266") if key=="skin" else Color("#49342b"))
+        picker.custom_minimum_size=Vector2(64,48)
+        picker.disabled=scanned
+        row.add_child(picker)
+        colors[key]=picker
+        toggles[key]=check
+    var reset=_button(layout,"Reset manual fit",func():
+        for key in ranges:
+            if ranges[key].editable:ranges[key].value=1.0
+        for key in toggles:
+            if not toggles[key].disabled:toggles[key].button_pressed=false
+    )
+    reset.disabled=not _identity_edit_allowed(actor_id)
+    if scanned:
+        var note=Label.new()
+        note.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+        note.text="A combined photo scan supports torso fitting. Separate hair and skin edits apply to the fitted template, not the combined scan."
+        layout.add_child(note)
+    var current_actor=func()->bool:
+        var now=_find(actor_id)
+        return project_id==project and now.get("kind")=="actor" and now.node.get_instance_id()==instance
+    var analyse=_button(layout,"Apply photographic appearance",func():
+        if not current_actor.call():return
+        var now=_find(actor_id)
+        if now.get("reference","")=="" or not _identity_edit_allowed(actor_id) or capturing or guide_batch_active or not photo_analysis_job.is_empty():return
+        dialog.queue_free()
+        var assigned: Dictionary=now.get("photo_views",{"front":now.reference})
+        _apply_character_views(actor_id,assigned,project,instance)
+    )
+    analyse.disabled=views.is_empty() or not _identity_edit_allowed(actor_id) or not photo_analysis_job.is_empty()
+    var error=Label.new()
+    error.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(error)
+    dialog.confirmed.connect(func():
+        if not current_actor.call():error.text="Actor or project changed.";return
+        var fit=original.duplicate(true)
+        for key in ranges:
+            if ranges[key].editable:fit[key]=ranges[key].value
+        for key in toggles:
+            if toggles[key].disabled:continue
+            if toggles[key].button_pressed:fit[key]="#"+colors[key].color.to_html(false)
+            else:fit.erase(key)
+        if not _set_actor_personalization(actor_id,fit,CharacterFit.MODES[mode.selected]):
+            error.text="Cannot change identity fit while a shot is locked or busy.";return
+        if not save_scene():error.text="Appearance applied, but autosave failed.";return
+        _message("Personalized actor saved. Poses, references and wardrobe retained.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    _add_scrollable_dialog_body(dialog,layout)
+    add_child(dialog)
+    _show_scrollable_dialog(dialog)
 
 func _edit_wardrobe() -> void:
     var item=_find(selected_id)
@@ -5614,6 +5810,8 @@ func _capture_guide() -> String:
             capturing=false
             _message("Unsupported H3 guide dimensions reported by phone.")
             return ""
+        for item in items:
+            if item.kind=="actor":CharacterFit.clear_display(item.node)
         render_viewport.size=target
         _layout_backgrounds()
         render_viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
@@ -5621,6 +5819,8 @@ func _capture_guide() -> String:
         var img=render_viewport.get_texture().get_image()
         if img!=null and not img.is_empty() and img.get_size()==target and _guide_capture_size()==target:
             guide=_store_asset(img.save_png_to_buffer(),"png")
+        for item in items:
+            if item.kind=="actor":CharacterFit.display(item.node,item.get("appearance_mode","photo"))
         _refresh_render_viewport_size()
         render_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if render_preview else SubViewport.UPDATE_DISABLED
     capturing=false
@@ -6308,7 +6508,27 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         if DirAccess.rename_absolute(inbox,archived)!=OK:
             _message("Workflow opened; receipt retained for recovery.")
             return
-    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots, "+str(photos.size())+" photos. Refine draft actors and props; use Character Image to assign additional photos."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
+    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots, "+str(photos.size())+" photos. Refine draft actors and props; use Character photo to assign additional photos."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
+    _queue_imported_actor_photos()
+
+func _queue_imported_actor_photos() -> void:
+    imported_actor_photo_queue.clear()
+    if not is_instance_valid(wifi_direct) or not wifi_direct.has_signal("photo_analysis_complete"):return
+    for item in items:
+        if item.kind=="actor" and item.get("reference","")!="" and item.get("asset","")=="":
+            imported_actor_photo_queue.append({"project":project_id,"actor":item.id,"instance":item.node.get_instance_id(),"reference":item.reference})
+
+func _advance_imported_actor_photos() -> void:
+    if imported_actor_photo_queue.is_empty() or not photo_analysis_job.is_empty() or capturing or guide_batch_active:return
+    if not is_instance_valid(wifi_direct) or not wifi_direct.has_signal("photo_analysis_complete"):
+        imported_actor_photo_queue.clear()
+        return
+    while not imported_actor_photo_queue.is_empty():
+        var pending=imported_actor_photo_queue.pop_front()
+        var item=_find(pending.actor)
+        if pending.project!=project_id or item.get("kind")!="actor" or item.node.get_instance_id()!=pending.instance or item.get("reference","")!=pending.reference or item.get("asset","")!="" or not _identity_edit_allowed(item.id):continue
+        var views: Dictionary=item.get("photo_views",{"front":item.reference})
+        if _apply_character_views(item.id,views,project_id,pending.instance):return
 
 func _exchange_poll_incoming():
     var dir=DirAccess.open(EXCHANGE_INCOMING)
@@ -6593,7 +6813,7 @@ func _exchange_original_request_path(record: Dictionary) -> String:
 # Readiness must be re-established for every dispatch, including a restart.
 # Neither a connected socket nor an ABI number proves guide conditioning.
 func _render_block_reason() -> String:
-    if photo_analysis_job.get("role","") in ["character","character_volume"]:return "Wait for character photo reconstruction to finish."
+    if photo_analysis_job.get("role","") in ["character","character_volume"] or imported_actor_photo_queue.any(func(entry):return entry.project==project_id):return "Wait for character photo reconstruction to finish."
     # A build-wide permanent block prevents even a paired, ABI-verified phone
     # from consuming the shot calendar. Gate the actual render on an active
     # authenticated phone session and its validated native H3 settings instead.

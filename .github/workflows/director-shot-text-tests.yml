@@ -11,6 +11,7 @@ on:
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/facial_pose.gd'
       - 'NightmareDirector/actor_appearance.gd'
+      - 'NightmareDirector/character_fit.gd'
       - 'NightmareDirector/anatomy_display.gd'
       - 'NightmareDirector/assets/anatomy/**'
       - 'NightmareDirector/face_registration.gd'

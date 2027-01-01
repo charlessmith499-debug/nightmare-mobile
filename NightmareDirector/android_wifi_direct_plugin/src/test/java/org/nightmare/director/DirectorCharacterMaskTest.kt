@@ -22,6 +22,16 @@ class DirectorCharacterMaskTest {
         assertFalse(DirectorCharacterMask.fullBody(map,n,n,"left"))
     }
 
+    @Test fun exposedBodySkinDoesNotFollowFaceOnlySwatch() {
+        val map=IntArray(80*80)
+        for(i in 200..600) map[i]=11
+        assertFalse(DirectorCharacterMask.hasBodySkin(map))
+        for(i in 800..810) map[i]=12
+        assertFalse(DirectorCharacterMask.hasBodySkin(map))
+        for(i in 1000..1080) map[i]=14
+        assertTrue(DirectorCharacterMask.hasBodySkin(map))
+    }
+
     @Test fun matteRejectsDistantNonpersonButPreservesFineEdges() {
         val w=64;val h=64
         val map=IntArray(w*h)
