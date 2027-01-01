@@ -210,6 +210,7 @@ func _android_file_saved():
     _message("File saved using Android Files.")
 
 func _ready():
+    _install_touch_slider_theme()
     DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ASSET_DIR))
     stage = Node3D.new()
     stage.name = "EditableItems"
@@ -1209,19 +1210,19 @@ func _button(parent: Container, text: String, action: Callable):
     parent.add_child(b)
     return b
 
-func _slider_style(color: Color) -> StyleBoxFlat:
+func _slider_style(color: Color,vertical: bool=false) -> StyleBoxFlat:
     var style=StyleBoxFlat.new()
     style.bg_color=color
     style.set_corner_radius_all(6)
-    style.content_margin_top=6
-    style.content_margin_bottom=6
+    if vertical:
+        style.content_margin_left=6
+        style.content_margin_right=6
+    else:
+        style.content_margin_top=6
+        style.content_margin_bottom=6
     return style
 
-func _touch_slider() -> HSlider:
-    var slider=HSlider.new()
-    slider.name="TouchSlider"
-    slider.custom_minimum_size=Vector2(0,48)
-    slider.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+func _make_slider_grabber() -> ImageTexture:
     if slider_grabber==null:
         var knob=Image.create_empty(36,36,false,Image.FORMAT_RGBA8)
         knob.fill(Color.TRANSPARENT)
@@ -1230,12 +1231,53 @@ func _touch_slider() -> HSlider:
                 var distance=Vector2(x-17.5,y-17.5).length()
                 if distance<=17.5:knob.set_pixel(x,y,Color("#f5db82") if distance<=15 else Color("#2c3035"))
         slider_grabber=ImageTexture.create_from_image(knob)
-    slider.add_theme_icon_override("grabber",slider_grabber)
-    slider.add_theme_icon_override("grabber_highlight",slider_grabber)
-    slider.add_theme_stylebox_override("slider",_slider_style(Color("#545d64")))
-    slider.add_theme_stylebox_override("grabber_area",_slider_style(Color("#9e8850")))
-    slider.add_theme_stylebox_override("grabber_area_highlight",_slider_style(Color("#c8aa61")))
-    slider.add_theme_icon_override("grabber_disabled",slider_grabber)
+    return slider_grabber
+
+# One app-wide theme, including built-in ColorPicker sliders, popup
+# controls and sliders created by future tools. Keep all numeric ranges,
+# steps, signals and editing semantics unchanged.
+func _install_touch_slider_theme() -> void:
+    var handle=_make_slider_grabber()
+    var window=get_tree().root
+    var theme=window.theme.duplicate() as Theme if window.theme!=null else Theme.new()
+    for type in ["HSlider","VSlider"]:
+        for icon in ["grabber","grabber_highlight","grabber_disabled"]:
+            theme.set_icon(icon,type,handle)
+        var vertical=type=="VSlider"
+        theme.set_stylebox("slider",type,_slider_style(Color("#545d64"),vertical))
+        theme.set_stylebox("grabber_area",type,_slider_style(Color("#9e8850"),vertical))
+        theme.set_stylebox("grabber_area_highlight",type,_slider_style(Color("#c8aa61"),vertical))
+    # ColorPicker internally overrides some handles from its bar_arrow
+    # theme item. Give those controls the same circular thumb too.
+    theme.set_icon("bar_arrow","ColorPicker",handle)
+    window.theme=theme
+    get_tree().node_added.connect(_touch_slider_added)
+
+func _touch_slider_added(node: Node) -> void:
+    if node is Slider:
+        # Popup and ColorPicker internal controls initialize their own
+        # overrides as they enter the tree; normalize after that setup.
+        _style_added_slider.call_deferred(node)
+
+func _style_added_slider(node: Node) -> void:
+    if is_instance_valid(node) and node is Slider:_style_touch_slider(node)
+
+func _style_touch_slider(slider: Slider) -> void:
+    var vertical=slider is VSlider
+    var handle=_make_slider_grabber()
+    if vertical:slider.custom_minimum_size.x=maxf(slider.custom_minimum_size.x,48)
+    else:slider.custom_minimum_size.y=maxf(slider.custom_minimum_size.y,48)
+    for icon in ["grabber","grabber_highlight","grabber_disabled"]:
+        slider.add_theme_icon_override(icon,handle)
+    slider.add_theme_stylebox_override("slider",_slider_style(Color("#545d64"),vertical))
+    slider.add_theme_stylebox_override("grabber_area",_slider_style(Color("#9e8850"),vertical))
+    slider.add_theme_stylebox_override("grabber_area_highlight",_slider_style(Color("#c8aa61"),vertical))
+
+func _touch_slider() -> HSlider:
+    var slider=HSlider.new()
+    slider.name="TouchSlider"
+    slider.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+    _style_touch_slider(slider)
     return slider
 
 # Retain the existing SpinBox API and share its Range with a real,

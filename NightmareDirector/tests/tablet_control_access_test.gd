@@ -22,6 +22,13 @@ func _assert_visible_in_scroll(button: Control,scroll: ScrollContainer) -> void:
     assert(bounds.size.y>=44)
     assert(viewport.grow(2).encloses(bounds),"Unreachable: %s: %s vs %s" % [button.name,bounds,viewport])
 
+func _all_sliders(node: Node) -> Array[Slider]:
+    var result: Array[Slider]=[]
+    if node is Slider:result.append(node)
+    # Internal ColorPicker children are omitted by find_children().
+    for child in node.get_children(true):result.append_array(_all_sliders(child))
+    return result
+
 func _run():
     root.content_scale_mode=Window.CONTENT_SCALE_MODE_DISABLED
     root.size=Vector2i(1100,750)
@@ -105,6 +112,27 @@ func _run():
         assert(slider.get_theme_icon("grabber").get_width()>=36)
         assert(slider.custom_minimum_size.y>=48)
         assert(slider.get_theme_stylebox("grabber_area").bg_color==editor.scale_box.get_parent().get_parent().get_node("TouchSlider").get_theme_stylebox("grabber_area").bg_color)
+    # Also inspect the engine-created sliders inside actual color popups.
+    # The original 16px ColorPicker thumbs must now use the object-size
+    # control's 36px handle, just like any slider created by a future tool.
+    var color_picker=fit_dialog.find_child("FitColor_skin",true,false).get_picker()
+    var dynamic=HSlider.new()
+    dynamic.name="FutureSlider"
+    editor.add_child(dynamic)
+    var vertical=VSlider.new()
+    editor.add_child(vertical)
+    await _layout()
+    assert(not _all_sliders(color_picker).is_empty())
+    for mode in [ColorPicker.MODE_RGB,ColorPicker.MODE_HSV,ColorPicker.MODE_RAW]:
+        color_picker.color_mode=mode
+        await _layout()
+        for slider in _all_sliders(editor):
+            assert(slider.get_theme_icon("grabber").get_width()>=36,str(slider.get_path()))
+            assert(slider.get_theme_icon("grabber_highlight").get_width()>=36)
+            assert(slider.custom_minimum_size.x>=48 if slider is VSlider else slider.custom_minimum_size.y>=48)
+            assert(slider.get_theme_stylebox("grabber_area").bg_color==editor.scale_box.get_parent().get_parent().get_node("TouchSlider").get_theme_stylebox("grabber_area").bg_color)
+    dynamic.queue_free()
+    vertical.queue_free()
     fit_dialog.canceled.emit()
     await _layout()
     print("DIRECTOR_UNIFORM_FIT_AND_OBJECT_SLIDERS_PASSED")
