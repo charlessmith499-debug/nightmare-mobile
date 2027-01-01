@@ -321,6 +321,57 @@ func _run() -> void:
     assert((await request(bridge,client,token,"ASSET_CHUNK",chunk_request)).get("type")=="ERROR")
     DirAccess.remove_absolute(ProjectSettings.globalize_path(outgoing.path_join("media").path_join(media_asset.sha256+".png")))
     DirAccess.remove_absolute(ProjectSettings.globalize_path(outgoing.path_join("media")))
+    # A full authored scene package must retain secondary photo views and
+    # the local-only reconstructed model. A readiness report or completed
+    # shot cannot bypass the exact-revision package acknowledgement.
+    var extra_root="user://director_assets_v3/"
+    var secondary=extra_root+"secondary_"+suffix+".png"
+    var scan=extra_root+"scan_"+suffix+".glb"
+    assert(bridge._write_bytes(secondary,media_bytes))
+    assert(bridge._write_bytes(scan,PackedByteArray([1,2,3,4,5])))
+    var actor={"id":"actor_1","kind":"actor","reference":secondary,"photo_views":{"face":secondary},"scan_asset":scan,"appearance_mode":"scan","wardrobe":{"top":"reference"}}
+    var authored={"start":{"items":[actor]},"end":{"items":[actor]},"keyframes":[]}
+    var compiled=authored.duplicate(true)
+    for side in ["start","end"]:
+        compiled[side].items[0].erase("scan_asset")
+        compiled[side].items[0].erase("appearance_mode")
+    var packaged={"type":"SHOT_READY","project_id":"package_"+suffix,"shot_id":"shot_0001","revision":1,"shot":compiled,"references":{"characters":[]},"previous_ending_frames":[]}
+    assert(media.stage_package(packaged,authored,["actor_1"],outgoing.path_join("media")))
+    assert(media.valid_manifest(packaged.media_manifest) and packaged.media_manifest.assets.size()==3)
+    var digest=media.package_hash(packaged)
+    assert(not digest.is_empty())
+    var saved_pack=JSON.parse_string(FileAccess.get_file_as_string(outgoing.path_join("media").path_join(digest+".json")))
+    assert(saved_pack.authored_shot.start.items[0].scan_asset==scan)
+    assert(saved_pack.authored_shot.start.items[0].appearance_mode=="scan")
+    assert(saved_pack.request.media_manifest.assets.size()==2)
+    var package_queue=outgoing.path_join("package_request.json")
+    assert(bridge._write_bytes(package_queue,JSON.stringify(packaged).to_utf8_buffer()))
+    var identity={"project_id":packaged.project_id,"shot_id":packaged.shot_id,"revision":1,"sha256":digest}
+    var package_status=identity.duplicate(true)
+    package_status.merge({"status":"media_ready","progress_percent":0})
+    assert((await request(bridge,client,token,"RENDER_STATUS",package_status)).type=="ERROR")
+    var early_result={"type":"SHOT_COMPLETE","version":1,"project_id":identity.project_id,"shot_id":identity.shot_id,"revision":1,"clip_uri":"phone://not_validated","ending_frames":["end.png"]}
+    var early_request={"type":"SHOT_COMPLETE","bridge_version":1,"token":token,"result":early_result,"images":[{"name":"end.png","base64":Marshalls.raw_to_base64(media_bytes)}]}
+    assert((await request(bridge,client,token,"SHOT_COMPLETE",early_request)).get("reason")=="shot package not validated")
+    var package_wrong=identity.duplicate(true)
+    package_wrong.sha256="f".repeat(64)
+    assert((await request(bridge,client,token,"SHOT_PACKAGE_VALIDATED",package_wrong)).type=="ERROR")
+    package_wrong=identity.duplicate(true)
+    package_wrong.revision=2
+    assert((await request(bridge,client,token,"SHOT_PACKAGE_VALIDATED",package_wrong)).type=="ERROR")
+    var package_result=await request(bridge,client,token,"ASSET_CHUNK",{"project_id":identity.project_id,"shot_id":identity.shot_id,"revision":identity.revision,"sha256":digest,"offset":0})
+    assert(package_result.type=="ASSET_CHUNK" and package_result.sha256==digest)
+    assert(Marshalls.base64_to_raw(package_result.base64).get_string_from_utf8().sha256_text()==digest)
+    var package_ack=await request(bridge,client,token,"SHOT_PACKAGE_VALIDATED",identity)
+    assert(package_ack.type=="ACK" and package_ack.sha256==digest)
+    var reopened_bridge=Bridge.new()
+    reopened_bridge.outgoing_dir=outgoing
+    assert(reopened_bridge._scene_package_validated(packaged))
+    assert((await request(bridge,client,token,"SHOT_PACKAGE_VALIDATED",identity))==package_ack)
+    assert((await request(bridge,client,token,"RENDER_STATUS",package_status)).type=="ACK")
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(package_queue))
+    assert((await request(bridge,client,token,"SHOT_PACKAGE_VALIDATED",identity)).type=="ERROR")
+    print("DIRECTOR_SCENE_PACKAGE_ACK_PASSED")
     # Phone-to-tablet return path: persist an actual PNG prefix, lose the
     # socket, authenticate a new connection, retry a lost chunk ACK, and
     # commit exactly once. None of the incomplete bytes are a shot result.

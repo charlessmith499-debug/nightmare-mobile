@@ -271,6 +271,59 @@ class DirectorMediaTransferTest {
             .put("base64", Base64.getEncoder().encodeToString(bytes.copyOfRange(offset, end))).put("eof", end == bytes.size)
     }
 
+    @Test fun packageRetainsExactAuthoredSceneAndRefusesMixedRevisions() {
+        val directory = java.nio.file.Files.createTempDirectory("director-package").toFile()
+        try {
+            val request = payload()
+            val item = JSONObject().put("id", "actor1").put("kind", "actor")
+                .put("reference", source).put("photo_views", JSONObject().put("face", source))
+            val scene = JSONObject().put("items", JSONArray().put(item))
+            val wire = JSONObject().put("start", scene).put("end", scene).put("keyframes", JSONArray())
+                .put("action", "Authored pose")
+            request.put("shot", wire).put("references", JSONObject().put("characters", JSONArray().put(item)))
+                .put("previous_ending_frames", JSONArray())
+            val raw = JSONObject(wire.toString())
+            raw.getJSONObject("start").getJSONArray("items").getJSONObject(0).put("appearance_mode", "reference")
+            val document = JSONObject().put("version", 1).put("request", request)
+                .put("authored_shot", raw).put("actor_order", JSONArray().put("actor1"))
+            val packed = document.toString().toByteArray(Charsets.UTF_8)
+            val packageHash = MessageDigest.getInstance("SHA-256").digest(packed)
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            val alias = "user://shot_exchange_queue/assets/packages/$packageHash.json"
+            val envelope = JSONObject(request.toString()).put("scene_package", JSONObject().put("version", 1)
+                .put("sha256", packageHash).put("source", alias))
+            envelope.getJSONObject("media_manifest").getJSONArray("assets").put(JSONObject()
+                .put("sha256", packageHash).put("bytes", packed.size).put("extension", "json")
+                .put("sources", JSONArray().put(alias)))
+            val serve: (JSONObject) -> JSONObject = { chunk ->
+                if (chunk.getString("sha256") == hash) reply(chunk)
+                else {
+                    assertEquals(packageHash, chunk.getString("sha256"))
+                    val offset = chunk.getInt("offset")
+                    val end = minOf(offset + DirectorMediaTransfer.CHUNK_BYTES, packed.size)
+                    JSONObject(chunk.toString()).put("type", "ASSET_CHUNK").put("bytes", packed.size)
+                        .put("base64", Base64.getEncoder().encodeToString(packed.copyOfRange(offset, end)))
+                        .put("eof", end == packed.size)
+                }
+            }
+            val mixed = JSONObject(envelope.toString())
+            mixed.getJSONObject("shot").put("action", "Uncommitted edit")
+            assertThrows(IllegalArgumentException::class.java) { DirectorMediaTransfer.download(mixed, directory, serve) }
+            val ledger = File(directory, "scene-packages/p/s/r2/package.json")
+            assertFalse(ledger.exists())
+            val resolved = DirectorMediaTransfer.download(envelope, directory, serve)
+            assertArrayEquals(packed, ledger.readBytes())
+            assertThrows(IllegalArgumentException::class.java) {
+                DirectorMediaTransfer.requirePackageAcknowledged(envelope, directory)
+            }
+            assertEquals(packageHash, DirectorMediaTransfer.hash(resolved.getValue(alias)))
+            assertArrayEquals(bytes, resolved.getValue(source).readBytes())
+            assertEquals(resolved, DirectorMediaTransfer.download(envelope, directory) { error("Unexpected retransmit") })
+            assertThrows(IllegalArgumentException::class.java) { DirectorMediaTransfer.download(mixed, directory, serve) }
+            assertArrayEquals(packed, ledger.readBytes())
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun resumesInterruptedChunkStreamAndReusesVerifiedCache() {
         val directory = java.nio.file.Files.createTempDirectory("director-media").toFile()
         try {
@@ -607,7 +660,16 @@ class DirectorMediaTransferTest {
                     assertEquals("shot_000" + (index+1), shot.getString("shot_id"))
                     assertEquals(1,shot.getInt("revision"))
                     assertNotNull(lease.load())
-                    val media = session.downloadQueuedMedia(shot, File(directory,"downloads"))
+                    val descriptor = shot.getJSONObject("scene_package")
+                    val cache = File(directory,"downloads")
+                    val media = session.downloadQueuedMedia(shot, cache)
+                    val ledger = File(cache, "scene-packages/" + shot.getString("project_id") + "/" +
+                        shot.getString("shot_id") + "/r1/package.json")
+                    assertEquals(descriptor.getString("sha256"), DirectorMediaTransfer.hash(ledger))
+                    val authoring = JSONObject(ledger.readText()).getJSONObject("authored_shot")
+                    val originalActor = authoring.getJSONObject("start").getJSONArray("items").getJSONObject(0)
+                    val secondary = originalActor.getJSONObject("photo_views").getString("face")
+                    assertTrue(media.getValue(secondary).isFile)
                     val prepared = DirectorH3WireRequest.prepareLive(shot, media, settings,
                         File(directory,"native-output.nmv1").absolutePath)
                     val prompt = prepared.wire.getString("prompt")

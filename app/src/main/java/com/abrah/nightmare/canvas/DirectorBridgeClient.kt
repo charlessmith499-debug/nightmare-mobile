@@ -97,7 +97,7 @@ class DirectorBridgeClient private constructor(
 
     @Synchronized
     fun exchange(type: String, payload: JSONObject? = null): JSONObject {
-        require(type in setOf("PULL", "PHONE_WORKFLOW", "WORKFLOW_BEGIN", "WORKFLOW_CHUNK", "WORKFLOW_COMMIT", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "ASSEMBLY_AUDIO_CHUNK", "FRAME_CHUNK", "SHOT_LEASE_STATE", "CANCEL_POLL", "SHOT_CANCEL_ACK")) {
+        require(type in setOf("PULL", "PHONE_WORKFLOW", "WORKFLOW_BEGIN", "WORKFLOW_CHUNK", "WORKFLOW_COMMIT", "H3_SETTINGS", "RENDER_STATUS", "SHOT_COMPLETE", "PROJECT_COMPLETE", "ASSET_CHUNK", "ASSEMBLY_AUDIO_CHUNK", "FRAME_CHUNK", "SHOT_LEASE_STATE", "CANCEL_POLL", "SHOT_CANCEL_ACK", "SHOT_PACKAGE_VALIDATED")) {
             "Unsupported phone-originated Director message"
         }
         val request = JSONObject().put("bridge_version", PROTOCOL_VERSION).put("token", token).put("type", type)
@@ -299,9 +299,25 @@ class DirectorBridgeClient private constructor(
             acknowledged.toDouble() == (revision as Number).toDouble()) { "Mismatched shot completion acknowledgement" }
         return reply
     }
-    /** Downloads only queued media, without importing or executing the shot. */
-    fun downloadQueuedMedia(payload: JSONObject, directory: java.io.File): Map<String, java.io.File> =
-        DirectorMediaTransfer.download(payload, directory) { exchange("ASSET_CHUNK", it) }
+    /** Downloads and durably validates the exact scene package before the
+     * caller may prepare H3 guidance. A lost ACK is safe to retry. Legacy
+     * queued requests remain compatible with their existing media-ready ACK. */
+    fun downloadQueuedMedia(payload: JSONObject, directory: java.io.File): Map<String, java.io.File> {
+        val files = DirectorMediaTransfer.download(payload, directory) { exchange("ASSET_CHUNK", it) }
+        payload.optJSONObject("scene_package")?.let { descriptor ->
+            val identity = leaseIdentity(payload).put("sha256", descriptor.getString("sha256"))
+            val ack = exchange("SHOT_PACKAGE_VALIDATED", identity)
+            require(ack.optString("type") == "ACK" && ack.optString("for") == "SHOT_PACKAGE_VALIDATED" &&
+                ack.opt("project_id") == identity.get("project_id") &&
+                ack.opt("shot_id") == identity.get("shot_id") &&
+                (ack.opt("revision") as? Number)?.toDouble() == identity.getInt("revision").toDouble() &&
+                ack.opt("sha256") == identity.get("sha256")) {
+                "Director did not acknowledge the validated scene package"
+            }
+            DirectorMediaTransfer.confirmPackageAcknowledgement(payload, directory)
+        }
+        return files
+    }
 
     override fun close() = socket.close()
 }

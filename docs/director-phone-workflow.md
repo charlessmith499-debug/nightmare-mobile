@@ -24,3 +24,26 @@ explicit pose guides, not an unsolicited automatic render on import.
 Original graph and transferred reference images round-trip through
 editable backups. Supported: one H3 sampler wired to a core.prompt node.
 No main branch change or new APK is required for source verification.
+
+
+## Director to phone: validated scene packages
+
+Transmit queues one immutable package per shot revision using the existing
+authenticated bridge. Future shots are authored independently; a revision
+already queued is not rebuilt from a later edit. The package contains the
+original start/end/keyframe scene graph, stable actor order and references,
+including alternate photo views, appearance and wardrobe edits, rig and prop
+assets, attachments, camera and pose guidance. Its SHA-256 binds the exact
+legacy render request and all media aliases. The phone keeps the verified
+package in its private project/shot/revision ledger and reuses unchanged media
+from the content-addressed cache.
+
+Both media and package bytes resume through the existing bounded chunk
+protocol. For new packages the phone validates the manifest and original
+scene against the leased request, atomically retains the package, and receives
+the tablet's matching package-hash acknowledgment before preparing H3.
+Existing in-flight legacy requests still use their existing media-ready
+protocol. No new UI controls, mechanical simulation or native H3 changes are
+required. The existing 64-asset / 256 MiB transfer limits include the package
+(one JSON asset, at most 8 MiB). Missing or oversized assets block dispatch
+rather than silently losing scene data.

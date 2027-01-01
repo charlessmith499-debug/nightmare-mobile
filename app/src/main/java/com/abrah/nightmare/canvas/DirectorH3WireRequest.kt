@@ -133,6 +133,7 @@ object DirectorH3WireRequest {
             throw IllegalArgumentException("Director media missing or corrupt. Resume transfer.")
         }
         require(verified == media) { "Staged Director assets differ from the shot manifest" }
+        DirectorMediaTransfer.requirePackageAcknowledged(snapshot, directory)
         fun local(alias: String): File = requireNotNull(verified[alias]) { "Unresolved Director media alias" }
         fun checkOptional(item: JSONObject, key: String) {
             if (item.has(key)) item.text(key).takeIf { it.isNotEmpty() }?.let(::local)

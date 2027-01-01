@@ -1,6 +1,7 @@
 package com.abrah.nightmare.canvas
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -13,6 +14,8 @@ internal object DirectorMediaTransfer {
     private const val MAX_TOTAL_BYTES = 256L * 1024 * 1024
     private val id = Regex("[A-Za-z0-9_-]{1,128}")
     private val sha = Regex("[a-f0-9]{64}")
+    private const val PACKAGE_ROOT = "user://shot_exchange_queue/assets/packages/"
+    private const val MAX_PACKAGE_BYTES = 8 * 1024 * 1024
     private val extensions = setOf("png", "jpg", "jpeg", "webp", "glb", "wav", "mp3", "ogg", "m4a")
     private data class Asset(val hash: String, val bytes: Int, val ext: String, val sources: List<String>)
 
@@ -457,7 +460,7 @@ internal object DirectorMediaTransfer {
             val entry = entries.getJSONObject(i)
             val hash = entry.get("sha256")
             val ext = entry.get("extension")
-            require(hash is String && sha.matches(hash) && seenHashes.add(hash) && ext is String && ext in extensions)
+            require(hash is String && sha.matches(hash) && seenHashes.add(hash) && ext is String && (ext in extensions || ext == "json"))
             val bytes = integer(entry.opt("bytes"), 1, MAX_ASSET_BYTES)
             total += bytes
             require(total <= MAX_TOTAL_BYTES)
@@ -471,8 +474,16 @@ internal object DirectorMediaTransfer {
                     seenSources.add(source) && seenSources.size <= 256)
                 source
             }
+            if (ext == "json") require(bytes <= MAX_PACKAGE_BYTES && sources == listOf(PACKAGE_ROOT + hash + ".json"))
             Asset(hash, bytes, ext, sources)
         }
+        val descriptor = payload.optJSONObject("scene_package")
+        val packageAssets = assets.filter { it.ext == "json" }
+        require(if (payload.has("scene_package")) descriptor != null && packageAssets.size == 1 &&
+            integer(descriptor.opt("version"), 1, 1) == 1 &&
+            descriptor.opt("sha256") == packageAssets.single().hash &&
+            descriptor.opt("source") == packageAssets.single().sources.single()
+            else packageAssets.isEmpty()) { "Invalid Director scene package descriptor" }
         require(directory.isDirectory || directory.mkdirs()) { "Cannot create private media cache" }
         val root = directory.canonicalFile
         val resolved = linkedMapOf<String, File>()
@@ -529,6 +540,164 @@ internal object DirectorMediaTransfer {
             }
             asset.sources.forEach { resolved[it] = final }
         }
+        if (descriptor != null) {
+            val asset = packageAssets.single()
+            val source = asset.sources.single()
+            val file = requireNotNull(resolved[source])
+            validateAndRetainPackage(payload, file, assets, resolved, root, project, shot, revision)
+        }
         return resolved
     }
+
+    // Compare JSON structurally: Godot may serialize integral coordinates as
+    // floating-point numbers and Android may reorder object keys.
+    private fun sameJson(a: Any?, b: Any?): Boolean = when {
+        a is JSONObject && b is JSONObject -> a.length() == b.length() &&
+            a.keys().asSequence().all { b.has(it) && sameJson(a.get(it), b.get(it)) }
+        a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+            (0 until a.length()).all { sameJson(a.get(it), b.get(it)) }
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        else -> a == b
+    }
+
+    private fun items(array: JSONArray) = (0 until array.length()).map { array.getJSONObject(it) }
+    private fun pathsInItem(item: JSONObject, paths: MutableSet<String>) {
+        for (field in listOf("reference", "asset", "scan_asset")) addPath(item.opt(field), paths)
+        val views = item.optJSONObject("photo_views")
+        views?.keys()?.asSequence()?.forEach { addPath(views.get(it), paths) }
+    }
+    private fun addPath(value: Any?, paths: MutableSet<String>) {
+        if (value == null) return
+        require(value is String) { "Invalid Director asset reference" }
+        if (value.isNotEmpty()) paths.add(value)
+    }
+    private fun pathsInScene(scene: JSONObject, paths: MutableSet<String>) {
+        addPath(scene.opt("background"), paths)
+        items(scene.getJSONArray("items")).forEach { pathsInItem(it, paths) }
+    }
+    private fun pathsInShot(shot: JSONObject, paths: MutableSet<String>) {
+        for (side in listOf("start", "end")) {
+            pathsInScene(shot.getJSONObject(side), paths)
+            addPath(shot.opt(side + "_guide"), paths)
+        }
+        items(shot.getJSONArray("keyframes")).forEach { key ->
+            pathsInScene(key.getJSONObject("scene"), paths)
+            addPath(key.opt("guide"), paths)
+        }
+    }
+
+    private fun validateAndRetainPackage(payload: JSONObject, file: File, assets: List<Asset>,
+                                         resolved: Map<String, File>, root: File, project: String,
+                                         shot: String, revision: Int) {
+        val packed = JSONObject(file.readText(Charsets.UTF_8))
+        integer(packed.opt("version"), 1, 1)
+        val request = packed.getJSONObject("request")
+        val expected = JSONObject(payload.toString())
+        expected.remove("scene_package")
+        val manifest = expected.getJSONObject("media_manifest")
+        val original = manifest.getJSONArray("assets")
+        val mediaOnly = JSONArray()
+        items(original).filter { it.getString("extension") != "json" }.forEach { mediaOnly.put(it) }
+        manifest.put("assets", mediaOnly)
+        require(sameJson(request, expected)) { "Scene package does not match the leased shot and media manifest" }
+
+        val raw = packed.getJSONObject("authored_shot")
+        val wire = request.getJSONObject("shot")
+        val normalized = JSONObject(raw.toString())
+        val states = mutableListOf(normalized.getJSONObject("start"), normalized.getJSONObject("end"))
+        items(normalized.getJSONArray("keyframes")).forEach { states.add(it.getJSONObject("scene")) }
+        states.forEach { state -> items(state.getJSONArray("items")).forEach {
+            it.remove("scan_asset"); it.remove("appearance_mode")
+        } }
+        // The existing Director compiler changes only these two text fields;
+        // match the original and compiled forms without reimplementing H3.
+        for (field in listOf("action", "dialogue")) {
+            val legacy = field + "_legacy"
+            if (wire.has(legacy)) {
+                require(sameJson(raw.get(field), wire.get(legacy)))
+                normalized.put(legacy, raw.get(field)).put(field, wire.get(field))
+            }
+        }
+        require(sameJson(normalized, wire)) { "Authored scene differs from its render guidance" }
+        val order = packed.getJSONArray("actor_order")
+        val ids = mutableSetOf<String>()
+        for (i in 0 until order.length()) require(order.get(i) is String && ids.add(order.getString(i)))
+
+        val paths = linkedSetOf<String>()
+        val references = request.getJSONObject("references")
+        addPath(references.opt("background"), paths)
+        addPath(references.opt("soundtrack"), paths)
+        items(references.getJSONArray("characters")).forEach { pathsInItem(it, paths) }
+        pathsInShot(raw, paths)
+        pathsInShot(wire, paths)
+        val endings = request.getJSONArray("previous_ending_frames")
+        for (i in 0 until endings.length()) addPath(endings.get(i), paths)
+        val mediaAliases = assets.filter { it.ext != "json" }.flatMap { it.sources }.toSet()
+        require(paths == mediaAliases && paths.all { resolved[it]?.isFile == true }) {
+            "Scene package contains missing or unreferenced assets"
+        }
+
+        // A private per-project, shot and revision ledger contains the exact
+        // verified package; its asset manifest resolves into the shared
+        // content-addressed cache. No sender-selected local paths are used.
+        val dir = packageDirectory(root, project, shot, revision)
+        val committed = privateFile(dir, "package.json")
+        val digest = hash(file)
+        if (committed.exists()) {
+            require(committed.isFile && hash(committed) == digest) { "Conflicting committed scene package revision" }
+        } else {
+            val part = privateFile(dir, "package.json.part")
+            java.io.FileOutputStream(part).use { output ->
+                file.inputStream().use { it.copyTo(output) }
+                output.fd.sync()
+            }
+            require(hash(part) == digest && part.renameTo(committed)) { "Could not commit verified scene package" }
+        }
+    }
+
+    private fun packageDirectory(root: File, project: String, shot: String, revision: Int): File {
+        require(id.matches(project) && id.matches(shot) && revision > 0)
+        var dir = root.canonicalFile
+        for (component in listOf("scene-packages", project, shot, "r$revision")) {
+            dir = privateFile(dir, component)
+            require(dir.isDirectory || dir.mkdir())
+        }
+        return dir
+    }
+
+    private fun packageProof(payload: JSONObject, directory: File): Pair<File, String>? {
+        if (!payload.has("scene_package")) return null
+        val sha256 = payload.getJSONObject("scene_package").getString("sha256")
+        require(sha.matches(sha256))
+        val dir = packageDirectory(directory, payload.getString("project_id"), payload.getString("shot_id"),
+            integer(payload.opt("revision"), 1, Int.MAX_VALUE))
+        val packageFile = privateFile(dir, "package.json")
+        require(packageFile.isFile && hash(packageFile) == sha256) { "Missing committed Director scene package" }
+        return privateFile(dir, "tablet-ack.sha256") to sha256
+    }
+
+    /** Called only after the authenticated tablet returned the matching ACK. */
+    @Synchronized
+    fun confirmPackageAcknowledgement(payload: JSONObject, directory: File) {
+        val (receipt, digest) = packageProof(payload, directory) ?: return
+        if (receipt.exists()) {
+            require(receipt.isFile && receipt.length() == 64L && receipt.readText() == digest)
+            return
+        }
+        val part = privateFile(receipt.parentFile!!, receipt.name + ".part")
+        java.io.FileOutputStream(part).use { output ->
+            output.write(digest.toByteArray(Charsets.US_ASCII))
+            output.fd.sync()
+        }
+        check(part.renameTo(receipt)) { "Could not retain Director package acknowledgement" }
+    }
+
+    @Synchronized
+    fun requirePackageAcknowledged(payload: JSONObject, directory: File) {
+        val (receipt, digest) = packageProof(payload, directory) ?: return
+        require(receipt.isFile && receipt.length() == 64L && receipt.readText() == digest) {
+            "Director scene package has not been acknowledged by the tablet"
+        }
+    }
+
 }

@@ -7956,11 +7956,9 @@ func _dispatch_shot(index: int):
     if not ShotExchange.mark_generating(candidate,index):
         _message("Previous continuous shot needs approval first")
         return
-    var media=preload("res://director_media_transfer.gd").stage(payload,EXCHANGE_OUTGOING.path_join("media"))
-    if media.is_empty():
-        _message("Media snapshot failed: missing, unsupported or oversized shot asset; no request sent")
+    if not preload("res://director_media_transfer.gd").stage_package(payload,timeline.shots[index],timeline.actor_order,EXCHANGE_OUTGOING.path_join("media")):
+        _message("Scene package failed: missing, unsupported or oversized shot asset; no request sent")
         return
-    payload.media_manifest=media
     if not _exchange_save_original(original_path,payload):
         _message("Could not preserve original shot request, or revision conflicts with saved instructions")
         return

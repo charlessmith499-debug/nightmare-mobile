@@ -42,6 +42,8 @@ func _setup():
     var actor=editor.items[0]
     assert(editor._assign_actor_reference(actor.id,_png(Color.RED)))
     assert(editor._assign_actor_reference(editor.items[1].id,_png(Color.BLUE)))
+    # Secondary identity views are authored assets, not just prompt text.
+    actor.photo_views={"front":actor.reference,"face":_png(Color.GREEN)}
     var a=editor.snapshot()
     var first=_png(Color.DARK_SLATE_GRAY)
     actor.node.position.x+=.4

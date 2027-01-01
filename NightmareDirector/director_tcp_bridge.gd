@@ -137,6 +137,8 @@ func poll() -> void:
             _pull()
         elif message.get("type")=="ASSET_CHUNK":
             _asset_chunk(message.get("payload"))
+        elif message.get("type")=="SHOT_PACKAGE_VALIDATED":
+            _reply(_ack_scene_package(message.get("payload")))
         elif message.get("type")=="ASSEMBLY_AUDIO_CHUNK":
             _reply(_assembly_audio_chunk(message.get("payload")))
         elif message.get("type")=="FRAME_CHUNK":
@@ -257,11 +259,11 @@ func _receive_control_state(message: Dictionary, kind: String) -> void:
         project=payload.project_id
         # Media readiness is a claim about a specific leased shot, never a
         # generic heartbeat. Do not display it for an unqueued or stale shot.
-        if payload.status=="media_ready" and not _result_matches_outgoing(
-            project,str(payload.shot_id),int(payload.revision)
-        ):
-            _reply({"type":"ERROR","reason":"media readiness does not match a queued shot"})
-            return
+        if payload.status=="media_ready":
+            var queued=_matching_outgoing(project,str(payload.shot_id),int(payload.revision))
+            if queued.is_empty() or (queued.has("scene_package") and not _scene_package_validated(queued)):
+                _reply({"type":"ERROR","reason":"media readiness does not match a validated queued shot"})
+                return
         var previous=render_status_for(project)
         if not previous.is_empty() and previous.shot_id==payload.shot_id and previous.revision>payload.revision:
             _reply({"type":"ERROR","reason":"stale render status revision"})
@@ -510,6 +512,32 @@ func _assembly_audio_chunk(request: Variant) -> Dictionary:
     if bytes.is_empty():return error
     return {"type":"ASSEMBLY_AUDIO_CHUNK","project_id":request.project_id,"assembly_id":request.assembly_id,"sha256":request.sha256,"bytes":size,"offset":offset,"eof":offset+bytes.size()==size,"base64":Marshalls.raw_to_base64(bytes)}
 
+# The receipt is independent of transient render telemetry and survives
+# reconnect/restart. It authorizes one exact immutable package, never a newer
+# edited revision. It is written before acknowledging the phone.
+func _scene_package_receipt(queued: Dictionary) -> String:
+    var key=JSON.stringify([queued.project_id,queued.shot_id,int(queued.revision)]).sha256_text()
+    return outgoing_dir.path_join("package_receipts").path_join(key+".sha256")
+
+func _scene_package_validated(queued: Dictionary) -> bool:
+    var hash=Media.package_hash(queued)
+    var path=_scene_package_receipt(queued)
+    return not hash.is_empty() and FileAccess.file_exists(path) and FileAccess.get_file_as_string(path)==hash
+
+func _ack_scene_package(request: Variant) -> Dictionary:
+    var error={"type":"ERROR","reason":"invalid or stale scene package acknowledgement"}
+    if not _valid_lease_identity(request) or not Media.sha_valid(request.get("sha256")):return error
+    if _lease_state(request.project_id,request.shot_id,int(request.revision))!="active":return error
+    var queued=_matching_outgoing(request.project_id,request.shot_id,int(request.revision),true)
+    if queued.is_empty() or Media.package_hash(queued)!=request.sha256:return error
+    var path=_scene_package_receipt(queued)
+    if FileAccess.file_exists(path):
+        if not _scene_package_validated(queued):return error
+    else:
+        if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(path.get_base_dir()))!=OK:return error
+        if not _write_bytes(path+".part",request.sha256.to_utf8_buffer()) or not _rename_file(path+".part",path):return error
+    return {"type":"ACK","for":"SHOT_PACKAGE_VALIDATED","project_id":request.project_id,"shot_id":request.shot_id,"revision":int(request.revision),"sha256":request.sha256}
+
 ## Only an exact, still-queued shot revision may authorize a content hash.
 func _asset_chunk(request: Variant) -> void:
     var error={"type":"ERROR","reason":"media unavailable or invalid request"}
@@ -625,6 +653,9 @@ func _receive(message: Dictionary) -> void:
         var queued=_matching_outgoing(project,shot,revision)
         if queued.is_empty():
             _reply({"type":"ERROR","reason":"shot not queued or revision is stale"})
+            return
+        if queued.has("scene_package") and not _scene_package_validated(queued):
+            _reply({"type":"ERROR","reason":"shot package not validated"})
             return
         if queued.get("require_clip",false) and not result.has("clip_media"):
             _reply({"type":"ERROR","reason":"scheduled shot requires verified clip bytes"})
