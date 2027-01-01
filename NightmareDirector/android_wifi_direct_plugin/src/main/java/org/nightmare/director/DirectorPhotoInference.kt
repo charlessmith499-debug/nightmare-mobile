@@ -441,9 +441,20 @@ internal class DirectorPhotoInference(
                         // Hair receives its own observed texture, including
                         // highlights and colour variation. A cropped face
                         // close-up must not replace a complete front view.
-                        if(role!="face" || Color.alpha(atlas.getPixel(4*TILE+TILE/2,TILE/2))==0) {
-                            if(fillTile(atlas,row,4,colors,photo.width,photo.height,map,parsed.w,parsed.h,setOf(2))) {
+                        if(role!="face" || Color.alpha(atlas.getPixel(5*TILE+8,0))==0) {
+                            if(fillTile(atlas,row,4,colors,photo.width,photo.height,map,parsed.w,parsed.h,setOf(2),silhouette=true)) {
                                 count++;any=true
+                                // Preserve the actual segmented hair silhouette and
+                                // fit its measured extent relative to facial scale.
+                                atlas.setPixel(5*TILE+8,row*TILE,Color.WHITE)
+                                DirectorCharacterMask.hairGeometry(map,parsed.w,parsed.h,photo.width,photo.height)?.let { shape ->
+                                    atlas.setPixel(5*TILE+6,row*TILE,Color.rgb(
+                                        (shape[0]/3f*255).roundToInt().coerceIn(0,255),
+                                        (shape[1]/4f*255).roundToInt().coerceIn(0,255),
+                                        ((shape[2]+1f)/4f*255).roundToInt().coerceIn(0,255)))
+                                    atlas.setPixel(5*TILE+7,row*TILE,Color.rgb(
+                                        ((shape[3]+2f)/4f*255).roundToInt().coerceIn(0,255),0,0))
+                                }
                                 if(role!="face") hairTail(map,parsed.w,parsed.h)?.let { tail ->
                                     atlas.setPixel(5*TILE+4,row*TILE,Color.rgb((tail/2f*255).roundToInt().coerceIn(0,255),0,0))
                                 }
@@ -569,7 +580,7 @@ internal class DirectorPhotoInference(
      * Gaps only receive measured region colour, never background or skin
      * stamped onto clothing. Missing observations remain transparent. */
     private fun fillTile(atlas: Bitmap,row: Int,slot: Int,px: IntArray,pw: Int,ph: Int,
-                         map: IntArray,w: Int,h: Int,group: Set<Int>,swatch: Boolean=false): Boolean {
+                         map: IntArray,w: Int,h: Int,group: Set<Int>,swatch: Boolean=false,silhouette: Boolean=false): Boolean {
         var x0=w;var y0=h;var x1=-1;var y1=-1;var r=0L;var g=0L;var b=0L;var count=0
         fun sample(x: Int,y: Int): Int = px[y.coerceIn(0,ph-1)*pw+x.coerceIn(0,pw-1)]
         for(y in 0 until h)for(x in 0 until w)if(map[y*w+x] in group) {
@@ -584,7 +595,7 @@ internal class DirectorPhotoInference(
             val mx=x0+(x.toFloat()/(TILE-1))*(x1-x0)
             val my=y0+(y.toFloat()/(TILE-1))*(y1-y0)
             tile[y*TILE+x]=if(!swatch && map[my.roundToInt()*w+mx.roundToInt()] in group)
-                sample(((mx+.5f)/w*pw).toInt(),((my+.5f)/h*ph).toInt()) else fill
+                sample(((mx+.5f)/w*pw).toInt(),((my+.5f)/h*ph).toInt()) else if(silhouette) fill and 0x00ffffff else fill
         }
         atlas.setPixels(tile,0,TILE,slot*TILE,row*TILE,TILE,TILE)
         return true

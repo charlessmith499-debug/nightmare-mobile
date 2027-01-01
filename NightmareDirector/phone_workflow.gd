@@ -193,6 +193,7 @@ static func draft_prompt(prompt: String, scene: Dictionary, references: Dictiona
             if wardrobe[field]=="":wardrobe.erase(field)
         var reference=str(references.get(subject,""))
         draft.items.append({"id":"actor_"+subject.to_lower(),"kind":"actor","preset":preset,"label":subject,"subject":subject,"position":[float(draft.items.size())*1.2,0,0],"rotation":[0,0,0],"scale":1.0,"reference":reference,"wardrobe":wardrobe})
+        if not wardrobe.is_empty():draft.items.back()["wardrobe_from_prompt"]=true
     # Center the actors as a group so an opening camera is not dominated
     # by empty stage. Keep their independent stable transforms editable.
     var actor_count=draft.items.size()

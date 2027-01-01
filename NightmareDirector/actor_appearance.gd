@@ -59,6 +59,7 @@ static func valid_scene(scene: Variant) -> bool:
             if item.kind=="prop" and item.photo_views.has("face"):return false
         if item.has("scan_asset") and (item.get("kind")!="actor" or not valid_scan(item.scan_asset,item.get("photo_views",{}),item.get("reference",""))):return false
         if item.has("photo_points") and (item.get("kind")!="actor" or item.get("reference","")=="" or not preload("res://face_registration.gd").valid(item.photo_points)):return false
+        if item.has("wardrobe_from_prompt") and (item.get("kind")!="actor" or not item.wardrobe_from_prompt is bool):return false
         if item.has("wardrobe") and (item.get("kind")!="actor" or not valid_wardrobe(item.wardrobe)):return false
         if item.get("kind")=="actor" and item.get("asset","")!="" and (not valid_reference(item.asset) or item.asset.get_extension().to_lower()!="png" or item.get("reference","").is_empty()):return false
         if item.get("kind")=="actor" and (not valid_reference(item.get("reference","")) or (item.has("preset") and not item.preset is String)):return false

@@ -14,6 +14,26 @@ internal object DirectorCharacterMask {
     fun hasBodySkin(map: IntArray): Boolean =
         map.count { it in 12..15 } >= maxOf(24,map.size/200)
 
+    // Geometry is measured only when both the face and hair silhouette
+    // are visible without clipping. Ratios are relative to facial height.
+    fun hairGeometry(map: IntArray,w: Int,h: Int,pw: Int,ph: Int): FloatArray? {
+        if(w<16 || h<16 || pw<1 || ph<1 || map.size!=w*h)return null
+        var fx0=w;var fx1=-1;var fy0=h;var fy1=-1
+        var hx0=w;var hx1=-1;var hy0=h;var hy1=-1;var count=0
+        for(y in 0 until h)for(x in 0 until w)when(map[y*w+x]) {
+            11 -> { fx0=minOf(fx0,x);fx1=maxOf(fx1,x);fy0=minOf(fy0,y);fy1=maxOf(fy1,y) }
+            2 -> { hx0=minOf(hx0,x);hx1=maxOf(hx1,x);hy0=minOf(hy0,y);hy1=maxOf(hy1,y);count++ }
+        }
+        val faceHeight=(fy1-fy0).toFloat()
+        if(faceHeight<10 || fx1-fx0<5 || count<20 || hx0<=0 || hy0<=0 || hx1>=w-1 || hy1>=h-1)return null
+        val aspect=pw.toFloat()/ph*h/w
+        return floatArrayOf(
+            ((hx1-hx0)*aspect/faceHeight).coerceIn(.1f,3f),
+            ((hy1-hy0)/faceHeight).coerceIn(.1f,4f),
+            ((hy1-fy1)/faceHeight).coerceIn(-1f,3f),
+            ((hx0+hx1-fx0-fx1)*.5f*aspect/faceHeight).coerceIn(-2f,2f))
+    }
+
     fun gateMatte(map: IntArray, w: Int, h: Int, matte: FloatArray, mw: Int, mh: Int, absolute: Boolean): FloatArray {
         require(map.size==w*h && matte.size==mw*mh)
         val lo=matte.minOrNull()!!; val hi=matte.maxOrNull()!!

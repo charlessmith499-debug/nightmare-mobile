@@ -32,6 +32,23 @@ class DirectorCharacterMaskTest {
         assertTrue(DirectorCharacterMask.hasBodySkin(map))
     }
 
+    @Test fun calibratedHairMeasuresLengthWidthAndAsymmetry() {
+        val w=100;val h=100
+        val map=IntArray(w*h)
+        for(y in 20..50)for(x in 40..59) map[y*w+x]=11
+        for(y in 10..19)for(x in 30..69) map[y*w+x]=2
+        for(y in 20..72)for(x in 30..39) map[y*w+x]=2
+        val fit=DirectorCharacterMask.hairGeometry(map,w,h,100,100)!!
+        assertEquals(39f/30f,fit[0],.001f)
+        assertEquals(62f/30f,fit[1],.001f)
+        assertEquals(22f/30f,fit[2],.001f)
+        assertEquals(0f,fit[3],.001f)
+        // Cropping the hairstyle at a photo edge makes scale unknown.
+        map[0]=2
+        assertNull(DirectorCharacterMask.hairGeometry(map,w,h,100,100))
+        assertNull(DirectorCharacterMask.hairGeometry(IntArray(w*h),w,h,100,100))
+    }
+
     @Test fun matteRejectsDistantNonpersonButPreservesFineEdges() {
         val w=64;val h=64
         val map=IntArray(w*h)

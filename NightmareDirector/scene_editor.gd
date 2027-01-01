@@ -1794,7 +1794,7 @@ func duplicate_selected():
         new_item["asset"]=q.get("asset","")
         if q.has("scan_asset"):new_item.scan_asset=q.scan_asset
         if q.has("photo_points"):_restore_photo_points(new_item,q.photo_points)
-        _set_actor_wardrobe(id,q.get("wardrobe",{}))
+        _set_actor_wardrobe(id,q.get("wardrobe",{}),q.get("wardrobe_from_prompt",false))
         if q.has("face"):_set_actor_face(new_item,q.face)
     elif q.has("support_marker"):
         new_item.support_marker=q.support_marker.duplicate(true)
@@ -2788,6 +2788,7 @@ func snapshot() -> Dictionary:
         if i.has("photo_views"):rows.back()["photo_views"]=i.photo_views.duplicate(true)
         if i.kind=="actor" and i.has("scan_asset"):rows.back()["scan_asset"]=i.scan_asset
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
+        if i.kind=="actor" and i.get("wardrobe_from_prompt",false):rows.back()["wardrobe_from_prompt"]=true
         if i.kind=="actor" and i.has("appearance_fit"):rows.back()["appearance_fit"]=i.appearance_fit.duplicate(true)
         if i.kind=="actor" and i.has("appearance_mode"):rows.back()["appearance_mode"]=i.appearance_mode
         if i.kind=="actor" and i.has("manual_face_fit"):rows.back()["manual_face_fit"]=i.manual_face_fit
@@ -2858,7 +2859,7 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
             if row.has("manual_face_fit"):q.manual_face_fit=row.manual_face_fit
             if row.has("scan_asset"):q.scan_asset=row.scan_asset
             if row.has("photo_points"):_restore_photo_points(q,row.photo_points)
-            _set_actor_wardrobe(id,row.get("wardrobe",{}))
+            _set_actor_wardrobe(id,row.get("wardrobe",{}),row.get("wardrobe_from_prompt",false))
         if row.has("grip"):q.grip=row.grip.duplicate(true)
         if row.has("support_marker"):q.support_marker=row.support_marker.duplicate(true)
         if q.kind=="prop":
@@ -3882,7 +3883,7 @@ func _poll_character_volume() -> void:
     _refresh_items()
     var description="Poseable four-view 3D character saved. Photo-derived body, clothing and hair silhouette; unseen surfaces estimated."
     if result.get("face_depth",false):description+=" Photo-derived facial relief applied."
-    if not item.get("wardrobe",{}).is_empty():description+=" Clear the wardrobe override to display the scan."
+    if not item.get("wardrobe",{}).is_empty() and not item.get("wardrobe_from_prompt",false):description+=" Clear the wardrobe override to display the scan."
     _message(description if save_scene() else "3D character installed; autosave failed. Save the project now.")
 
 func _scan_data(path: String,preset: String,actor: Node3D=null) -> Dictionary:
@@ -4099,18 +4100,25 @@ func _fit_photo() -> void:
     add_child(dialog)
     dialog.popup_centered_ratio(0.78)
 
-func _set_actor_wardrobe(actor_id: String,value: Dictionary) -> bool:
+func _set_actor_wardrobe(actor_id: String,value: Dictionary,from_prompt: bool=false) -> bool:
     var item=_find(actor_id)
     if item.is_empty() or item.kind!="actor" or not Appearance.valid_wardrobe(value):return false
     var packed=Appearance.packed_wardrobe(value)
     if packed.is_empty():item.erase("wardrobe")
     else:item.wardrobe=packed
+    if from_prompt and not packed.is_empty():item.wardrobe_from_prompt=true
+    else:item.erase("wardrobe_from_prompt")
     _apply_actor_appearance(item)
     return true
 
 func _apply_actor_appearance(item: Dictionary) -> void:
     CharacterFit.clear_fit(item.node)
     var wardrobe: Dictionary=item.get("wardrobe",{})
+    # Imported descriptions are provisional appearance, not a user-selected
+    # wardrobe override. The original H3 text and wardrobe metadata remain
+    # intact; real photo observations determine the fitted preview/scan.
+    if item.get("wardrobe_from_prompt",false) and (item.has("scan_asset") or not str(item.get("asset","")).is_empty()):
+        wardrobe={}
     if wardrobe.is_empty() and item.has("scan_asset"):
         var data=_scan_data(item.scan_asset,item.preset,item.node)
         var previous=item.node.find_child(CharacterVolume.MESH_NAME,true,false)

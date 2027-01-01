@@ -18,8 +18,13 @@ static func valid_atlas(image: Image) -> bool:
 static func has_tile(image: Image,slot: int,row: int=0) -> bool:
     if not valid_atlas(image):return false
     if detailed(image):
-        return row>=0 and row<ROWS and slot>=0 and slot<5 and image.get_pixel(slot*DETAIL+DETAIL/2,row*DETAIL+DETAIL/2).a>.5
+        if row<0 or row>=ROWS or slot<0 or slot>=5:return false
+        if slot==4 and hair_masked(image,row):return true
+        return image.get_pixel(slot*DETAIL+DETAIL/2,row*DETAIL+DETAIL/2).a>.5
     return row==0 and slot>=0 and slot<3 and image.get_pixel(slot*TILE+TILE/2,TILE/2).a>.5
+
+static func hair_masked(image: Image,row: int) -> bool:
+    return detailed(image) and row>=0 and row<ROWS and image.get_pixel(5*DETAIL+8,row*DETAIL).a>.5
 
 static func has_slot(image: Image,slot: int) -> bool:
     for row in range(ROWS):
@@ -56,6 +61,18 @@ static func measured_color(image: Image,slot: int,fallback: Color) -> Color:
     for row in range(ROWS):
         if has_tile(image,slot,row):
             var patch=image.get_region(Rect2i(slot*DETAIL,row*DETAIL,DETAIL,DETAIL))
+            if slot==4 and hair_masked(image,row):
+                var sum=Vector3.ZERO
+                var count=0
+                for y in range(0,DETAIL,8):
+                    for x in range(0,DETAIL,8):
+                        var pixel=patch.get_pixel(x,y)
+                        if pixel.a>.5:
+                            sum+=Vector3(pixel.r,pixel.g,pixel.b)
+                            count+=1
+                if count>0:
+                    sum/=count
+                    return Color(sum.x,sum.y,sum.z)
             patch.resize(1,1,Image.INTERPOLATE_LANCZOS)
             var c=patch.get_pixel(0,0)
             return Color(c.r,c.g,c.b)
@@ -78,6 +95,31 @@ static func _torso_fit(image: Image) -> Dictionary:
 
 static func _hair_fit(image: Image,part: MeshInstance3D) -> Dictionary:
     if not detailed(image):return {}
+    # New atlases provide measured hair bounds and a real hair mask.
+    # Scale the hair surface relative to the existing registered face.
+    # Front sets width/height, supplied side profiles set depth.
+    var head=part.get_parent().find_child("Body",true,false) as MeshInstance3D
+    var front=image.get_pixel(5*DETAIL+6,0)
+    if head!=null and front.a>.5 and hair_masked(image,0):
+        var head_bounds: AABB=head.get_meta("neutral_mesh",head.mesh).get_aabb()
+        var bounds=part.mesh.get_aabb()
+        var face_height=clampf(head_bounds.size.y*.66,.13,.25)
+        var chin=head_bounds.position.y+head_bounds.size.y*.16
+        var target_width=clampf(front.r*3*face_height,.055,.70)
+        var target_height=clampf(front.g*4*face_height,.045,.90)
+        var bottom=chin-(front.b*4-1)*face_height
+        var center_x=head_bounds.get_center().x+(image.get_pixel(5*DETAIL+7,0).r*4-2)*face_height
+        var profiles=[]
+        for row in [1,2]:
+            var side=image.get_pixel(5*DETAIL+6,row*DETAIL)
+            if side.a>.5 and hair_masked(image,row):profiles.append(side.r*3*face_height)
+        var depth=bounds.size.z
+        if not profiles.is_empty():
+            depth=0.0
+            for value in profiles:depth+=value
+            depth=clampf(depth/profiles.size(),.055,.65)
+        var center_z=bounds.get_center().z
+        return {"hair_bounds":AABB(Vector3(center_x-target_width*.5,bottom,center_z-depth*.5),Vector3(target_width,target_height,depth))}
     var lengths=[]
     # Prefer supplied profiles: a front photo alone can conceal a ponytail.
     for row in [1,2,0]:
@@ -98,6 +140,12 @@ static func _shell_offsets(vertices: PackedVector3Array,bounds: AABB,fit: Dictio
     var offsets=PackedVector3Array()
     offsets.resize(vertices.size())
     if fit.is_empty() or bounds.size.y<=.001:return offsets
+    if fit.has("hair_bounds"):
+        var target: AABB=fit.hair_bounds
+        var safe=bounds.size.max(Vector3(.001,.001,.001))
+        for i in range(vertices.size()):
+            offsets[i]=target.position+(vertices[i]-bounds.position)/safe*target.size-vertices[i]
+        return offsets
     if fit.has("hair_chin"):
         # Compress only hanging strands when measured photographs show
         # short hair. This keeps the original scalp and hair skinning.
@@ -131,7 +179,8 @@ static func _copy_projected(original: Mesh,multi: bool=false,fit: Dictionary={})
     for i in range(original.get_blend_shape_count()):result.add_blend_shape(original.get_blend_shape_name(i))
     if original is ArrayMesh:result.blend_shape_mode=original.blend_shape_mode
     var bounds=original.get_aabb()
-    var sx=maxf(bounds.size.x,.001);var sy=maxf(bounds.size.y,.001);var sz=maxf(bounds.size.z,.001)
+    var projection: AABB=fit.get("hair_bounds",bounds)
+    var sx=maxf(projection.size.x,.001);var sy=maxf(projection.size.y,.001);var sz=maxf(projection.size.z,.001)
     for s in range(original.get_surface_count()):
         if original.surface_get_primitive_type(s)!=Mesh.PRIMITIVE_TRIANGLES:return null
         var data=original.surface_get_arrays(s)
@@ -145,18 +194,23 @@ static func _copy_projected(original: Mesh,multi: bool=false,fit: Dictionary={})
         for i in range(vertices.size()):
             fitted[i]+=offsets[i]
             var v=fitted[i]
-            var y=1.0-(v.y-bounds.position.y)/sy
-            uv.append(Vector2((v.x-bounds.position.x)/sx,y))
+            var y=1.0-(v.y-projection.position.y)/sy
+            uv.append(Vector2((v.x-projection.position.x)/sx,y))
             if multi:
                 # Bind-space weights and coordinates remain attached to the
                 # garment under movement, rather than changing with camera.
-                side.append(Vector2((v.z-bounds.position.z)/sz,y))
+                side.append(Vector2((v.z-projection.position.z)/sz,y))
                 var n: Vector3=normals[i] if normals.size()==vertices.size() else (v-bounds.get_center()).normalized()
                 var d=Vector4(maxf(n.z,0),maxf(n.x,0),maxf(-n.x,0),maxf(-n.z,0))
                 var total=d.x+d.y+d.z+d.w
                 if total<.001:d=Vector4(.25,.25,.25,.25)
                 else:d/=total
                 directions.append(Color(d.x,d.y,d.z,d.w))
+        if fit.has("hair_bounds") and normals.size()==vertices.size():
+            var ratio=projection.size/bounds.size.max(Vector3(.001,.001,.001))
+            var fitted_normals=normals.duplicate()
+            for i in range(normals.size()):fitted_normals[i]=(normals[i]/ratio).normalized()
+            data[Mesh.ARRAY_NORMAL]=fitted_normals
         data[Mesh.ARRAY_VERTEX]=fitted
         data[Mesh.ARRAY_TEX_UV]=uv
         if multi:
@@ -199,15 +253,16 @@ static func _directional(image: Image,texture: Texture2D,slot: int) -> ShaderMat
     shader.code="""shader_type spatial;
 uniform sampler2D atlas : source_color, repeat_disable, filter_linear_mipmap;
 uniform vec4 observed;
+uniform vec4 masked;
 uniform vec3 unknown_color : source_color;
 uniform float column;
 varying vec4 weights;
 varying vec2 planar_front;
 varying vec2 planar_side;
-vec3 sample_view(vec2 uv, float row) {
+vec4 sample_view(vec2 uv, float row) {
     // Half-texel inset prevents sampling a neighbouring garment tile.
     vec2 q=clamp(uv,vec2(0.0014),vec2(0.9986));
-    return texture(atlas,(vec2(column,row)+q)/vec2(6.0,4.0)).rgb;
+    return texture(atlas,(vec2(column,row)+q)/vec2(6.0,4.0));
 }
 void vertex() {
     weights=COLOR;
@@ -216,10 +271,18 @@ void vertex() {
 }
 void fragment() {
     vec4 w=weights/max(dot(weights,vec4(1.0)),0.001);
-    vec3 front=mix(unknown_color,sample_view(planar_front,0.0),observed.x);
-    vec3 left=mix(unknown_color,sample_view(vec2(1.0-planar_side.x,planar_side.y),1.0),observed.y);
-    vec3 right=mix(unknown_color,sample_view(planar_side,2.0),observed.z);
-    vec3 back=mix(unknown_color,sample_view(vec2(1.0-planar_front.x,planar_front.y),3.0),observed.w);
+    vec4 sf=sample_view(planar_front,0.0);
+    vec4 sl=sample_view(vec2(1.0-planar_side.x,planar_side.y),1.0);
+    vec4 sr=sample_view(planar_side,2.0);
+    vec4 sb=sample_view(vec2(1.0-planar_front.x,planar_front.y),3.0);
+    // Observed gaps in hair must not be filled with the default hairstyle.
+    // Never carve an unobserved direction from a different camera.
+    vec4 opacity=vec4(sf.a,sl.a,sr.a,sb.a);
+    if(dot(w,masked*(vec4(1.0)-opacity))>0.52) discard;
+    vec3 front=mix(unknown_color,sf.rgb,observed.x*mix(1.0,sf.a,masked.x));
+    vec3 left=mix(unknown_color,sl.rgb,observed.y*mix(1.0,sl.a,masked.y));
+    vec3 right=mix(unknown_color,sr.rgb,observed.z*mix(1.0,sr.a,masked.z));
+    vec3 back=mix(unknown_color,sb.rgb,observed.w*mix(1.0,sb.a,masked.w));
     ALBEDO=w.x*front+w.y*left+w.z*right+w.w*back;
     ROUGHNESS=0.82;
 }"""
@@ -228,6 +291,7 @@ void fragment() {
     mat.set_shader_parameter("atlas",texture)
     mat.set_shader_parameter("column",float(slot))
     mat.set_shader_parameter("observed",Vector4(float(has_tile(image,slot,0)),float(has_tile(image,slot,1)),float(has_tile(image,slot,2)),float(has_tile(image,slot,3))))
+    mat.set_shader_parameter("masked",Vector4(float(slot==4 and hair_masked(image,0)),float(slot==4 and hair_masked(image,1)),float(slot==4 and hair_masked(image,2)),float(slot==4 and hair_masked(image,3))))
     mat.set_shader_parameter("unknown_color",measured_color(image,slot,Color("#687078")))
     return mat
 
