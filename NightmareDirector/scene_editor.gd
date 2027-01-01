@@ -1,7 +1,7 @@
 extends Node3D
 ## Isolated scene editor prototype. Keeps independent actors/props in an editable scene graph.
 const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
-const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch","Nightstand","Candle","Gas streetlamp","Park bench"]
+const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch","Nightstand","Candle","Cap","Necklace","Cup","Phone","Gas streetlamp","Park bench"]
 const MAX_ITEMS = 32
 const MIN_PROP_SCALE = .005
 const MAX_ITEM_SCALE = 3.0
@@ -107,6 +107,7 @@ var object_controls: VBoxContainer
 var camera_controls: VBoxContainer
 var transform_controls: VBoxContainer
 var photo_settings_button: Button
+var release_attachment_button: Button
 var shot_controls: VBoxContainer
 var shot_index=-1
 var pose_frame: SpinBox
@@ -719,7 +720,8 @@ func _create_ui():
     _button(object_controls,"Place on floor",_place_selected_on_floor)
     photo_settings_button=_button(object_controls,"Photo object settings",_edit_photo_prop)
     _button(object_controls,"Edit support marker",_edit_support_marker)
-    _button(object_controls,"Release hand grip",_release_grip)
+    _button(object_controls,"Object settings & attach",_edit_object_contact)
+    release_attachment_button=_button(object_controls,"Release hand grip",_release_grip)
     actor_controls=VBoxContainer.new()
     scene_controls.add_child(actor_controls)
     name_field=LineEdit.new()
@@ -1420,14 +1422,38 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "", 
                     box(root,Vector3(.055,.44,.055),Vector3(x,.22,z),metal)
             size=Vector3(1.50,.97,.54);center=Vector3(0,.485,0)
         "Nightstand":
-            box(root,Vector3(.48,.58,.42),Vector3(0,.32,0),wood)
-            box(root,Vector3(.44,.18,.035),Vector3(0,.46,.22),wood.darkened(.15))
-            box(root,Vector3(.12,.025,.04),Vector3(0,.46,.25),metal)
-            size=Vector3(.48,.61,.50);center=Vector3(0,.305,0)
+            box(root,Vector3(.48,.29,.42),Vector3(0,.175,0),wood)
+            box(root,Vector3(.50,.035,.45),Vector3(0,.5925,0),wood)
+            for x in [-.227,.227]:box(root,Vector3(.046,.255,.42),Vector3(x,.445,0),wood)
+            box(root,Vector3(.41,.255,.035),Vector3(0,.445,-.193),wood)
+            var drawer=Node3D.new()
+            drawer.name="DrawerSlide"
+            root.add_child(drawer)
+            box(drawer,Vector3(.43,.025,.37),Vector3(0,.3375,.005),wood)
+            for x in [-.20,.20]:box(drawer,Vector3(.025,.20,.37),Vector3(x,.45,.005),wood)
+            box(drawer,Vector3(.40,.20,.025),Vector3(0,.45,-.17),wood)
+            box(drawer,Vector3(.44,.23,.035),Vector3(0,.455,.205),wood.darkened(.15))
+            box(drawer,Vector3(.12,.025,.04),Vector3(0,.46,.245),metal)
+            size=Vector3(.50,.61,.50);center=Vector3(0,.305,0)
         "Candle":
             box(root,Vector3(.055,.15,.055),Vector3(0,.075,0),Color("#eee4ce"))
             box(root,Vector3(.005,.015,.005),Vector3(0,.157,0),Color("#302820"))
             size=Vector3(.055,.165,.055);center=Vector3(0,.0825,0)
+        "Cap":
+            cylinder(root,.09,.09,.10,Vector3(0,.045,0),Color("#3b4858"))
+            box(root,Vector3(.17,.015,.13),Vector3(0,.008,.115),Color("#3b4858"))
+            size=Vector3(.20,.10,.28);center=Vector3(0,.05,.04)
+        "Necklace":
+            for i in range(32):
+                var angle=TAU*i/32
+                cylinder(root,.012,.008,.008,Vector3(cos(angle)*.085,0,sin(angle)*.09),metal)
+            size=Vector3(.19,.02,.20);center=Vector3.ZERO
+        "Cup":
+            cylinder(root,.105,.045,.035,Vector3(0,.0525,0),Color("#c4d6da"))
+            size=Vector3(.09,.105,.09);center=Vector3(0,.0525,0)
+        "Phone":
+            box(root,Vector3(.075,.15,.009),Vector3(0,.075,0),Color("#27313c"))
+            size=Vector3(.075,.15,.009);center=Vector3(0,.075,0)
         "Bed":
             box(root,Vector3(1.55,.25,2.05),Vector3(0,.225,0),wood)
             box(root,Vector3(1.49,.19,1.99),Vector3(0,.445,0),Color("#d5d4cd"))
@@ -1498,6 +1524,22 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "", 
             cylinder(root,.28,.12,.25,Vector3(0,1.41,0),Color("#d7c1a1"))
             size=Vector3(.52,1.57,.52);center=Vector3(0,.785,0)
     var result=_register_item(root,"prop",kind,kind,pos,id,label,size,center)
+    if not result.is_empty() and kind=="Nightstand":
+        # Separate cabinet and sliding-tray collision shapes; an open drawer
+        # must not leave a solid invisible box across the usable cavity.
+        var proxy=root.find_children("*","StaticBody3D",true,false)[0]
+        root.remove_child(proxy);proxy.queue_free()
+        for mesh in root.find_children("*","MeshInstance3D",true,false):
+            var body=StaticBody3D.new()
+            body.set_meta("director_id",result)
+            mesh.add_child(body)
+            var collision=CollisionShape3D.new()
+            var shape=BoxShape3D.new()
+            var bounds=mesh.get_aabb()
+            shape.size=bounds.size.max(Vector3.ONE*.001)
+            collision.shape=shape
+            body.add_child(collision)
+            collision.position=bounds.get_center()
     if not result.is_empty() and kind in ContactPose.CUSTOM_SUPPORTS:
         _find(result)["asset"]=custom_asset
         # A reconstructed asset uses triangles for touch-hit and contact
@@ -1564,6 +1606,7 @@ func _refresh_context_controls() -> void:
     actor_controls.visible=not render_preview and item.get("kind")=="actor"
     object_controls.visible=not render_preview and item.get("kind")=="prop"
     photo_settings_button.visible=item.get("preset")==PhotoProp.PRESET
+    release_attachment_button.text="Release attachment" if item.has("wearable") or item.has("drawer_binding") else "Release hand grip"
 
 func _select(id: String):
     _set_render_camera_selected(false)
@@ -1573,7 +1616,7 @@ func _select(id: String):
     if not q.is_empty():
         for i in range(items.size()):
             if items[i].id==id:item_menu.select(i);break
-        if is_instance_valid(name_field):name_field.text=q.get("subject","") if q.kind=="actor" else ""
+        if is_instance_valid(name_field):name_field.text=q.get("subject","") if q.kind=="actor" else q.label
         positions[0].value=q.node.position.x
         positions[1].value=q.node.position.y
         positions[2].value=q.node.position.z
@@ -1600,11 +1643,15 @@ func _apply_fields(component: String,axis: int=-1):
     var q=_find(selected_id)
     if q.is_empty():return
     var support=q.get("support",{})
+    if q.has("drawer_binding"):
+        _select(q.id)
+        _message("Release this object from the drawer before changing its fit.")
+        return
     if _has_world_pin_dependency(q):
         _select(q.id)
         _message("Release pinned joints before moving, rotating or scaling this item.")
         return
-    if component=="position" and not q.has("grip") and not ContactPose.locked_support(support):
+    if component=="position" and not ContactPose.bound(q) and not ContactPose.locked_support(support):
         var position: Vector3=q.node.position
         position[axis]=positions[axis].value
         q.node.position=position
@@ -1617,13 +1664,21 @@ func _apply_fields(component: String,axis: int=-1):
     if component=="scale":q.node.scale=Vector3.ONE*scale_box.value
     # Scale changes should retain ground contact instead of shrinking an
     # object in mid-air. Explicit height edits and attached props stay put.
-    if q.kind=="prop" and not q.has("grip") and not is_equal_approx(previous_scale,q.node.scale.x) and absf(previous_bounds.position.y)<.01:
+    if q.kind=="prop" and not ContactPose.bound(q) and not is_equal_approx(previous_scale,q.node.scale.x) and absf(previous_bounds.position.y)<.01:
         _ground_prop(q)
     if q.has("grip"):
         var actor=_find(q.grip.actor_id)
         if not actor.is_empty():
             var marker=ContactPose.hand_marker(_rig(actor),q.grip.hand)
-            if not marker.is_empty():q.grip.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
+            if not marker.is_empty():
+                q.grip.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
+                if q.get("interaction",{}).get("region")=="hand":q.interaction.rotation=q.grip.rotation.duplicate()
+    elif q.has("wearable"):
+        var w=q.wearable
+        var marker=ContactPose.body_marker(_rig(_find(w.actor_id)),w.region)
+        if not marker.is_empty():
+            w.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
+            w.scale_ratio=q.node.scale.x/_find(w.actor_id).node.scale.x
     elif ContactPose.locked_support(support):
         var prop=_find(support.id)
         if not prop.is_empty():support.rotation=ContactPose.relative_rotation(prop.node.global_basis,q.node.global_basis)
@@ -1660,7 +1715,7 @@ func _ground_prop(item: Dictionary) -> void:
 
 func _place_selected_on_floor() -> void:
     var item=_find(selected_id)
-    if item.get("kind")!="prop" or item.has("grip") or _has_world_pin_dependency(item):return
+    if item.get("kind")!="prop" or ContactPose.bound(item) or _has_world_pin_dependency(item):return
     _ground_prop(item)
     _sync_contacts()
     _select(item.id)
@@ -1672,7 +1727,7 @@ func move_item(id: String,pos: Vector3,refresh_selection: bool=true):
     if _has_world_pin_dependency(e):
         _message("Release the pinned contact before moving this item.")
         return
-    if e.has("grip") or ContactPose.locked_support(e.get("support",{})):
+    if ContactPose.bound(e) or ContactPose.locked_support(e.get("support",{})):
         _message("Contact locked. Release it before moving independently.")
         return
     e.node.position=pos
@@ -1688,9 +1743,10 @@ func move_item(id: String,pos: Vector3,refresh_selection: bool=true):
 func remove_selected():
     if selected_id.is_empty():return
     tracked_subjects.erase(selected_id)
+    _detach_prop(_find(selected_id))
     for item in items:
         if item.get("support",{}).get("id","")==selected_id:item.erase("support")
-        if item.get("grip",{}).get("actor_id","")==selected_id:item.erase("grip")
+        if item.get("grip",{}).get("actor_id","")==selected_id or item.get("wearable",{}).get("actor_id","")==selected_id or item.get("drawer_binding",{}).get("parent_id","")==selected_id:_detach_prop(item)
     for i in range(items.size()):
         if items[i].id==selected_id:
             items[i].node.queue_free();items.remove_at(i);break
@@ -1701,7 +1757,7 @@ func duplicate_selected():
     var q=_find(selected_id)
     if q.is_empty():return
     var p=q.node.position+Vector3(.6,0,.35)
-    var id=add_actor(q.preset,p) if q.kind=="actor" else add_prop(q.preset,p,"",q.label+" copy" if q.preset==PhotoProp.PRESET else "",q.get("asset",""),q.get("photo_prop",{}))
+    var id=add_actor(q.preset,p) if q.kind=="actor" else add_prop(q.preset,p,"",q.label+" copy",q.get("asset",""),q.get("photo_prop",{}))
     if id.is_empty():return
     var new_item=_find(id)
     new_item.node.rotation=q.node.rotation
@@ -1726,6 +1782,11 @@ func duplicate_selected():
     elif q.has("support_marker"):
         new_item.support_marker=q.support_marker.duplicate(true)
         _refresh_items()
+    if q.kind=="prop":
+        for field in ["interaction","drawer","prop_style"]:
+            if q.has(field):new_item[field]=q[field].duplicate(true)
+        _apply_prop_style(new_item)
+        _sync_contacts()
     _select(id)
 
 func _track_subjects(group: bool) -> void:
@@ -2253,7 +2314,7 @@ func _surface_drop_target(screen: Vector2,actor_id: String,unknown: bool=false) 
     var best={}
     var depth=INF
     for prop in items:
-        if prop.kind!="prop" or prop.id==actor_id or prop.has("grip"):continue
+        if prop.kind!="prop" or prop.id==actor_id or ContactPose.bound(prop):continue
         var marker=ContactPose.support_surface(prop)
         if marker.is_empty():continue
         var normal=(prop.node.global_basis.orthonormalized()*Basis(ContactPose.rotation(marker.rotation))).y.normalized()
@@ -2272,7 +2333,7 @@ func _surface_drop_target(screen: Vector2,actor_id: String,unknown: bool=false) 
     # An unmarked imported object needs an explicit seated/lying choice,
     # derived from an upward-facing actual triangle beneath the drop.
     for prop in items:
-        if prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS or prop.has("support_marker") or prop.has("grip"):continue
+        if prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS or prop.has("support_marker") or ContactPose.bound(prop):continue
         for mesh in prop.node.find_children("*","MeshInstance3D",true,false):
             if mesh.mesh==null:continue
             var faces=mesh.mesh.get_faces()
@@ -2312,49 +2373,38 @@ func place_actor_on_surface(actor_id: String,prop_id: String,surface: Vector3) -
 
 # Dropping a handheld object near a palm establishes a persistent grip.
 # Choose the nearest unoccupied hand, using the actual prop-local contact.
-func _try_drop_hand_grip(prop_id: String) -> bool:
+func _try_drop_hand_grip(prop_id: String,screen: Variant=null) -> bool:
     var prop=_find(prop_id)
-    if prop.is_empty() or prop.get("kind")!="prop" or prop.get("preset") not in ContactPose.HANDHELD or prop.has("grip"):return false
+    if prop.get("kind")!="prop" or prop.preset not in ContactPose.HANDHELD or ContactPose.bound(prop):return false
     if _support_marker_in_use(prop_id) or _has_world_pin_dependency(prop):return false
-    var bounds: AABB=_mesh_bounds(prop.node)
-    var best_distance=.16
+    var setup=_object_interaction(prop)
+    var anchor=ContactPose.point(setup.anchor)
+    var best=1.0
     var best_actor=""
     var best_side=""
-    var best_anchor=Vector3.ZERO
     for actor in items:
         if actor.kind!="actor":continue
-        var rig=_rig(actor)
-        if rig==null:continue
         for side in ContactPose.HANDS:
-            var hand=ContactPose.hand_marker(rig,side)
+            var hand=ContactPose.hand_marker(_rig(actor),side)
             if hand.is_empty():continue
             var occupied=false
             for other in items:
-                if other.id!=prop_id and other.has("grip") and other.grip.actor_id==actor.id and other.grip.hand==side:
-                    occupied=true
-                    break
+                if other.id!=prop_id and other.has("grip") and ContactPose.hand_used(other.grip,actor.id,side):occupied=true;break
             if occupied:continue
-            var local=prop.node.to_local(hand.transform.origin)
-            var nearest=Vector3(
-                clampf(local.x,bounds.position.x,bounds.end.x),
-                clampf(local.y,bounds.position.y,bounds.end.y),
-                clampf(local.z,bounds.position.z,bounds.end.z))
-            var distance=prop.node.to_global(nearest).distance_to(hand.transform.origin)
-            if distance<best_distance:
-                best_distance=distance
-                best_actor=actor.id
-                best_side=side
-                best_anchor=nearest
+            var distance=prop.node.to_global(anchor).distance_to(hand.transform.origin)/.16
+            if screen is Vector2 and not camera.is_position_behind(hand.transform.origin):
+                distance=minf(distance,camera.unproject_position(hand.transform.origin).distance_to(screen)/26.0)
+            if distance<best:best=distance;best_actor=actor.id;best_side=side
     if best_actor.is_empty():return false
-    if not attach_hand_grip(best_actor,prop_id,best_side,ContactPose.point_array(best_anchor)):return false
-    _message("Object attached to "+best_side.to_lower()+" hand. Select object and use Release hand grip to detach.")
+    if not attach_hand_grip(best_actor,prop_id,best_side,setup.anchor,setup.rotation if prop.has("interaction") and setup.region=="hand" else []):return false
+    _message("Object attached to "+best_side+" hand. Use Release hand grip to detach.")
     return true
 
 # Keep prop placement touch-first. Reuse verified surface triangles;
 # never snap to the center of another object's bounding box.
 func _drop_prop_on_surface(id: String,screen: Vector2) -> bool:
     var item=_find(id)
-    if item.get("kind")!="prop" or item.preset not in ContactPose.HANDHELD or item.has("grip") or _support_marker_in_use(id) or _has_world_pin_dependency(item):return false
+    if item.get("kind")!="prop" or item.preset not in ContactPose.HANDHELD or ContactPose.bound(item) or _support_marker_in_use(id) or _has_world_pin_dependency(item):return false
     var target=_surface_drop_target(screen,id,true)
     if target.is_empty():return false
     var support=_find(target.id)
@@ -2501,7 +2551,7 @@ func _pointer_end(screen: Vector2,allow_drop: bool=true) -> void:
                 _message("Mannequin placed on the surface. Drag its body to reposition.")
             else:_message("Surface placement blocked by a pinned contact.")
     if allow_drop and pointer_moved and moving and drag_actor_id.is_empty():
-        if not _try_drop_hand_grip(selected_id):_drop_prop_on_surface(selected_id,screen)
+        if not _try_drop_wearable(selected_id,screen) and not _try_drop_hand_grip(selected_id,screen):_drop_prop_on_surface(selected_id,screen)
     if allow_drop and not pointer_moved and pointer_started_at>0:
         last_tap_time=Time.get_ticks_msec()
         last_tap_position=screen
@@ -2581,7 +2631,7 @@ func _unhandled_input(event):
             var center=(a+b)*.5
             if not pinch_item_id.is_empty():
                 var item=_find(pinch_item_id)
-                if not item.is_empty() and item.node.get_instance_id()==pinch_item_instance and not _has_world_pin_dependency(item) and not item.has("grip"):
+                if not item.is_empty() and item.node.get_instance_id()==pinch_item_instance and not _has_world_pin_dependency(item) and not ContactPose.bound(item):
                     var old_bounds: AABB=item.node.global_transform*_mesh_bounds(item.node)
                     item.node.scale=Vector3.ONE*clampf(pinch_item_scale*distance/pinch_distance,MIN_PROP_SCALE,MAX_ITEM_SCALE)
                     item.node.rotation.y=pinch_item_turn+wrapf((b-a).angle()-pinch_start_angle,-PI,PI)
@@ -2631,6 +2681,9 @@ func snapshot() -> Dictionary:
         if i.kind=="prop" and i.has("photo_prop"):rows.back()["photo_prop"]=i.photo_prop.duplicate(true)
         if i.kind=="prop" and i.has("grip"):rows.back()["grip"]=i.grip.duplicate(true)
         if i.kind=="prop" and i.has("support_marker"):rows.back()["support_marker"]=i.support_marker.duplicate(true)
+        if i.kind=="prop":
+            for field in ContactPose.OBJECT_FIELDS:
+                if i.has(field):rows.back()[field]=i[field].duplicate(true)
     var scene={"schema":1,"items":rows,"next_id":next_id,"selected":selected_id,"background":background_path,"camera":{"yaw":camera_yaw,"pitch":camera_pitch,"distance":camera_distance,"target":[camera_target.x,camera_target.y,camera_target.z],"fov":camera.fov},"shot_camera":{"position":[render_camera.position.x,render_camera.position.y,render_camera.position.z],"rotation":[render_camera.rotation_degrees.x,render_camera.rotation_degrees.y,render_camera.rotation_degrees.z],"fov":render_camera.fov}}
     scene.studio=studio_options.duplicate(true)
     if not tracked_subjects.is_empty():scene.shot_camera.track=tracked_subjects.duplicate()
@@ -2695,6 +2748,10 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
             _set_actor_wardrobe(id,row.get("wardrobe",{}))
         if row.has("grip"):q.grip=row.grip.duplicate(true)
         if row.has("support_marker"):q.support_marker=row.support_marker.duplicate(true)
+        if q.kind=="prop":
+            for field in ContactPose.OBJECT_FIELDS:
+                if row.has(field):q[field]=row[field].duplicate(true)
+            _apply_prop_style(q)
     _refresh_items()
     _sync_contacts()
     next_id=max(next_id,int(data.get("next_id",next_id)))
@@ -3155,7 +3212,11 @@ func _edit_studio() -> void:
 
 func _set_name():
     var item=_find(selected_id)
-    if item.is_empty() or item.kind!="actor":return
+    if item.is_empty():return
+    if item.kind=="prop":
+        if not name_field.text.strip_edges().is_empty():item.label=name_field.text.strip_edges()
+        _refresh_items();_select(selected_id)
+        return
     item["subject"]=name_field.text.strip_edges()
     if not item.subject.is_empty():item.label=item.subject
     _refresh_items();_select(selected_id)
@@ -4417,8 +4478,291 @@ func pose_on_support(actor_id: String, prop_id: String) -> bool:
     _select(actor_id)
     return true
 
+# Object settings are independent of current ownership. Releasing or copying
+# a prop never discards its authored local handle, wearable region or finish.
+func _object_interaction(prop: Dictionary) -> Dictionary:
+    if prop.has("interaction"):return prop.interaction
+    var region="head" if prop.preset=="Cap" else ("neck" if prop.preset=="Necklace" else "hand")
+    var anchor=Vector3.ZERO if region!="hand" else ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
+    return {"region":region,"anchor":ContactPose.point_array(anchor),"rotation":[0,0,0,1]}
+
+func set_object_interaction(id: String,label: String,setup: Dictionary) -> bool:
+    var prop=_find(id)
+    if prop.get("kind")!="prop" or label.strip_edges().is_empty() or not ContactPose.valid_interaction(setup):return false
+    if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(setup.anchor)):return false
+    if prop.get("grip",{}).has("secondary") and (setup.get("anchor")!=prop.interaction.get("anchor") or setup.get("rotation")!=prop.interaction.get("rotation")):return false
+    if setup.has("second_anchor") and not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(setup.second_anchor)):return false
+    prop.label=label.strip_edges()
+    prop.interaction=setup.duplicate(true)
+    _refresh_items()
+    return true
+
+func _apply_prop_style(prop: Dictionary) -> void:
+    if not prop.has("prop_style"):return
+    var style=prop.prop_style
+    prop.node.visible=style.visible
+    for body in prop.node.find_children("*","StaticBody3D",true,false):
+        body.collision_layer=1 if style.visible else 0
+    for mesh in prop.node.find_children("*","MeshInstance3D",true,false):
+        if mesh.mesh==null:continue
+        for surface in range(mesh.mesh.get_surface_count()):
+            var key="director_original_material_"+str(surface)
+            if not mesh.has_meta(key):
+                var original=mesh.get_active_material(surface)
+                mesh.set_meta(key,original if original!=null else StandardMaterial3D.new())
+            var original=mesh.get_meta(key)
+            if not original is BaseMaterial3D:continue
+            var mat=original.duplicate()
+            mat.albedo_color=original.albedo_color*Color(style.color)
+            mat.roughness=float(style.roughness)
+            mesh.set_surface_override_material(surface,mat)
+        mesh.material_override=null
+
+func set_prop_style(id: String,style: Dictionary) -> bool:
+    var prop=_find(id)
+    if prop.get("kind")!="prop" or not ContactPose.valid_style(style):return false
+    if not style.visible and _support_marker_in_use(id):return false
+    prop.prop_style=style.duplicate(true)
+    _apply_prop_style(prop)
+    return true
+
+func _drawer_node(prop: Dictionary) -> Node3D:
+    return prop.node.get_node_or_null("DrawerSlide") if prop.get("preset")=="Nightstand" else null
+
+func set_drawer_opening(id: String,opening: float) -> bool:
+    var prop=_find(id)
+    if _drawer_node(prop)==null or not is_finite(opening) or opening<0 or opening>1:return false
+    prop.drawer={"opening":opening}
+    _sync_contacts()
+    return true
+
+func _sync_drawer(prop: Dictionary) -> void:
+    var drawer=_drawer_node(prop)
+    if drawer==null:return
+    var travel=.30*float(prop.get("drawer",{}).get("opening",0.0))
+    if is_equal_approx(drawer.position.z,travel):return
+    drawer.position.z=travel
+
+func place_prop_in_drawer(id: String,parent_id: String) -> bool:
+    var prop=_find(id)
+    var parent=_find(parent_id)
+    var drawer=_drawer_node(parent)
+    if drawer==null or prop.get("kind")!="prop" or id==parent_id or prop.preset not in ContactPose.HANDHELD or _support_marker_in_use(id) or _has_world_pin_dependency(prop):return false
+    if float(parent.get("drawer",{}).get("opening",0.0))<.65:return false
+    var size: float=prop.node.scale.x/parent.node.scale.x
+    var bounds=AABB(_mesh_bounds(prop.node).position*size,_mesh_bounds(prop.node).size*size)
+    var capacity=Vector3(.375,.215,.335)
+    if bounds.size.x>capacity.x or bounds.size.y>capacity.y or bounds.size.z>capacity.z:return false
+    # Find a non-overlapping tray slot in stable order, rather than stacking
+    # multiple objects at the centre of the drawer.
+    var location=Vector3.INF
+    for z in [0.0,-.08,.08,-.13,.13]:
+        for x in [0.0,-.09,.09,-.15,.15]:
+            var pos=Vector3(x-bounds.get_center().x,.35-bounds.position.y,z-bounds.get_center().z)
+            var occupied=false
+            var candidate=AABB(bounds.position+pos,bounds.size)
+            if absf(candidate.position.x+candidate.size.x/2)+candidate.size.x/2>.1875 or absf(candidate.position.z+candidate.size.z/2)+candidate.size.z/2>.1675:continue
+            for other in items:
+                if other.id==id or other.get("drawer_binding",{}).get("parent_id")!=parent_id:continue
+                var current=drawer.global_transform.affine_inverse()*other.node.global_transform*_mesh_bounds(other.node)
+                if candidate.grow(.004).intersects(current):occupied=true;break
+            if not occupied:location=pos;break
+        if location.is_finite():break
+    if not location.is_finite():return false
+    _detach_prop(prop)
+    prop.drawer_binding={"parent_id":parent_id,"position":ContactPose.point_array(location),"rotation":[0,0,0,1],"scale":size}
+    _refresh_context_controls()
+    _sync_contacts()
+    return true
+
+func attach_wearable(actor_id: String,id: String,region: String,anchor: Array,offset: Array,rotation: Array) -> bool:
+    var prop=_find(id)
+    var actor=_find(actor_id)
+    if prop.get("kind")!="prop" or prop.preset not in ContactPose.HANDHELD or actor.get("kind")!="actor" or not ContactPose.valid_point(anchor) or not ContactPose.valid_point(offset) or not ContactPose.valid_rotation(rotation):return false
+    if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(anchor)) or _support_marker_in_use(id) or _has_world_pin_dependency(prop):return false
+    var marker=ContactPose.body_marker(_rig(actor),region)
+    if marker.is_empty():return false
+    _detach_prop(prop)
+    prop.wearable={"actor_id":actor_id,"region":region,"anchor":anchor.duplicate(),"offset":offset.duplicate(),"rotation":rotation.duplicate(),"scale_ratio":prop.node.scale.x/actor.node.scale.x}
+    _refresh_context_controls()
+    _sync_contacts()
+    return true
+
+func _detach_prop(prop: Dictionary) -> void:
+    if prop.has("grip"):
+        var grip=prop.grip
+        var actor=_find(grip.actor_id)
+        if actor.get("kind")=="actor":
+            ContactPose.restore_fingers(_rig(actor),grip.get("finger_rest",{}))
+            ContactPose.restore_fingers(_rig(actor),grip.get("secondary",{}).get("finger_rest",{}))
+        prop.erase("grip")
+    prop.erase("wearable")
+    prop.erase("drawer_binding")
+    prop.erase("_two_hand_pose")
+
+func _try_drop_wearable(id: String,screen: Vector2) -> bool:
+    var prop=_find(id)
+    if prop.get("kind")!="prop" or prop.preset not in ContactPose.HANDHELD or ContactPose.bound(prop):return false
+    var setup=_object_interaction(prop)
+    if setup.region=="hand":return false
+    var best=28.0
+    var actor_id=""
+    for actor in items:
+        if actor.kind!="actor":continue
+        var marker=ContactPose.body_marker(_rig(actor),setup.region)
+        if marker.is_empty() or camera.is_position_behind(marker.transform.origin):continue
+        var distance=camera.unproject_position(marker.transform.origin).distance_to(screen)
+        if distance<best:best=distance;actor_id=actor.id
+    if actor_id.is_empty():return false
+    if not attach_wearable(actor_id,id,setup.region,setup.anchor,[0,0,0],setup.rotation):return false
+    _message(prop.label+" attached to "+setup.region+".")
+    return true
+
+# One object settings dialog for both imported and built-in props.
+func _edit_object_contact() -> void:
+    var prop=_find(selected_id)
+    if prop.get("kind")!="prop":return
+    var id: String=prop.id
+    var instance: int=prop.node.get_instance_id()
+    var project=project_id
+    var setup=_object_interaction(prop)
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Object settings & attachment"
+    dialog.ok_button_text="Apply settings"
+    dialog.dialog_hide_on_ok=false
+    var layout=VBoxContainer.new()
+    var title=LineEdit.new()
+    title.name="ObjectName";title.text=prop.label;title.placeholder_text="Object name"
+    layout.add_child(title)
+    var role=OptionButton.new()
+    role.name="AttachmentRegion"
+    var regions=["hand"]+ContactPose.REGIONS
+    for region in regions:role.add_item(region.capitalize())
+    role.select(regions.find(setup.region))
+    layout.add_child(role)
+    var anchor_fields=[]
+    var rotation_fields=[]
+    var offset_fields=[]
+    var local=ContactPose.point(setup.anchor)
+    var angles=Basis(ContactPose.rotation(setup.rotation)).get_euler()*180.0/PI
+    for i in range(3):
+        var field=_spin(layout,"Handle / attachment "+["X","Y","Z"][i],-100,100,.005)
+        field.value=local[i];anchor_fields.append(field)
+    for i in range(3):
+        var field=_spin(layout,"Relative rotation "+["X","Y","Z"][i],-180,180,1)
+        field.value=angles[i];rotation_fields.append(field)
+    var offset=ContactPose.point(prop.get("wearable",{}).get("offset",[0,0,0]))
+    for i in range(3):
+        var field=_spin(layout,"Wearable fit offset "+["X","Y","Z"][i],-2,2,.005)
+        field.value=offset[i];offset_fields.append(field)
+    var style=prop.get("prop_style",{"color":"ffffff","roughness":.75,"visible":true})
+    var tint=ColorPickerButton.new()
+    tint.color=Color(style.color);tint.text="Object tint"
+    layout.add_child(tint)
+    var roughness=_spin(layout,"Material roughness",0,1,.05);roughness.value=style.roughness
+    var visible=CheckButton.new()
+    visible.text="Visible";visible.button_pressed=style.visible;layout.add_child(visible)
+    var error=Label.new()
+    error.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(error)
+    var current=func():
+        var item=_find(id)
+        return item if project_id==project and not item.is_empty() and item.node.get_instance_id()==instance else {}
+    var apply=func() -> bool:
+        var item=current.call()
+        if item.is_empty():error.text="This object is no longer in the current scene.";return false
+        var q=Basis.from_euler(Vector3(rotation_fields[0].value,rotation_fields[1].value,rotation_fields[2].value)*PI/180.0).get_rotation_quaternion()
+        var spec={"region":regions[role.selected],"anchor":[anchor_fields[0].value,anchor_fields[1].value,anchor_fields[2].value],"rotation":[q.x,q.y,q.z,q.w]}
+        if item.get("interaction",{}).has("second_anchor"):spec.second_anchor=item.interaction.second_anchor.duplicate()
+        if not visible.button_pressed and _support_marker_in_use(id):error.text="Release the actor's support before hiding it.";return false
+        if not set_object_interaction(id,title.text,spec):error.text="Enter a name and a marker inside the object.";return false
+        var revised={"color":tint.color.to_html(false),"roughness":roughness.value,"visible":visible.button_pressed}
+        if revised!=style:set_prop_style(id,revised)
+        if item.has("grip") and spec.region=="hand" and not item.grip.has("secondary"):
+            item.grip.anchor=spec.anchor.duplicate()
+            item.grip.rotation=spec.rotation.duplicate()
+            _sync_contacts()
+        if item.has("wearable") and spec.region==item.wearable.region:
+            item.wearable.anchor=spec.anchor.duplicate()
+            item.wearable.rotation=spec.rotation.duplicate()
+            item.wearable.offset=[offset_fields[0].value,offset_fields[1].value,offset_fields[2].value]
+            _sync_contacts()
+        return true
+    if prop.preset=="Nightstand":
+        var opening=_spin(layout,"Drawer opening (%)",0,100,1)
+        opening.name="DrawerOpening";opening.value=100*float(prop.get("drawer",{}).get("opening",0.0))
+        opening.value_changed.connect(func(value):
+            if not current.call().is_empty():set_drawer_opening(id,value/100.0);save_scene()
+        )
+    elif prop.preset in ContactPose.HANDHELD:
+        var actors=OptionButton.new()
+        actors.name="ObjectActor"
+        for item in items:
+            if item.kind=="actor":
+                actors.add_item(item.label)
+                actors.set_item_metadata(actors.item_count-1,item.id)
+        layout.add_child(actors)
+        var side=OptionButton.new()
+        side.add_item("Right hand");side.add_item("Left hand")
+        layout.add_child(side)
+        _button(layout,"Pick up / hand off / wear",func():
+            if actors.selected<0 or not apply.call():return
+            var actor_id=str(actors.get_item_metadata(actors.selected))
+            var spec=_object_interaction(_find(id))
+            var ok=false
+            if spec.region=="hand":
+                ok=attach_hand_grip(actor_id,id,"right" if side.selected==0 else "left",spec.anchor,spec.rotation,true)
+            else:
+                ok=attach_wearable(actor_id,id,spec.region,spec.anchor,[offset_fields[0].value,offset_fields[1].value,offset_fields[2].value],spec.rotation)
+            if not ok:error.text="Contact blocked: check hand availability, rig or existing support.";return
+            save_scene();dialog.queue_free()
+        )
+        if prop.has("grip"):
+            var second_fields=[]
+            var second=ContactPose.point(prop.get("interaction",{}).get("second_anchor",ContactPose.point_array(_mesh_bounds(prop.node).get_center())))
+            for i in range(3):
+                var field=_spin(layout,"Second handle "+["X","Y","Z"][i],-100,100,.005)
+                field.value=second[i];second_fields.append(field)
+            _button(layout,"Release second hand" if prop.grip.has("secondary") else "Grip with second hand",func():
+                if current.call().is_empty():return
+                var ok=release_secondary_grip(id) if _find(id).grip.has("secondary") else attach_secondary_grip(id,[second_fields[0].value,second_fields[1].value,second_fields[2].value])
+                if not ok:error.text="Second grip is unreachable or the hand is occupied.";return
+                save_scene();dialog.queue_free()
+            )
+        var drawers=OptionButton.new()
+        for item in items:
+            if item.preset=="Nightstand":
+                drawers.add_item(item.label+" — Drawer")
+                drawers.set_item_metadata(drawers.item_count-1,item.id)
+        if drawers.item_count>0:
+            layout.add_child(drawers)
+            _button(layout,"Place inside drawer",func():
+                if drawers.selected<0 or not apply.call():return
+                if not place_prop_in_drawer(id,str(drawers.get_item_metadata(drawers.selected))):error.text="Open the drawer and check that the object fits.";return
+                save_scene();dialog.queue_free()
+            )
+    dialog.confirmed.connect(func():
+        if apply.call():
+            _select(id)
+            save_scene()
+            dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    _add_scrollable_dialog_body(dialog,layout)
+    add_child(dialog)
+    _show_scrollable_dialog(dialog)
+
 # Sync support locks before hand grips so a seated actor can also hold a prop.
 func _sync_contacts() -> void:
+    for prop in items:
+        if prop.get("preset")=="Nightstand":_sync_drawer(prop)
+    for prop in items:
+        if not prop.has("drawer_binding"):continue
+        var b=prop.drawer_binding
+        var drawer=_drawer_node(_find(b.parent_id))
+        if drawer==null:continue
+        var basis=(drawer.global_basis.orthonormalized()*Basis(ContactPose.rotation(b.rotation))).scaled(Vector3.ONE*drawer.global_basis.get_scale().x*float(b.scale))
+        prop.node.global_transform=Transform3D(basis,drawer.to_global(ContactPose.point(b.position)))
     for actor in items:
         var support=actor.get("support",{})
         if actor.kind!="actor" or not ContactPose.locked_support(support):continue
@@ -4441,35 +4785,106 @@ func _sync_contacts() -> void:
         if hand.is_empty():continue
         var target=ContactPose.anchored(hand.transform,grip.rotation,grip.anchor,prop.node.scale.x)
         if not prop.node.global_transform.is_equal_approx(target):prop.node.global_transform=target
+        _sync_secondary_grip(prop,actor)
+    for prop in items:
+        if not prop.has("wearable"):continue
+        var w=prop.wearable
+        var actor=_find(w.actor_id)
+        var marker=ContactPose.body_marker(_rig(actor),w.region) if not actor.is_empty() else {}
+        if marker.is_empty():continue
+        var size=prop.node.scale.x if not w.has("scale_ratio") else float(w.scale_ratio)*actor.node.scale.x
+        prop.node.global_transform=ContactPose.anchored(ContactPose.offset_frame(marker.transform,w.offset),w.rotation,w.anchor,size)
     var selected=_find(selected_id)
     if not selected.is_empty() and is_instance_valid(selection_marker):
         selection_marker.position=selected.node.position+Vector3(0,.012,0)
     _refresh_support_marker_preview()
 
-func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Array,offset: Array=[]) -> bool:
+func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Array,offset: Array=[],transfer: bool=false) -> bool:
     var actor=_find(actor_id)
     var prop=_find(prop_id)
     if actor.is_empty() or prop.is_empty() or actor.kind!="actor" or prop.kind!="prop" or prop.preset not in ContactPose.HANDHELD or not ContactPose.valid_point(anchor):return false
     if not offset.is_empty() and not ContactPose.valid_rotation(offset):return false
     if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(anchor)):return false
+    if prop.has("drawer_binding") and float(_find(prop.drawer_binding.parent_id).get("drawer",{}).get("opening",0.0))<.65:return false
     var hand=ContactPose.hand_marker(_rig(actor),side)
     if hand.is_empty():return false
     for item in items:
-        if item.id!=prop_id and item.has("grip") and item.grip.actor_id==actor_id and item.grip.hand==side:return false
+        if item.id!=prop_id and item.has("grip") and ContactPose.hand_used(item.grip,actor_id,side):return false
         if item.get("support",{}).get("id","")==prop_id:return false
-    if prop.has("grip") and prop.grip.actor_id!=actor_id:return false
-    # Repositioning an existing grip must not accumulate another finger curl.
-    if prop.has("grip"):
-        var previous_grip: Dictionary=prop.grip
-        var previous_actor=_find(str(previous_grip.get("actor_id","")))
-        if not previous_actor.is_empty():
-            ContactPose.restore_fingers(_rig(previous_actor),previous_grip.get("finger_rest",{}))
+    if prop.has("grip") and prop.grip.actor_id!=actor_id and not transfer:return false
+    var grip_rotation=ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis) if offset.is_empty() else offset.duplicate(true)
+    _detach_prop(prop)
+    var setup=_object_interaction(prop).duplicate(true)
+    setup.anchor=anchor.duplicate(true)
+    setup.rotation=grip_rotation.duplicate(true)
+    # A wearable keeps its authored body anchor/orientation while being
+    # briefly held; changing ownership must not overwrite its fit settings.
+    if setup.region=="hand":prop.interaction=setup
     var original_fingers=ContactPose.close_fingers(_rig(actor),side)
-    prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":ContactPose.relative_rotation(hand.transform.basis,prop.node.global_basis) if offset.is_empty() else offset.duplicate(true)}
+    prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":grip_rotation}
     if not original_fingers.is_empty():prop.grip["finger_rest"]=original_fingers
     _refresh_items()
     _sync_contacts()
     return true
+
+func attach_secondary_grip(id: String,anchor: Array) -> bool:
+    var prop=_find(id)
+    if not prop.has("grip") or prop.grip.has("secondary") or not ContactPose.valid_point(anchor) or not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(anchor)):return false
+    if ContactPose.point(anchor).distance_to(ContactPose.point(prop.grip.anchor))*prop.node.scale.x<.035:return false
+    var actor=_find(prop.grip.actor_id)
+    if actor.get("kind")!="actor" or not actor.get("joint_pins",{}).is_empty():return false
+    var side="left" if prop.grip.hand=="right" else "right"
+    for other in items:
+        if other.id!=id and other.has("grip") and ContactPose.hand_used(other.grip,actor.id,side):return false
+    var before=_bone_snapshot(actor)
+    var rig=_rig(actor)
+    var rest=ContactPose.close_fingers(rig,side)
+    if not _reach_target(actor,side,prop.node.to_global(ContactPose.point(anchor))):
+        _apply_bones(actor,before)
+        return false
+    prop.grip.secondary={"hand":side,"anchor":anchor.duplicate(),"finger_rest":rest}
+    var spec=_object_interaction(prop).duplicate(true)
+    spec.second_anchor=anchor.duplicate()
+    prop.interaction=spec
+    _remember_two_hand(prop,actor)
+    _sync_contacts()
+    return true
+
+func release_secondary_grip(id: String) -> bool:
+    var prop=_find(id)
+    if not prop.get("grip",{}).has("secondary"):return false
+    ContactPose.restore_fingers(_rig(_find(prop.grip.actor_id)),prop.grip.secondary.get("finger_rest",{}))
+    prop.grip.erase("secondary")
+    prop.erase("_two_hand_pose")
+    return true
+
+func _remember_two_hand(prop: Dictionary,actor: Dictionary) -> void:
+    prop._two_hand_pose={"bones":_bone_snapshot(actor),"actor_transform":actor.node.global_transform,"rotation":prop.grip.rotation.duplicate(),"scale":prop.node.scale.x}
+
+func _sync_secondary_grip(prop: Dictionary,actor: Dictionary) -> void:
+    if not prop.grip.has("secondary"):return
+    var second=prop.grip.secondary
+    var goal=prop.node.to_global(ContactPose.point(second.anchor))
+    var hand=ContactPose.hand_marker(_rig(actor),second.hand)
+    if not hand.is_empty() and hand.transform.origin.distance_to(goal)<.003:
+        _remember_two_hand(prop,actor)
+        return
+    if actor.get("joint_pins",{}).is_empty() and _reach_target(actor,second.hand,goal):
+        _remember_two_hand(prop,actor)
+        return
+    # A conflicting edit must not stretch the arm or silently drop the
+    # second contact. Restore the last valid pose and reject the edit.
+    var previous=prop.get("_two_hand_pose",{})
+    if previous.is_empty():
+        _message("Two-hand contact is unreachable; adjust the saved pose.")
+        return
+    _apply_bones(actor,previous.bones)
+    actor.node.global_transform=previous.actor_transform
+    prop.grip.rotation=previous.rotation.duplicate()
+    if prop.get("interaction",{}).get("region")=="hand":prop.interaction.rotation=previous.rotation.duplicate()
+    var primary=ContactPose.hand_marker(_rig(actor),prop.grip.hand)
+    prop.node.global_transform=ContactPose.anchored(primary.transform,prop.grip.rotation,prop.grip.anchor,previous.scale)
+    _message("Two-hand contact would exceed reach or a lock. Release the second hand to make that edit.")
 
 func _release_support() -> void:
     var actor=_find(selected_id)
@@ -4481,17 +4896,14 @@ func _release_support() -> void:
 
 func _release_grip() -> void:
     var prop=_find(selected_id)
-    if prop.is_empty() or not prop.has("grip"):
-        _message("Select the held prop to release its grip.")
+    if prop.is_empty() or not ContactPose.bound(prop):
+        _message("Select a held, worn or drawer-bound prop to release.")
         return
-    var previous: Dictionary=prop.grip
-    var actor=_find(str(previous.get("actor_id","")))
-    if not actor.is_empty():
-        ContactPose.restore_fingers(_rig(actor),previous.get("finger_rest",{}))
-    prop.erase("grip")
+    _detach_prop(prop)
     _refresh_items()
     _sync_contacts()
-    _message("Grip released. Prop stays in place.")
+    _refresh_context_controls()
+    _message("Attachment released. Prop stays in place.")
 
 func _edit_grip() -> void:
     var actor=_find(selected_id)
@@ -4538,12 +4950,12 @@ func _edit_grip() -> void:
         var side=ContactPose.HANDS[hand.selected]
         var marker=ContactPose.hand_marker(_rig(_find(actor_id)),side)
         if marker.is_empty():return
-        var relative=prop.grip.rotation if prop.has("grip") and prop.grip.hand==side else ContactPose.relative_rotation(marker.transform.basis,prop.node.global_basis)
+        var relative=prop.grip.rotation if prop.has("grip") and prop.grip.hand==side else (_object_interaction(prop).rotation if prop.has("interaction") else ContactPose.relative_rotation(marker.transform.basis,prop.node.global_basis))
         var euler=Basis(ContactPose.rotation(relative)).get_euler()*180.0/PI
         for i in range(3):angles[i].value=euler[i]
     var refresh=func(index: int):
         var prop=choices[index]
-        var anchor=ContactPose.point(prop.grip.anchor) if prop.has("grip") else ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
+        var anchor=ContactPose.point(prop.grip.anchor) if prop.has("grip") else ContactPose.point(_object_interaction(prop).anchor)
         if prop.has("grip"):hand.select(ContactPose.HANDS.find(prop.grip.hand))
         fields[0].value=anchor.x
         fields[1].value=anchor.y
@@ -4599,7 +5011,7 @@ func _support_surface_matches(root: Node3D, marker: Dictionary) -> bool:
 
 func set_support_marker(prop_id: String, marker: Dictionary) -> bool:
     var prop=_find(prop_id)
-    if prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS or prop.has("grip") or _support_marker_in_use(prop_id):return false
+    if prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS or ContactPose.bound(prop) or _support_marker_in_use(prop_id):return false
     if marker.is_empty():
         prop.erase("support_marker")
     else:
@@ -4637,7 +5049,7 @@ func set_photo_prop(prop_id: String,spec: Dictionary,label: String) -> bool:
     var prop=_find(prop_id)
     if prop.is_empty() or prop.preset!=PhotoProp.PRESET or not PhotoProp.valid_spec(spec) or label.strip_edges().is_empty():return false
     if prop.photo_prop!=spec:
-        if prop.has("grip") or prop.has("support_marker") or _support_marker_in_use(prop_id):return false
+        if ContactPose.bound(prop) or prop.has("support_marker") or _support_marker_in_use(prop_id):return false
         var image=PhotoProp.load_image(prop.asset)
         var geometry=PhotoProp.geometry(image,spec)
         if geometry==null:return false
@@ -4718,7 +5130,7 @@ func _edit_support_marker() -> void:
     if prop.is_empty() or prop.kind!="prop" or prop.preset not in ContactPose.CUSTOM_SUPPORTS:
         _message("Select an imported GLB or photo furniture object.")
         return
-    if prop.has("grip") or _support_marker_in_use(prop.id):
+    if ContactPose.bound(prop) or _support_marker_in_use(prop.id):
         _message("Release the active support or hand grip before editing its marker.")
         return
     var prop_id: String=prop.id
@@ -4953,7 +5365,17 @@ func _reach_prop(actor: Dictionary,prop: Dictionary,side: String,hold: bool) -> 
     if actor.get("kind")!="actor" or prop.get("kind")!="prop" or prop.preset not in ContactPose.HANDHELD or prop.has("grip"):return false
     if side not in ContactPose.HANDS:return false
     for other in items:
-        if other.has("grip") and other.grip.actor_id==actor.id and other.grip.hand==side:return false
+        if other.has("grip") and ContactPose.hand_used(other.grip,actor.id,side):return false
+    var anchor=ContactPose.point(_object_interaction(prop).anchor)
+    var before=_bone_snapshot(actor)
+    if not _reach_target(actor,side,prop.node.to_global(anchor)):return false
+    if hold and not attach_hand_grip(actor.id,prop.id,side,ContactPose.point_array(anchor)):
+        _apply_bones(actor,before)
+        return false
+    _sync_contacts()
+    return true
+
+func _reach_target(actor: Dictionary,side: String,goal: Vector3) -> bool:
     var rig=_rig(actor)
     if rig==null:return false
     var prefix=side.capitalize()
@@ -4968,8 +5390,6 @@ func _reach_prop(actor: Dictionary,prop: Dictionary,side: String,hold: bool) -> 
             index=rig.get_bone_parent(index)
     var hand=ContactPose.hand_marker(rig,side)
     if hand.is_empty():return false
-    var anchor=ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
-    var goal=prop.node.to_global(anchor)
     var shoulder=rig.get_bone_global_pose(upper).origin
     var elbow=rig.get_bone_global_pose(lower).origin
     var palm=rig.to_local(hand.transform.origin)
@@ -4996,9 +5416,7 @@ func _reach_prop(actor: Dictionary,prop: Dictionary,side: String,hold: bool) -> 
     rig.set_bone_pose_rotation(lower,local.orthonormalized().get_rotation_quaternion())
     rig.force_update_all_bone_transforms()
     var reached=ContactPose.hand_marker(rig,side).transform.origin.distance_to(goal)<0.003
-    if reached and (not hold or attach_hand_grip(actor.id,prop.id,side,ContactPose.point_array(anchor))):
-        _sync_contacts()
-        return true
+    if reached:return true
     rig.set_bone_pose_rotation(upper,old_upper)
     rig.set_bone_pose_rotation(lower,old_lower)
     rig.force_update_all_bone_transforms()

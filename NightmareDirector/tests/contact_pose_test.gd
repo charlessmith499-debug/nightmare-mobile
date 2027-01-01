@@ -2,6 +2,7 @@ extends SceneTree
 const Contact=preload("res://contact_pose.gd")
 const Timeline=preload("res://shot_timeline.gd")
 const Exchange=preload("res://shot_exchange.gd")
+const Reconstruction=preload("res://photo_reconstruction.gd")
 
 func _initialize():
     call_deferred("_run")
@@ -180,6 +181,177 @@ func _test_custom_support(editor,actor_id: String,other_id: String) -> void:
     DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
     print("DIRECTOR_IMPORTED_SUPPORT_MARKER_REGRESSIONS_PASSED")
 
+func _check_wearable(editor,id: String) -> void:
+    var prop=editor._find(id)
+    var w=prop.wearable
+    var marker=Contact.body_marker(editor._rig(editor._find(w.actor_id)),w.region)
+    assert(not marker.is_empty())
+    assert(prop.node.to_global(Contact.point(w.anchor)).distance_to(marker.transform*Contact.point(w.offset))<.001)
+
+func _test_production_objects() -> void:
+    var editor=load("res://main.tscn").instantiate()
+    editor.skip_project_restore=true
+    root.add_child(editor)
+    await process_frame
+    var man: String=editor.items[0].id
+    var woman: String=editor.items[1].id
+    var actor=editor._find(woman)
+    var rig=editor._rig(actor)
+    assert(Contact.bone(rig,"Neck")>=0 and Contact.bone(rig,"Head")>=0)
+    var nightstand: String=editor.add_prop("Nightstand",Vector3(.9,0,.5),"","Nightstand")
+    var candle: String=editor.add_prop("Candle",Vector3.ZERO,"","Candle")
+    var drawer=editor._drawer_node(editor._find(nightstand))
+    assert(drawer!=null)
+    assert(not editor.place_prop_in_drawer(candle,nightstand))
+    assert(editor.set_drawer_opening(nightstand,1))
+    assert(editor.place_prop_in_drawer(candle,nightstand))
+    var binding=editor._find(candle).drawer_binding.duplicate(true)
+    var open_pos=editor._find(candle).node.global_position
+    assert(editor.set_drawer_opening(nightstand,0))
+    assert(is_equal_approx(open_pos.z-editor._find(candle).node.global_position.z,.30))
+    assert(not editor.attach_hand_grip(woman,candle,"right",[0,.075,0]))
+    var start=editor.snapshot()
+    assert(Contact.valid_scene(start))
+    var timeline=Timeline.new()
+    assert(timeline.append_shot(start,true)==0)
+    timeline.shots[0].action="Woman opens the drawer and picks up the candle."
+    assert(editor.set_drawer_opening(nightstand,1))
+    editor.move_item(nightstand,Vector3(1,0,.7))
+    assert(editor._find(candle).drawer_binding.parent_id==binding.parent_id and Contact.point(editor._find(candle).drawer_binding.position).is_equal_approx(Contact.point(binding.position)))
+    var opened=editor.snapshot()
+    assert(timeline.set_keyframe(0,20,opened))
+    assert(editor.attach_hand_grip(woman,candle,"right",[0,.075,0]))
+    assert(not editor._find(candle).has("drawer_binding"))
+    _check_grip(editor,candle)
+    assert(timeline.set_boundary(0,"end",editor.snapshot()))
+    assert(timeline.append_shot(editor.snapshot(),false)==1)
+    var old=editor._find(candle).node.global_position
+    editor.move_item(woman,Vector3(.4,0,-.25))
+    assert(editor._find(candle).node.global_position.distance_to(old)>.15)
+    _check_grip(editor,candle)
+    # An explicit handoff preserves the exact prop ID and configured handle.
+    assert(editor.attach_hand_grip(man,candle,"left",[0,.075,0],[],true))
+    _check_grip(editor,candle)
+    editor._select(candle)
+    editor._release_grip()
+    assert(editor._find(candle).interaction.anchor==[0,.075,0])
+    assert(timeline.set_boundary(1,"end",editor.snapshot()))
+    var wire=timeline.wire_dict()
+    assert(wire.shots[0].action.contains("Drawer of Nightstand is closed"))
+    assert(wire.shots[0].action.contains("Candle is removed from the drawer of Nightstand"))
+    assert(wire.shots[0].action.contains("holds Candle in the right hand"))
+    assert(wire.shots[1].action.contains("releases Candle"))
+    var reloaded=Timeline.new()
+    assert(reloaded.from_dict(JSON.parse_string(JSON.stringify(wire))))
+    assert(editor.restore_snapshot(reloaded.shots[0].start))
+    assert(editor._find(candle).drawer_binding.parent_id==binding.parent_id and Contact.point(editor._find(candle).drawer_binding.position).is_equal_approx(Contact.point(binding.position)))
+    assert(editor.restore_snapshot(reloaded.shots[1].start))
+    _check_grip(editor,candle)
+    # A textured imported object is named and configured once, then attached
+    # to the actual neck landmark. This does not alter the actor mesh/wardrobe.
+    var photo=Image.create_empty(64,64,false,Image.FORMAT_RGBA8)
+    var mask=Image.create_empty(64,64,false,Image.FORMAT_RGBA8)
+    var depth=Image.create_empty(64,64,false,Image.FORMAT_RGBA8)
+    photo.fill(Color("#b05748"));mask.fill(Color.BLACK);depth.fill(Color("#999999"))
+    mask.fill_rect(Rect2i(12,12,40,40),Color.WHITE)
+    for y in range(64):
+        for x in range(64):
+            var d=float(x+y)/126.0
+            depth.set_pixel(x,y,Color(d,d,d))
+    var path="user://director_contact_wearable.glb"
+    assert(Reconstruction.save_glb(photo,mask,depth,ProjectSettings.globalize_path(path)))
+    var wearable: String=editor.add_prop("Custom",Vector3.ZERO,"","Reconstructed object",path)
+    assert(not wearable.is_empty())
+    var surface=editor._find(wearable).node.find_child("ReconstructedSurface",true,false)
+    assert(surface.get_active_material(0).albedo_texture!=null)
+    editor._select(wearable)
+    editor.scale_box.value=.08
+    var bounds=editor._mesh_bounds(editor._find(wearable).node)
+    var setup={"region":"neck","anchor":Contact.point_array(bounds.get_center()),"rotation":[0,0,0,1]}
+    editor._edit_object_contact()
+    var dialog: ConfirmationDialog
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.title=="Object settings & attachment":dialog=candidate
+    assert(dialog!=null)
+    dialog.find_child("ObjectName",true,false).text="Neck scarf"
+    dialog.find_child("AttachmentRegion",true,false).select(2)
+    dialog.confirmed.emit()
+    assert(editor._find(wearable).label=="Neck scarf")
+    assert(Contact.valid_interaction(editor._find(wearable).interaction))
+    setup=editor._find(wearable).interaction.duplicate(true)
+    var before=editor._bone_snapshot(editor._find(woman))
+    assert(editor.attach_wearable(woman,wearable,"neck",setup.anchor,[0,.025,0],[0,0,0,1]))
+    assert(editor._bone_snapshot(editor._find(woman))==before)
+    _check_wearable(editor,wearable)
+    var w=editor._find(wearable)
+    var style={"color":"bcd9ff","roughness":.4,"visible":true}
+    assert(editor.set_prop_style(wearable,style))
+    assert(w.node.visible)
+    assert(w.node.find_child("ReconstructedSurface",true,false).get_active_material(0).albedo_texture!=null)
+    var snapshot=editor.snapshot()
+    assert(Contact.valid_scene(snapshot))
+    var malformed=snapshot.duplicate(true)
+    for row in malformed.items:
+        if row.id==wearable:row.wearable.actor_id="missing"
+    assert(not editor.restore_snapshot(malformed))
+    assert(editor.restore_snapshot(snapshot))
+    _check_wearable(editor,wearable)
+    var neck=Contact.bone(editor._rig(editor._find(woman)),"Neck")
+    var r=editor._rig(editor._find(woman))
+    r.set_bone_pose_rotation(neck,r.get_bone_pose_rotation(neck)*Quaternion(Vector3.UP,.3))
+    r.force_update_all_bone_transforms()
+    editor._sync_contacts()
+    _check_wearable(editor,wearable)
+    editor._select(wearable)
+    editor.duplicate_selected()
+    var duplicate=editor._find(editor.selected_id)
+    assert(duplicate.id!=wearable and duplicate.interaction==setup and duplicate.prop_style==style and not Contact.bound(duplicate))
+    editor.remove_selected()
+    # Real touch projection can pick up a floor object at palm height.
+    editor._select(candle)
+    editor._release_grip()
+    editor.move_item(candle,Vector3(0,0,0))
+    var hand=Contact.hand_marker(editor._rig(editor._find(woman)),"right")
+    assert(editor._try_drop_hand_grip(candle,editor.camera.unproject_position(hand.transform.origin)))
+    _check_grip(editor,candle)
+    assert(editor._find(candle).grip.actor_id==woman)
+    # Two configured handle points on the production skeleton. Moving the
+    # primary arm must solve the second arm or reject the conflicting edit.
+    editor._select(candle)
+    editor._release_grip()
+    actor=editor._find(woman)
+    rig=editor._rig(actor)
+    var right=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,"RightArm")).origin)
+    var left=rig.to_global(rig.get_bone_global_pose(Contact.bone(rig,"LeftArm")).origin)
+    var axis=(left-right).normalized()
+    var middle=(left+right)/2+Vector3(0,-.22,.22)
+    var goal=middle-axis*.10
+    assert(editor._reach_target(actor,"right",goal))
+    var bat: String=editor.add_prop("Baseball bat",Vector3.ZERO,"","Practice bat")
+    var b=editor._find(bat)
+    b.node.global_basis=Basis(Quaternion(Vector3.UP,axis))
+    assert(editor.attach_hand_grip(woman,bat,"right",[0,.10,0]))
+    assert(editor.attach_secondary_grip(bat,[0,.30,0]))
+    _check_grip(editor,bat)
+    assert(b.node.to_global(Vector3(0,.30,0)).distance_to(Contact.hand_marker(rig,"left").transform.origin)<.003)
+    editor.move_item(woman,actor.node.position+Vector3(.15,0,.15))
+    assert(b.node.to_global(Vector3(0,.30,0)).distance_to(Contact.hand_marker(rig,"left").transform.origin)<.003)
+    var both=editor.snapshot()
+    assert(editor.restore_snapshot(both))
+    b=editor._find(bat)
+    rig=editor._rig(editor._find(woman))
+    assert(b.node.to_global(Vector3(0,.30,0)).distance_to(Contact.hand_marker(rig,"left").transform.origin)<.003)
+    assert(editor.release_secondary_grip(bat))
+    assert(b.has("grip") and not b.grip.has("secondary") and b.interaction.has("second_anchor"))
+    print("DIRECTOR_PRODUCTION_TWO_HAND_GRIP_PASSED")
+    editor._select(woman)
+    editor.remove_selected()
+    assert(not Contact.bound(editor._find(wearable)) and not Contact.bound(editor._find(candle)))
+    editor.queue_free()
+    await process_frame
+    DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+    print("DIRECTOR_PRODUCTION_DRAWER_GRIP_WEARABLE_REGRESSIONS_PASSED")
+
 func _run():
     var editor=load("res://main.tscn").instantiate()
     var fixture=_fixture()
@@ -342,4 +514,7 @@ func _run():
     editor.remove_selected()
     assert(not editor._find(other).has("grip"))
     print("DIRECTOR_CONTACT_LOCK_REGRESSIONS_PASSED")
+    editor.queue_free()
+    await process_frame
+    await _test_production_objects()
     quit(0)

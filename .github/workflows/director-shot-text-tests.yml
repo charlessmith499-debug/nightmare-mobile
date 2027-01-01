@@ -85,8 +85,15 @@ jobs:
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_actor_picker.log; then exit 1; fi
       - name: Run actor-scoped direct pose and one-foot stance regressions
         run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/pose_instruction_test.gd
-      - name: Run locked support and handheld contact regressions
-        run: timeout 45s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/contact_pose_test.gd
+      - name: Run locked supports, production drawers, handheld and wearable contact regressions
+        run: |
+          set -euo pipefail
+          timeout 75s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/contact_pose_test.gd 2>&1 | tee /tmp/director_contacts.log
+          grep -F DIRECTOR_IMPORTED_SUPPORT_MARKER_REGRESSIONS_PASSED /tmp/director_contacts.log
+          grep -F DIRECTOR_CONTACT_LOCK_REGRESSIONS_PASSED /tmp/director_contacts.log
+          grep -F DIRECTOR_PRODUCTION_TWO_HAND_GRIP_PASSED /tmp/director_contacts.log
+          grep -F DIRECTOR_PRODUCTION_DRAWER_GRIP_WEARABLE_REGRESSIONS_PASSED /tmp/director_contacts.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_contacts.log; then exit 1; fi
       - name: Verify actual touch posing, limb coordination, pinned contacts and furniture drops
         run: |
           set -euo pipefail

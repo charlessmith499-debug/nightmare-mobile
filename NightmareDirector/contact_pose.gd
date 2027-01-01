@@ -4,7 +4,9 @@ extends RefCounted
 const HANDS=["left","right"]
 const PhotoProp=preload("res://photo_prop.gd")
 const CUSTOM_SUPPORTS=["Custom",PhotoProp.PRESET]
-const HANDHELD=["Ball","Baseball bat","Spatula","Custom",PhotoProp.PRESET]
+const HANDHELD=["Ball","Baseball bat","Spatula","Candle","Cap","Necklace","Cup","Phone","Custom",PhotoProp.PRESET]
+const REGIONS=["head","neck","chest","waist","back","left wrist","right wrist","left ankle","right ankle"]
+const OBJECT_FIELDS=["interaction","wearable","drawer","drawer_binding","prop_style"]
 const SUPPORTS=["Chair","Bed","Couch","Table","Box","Park bench"]
 
 static func _number(v: Variant,limit: float) -> bool:
@@ -46,7 +48,7 @@ static func marker_anchor(marker: Dictionary) -> Vector3:
     return point(marker.surface)+Basis(rotation(marker.rotation))*Vector3(0,float(marker.clearance),0)
 
 static func support_mode(prop: Dictionary) -> String:
-    if prop.get("kind")!="prop" or prop.has("grip"):return ""
+    if prop.get("kind")!="prop" or bound(prop) or not prop.get("prop_style",{}).get("visible",true):return ""
     if prop.get("preset") in CUSTOM_SUPPORTS:
         var marker=prop.get("support_marker")
         return marker.mode if valid_support_marker(marker) else ""
@@ -72,6 +74,30 @@ static func valid_pins(v: Variant) -> bool:
 static func locked_support(v: Variant) -> bool:
     return v is Dictionary and v.get("locked") is bool and v.locked
 
+static func bound(prop: Dictionary) -> bool:
+    return prop.has("grip") or prop.has("wearable") or prop.has("drawer_binding")
+
+static func valid_interaction(v: Variant) -> bool:
+    return v is Dictionary and v.get("region") in ["hand"]+REGIONS and valid_point(v.get("anchor")) and valid_rotation(v.get("rotation")) and (not v.has("second_anchor") or valid_point(v.second_anchor))
+
+static func valid_style(v: Variant) -> bool:
+    return v is Dictionary and v.get("visible") is bool and v.get("color") is String and Color.html_is_valid(v.color) and _number(v.get("roughness"),1.0) and float(v.roughness)>=0
+
+static func hand_used(g: Dictionary,actor_id: String,side: String) -> bool:
+    return g.get("actor_id")==actor_id and (g.get("hand")==side or g.get("secondary",{}).get("hand")==side)
+
+static func body_marker(rig: Skeleton3D,region: String) -> Dictionary:
+    if rig==null or region not in REGIONS:return {}
+    var names={"head":"Head","neck":"Neck","chest":"Spine2","waist":"Hips","back":"Spine2","left wrist":"LeftHand","right wrist":"RightHand","left ankle":"LeftFoot","right ankle":"RightFoot"}
+    var i=bone(rig,names[region])
+    if i<0:return {}
+    rig.force_update_all_bone_transforms()
+    var t=rig.global_transform*rig.get_bone_global_pose(i)
+    return {"transform":Transform3D(t.basis.orthonormalized(),t.origin)}
+
+static func offset_frame(frame: Transform3D,offset: Array) -> Transform3D:
+    return Transform3D(frame.basis,frame*point(offset))
+
 static func valid_scene(scene: Variant) -> bool:
     if not scene is Dictionary or not scene.get("items") is Array:return false
     var rows={}
@@ -91,17 +117,45 @@ static func valid_scene(scene: Variant) -> bool:
         if support.has("locked") and not support.locked is bool:return false
         if locked_support(support):
             if item.get("kind")!="actor" or not support.get("id") is String or support.get("mode") not in ["lying","seated"] or not valid_point(support.get("anchor")) or not valid_rotation(support.get("rotation")):return false
+        for field in OBJECT_FIELDS:
+            if item.has(field) and item.get("kind")!="prop":return false
+        if item.has("interaction") and not valid_interaction(item.interaction):return false
+        if item.has("prop_style") and not valid_style(item.prop_style):return false
+        if item.has("drawer"):
+            var d=item.drawer
+            if item.get("preset")!="Nightstand" or not d is Dictionary or not _number(d.get("opening"),1.0) or float(d.opening)<0:return false
+        if int(item.has("grip"))+int(item.has("wearable"))+int(item.has("drawer_binding"))>1:return false
+        if item.has("wearable"):
+            if item.get("preset") not in HANDHELD:return false
+            var w=item.wearable
+            if not w is Dictionary or not w.get("actor_id") is String or w.get("region") not in REGIONS or not valid_point(w.get("anchor")) or not valid_point(w.get("offset")) or not valid_rotation(w.get("rotation")):return false
+            if w.has("scale_ratio") and (not _number(w.scale_ratio,1000.0) or float(w.scale_ratio)<=0):return false
+        if item.has("drawer_binding"):
+            if item.get("preset") not in HANDHELD:return false
+            var b=item.drawer_binding
+            if not b is Dictionary or not b.get("parent_id") is String or not valid_point(b.get("position")) or not valid_rotation(b.get("rotation")) or not _number(b.get("scale"),100.0) or float(b.scale)<=0:return false
         if item.has("grip"):
             var g=item.grip
             if item.get("kind")!="prop" or item.get("preset") not in HANDHELD or not g is Dictionary or not g.get("actor_id") is String or g.get("hand") not in HANDS or not valid_point(g.get("anchor")) or not valid_rotation(g.get("rotation")):return false
+            if g.has("secondary"):
+                var h=g.secondary
+                if not h is Dictionary or h.get("hand") not in HANDS or h.hand==g.hand or not valid_point(h.get("anchor")):return false
     var hands={}
     for item in scene.items:
+        if item.has("wearable") and rows.get(item.wearable.actor_id,{}).get("kind")!="actor":return false
+        if item.has("drawer_binding"):
+            var parent=rows.get(item.drawer_binding.parent_id,{})
+            if parent.get("preset")!="Nightstand" or parent.get("id")==item.get("id") or bound(parent):return false
         if item.has("grip"):
             var g=item.grip
             if rows.get(g.actor_id,{}).get("kind")!="actor":return false
             var key=g.actor_id+"|"+g.hand
             if hands.has(key):return false
             hands[key]=true
+            if g.has("secondary"):
+                key=g.actor_id+"|"+g.secondary.hand
+                if hands.has(key):return false
+                hands[key]=true
         var support=item.get("support",{})
         if locked_support(support):
             var prop=rows.get(support.id,{})
@@ -193,4 +247,5 @@ static func default_grip(preset: String,bounds: AABB) -> Vector3:
     match preset:
         "Ball":return Vector3(0,.15,0)
         "Baseball bat","Spatula":return Vector3(0,.10,0)
+        "Candle":return Vector3(0,.075,0)
         _:return bounds.get_center()

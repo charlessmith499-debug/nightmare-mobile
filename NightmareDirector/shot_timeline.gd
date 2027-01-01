@@ -458,7 +458,7 @@ func contact_notes_for_shot(index: int,actor_list: Variant=null) -> String:
     var active=false
     for state in states:
         for item in state.scene.items:
-            if item.has("grip") or ContactPose.locked_support(item.get("support",{})):active=true
+            if ContactPose.bound(item) or item.has("drawer") or item.has("prop_style") or ContactPose.locked_support(item.get("support",{})):active=true
     if not active:return ""
     var labels={}
     for actor in shot_speakers(index,actor_list):labels[actor.actor_id]=actor.code+" ("+actor.name+")"
@@ -475,13 +475,33 @@ func contact_notes_for_shot(index: int,actor_list: Variant=null) -> String:
                 var actor=str(labels.get(g.actor_id,g.actor_id))
                 var prop=str(props.get(item.id,item.id))
                 current["grip:"+item.id]={"id":[g.actor_id,g.hand],"hold":actor+" holds "+prop+" in the "+g.hand+" hand; maintain hand-to-prop contact","release":actor+" releases "+prop+" from the "+g.hand+" hand"}
+                if g.has("secondary"):
+                    var hand=g.secondary.hand
+                    current["second:"+item.id]={"id":[g.actor_id,hand],"hold":actor+" also grips "+prop+" with the "+hand+" hand; maintain both grip points","release":actor+" releases the second hand from "+prop}
+            elif item.has("wearable"):
+                var w=item.wearable
+                var actor=str(labels.get(w.actor_id,w.actor_id))
+                var prop=str(props.get(item.id,item.id))
+                current["wear:"+item.id]={"id":[w.actor_id,w.region],"hold":actor+" wears "+prop+" attached to the "+w.region+"; retain its fit","release":actor+" removes "+prop+" from the "+w.region}
+            elif item.has("drawer_binding"):
+                var parent=str(props.get(item.drawer_binding.parent_id,item.drawer_binding.parent_id))
+                var prop=str(props.get(item.id,item.id))
+                current["inside:"+item.id]={"id":item.drawer_binding.parent_id,"hold":prop+" is inside the drawer of "+parent+" and moves with it","release":prop+" is removed from the drawer of "+parent}
             elif item.get("kind")=="actor" and ContactPose.locked_support(item.get("support",{})):
                 var support=item.support
                 var actor=str(labels.get(item.id,item.id))
                 var prop=str(props.get(support.id,support.id))
                 current["support:"+item.id]={"id":[support.id,support.mode],"hold":actor+(" lies on " if support.mode=="lying" else " sits on ")+prop+"; retain pelvis contact with the support","release":actor+" leaves contact with "+prop}
+        for item in state.scene.items:
+            if item.has("drawer"):
+                var key="drawer:"+item.id
+                var opening=int(round(float(item.drawer.opening)*100))
+                current[key]={"id":opening,"hold":"Drawer of "+str(props.get(item.id,item.id))+(" is closed" if opening==0 else " is open %d%% along its sliding track" % opening),"release":""}
+            if item.has("prop_style"):
+                var style=item.prop_style
+                current["style:"+item.id]={"id":style.duplicate(true),"hold":str(props.get(item.id,item.id))+(" is visible with object tint #"+style.color if style.visible else " is hidden; do not render it"),"release":""}
         for k in prior:
-            if not current.has(k) or current[k].id!=prior[k].id:notes.append("%s: %s." % [state.at,prior[k].release])
+            if (not current.has(k) or current[k].id!=prior[k].id) and not str(prior[k].release).is_empty():notes.append("%s: %s." % [state.at,prior[k].release])
         for k in current:
             if not prior.has(k) or current[k].id!=prior[k].id:notes.append("%s: %s." % [state.at,current[k].hold])
         prior=current
