@@ -1217,6 +1217,27 @@ func _slider_style(color: Color) -> StyleBoxFlat:
     style.content_margin_bottom=6
     return style
 
+func _touch_slider() -> HSlider:
+    var slider=HSlider.new()
+    slider.name="TouchSlider"
+    slider.custom_minimum_size=Vector2(0,48)
+    slider.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+    if slider_grabber==null:
+        var knob=Image.create_empty(36,36,false,Image.FORMAT_RGBA8)
+        knob.fill(Color.TRANSPARENT)
+        for y in range(36):
+            for x in range(36):
+                var distance=Vector2(x-17.5,y-17.5).length()
+                if distance<=17.5:knob.set_pixel(x,y,Color("#f5db82") if distance<=15 else Color("#2c3035"))
+        slider_grabber=ImageTexture.create_from_image(knob)
+    slider.add_theme_icon_override("grabber",slider_grabber)
+    slider.add_theme_icon_override("grabber_highlight",slider_grabber)
+    slider.add_theme_stylebox_override("slider",_slider_style(Color("#545d64")))
+    slider.add_theme_stylebox_override("grabber_area",_slider_style(Color("#9e8850")))
+    slider.add_theme_stylebox_override("grabber_area_highlight",_slider_style(Color("#c8aa61")))
+    slider.add_theme_icon_override("grabber_disabled",slider_grabber)
+    return slider
+
 # Retain the existing SpinBox API and share its Range with a real,
 # full-width touch slider. All programmatic edits update both controls
 # without duplicate callbacks or rounded/clamped intermediate values.
@@ -1240,23 +1261,7 @@ func _spin(parent: Container, title: String, mn: float, mx: float, inc: float, l
     var plus=_button(numbers,"+",func(): field.value+=field.step)
     plus.name="StepUp"
     plus.custom_minimum_size=Vector2(44,48)
-    var slider=HSlider.new()
-    slider.name="TouchSlider"
-    slider.custom_minimum_size=Vector2(0,48)
-    slider.size_flags_horizontal=Control.SIZE_EXPAND_FILL
-    if slider_grabber==null:
-        var knob=Image.create_empty(36,36,false,Image.FORMAT_RGBA8)
-        knob.fill(Color.TRANSPARENT)
-        for y in range(36):
-            for x in range(36):
-                var distance=Vector2(x-17.5,y-17.5).length()
-                if distance<=17.5:knob.set_pixel(x,y,Color("#f5db82") if distance<=15 else Color("#2c3035"))
-        slider_grabber=ImageTexture.create_from_image(knob)
-    slider.add_theme_icon_override("grabber",slider_grabber)
-    slider.add_theme_icon_override("grabber_highlight",slider_grabber)
-    slider.add_theme_stylebox_override("slider",_slider_style(Color("#545d64")))
-    slider.add_theme_stylebox_override("grabber_area",_slider_style(Color("#9e8850")))
-    slider.add_theme_stylebox_override("grabber_area_highlight",_slider_style(Color("#c8aa61")))
+    var slider=_touch_slider()
     group.add_child(slider)
     field.share(slider)
     field.exp_edit=logarithmic
@@ -1905,21 +1910,111 @@ func _draft_aspect() -> float:
     var size: Vector2i=_render_viewport_spec().size
     return float(size.x)/float(maxi(1,size.y))
 
+# Apply boundary states to the real rig, not to a provisional text-only
+# actor dictionary. This is used only for newly constructed imports.
+func _apply_draft_pose_states(text: String,ending: bool=false) -> int:
+    var actors=[]
+    for item in items:
+        if item.kind=="actor":
+            actors.append({"id":item.id,"code":item.get("subject",""),"subject":item.get("subject",""),"label":item.label,"preset":item.preset})
+    var previous_selection=selected_id
+    var was_staging=staging_movement
+    staging_movement=true
+    var count=0
+    for state in MovementPlan.boundary_states(text,actors,ending):
+        var actor=_find(state.actor_id)
+        if actor.is_empty():continue
+        var command: String=state.text
+        var before=_bone_snapshot(actor)
+        var root_before: Transform3D=actor.node.global_transform
+        var support_before=actor.get("support",{}).duplicate(true)
+        var face_before=actor.get("face",{}).duplicate(true)
+        # Normalize static pose descriptions, retaining the independently
+        # described limb instructions for the existing rig solver.
+        var normalized=command
+        var ground=MovementPlan.match_text("^(kneel(?:s|ing)?|stand(?:s|ing)?)(?:\\b)",command)
+        if ground!=null and PoseText.planted_foot(command).is_empty():
+            if ContactPose.locked_support(actor.get("support",{})):
+                actor.erase("support")
+                actor.node.global_position.y=0
+            _ground_pose(actor,ground.get_string().begins_with("kneel"))
+        var furniture=MovementPlan.match_text("^(?:lie(?:s)?|lying|lay(?:s|ing)?|reclin(?:e|es|ing)|sit(?:s|ting)?|rest(?:s|ing)?)[^.;]*?\\b(?:on|in) (?:the |a |an )?(bed|chair|couch|sofa|park bench)\\b",command)
+        if furniture!=null:
+            var mode="lying" if not command.begins_with("sit") else "seated"
+            var name=furniture.get_string(1)
+            var preset="Couch" if name=="sofa" else name.capitalize()
+            for prop in items:
+                if prop.kind!="prop" or prop.preset.to_lower()!=preset.to_lower() or ContactPose.support_mode(prop)!=mode:continue
+                if pose_on_support(actor.id,prop.id):
+                    # A second person on the same bed receives a separate
+                    # realistic contact rather than the same pelvis point.
+                    if mode=="lying":
+                        var occupants=[]
+                        for other in items:
+                            if other.id!=actor.id and other.get("support",{}).get("id","")==prop.id:occupants.append(other)
+                        if occupants.size()==1:
+                            var surface=ContactPose.point(ContactPose.support_surface(prop).surface)
+                            var half=minf(.38,_mesh_bounds(prop.node).size.x*.23)
+                            place_actor_on_surface(occupants[0].id,prop.id,surface+Vector3(-half,0,0))
+                            place_actor_on_surface(actor.id,prop.id,surface+Vector3(half,0,0))
+                    normalized=command.substr(furniture.get_end()).strip_edges()
+                    break
+        # Static relation to an explicitly named actor/furnishing. The
+        # solver keeps a floor clearance rather than stacking the bodies.
+        var beside=MovementPlan.match_text("\\b(?:beside|next to|to the (?:left|right) of)\\s+(.+)$",command)
+        if beside!=null and not ContactPose.locked_support(actor.get("support",{})):
+            var target=_movement_target(beside.get_string(1),"",actor.id)
+            if not target.is_empty():
+                var side=-1.0 if beside.get_string().begins_with("to the left") else 1.0
+                if not beside.get_string().begins_with("to the "):
+                    side=-1.0 if actor.node.global_position.x<target.node.global_position.x else 1.0
+                var bounds: AABB=target.node.global_transform*_mesh_bounds(target.node)
+                var distance=maxf(.75,bounds.size.x*.5+.38)
+                var position: Vector3=actor.node.global_position
+                position.x=bounds.get_center().x+distance*side
+                position.z=bounds.get_center().z
+                actor.node.global_position=position
+        var facing=MovementPlan.match_text("^(?:faces?|facing)\\s+",normalized)
+        if facing!=null:
+            _actor_movement(actor,"face "+normalized.substr(facing.get_end()))
+        elif not normalized.is_empty():
+            _apply_pose_instruction(actor,normalized)
+        if before!=_bone_snapshot(actor) or not root_before.is_equal_approx(actor.node.global_transform) or support_before!=actor.get("support",{}) or face_before!=actor.get("face",{}):count+=1
+    _sync_contacts()
+    _select(previous_selection)
+    staging_movement=was_staging
+    return count
+
 # Independent location cuts are seeded only during new draft creation.
-# Continuous shots deliberately share their previous end snapshot, and
-# user-authored calendars never enter this path.
+# Opening states precede camera fitting; explicit end states may alter the
+# end boundary, but continuous shots always share their previous end.
+# No existing authored calendar enters this function.
 func _seed_draft_boundaries(candidate,opening: Dictionary,allow_locations: bool) -> void:
     var current=opening.duplicate(true)
+    var original=opening.duplicate(true)
+    var changed_stage=false
     for i in range(candidate.shots.size()):
         var shot=candidate.shots[i]
-        if i>0 and shot.transition=="cut" and allow_locations:
-            var actions=[shot.action]
-            for j in range(i+1,candidate.shots.size()):
-                if candidate.shots[j].transition=="cut":break
-                actions.append(candidate.shots[j].action)
-            current=PhoneWorkflow.draft_location_cut(current,"\n".join(actions))
+        if i>0 and shot.transition=="cut":
+            if allow_locations:
+                var actions=[shot.action]
+                for j in range(i+1,candidate.shots.size()):
+                    if candidate.shots[j].transition=="cut":break
+                    actions.append(candidate.shots[j].action)
+                current=PhoneWorkflow.draft_location_cut(current,"\n".join(actions))
+            var rows=current.items.filter(func(row):return row.kind=="actor")
+            if not MovementPlan.boundary_states(shot.action,rows).is_empty() and restore_snapshot(current,false):
+                changed_stage=true
+                _apply_draft_pose_states(shot.action)
+                current=snapshot()
         shot.start=current.duplicate(true)
+        var actors=current.items.filter(func(row):return row.kind=="actor")
+        if not MovementPlan.boundary_states(shot.action,actors,true).is_empty() and restore_snapshot(current,false):
+            changed_stage=true
+            _apply_draft_pose_states(shot.action,true)
+            current=snapshot()
         shot.end=current.duplicate(true)
+    if changed_stage:restore_snapshot(original)
 
 func _sync_render_camera_marker() -> void:
     render_camera_marker.global_transform=render_camera.global_transform
@@ -4110,7 +4205,7 @@ func _edit_actor_personalization() -> void:
         var label=Label.new()
         label.text={"width":"Torso width","depth":"Torso depth","hair_length":"Hair length"}[key]
         layout.add_child(label)
-        var slider=HSlider.new()
+        var slider=_touch_slider()
         slider.name="Fit_"+key
         slider.min_value=CharacterFit.RANGES[key][0]
         slider.max_value=CharacterFit.RANGES[key][1]
@@ -6771,6 +6866,8 @@ func _apply_master_prompt(source: String) -> bool:
         restore_snapshot(before)
         _message("Could not construct the draft scene; previous project retained.")
         return false
+    _apply_draft_pose_states(candidate.summary)
+    _apply_draft_pose_states(candidate.shots[0].action)
     frame_all()
     _fit_draft_shot_camera(_draft_aspect())
     var built=snapshot()
@@ -7360,6 +7457,8 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         return
     var project={"schema":3,"project_id":_new_project_id(),"scene":scene,"timeline":candidate.to_dict(),"soundtrack":""}
     if not _apply_loaded_project(project,false):return
+    _apply_draft_pose_states(candidate.summary)
+    _apply_draft_pose_states(candidate.shots[0].action)
     frame_all()
     var width=float(str(spec.sampler.params.get("width","0")))
     var height=float(str(spec.sampler.params.get("height","0")))

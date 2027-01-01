@@ -86,6 +86,76 @@ static func match_text(pattern: String,text: String) -> RegExMatch:
     r.compile(pattern)
     return r.search(text)
 
+# Parse only authored boundary states, never advance the opening through
+# a later movement just because that movement contains a recognizable pose.
+# Keep the complete original action for H3. Explicit subject addressing
+# takes precedence over a pronoun or an unscoped single-actor statement.
+static func boundary_states(text: String,actors: Array,ending: bool=false) -> Array[Dictionary]:
+    var output: Array[Dictionary]=[]
+    var split=RegEx.new()
+    split.compile("(?i)\\s+(?:and|while)\\s+(?=(?:s[0-9]+|the (?:man|woman))\\b)")
+    text=split.sub(text,"; ",true)
+    var phase=RegEx.new()
+    phase.compile("(?i)(?:,?\\s+)(and then|then|finally|at the end(?: of (?:the )?shot)?|by the end(?: of (?:the )?shot)?)\\b")
+    text=phase.sub(text,"; $1",true)
+    var current=""
+    var late=false
+    var finished={}
+    var boundaries=RegEx.new()
+    boundaries.compile("[;!?\\n]+|(?<![0-9])\\.|\\.(?![0-9])")
+    for part in boundaries.sub(text,";",true).split(";",false):
+        var command=part.to_lower().strip_edges()
+        if command.begins_with("then ") or command.begins_with("finally ") or command.begins_with("at the end") or command.begins_with("by the end"):
+            late=true
+        var end_prefix=match_text("^(?:finally|at the end(?: of (?:the )?shot)?|by the end(?: of (?:the )?shot)?|then)[,: ]+",command)
+        if end_prefix!=null:command=command.substr(end_prefix.get_end())
+        var initial=match_text("^(?:initially|at (?:the )?(?:start|beginning)(?: of (?:the )?shot)?|opening pose)[,: ]+",command)
+        if initial!=null:
+            late=false
+            command=command.substr(initial.get_end())
+        var subject_colon=match_text("^s[0-9]+:",command)
+        if subject_colon!=null:command=command.left(subject_colon.get_end()-1)+" "+command.substr(subject_colon.get_end()).strip_edges()
+        var prefix=_prefix(command,actors)
+        if prefix.has("error"):
+            current=""
+            continue
+        if prefix.has("id"):
+            current=prefix.id
+            command=prefix.text
+        elif match_text("^s[0-9]+\\b",command)!=null:
+            current=""
+            continue
+        elif actors.size()==1:
+            current=actors[0].id
+        elif match_text("^(?:he|she|they|his|her|their)\\b",command)==null:
+            # Unaddressed environment/action prose must never target
+            # whichever mannequin happened to be selected.
+            current=""
+        if current.is_empty():continue
+        for pronoun in ["he ","she ","they "]:
+            if command.begins_with(pronoun):command=command.substr(pronoun.length());break
+        var negation=match_text("\\b(?:not|never|without)\\b",command)
+        if negation!=null:continue
+        var mark=match_text("^(?:(?:starts?|begins?) (?:out )?(?:with |by )?|(?:ends?|finishes?) (?:up )?(?:with |by )?)",command)
+        var explicit=initial!=null or end_prefix!=null
+        var at_end=late
+        if mark!=null:
+            at_end=mark.get_string().begins_with("end") or mark.get_string().begins_with("finish")
+            explicit=true
+            command=command.substr(mark.get_end()).strip_edges()
+        command=command.trim_prefix("is ").trim_prefix("are ").trim_prefix("already ")
+        var state=match_text("^(?:sit(?:s|ting)?|lie(?:s)?|lying|lay(?:s|ing)?|reclin(?:e|es|ing)|kneel(?:s|ing)?|stand(?:s|ing)?|face(?:s)?|facing|rest(?:s|ing)?|(?:both |left |right )?(?:arms?|legs?|elbows?|knees?) (?:are |is )?(?:raised|lifted|extended|bent|spread|straight)|hold(?:s|ing)?)\\b",command)
+        # Actions that clearly belong after the start close that actor's
+        # implicit boundary. Later clauses need an explicit time marker.
+        if state==null:
+            if not late:finished[current]=true
+            continue
+        if ending:
+            if not at_end:continue
+        elif at_end or (finished.has(current) and not explicit):continue
+        output.append({"actor_id":current,"text":command})
+    return output
+
 # Sample a limited number of meaningful changes, with all intermediate
 # instruction text retained in the editable action. No hidden shot splits.
 static func sample(states: Array,slots: int=3) -> Array[Dictionary]:

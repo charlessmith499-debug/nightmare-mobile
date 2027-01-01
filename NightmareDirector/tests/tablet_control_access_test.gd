@@ -94,6 +94,20 @@ func _run():
         assert(slider.get_theme_icon("grabber").get_width()>=36)
     print("DIRECTOR_FLOOR_DRAG_AND_SLIDER_REGRESSION_PASSED")
     editor._select(actor.id)
+    editor._edit_actor_personalization()
+    await _layout()
+    var fit_dialog: ConfirmationDialog
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.find_child("Fit_width",true,false)!=null:fit_dialog=candidate
+    assert(is_instance_valid(fit_dialog))
+    for slider in fit_dialog.find_children("*","HSlider",true,false):
+        assert(slider.get_theme_icon("grabber")==editor.slider_grabber)
+        assert(slider.get_theme_icon("grabber").get_width()>=36)
+        assert(slider.custom_minimum_size.y>=48)
+        assert(slider.get_theme_stylebox("grabber_area").bg_color==editor.scale_box.get_parent().get_parent().get_node("TouchSlider").get_theme_stylebox("grabber_area").bg_color)
+    fit_dialog.canceled.emit()
+    await _layout()
+    print("DIRECTOR_UNIFORM_FIT_AND_OBJECT_SLIDERS_PASSED")
     editor._edit_actor_face()
     await _layout()
     var face_dialog: ConfirmationDialog

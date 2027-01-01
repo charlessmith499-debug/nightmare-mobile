@@ -338,6 +338,34 @@ func _run():
     assert(editor.items.is_empty() and editor.timeline.shots[0].start.studio.get("setting","studio")=="studio")
     assert(editor.timeline.shots[1].start.studio.setting=="snowy_park_night" and editor.timeline.shots[1].start.items.is_empty())
     print("DIRECTOR_LOCATION_CUTS_AND_PORTRAIT_FRAMING_PASSED")
+    # Opening poses are constructed on the real rig, not only stored as prose.
+    editor._new_project()
+    var posed_prompt="subject_definitions:\nS1: man.\nS2: woman.\nsummary: Bedroom rehearsal.\nretention_analysis: Preserve identities.\ndetailed_description:\n[Shot 1] At the start, S1 is lying on the bed and S2 is kneeling on the floor. Then S2 stands up.\n[Shot 2] S1 remains still.\noverall_soundscape: Quiet.\nnon_diegetic_music: None."
+    assert(editor._apply_master_prompt(posed_prompt))
+    var initial=editor.snapshot()
+    var initial_shot=editor.timeline.shots[0]
+    var first_actor=editor._find("actor_s1")
+    var second_actor=editor._find("actor_s2")
+    assert(first_actor.get("support",{}).get("id","")=="prop_bed")
+    assert(first_actor.support.mode=="lying")
+    assert(initial_shot.start.items[0].support.mode=="lying")
+    var second_rig=editor._rig(second_actor)
+    var knee=editor.ContactPose.bone(second_rig,"LeftLeg")
+    var ankle=editor.ContactPose.bone(second_rig,"LeftFoot")
+    var knee_world: Vector3=second_rig.to_global(second_rig.get_bone_global_pose(knee).origin)
+    var foot_world: Vector3=second_rig.to_global(second_rig.get_bone_global_pose(ankle).origin)
+    assert(absf(knee_world.y-foot_world.y)<.13)
+    assert(initial_shot.start.items[1].bones!=initial_shot.end.items[1].bones)
+    assert(editor.timeline.shots[1].start==initial_shot.end)
+    assert(editor.timeline.original_pasted_text==posed_prompt)
+    assert(editor.snapshot().items==initial.items)
+    # Phone workflow uses the same automatic body/furniture path.
+    var pose_graph=graph.duplicate(true)
+    pose_graph.nodes[0].params.prompt=posed_prompt
+    editor._open_phone_workflow({"graph":pose_graph,"name":"Posed rehearsal","images":[]})
+    assert(editor._find("actor_s1").get("support",{}).get("mode","")=="lying")
+    assert(editor.timeline.shots[0].start.items[1].bones!=editor.timeline.shots[0].end.items[1].bones)
+    print("DIRECTOR_IMPORTED_REAL_OPENING_AND_END_POSES_PASSED")
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
     simple.nodes[0].params.prompt="Walk forward."

@@ -338,6 +338,15 @@ static func draft_location_cut(scene: Dictionary,context: String) -> Dictionary:
     draft.studio.setting=location
     draft.selected=""
     _draft_furnishings(draft,context,location)
+    var prop_ids={}
+    for row in draft.items:
+        if row.kind=="prop":prop_ids[row.id]=true
+    for row in draft.items:
+        if row.kind=="actor" and not row.get("support",{}).is_empty() and not prop_ids.has(row.support.get("id","")):
+            row.erase("support")
+            row.erase("bones")
+            row.rotation=[0,row.rotation[1],0]
+            row.position[1]=0
     return draft
 
 # Place furnishings in an editable opening layout rather than in a line
