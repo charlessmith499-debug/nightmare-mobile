@@ -675,6 +675,19 @@ class DirectorMediaTransferTest {
                     val prompt = prepared.wire.getString("prompt")
                     assertTrue(prompt.contains("Two-shot calendar fixture"))
                     assertEquals(2,prepared.wire.getJSONArray("director_identities").length())
+                    assertEquals(listOf("environment", "prop"),prepared.studioReferences.map { it.role })
+                    assertArrayEquals(media.getValue(authoring.getJSONObject("start").getString("background")).readBytes(),
+                        Base64.getDecoder().decode(prepared.studioReferences[0].image))
+                    val prop = authoring.getJSONObject("start").getJSONArray("items").getJSONObject(2)
+                    assertArrayEquals(media.getValue(prop.getString("reference")).readBytes(),
+                        Base64.getDecoder().decode(prepared.studioReferences[1].image))
+                    assertTrue(prepared.guidanceWarnings.any { it.contains("S1 face view") && it.contains("guide/text only") })
+                    assertTrue(prepared.guidanceWarnings.any { it.contains("left view of the same object") && it.contains("guide/text only") })
+                    assertTrue(media.getValue(prop.getJSONObject("photo_views").getString("left")).isFile)
+                    assertTrue(prompt.contains("Authored visual continuity"))
+                    assertTrue(prompt.contains("S1 moves"))
+                    if (index == 0) assertTrue(prompt.contains("move the camera smoothly"))
+                    assertEquals(if (index == 0) 1 else 0, prepared.wire.getJSONArray("timed_guides").length())
                     if (index == 0) {
                         assertTrue(prompt.contains("Ready to begin."))
                         assertTrue(prompt.contains("Track left"))

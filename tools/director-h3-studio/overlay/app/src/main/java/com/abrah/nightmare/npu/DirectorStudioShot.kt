@@ -68,13 +68,14 @@ internal object DirectorStudioRuntime {
 
 /** Pure translation from the authenticated, already validated Director shot to ABI114 role/timing order. */
 internal object DirectorStudioContract {
-    data class Reference(val subject: Int?, val image: String)
+    data class Reference(val subject: Int?, val image: String,
+                         val role: String = "identity", val label: String = "")
     data class Guide(val frame: Int, val image: String)
     data class Plan(val opening: String, val references: List<Reference>, val guides: List<Guide>, val frames: Int) {
         val compositionOnly: Boolean get() = references.singleOrNull()?.subject == null && references.size == 1
     }
 
-    fun plan(wire: JSONObject): Plan {
+    fun plan(wire: JSONObject, extras: List<DirectorH3WireRequest.StudioReference> = emptyList()): Plan {
         val frames = wire.getInt("frames")
         require(frames >= 3)
         val opening = wire.getString("image")
@@ -96,7 +97,36 @@ internal object DirectorStudioContract {
         // ABI114 requires an untimed reference before timed guides. If there
         // are no character photos, the opening scene is a composition-only
         // reference, never declared to be a character identity.
-        return Plan(opening, references.ifEmpty { listOf(Reference(null, opening)) }, cues, frames)
+        val primary = references.ifEmpty { listOf(Reference(null, opening, "composition", "opening composition")) }
+        require(primary.size + extras.size <= 4)
+        val auxiliary = extras.map { ref ->
+            require(ref.role in setOf("prop","environment","actor_view","opening_pose") &&
+                ref.label.isNotBlank() && ref.image.isNotBlank())
+            Reference(null, ref.image, ref.role, ref.label)
+        }
+        return Plan(opening, primary + auxiliary, cues, frames)
+    }
+
+    /** Picture identifiers match the real independent native reference list.
+     * Timed guide offsets never consume picture numbers. Preserve the user's
+     * retention, action, dialogue and music sections rather than replace them. */
+    fun prompt(original: String, plan: Plan): String {
+        val guidance = plan.references.mapIndexedNotNull { index, ref ->
+            val picture = "Picture ${index + 1}"
+            when(ref.role) {
+                "identity" -> "$picture is the primary identity of S${requireNotNull(ref.subject)}; preserve that actor and distinguish them from every other subject."
+                "composition" -> "$picture is only a composition/pose reference, not a character identity."
+                "prop" -> "$picture is an object appearance reference for ${ref.label}. Use only that object's appearance; follow the authored poses for contact and visibility."
+                "environment" -> "$picture is an environment reference for ${ref.label}. Use the setting and lighting, not people in the photograph."
+                "actor_view" -> "$picture is an additional identity view of ${ref.label}. Do not introduce a new person or change the authored wardrobe."
+                "opening_pose" -> "$picture is the ${ref.label}. Use body and object placement only, not character identity; preserve the actual preceding shot's continuity."
+                else -> error("Unrecognized Director reference role")
+            }
+        }
+        val block = (listOf("Use the following actual picture-role binding for this shot. Pasted picture numbers from earlier workflow text describe the original intent only; pose-guide references in that text refer to the authored poses, not to other numbered identity or scene pictures.") + guidance + "Timed guide images establish the authored scene, framing, poses and contacts at their specified local video frames; they are not extra people or independent identity pictures. Do not reproduce mannequin mesh, joints or diagram markings as a person's appearance. Match the authored movement and wardrobe between the guides.").joinToString("\n")
+        val marker = "\n\ndetailed_description:"
+        return if (marker in original) original.replaceFirst(marker, "\n$block$marker")
+            else "$original\n$block"
     }
 }
 
@@ -109,7 +139,7 @@ internal class DirectorStudioShot(
     private val prior: DirectorMediaTransfer.PriorTail? = null,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<DirectorStudioShot>
-    private val plan = DirectorStudioContract.plan(prepared.wire)
+    private val plan = DirectorStudioContract.plan(prepared.wire, prepared.studioReferences)
     private val w = prepared.wire.getInt("width")
     private val h = prepared.wire.getInt("height")
     private val fps = prepared.wire.getInt("fps")
@@ -135,8 +165,17 @@ internal class DirectorStudioShot(
     private var accepted = false
     val identityCount = plan.references.count { it.subject != null }
     val opening: ByteArray = Base64.getDecoder().decode(plan.opening)
-    val address: String = MessageDigest.getInstance("SHA-256").digest((prepared.wire.toString() + if (abi == 115) "|abi=$abi|overlap=$overlap|" + (if (overlap > 0) prior?.clipHash.orEmpty() else "") else "").toByteArray())
-        .joinToString("") { "%02x".format(it.toInt() and 255) }
+    val address: String = MessageDigest.getInstance("SHA-256").apply {
+        update((prepared.wire.toString() + if (abi == 115) "|abi=$abi|overlap=$overlap|" +
+            (if (overlap > 0) prior?.clipHash.orEmpty() else "") else "").toByteArray(Charsets.UTF_8))
+        // Bind the exact added independent images and roles to the native
+        // request address, not just the timed pose and primary identity wire.
+        for (ref in prepared.studioReferences) {
+            update(ref.role.toByteArray(Charsets.UTF_8)); update(0.toByte())
+            update(ref.label.toByteArray(Charsets.UTF_8)); update(0.toByte())
+            update(ref.image.toByteArray(Charsets.US_ASCII)); update(0.toByte())
+        }
+    }.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
 
     fun openingForRender(): ByteArray? = if (overlap > 0) null else opening
 
@@ -185,11 +224,11 @@ internal class DirectorStudioShot(
         }
     }
 
-    fun prompt(): String = prepared.wire.getString("prompt").let { original ->
-        if (!plan.compositionOnly) original else original +
-            "\nPicture 1 is only a composition/pose reference, not a character identity. " +
-            "Do not reproduce mannequin mesh, joints or diagram markings as a person's appearance."
-    }
+    fun prompt(): String = DirectorStudioContract.prompt(prepared.wire.getString("prompt"), plan)
+
+    fun guidanceReport(): List<String> = listOf(
+        "Director: ${identityCount} character identity picture(s), ${prepared.studioReferences.size} additional scene picture(s), ${plan.guides.size} timed pose guide(s)."
+    ) + prepared.guidanceWarnings
 
     fun validate(w: Int, h: Int, frames: Int, fps: Int) {
         require(w == prepared.wire.getInt("width") && h == prepared.wire.getInt("height") &&

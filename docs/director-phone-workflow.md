@@ -47,3 +47,27 @@ protocol. No new UI controls, mechanical simulation or native H3 changes are
 required. The existing 64-asset / 256 MiB transfer limits include the package
 (one JSON asset, at most 8 MiB). Missing or oversized assets block dispatch
 rather than silently losing scene data.
+
+
+## Production H3 guidance
+
+The validated shot resolves the current visible cast and object roster, manual
+scene positions, camera framing/tracking, and exact remapped local-frame
+poses. The signed production ABI114/115 adapter passes independent reference
+RGB images before the timed guide RGB images using the existing reference
+budget and native frame indices. Primary identity pictures retain their
+original S-number binding; compatible photos of held/worn objects, backgrounds,
+other visible objects and optional actor views use remaining picture slots.
+A continuous shot retains its actual preceding ending frame or verified
+ABI115 latent continuation. Its authored opening pose can additionally occupy
+a spare independent slot.
+
+H3 has four independent reference slots, including the composition fallback
+if there are no identities. Extra photos that cannot fit remain verified in
+the scene package and use the authored scene guides and text; the phone logs
+the coverage and limitations, rather than silently claiming every imported
+photo is an independently consumed native image. Reconstructed GLB geometry,
+finger attachments, joint locks, wardrobe and camera changes are visual/text
+guidance, not direct 3D geometry or mechanical constraints on the sampler.
+Original reconstructed-object photographs (including the four-view set when
+available) are retained for new imports alongside the GLB. No native engine changes or new phone controls.

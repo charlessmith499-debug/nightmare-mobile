@@ -53,7 +53,10 @@ static func valid_scene(scene: Variant) -> bool:
         if item.has("appearance_fit") and (item.get("kind")!="actor" or not Fit.valid(item.appearance_fit)):return false
         if item.has("appearance_mode") and (item.get("kind")!="actor" or item.appearance_mode not in Fit.MODES):return false
         if item.has("manual_face_fit") and (item.get("kind")!="actor" or not item.manual_face_fit is bool or (item.manual_face_fit and item.get("reference","")=="")):return false
-        if item.has("photo_views") and (item.get("kind")!="actor" or not valid_photo_views(item.photo_views,item.get("reference",""))):return false
+        if item.has("photo_views"):
+            var primary=item.get("reference","")
+            if not primary is String or not item.get("kind") in ["actor","prop"] or not valid_photo_views(item.photo_views,primary):return false
+            if item.kind=="prop" and item.photo_views.has("face"):return false
         if item.has("scan_asset") and (item.get("kind")!="actor" or not valid_scan(item.scan_asset,item.get("photo_views",{}),item.get("reference",""))):return false
         if item.has("photo_points") and (item.get("kind")!="actor" or item.get("reference","")=="" or not preload("res://face_registration.gd").valid(item.photo_points)):return false
         if item.has("wardrobe") and (item.get("kind")!="actor" or not valid_wardrobe(item.wardrobe)):return false

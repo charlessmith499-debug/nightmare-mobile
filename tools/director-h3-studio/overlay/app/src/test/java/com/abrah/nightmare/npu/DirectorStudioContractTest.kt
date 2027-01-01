@@ -1,5 +1,7 @@
 package com.abrah.nightmare.npu
 
+import com.abrah.nightmare.canvas.DirectorH3WireRequest
+import com.abrah.nightmare.canvas.DirectorRenderHeartbeat
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -26,6 +28,30 @@ class DirectorStudioContractTest {
         assertNull(p.references.single().subject)
         assertEquals("opening",p.references.single().image)
         assertEquals(55,p.guides.last().frame)
+    }
+
+    @Test fun contextPicturesFollowPrimariesAndNeverConsumeTimedGuidePositions() {
+        val photos=JSONArray().put(JSONObject().put("subject",1).put("image","person1"))
+            .put(JSONObject().put("subject",3).put("image","person3"))
+        val extra=listOf(DirectorH3WireRequest.StudioReference("prop","O1 (candle)","prop"),
+            DirectorH3WireRequest.StudioReference("environment","setting at frame 0","park"))
+        val plan=DirectorStudioContract.plan(wire().put("director_identities",photos),extra)
+        assertEquals(listOf(1,3,null,null),plan.references.map { it.subject })
+        assertEquals(listOf("person1","person3","prop","park"),plan.references.map { it.image })
+        assertEquals(listOf(25,55),plan.guides.map { it.frame })
+        val original="retention_analysis:\nKeep faces\n\ndetailed_description:\nTurn\n\nnon_diegetic_music:\nTango"
+        val prompt=DirectorStudioContract.prompt(original,plan)
+        assertTrue(prompt.contains("Picture 3 is an object appearance reference for O1 (candle)"))
+        assertTrue(prompt.contains("Picture 4 is an environment reference"))
+        assertTrue(prompt.indexOf("Picture 4") < prompt.indexOf("detailed_description:"))
+        assertTrue(prompt.endsWith("non_diegetic_music:\nTango"))
+        assertThrows(IllegalArgumentException::class.java) {
+            DirectorStudioContract.plan(wire().put("director_identities",photos),
+                extra + DirectorH3WireRequest.StudioReference("actor_view","S1 face view","face"))
+        }
+        val noIdentity=DirectorStudioContract.plan(wire(),extra)
+        assertEquals(listOf("composition","prop","environment"),noIdentity.references.map { it.role })
+        assertTrue(DirectorStudioContract.prompt(original,noIdentity).contains("Picture 1 is only a composition/pose reference"))
     }
 
     @Test fun rejectsDuplicateOrOutOfOrderTimingsAndIdentity() {
@@ -74,4 +100,55 @@ class DirectorStudioContractTest {
         }
     }
 
+}
+
+
+// Production Android adapter test, using real bitmap scaling/guide packing
+// rather than replacing the native-bound Ops.AvReference records with mocks.
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [28], manifest = org.robolectric.annotation.Config.NONE)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+class H3DirectorStudioPixelsTest {
+    private fun png(rgb: Int): String {
+        val image=java.awt.image.BufferedImage(256,256,java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val pixels=IntArray(256*256) { rgb }
+        image.setRGB(0,0,256,256,pixels,0,256)
+        val out=java.io.ByteArrayOutputStream()
+        check(javax.imageio.ImageIO.write(image,"png",out))
+        return java.util.Base64.getEncoder().encodeToString(out.toByteArray())
+    }
+
+    @Test fun verifiedAbi114And115ReceiveRoleSeparatedRgbAndExactGuideOffsets() {
+        val red=png(0xff0000);val green=png(0x00ff00);val blue=png(0x0000ff)
+        val yellow=png(0xffff00);val magenta=png(0xff00ff);val cyan=png(0x00ffff)
+        val identities=JSONArray().put(JSONObject().put("subject",1).put("image",red))
+            .put(JSONObject().put("subject",2).put("image",green))
+        val wire=JSONObject().put("frames",56).put("fps",24).put("width",256).put("height",256)
+            .put("prompt","retention_analysis:\nKeep identities\n\ndetailed_description:\nPose")
+            .put("image",red).put("end_image",cyan).put("director_identities",identities)
+            .put("timed_guides",JSONArray().put(JSONObject().put("frame",25).put("image",magenta)))
+        val snapshot=JSONObject().put("shot",JSONObject().put("transition","cut"))
+        val extras=listOf(DirectorH3WireRequest.StudioReference("prop","O1",blue),
+            DirectorH3WireRequest.StudioReference("environment","setting",yellow))
+        val prepared=DirectorH3WireRequest.PreparedLiveShot("p","shot_0001",1,snapshot,emptyMap(),wire,extras)
+        for (abi in listOf(114,115)) {
+            val studio=DirectorStudioShot(prepared,DirectorRenderHeartbeat(),abi)
+            studio.validate(256,256,56,24)
+            val nativeBound=studio.guidePlan(256,256).request(studio.references(256,256),1,emptyList())
+            assertEquals(listOf(-1000,-1000,-1000,-1000,25,55),nativeBound.map { it.frameIndex })
+            assertEquals(2,studio.identityCount)
+            assertArrayEquals(java.util.Base64.getDecoder().decode(red),studio.openingForRender())
+            for ((reference,expected) in nativeBound.zip(listOf(0xff0000,0x00ff00,0x0000ff,0xffff00,0xff00ff,0x00ffff))) {
+                assertEquals(reference.width*reference.height*3,reference.rgb.size)
+                val offset=((reference.height/2)*reference.width+reference.width/2)*3
+                val actual=((reference.rgb[offset].toInt() and 255) shl 16) or
+                    ((reference.rgb[offset+1].toInt() and 255) shl 8) or (reference.rgb[offset+2].toInt() and 255)
+                assertEquals(expected,actual)
+            }
+            assertTrue(studio.prompt().contains("Picture 3 is an object appearance reference"))
+            val changed=DirectorStudioShot(prepared.copy(studioReferences=listOf(extras[0].copy(image=cyan),extras[1])),
+                DirectorRenderHeartbeat(),abi)
+            assertNotEquals(studio.address,changed.address)
+        }
+    }
 }

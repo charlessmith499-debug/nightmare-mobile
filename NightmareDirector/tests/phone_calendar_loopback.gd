@@ -44,6 +44,11 @@ func _setup():
     assert(editor._assign_actor_reference(editor.items[1].id,_png(Color.BLUE)))
     # Secondary identity views are authored assets, not just prompt text.
     actor.photo_views={"front":actor.reference,"face":_png(Color.GREEN)}
+    # A scene object and background use independent image references, never
+    # identity slots or the timed guide channel.
+    editor.items[2].reference=_png(Color.YELLOW)
+    editor.items[2].photo_views={"front":editor.items[2].reference,"left":_png(Color.ORANGE)}
+    assert(editor.set_background(_png(Color.DARK_GRAY)))
     var a=editor.snapshot()
     var first=_png(Color.DARK_SLATE_GRAY)
     actor.node.position.x+=.4

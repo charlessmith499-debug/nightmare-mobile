@@ -68,6 +68,10 @@ object DirectorH3WireRequest {
      * They are not interchangeable with timed poses or a Ref2VA input.
      * This record has no authority to launch generation.
      */
+    /** Additional independent pictures for the production Studio adapter.
+     * Never insert these into the legacy identity array or timed guide list. */
+    data class StudioReference(val role: String, val label: String, val image: String)
+
     data class PreparedLiveShot(
         val projectId: String,
         val shotId: String,
@@ -75,6 +79,8 @@ object DirectorH3WireRequest {
         val snapshot: JSONObject,
         val media: Map<String, File>,
         val wire: JSONObject,
+        val studioReferences: List<StudioReference> = emptyList(),
+        val guidanceWarnings: List<String> = emptyList(),
     )
 
     private fun JSONObject.integer(key: String, range: IntRange): Int {
@@ -180,10 +186,12 @@ object DirectorH3WireRequest {
         val photos = JSONArray()
         val bindings = mutableListOf<String>()
         val known = mutableSetOf<String>()
+        val subjectNumbers = linkedMapOf<String, Int>()
         for (i in 0 until characters.length()) {
             val actor = characters.getJSONObject(i)
             val id = actor.text("id")
             require(id.isNotBlank() && known.add(id)) { "Invalid Director actor ID" }
+            subjectNumbers[id] = i + 1
             val current = presentActors[id] ?: continue
             val reference = actor.optString("reference")
             require(current.isEmpty() || current == reference) { "Mismatched Director character photo" }
@@ -202,6 +210,8 @@ object DirectorH3WireRequest {
         )
         val plan = DirectorShotArchive.renderPlanForH3(listOf(materialized), settings.frames)
         val native = DirectorShotArchive.nativeGuideRequests(plan).single()
+        val sceneGuidance = sceneGuidance(shot, refs, subjectNumbers, presentActors.keys,
+            photos.length(), native.interiorFrames, settings.frames, inherited, ::local)
         val sections = snapshot.optJSONObject("prompt_sections")
         fun section(name: String) = if (sections != null && sections.has(name)) sections.text(name) else ""
         val prompt = buildString {
@@ -214,6 +224,7 @@ object DirectorH3WireRequest {
                 String.format(java.util.Locale.ROOT, "%.2f", settings.frames.toDouble() / settings.fps)
             ).append(" seconds.\n")
             append(native.prompt.replaceFirst("[Shot 1]", "[Shot ${index + 1}]"))
+            if (sceneGuidance.text.isNotBlank()) append("\n").append(sceneGuidance.text)
             notes.forEachIndexed { i, note ->
                 if (note.isNotBlank()) append("\nAt local frame ${native.interiorFrames[i]}: $note")
             }
@@ -225,7 +236,196 @@ object DirectorH3WireRequest {
         }
         val wire = encode(native.copy(shotIndex = index + 1, prompt = prompt), settings, outputPath)
         if (photos.length() != 0) wire.put("director_identities", photos)
-        return PreparedLiveShot(project, id, revision, snapshot, verified.toMap(), wire)
+        return PreparedLiveShot(project, id, revision, snapshot, verified.toMap(), wire,
+            sceneGuidance.references, sceneGuidance.warnings)
+    }
+
+    private data class SceneGuidance(val text: String, val references: List<StudioReference>,
+                                     val warnings: List<String>)
+    private data class State(val frame: Int, val scene: JSONObject)
+    private data class Candidate(val role: String, val alias: String, val label: String)
+
+    /**
+     * Resolve the exact visible objects and environment for this leased shot.
+     * Primary identities keep their existing slots. Independent context
+     * pictures occupy only the remaining ABI114/115 reference slots; other
+     * assets remain in the package and in the authored visual/timed guides.
+     */
+    private fun sceneGuidance(shot: JSONObject, refs: JSONObject, subjects: Map<String, Int>,
+                              presentActors: Set<String>, identities: Int, interior: List<Int>,
+                              frames: Int, inherited: Boolean, local: (String) -> File): SceneGuidance {
+        fun rows(scene: JSONObject): List<JSONObject> {
+            val items = scene.getJSONArray("items")
+            return (0 until items.length()).map { items.getJSONObject(it) }
+        }
+        fun label(item: JSONObject): String = item.optString("label", item.optString("preset", "object"))
+            .replace(Regex("[\r\n<>]"), " ").take(100).ifBlank { "object" }
+        fun visible(item: JSONObject): Boolean = item.optString("kind") != "prop" ||
+            item.optJSONObject("prop_style")?.optBoolean("visible", true) != false
+        fun image(alias: String): Boolean = alias.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in
+            setOf("png", "jpg", "jpeg", "webp")
+        fun vec(item: JSONObject, key: String): List<Double>? {
+            val a = item.optJSONArray(key) ?: return null
+            if (a.length() != 3) return null
+            val v = (0..2).map { (a.opt(it) as? Number)?.toDouble() ?: return null }
+            return v.takeIf { it.all { n -> n.isFinite() } }
+        }
+        fun deg(x: Double): Double = ((x + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
+        val keys = shot.getJSONArray("keyframes")
+        val states = listOf(State(0, shot.getJSONObject("start"))) +
+            interior.mapIndexed { i, frame -> State(frame, keys.getJSONObject(i).getJSONObject("scene")) } +
+            State(frames - 1, shot.getJSONObject("end"))
+        val objectLabels = linkedMapOf<String, String>()
+        for (state in states) for (item in rows(state.scene)) {
+            if (item.optString("kind") == "prop") {
+                val id = item.getString("id")
+                if (id !in objectLabels) objectLabels[id] = "O${objectLabels.size + 1} (${label(item)})"
+            }
+        }
+        fun name(item: JSONObject) = if (item.optString("kind") == "actor")
+            "S${subjects.getValue(item.getString("id"))}" else objectLabels.getValue(item.getString("id"))
+        val notes = mutableListOf<String>()
+        val warnings = linkedSetOf<String>()
+        val environment = linkedMapOf<String, MutableList<Int>>()
+        val props = linkedMapOf<Pair<String, String>, MutableList<Int>>()
+        val propViews = linkedMapOf<Triple<String,String,String>, MutableList<Int>>()
+        val attached = mutableSetOf<String>()
+        val geometry = mutableSetOf<String>()
+        var jointConstraints = false
+        var previous: State? = null
+        var priorInventory: List<String>? = null
+        for (state in states) {
+            val items = rows(state.scene)
+            val active = items.filter(::visible)
+            if (active.any { it.has("grip") || it.has("wearable") || it.has("joint_pins") ||
+                    (it.optJSONObject("locked_joints")?.length() ?: 0) > 0 ||
+                    it.optJSONObject("support")?.optBoolean("locked") == true }) jointConstraints = true
+            val inventory = active.map(::name)
+            if (priorInventory != inventory) {
+                notes += "Local frame ${state.frame}: authored visible cast and objects: " +
+                    (inventory.joinToString(", ").ifBlank { "empty scene" }) +
+                    ". Do not add duplicate subjects or objects."
+            }
+            priorInventory = inventory
+            val bg = state.scene.optString("background")
+            if (bg.isNotEmpty() && image(bg))
+                environment.getOrPut(bg) { mutableListOf() }.add(state.frame)
+            for (item in active.filter { it.optString("kind") == "prop" }) {
+                val id = item.getString("id")
+                val alias = item.optString("reference").ifBlank { item.optString("asset") }
+                if (image(alias)) props.getOrPut(id to alias) { mutableListOf() }.add(state.frame)
+                val views = item.optJSONObject("photo_views")
+                for (view in listOf("left","right","back")) {
+                    val source = views?.optString(view).orEmpty()
+                    if (image(source) && source != alias)
+                        propViews.getOrPut(Triple(id,view,source)) { mutableListOf() }.add(state.frame)
+                }
+                if (item.has("grip") || item.has("wearable")) attached.add(id)
+                if (item.optString("asset").endsWith(".glb",true)) geometry.add(name(item))
+            }
+            val camera = state.scene.optJSONObject("shot_camera")
+            val track = camera?.optJSONArray("track")
+            val tracked = (0 until (track?.length() ?: 0)).mapNotNull { i ->
+                subjects[track!!.optString(i)]?.let { "S$it" }
+            }
+            val old = previous
+            if (old != null) {
+                val before = rows(old.scene).associateBy { it.getString("id") }
+                val oldCamera = old.scene.optJSONObject("shot_camera")
+                val yaw = oldCamera?.let { vec(it,"rotation") }?.get(1)?.let { Math.toRadians(it) } ?: 0.0
+                for (item in active) {
+                    val oldItem = before[item.getString("id")] ?: continue
+                    if (!visible(oldItem) || item.has("grip") || item.has("wearable") ||
+                        item.has("drawer_binding") || oldItem.has("grip") || oldItem.has("wearable") ||
+                        oldItem.has("drawer_binding")) continue
+                    val p = vec(item,"position")
+                    val q = vec(oldItem,"position")
+                    if (p != null && q != null) {
+                        val dx = p[0] - q[0]; val dy = p[1] - q[1]; val dz = p[2] - q[2]
+                        val right = dx * kotlin.math.cos(yaw) - dz * kotlin.math.sin(yaw)
+                        val depth = dx * kotlin.math.sin(yaw) + dz * kotlin.math.cos(yaw)
+                        val direction = listOfNotNull(
+                            if (kotlin.math.abs(right) > .025) if (right > 0) "frame-right" else "frame-left" else null,
+                            if (kotlin.math.abs(dy) > .025) if (dy > 0) "up" else "down" else null,
+                            if (kotlin.math.abs(depth) > .025) if (depth > 0) "toward the preceding camera" else "away from it" else null)
+                        if (direction.isNotEmpty()) notes += "By local frame ${state.frame}, ${name(item)} moves ${direction.joinToString(", ")} to the position in the guide."
+                    }
+                    val r = vec(item,"rotation")
+                    val s = vec(oldItem,"rotation")
+                    if (r != null && s != null && r.indices.any { kotlin.math.abs(deg(r[it]-s[it])) > 3 })
+                        notes += "By local frame ${state.frame}, ${name(item)} reaches the orientation shown in the guide."
+                }
+                if (camera != null && oldCamera != null) {
+                    val newFov = camera.optDouble("fov", Double.NaN)
+                    val oldFov = oldCamera.optDouble("fov", Double.NaN)
+                    val positionChanged = vec(camera,"position") != vec(oldCamera,"position")
+                    val rotationChanged = vec(camera,"rotation") != vec(oldCamera,"rotation")
+                    if (positionChanged || rotationChanged || kotlin.math.abs(newFov-oldFov) > .5) {
+                        val zoom = if (newFov < oldFov-.5) " Narrow the field of view." else
+                            if (newFov > oldFov+.5) " Widen the field of view." else ""
+                        notes += "By local frame ${state.frame}, move the camera smoothly to the authored guide framing.$zoom"
+                    }
+                }
+            }
+            if (tracked.isNotEmpty() && (old == null ||
+                    old.scene.optJSONObject("shot_camera")?.optJSONArray("track")?.toString() != track.toString()))
+                notes += "Local frame ${state.frame}: camera tracks ${tracked.joinToString(" and ")}; preserve their intended framing."
+            previous = state
+        }
+        // Prioritize the photographs of objects the actors handle or wear,
+        // then the setting and other visible objects. Never use a hidden
+        // object's photo as a new independent scene subject.
+        val candidates = mutableListOf<Candidate>()
+        fun propCandidate(entry: Map.Entry<Pair<String,String>,MutableList<Int>>) =
+            Candidate("prop", entry.key.second,
+                "${objectLabels.getValue(entry.key.first)}; visible at guide frames ${entry.value.joinToString()}")
+        candidates += props.entries.filter { it.key.first in attached }.map(::propCandidate)
+        candidates += environment.map { (alias, at) ->
+            Candidate("environment", alias, "setting at guide frames ${at.joinToString()}")
+        }
+        candidates += props.entries.filter { it.key.first !in attached }.map(::propCandidate)
+        if (inherited) candidates += Candidate("opening_pose", shot.getString("start_guide"), "authored frame-zero pose for this continuous shot")
+        val chars = refs.getJSONArray("characters")
+        for (i in 0 until chars.length()) {
+            val actor = chars.getJSONObject(i)
+            if (actor.getString("id") !in presentActors) continue
+            if (actor.optString("scan_asset").endsWith(".glb",true)) geometry.add("S${i+1} reconstructed actor")
+            val views = actor.optJSONObject("photo_views") ?: continue
+            val primary = actor.optString("reference")
+            for (view in listOf("face","left","right","back")) {
+                val alias = views.optString(view)
+                if (image(alias) && alias != primary)
+                    candidates += Candidate("actor_view",alias,"S${i+1} $view view of the same identity")
+            }
+        }
+        candidates += propViews.map { (key, at) ->
+            Candidate("prop", key.third, "${objectLabels.getValue(key.first)} ${key.second} view of the same object; visible at guide frames ${at.joinToString()}")
+        }
+        // The existing no-identity route reserves Picture 1 for composition.
+        val available = 4 - maxOf(1, identities)
+        val selected = mutableListOf<StudioReference>()
+        for (candidate in candidates.distinct()) {
+            if (selected.size >= available) {
+                warnings += "${candidate.label}: guide/text only (four independent H3 picture slots are occupied)."
+                continue
+            }
+            val encoded = try { identityPhoto(local(candidate.alias)) }
+                catch (ex: Exception) {
+                    warnings += "${candidate.label}: guide/text only (unsupported independent reference image)."
+                    continue
+                }
+            selected += StudioReference(candidate.role,candidate.label,encoded)
+        }
+        if (geometry.isNotEmpty())
+            warnings += "3D models ${geometry.joinToString()} are represented by the authored scene guides; native H3 does not import GLB geometry."
+        if (jointConstraints)
+            warnings += "Joint locks, grip, wearable and support poses are visual/text guidance; the H3 sampler does not simulate or enforce joints."
+        val renderOnly = shot.optJSONObject("movement_plan")?.optJSONArray("render_only")
+        for (i in 0 until (renderOnly?.length() ?: 0))
+            warnings += "Director render-only instruction (retained in the action text): ${renderOnly!!.getString(i)}"
+        if (notes.isNotEmpty())
+            notes.add(0, "Authored visual continuity (local video frames; Director's original 0–55 design positions are normalized to this duration):")
+        return SceneGuidance(notes.joinToString("\n"), selected, warnings.toList())
     }
 
     // Identity photos originate from Samsung Gallery and may be JPEG or WebP,

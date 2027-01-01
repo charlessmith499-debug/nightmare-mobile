@@ -115,8 +115,26 @@ func _run():
     assert(editor.items.size()==previous_count+1 and picker.requested.size()==4)
     var item=editor._find(editor.selected_id)
     assert(item.preset=="Custom" and item.asset.ends_with(".glb"))
+    assert(item.reference==paths.front and item.photo_views==paths)
     assert(absf((item.node.global_transform*editor._mesh_bounds(item.node)).position.y)<.001)
+    var id=item.id
     assert(editor.restore_snapshot(editor.snapshot()))
+    assert(editor._find(id).photo_views==paths)
+    editor._select(id)
+    editor.duplicate_selected()
+    assert(editor._find(editor.selected_id).photo_views==paths)
+    # The saved object remains a full multi-view reference on the same
+    # immutable media/scene-package path used by the real shot dispatch.
+    var state=editor.snapshot()
+    var authored={"start":state,"end":state,"keyframes":[]}
+    var queued={"type":"SHOT_READY","project_id":"views_test","shot_id":"shot_0001","revision":1,
+        "shot":authored,"references":{"characters":[]},"previous_ending_frames":[]}
+    var Media=preload("res://director_media_transfer.gd")
+    assert(Media.stage_package(queued,authored,[],editor.EXCHANGE_OUTGOING.path_join("media")))
+    var sources=[]
+    for asset in queued.media_manifest.assets:sources.append_array(asset.sources)
+    for role in paths:assert(paths[role] in sources)
+    assert(item.asset in sources)
     editor.wifi_direct=null
     for path in mask_paths.values():DirAccess.remove_absolute(path)
     print("DIRECTOR_FOUR_VIEW_IMPORT_ROUNDTRIP_PASSED")

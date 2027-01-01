@@ -223,11 +223,19 @@ func _editor_integration(photo: Image,mask: Image,depth: Image,atlas: Image) -> 
     assert(editor.items.size()==count+1)
     var obj: Dictionary=editor._find(editor.selected_id)
     assert(obj.preset=="Custom" and obj.asset.ends_with(".glb"))
+    assert(not obj.reference.is_empty() and FileAccess.file_exists(obj.reference))
+    assert(FileAccess.get_sha256(obj.reference)==FileAccess.get_sha256(picker.analysis_path))
     assert(is_equal_approx(obj.node.scale.x,.5))
     assert(absf((obj.node.global_transform*editor._mesh_bounds(obj.node)).position.y)<.001)
     var collider=obj.node.find_children("*","CollisionShape3D",true,false)[0] as CollisionShape3D
     assert(collider.shape is ConcavePolygonShape3D)
+    var source_ref=obj.reference
+    var object_id=obj.id
     assert(editor.restore_snapshot(editor.snapshot()))
+    assert(editor._find(object_id).reference==source_ref)
+    editor._select(object_id)
+    editor.duplicate_selected()
+    assert(editor._find(editor.selected_id).reference==source_ref)
     for temporary in [atlas_file,m_path,d_path]:DirAccess.remove_absolute(temporary)
     editor.queue_free()
     print("DIRECTOR_PHOTO_EDITOR_INTEGRATION_PASSED")

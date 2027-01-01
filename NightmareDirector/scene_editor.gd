@@ -1795,6 +1795,8 @@ func duplicate_selected():
         new_item.support_marker=q.support_marker.duplicate(true)
         _refresh_items()
     if q.kind=="prop":
+        new_item.reference=q.get("reference","")
+        if q.has("photo_views"):new_item.photo_views=q.photo_views.duplicate(true)
         for field in ["interaction","drawer","prop_style"]:
             if q.has(field):new_item[field]=q[field].duplicate(true)
         _apply_prop_style(new_item)
@@ -2688,7 +2690,7 @@ func snapshot() -> Dictionary:
         if i.kind=="actor" and i.has("joint_pins") and not i.joint_pins.is_empty():rows.back()["joint_pins"]=i.joint_pins.duplicate(true)
         if i.kind=="actor" and i.has("face"):rows.back()["face"]=i.face.duplicate(true)
         if i.kind=="actor" and i.has("photo_points"):rows.back()["photo_points"]=i.photo_points.duplicate()
-        if i.kind=="actor" and i.has("photo_views"):rows.back()["photo_views"]=i.photo_views.duplicate(true)
+        if i.has("photo_views"):rows.back()["photo_views"]=i.photo_views.duplicate(true)
         if i.kind=="actor" and i.has("scan_asset"):rows.back()["scan_asset"]=i.scan_asset
         if i.kind=="actor" and i.has("wardrobe"):rows.back()["wardrobe"]=i.wardrobe.duplicate(true)
         if i.kind=="actor" and i.has("appearance_fit"):rows.back()["appearance_fit"]=i.appearance_fit.duplicate(true)
@@ -3507,7 +3509,7 @@ func _poll_object_volume() -> void:
         DirAccess.remove_absolute(temporary)
         _message("Cannot align these four silhouettes. Retake level, uncropped photographs of the same object.")
         return
-    _install_reconstructed_object(temporary,true)
+    _install_reconstructed_object(temporary,true,job.views.front,job.views)
 
 func _character_photos_chosen(paths: Array,target: String,requested_project: String,target_instance: int) -> void:
     var item=_find(target)
@@ -3825,9 +3827,9 @@ func _finish_object_analysis(job: Dictionary,result: Dictionary) -> void:
         _message("No usable 3D shape found. Try a clear single-object photo with visible depth.")
         DirAccess.remove_absolute(temporary)
         return
-    _install_reconstructed_object(temporary,false)
+    _install_reconstructed_object(temporary,false,job.path,{"front":job.path})
 
-func _install_reconstructed_object(temporary: String,multi: bool) -> void:
+func _install_reconstructed_object(temporary: String,multi: bool,reference: String,views: Dictionary) -> void:
     var asset=_copy_asset(temporary,"glb")
     DirAccess.remove_absolute(temporary)
     if asset.is_empty():
@@ -3838,6 +3840,10 @@ func _install_reconstructed_object(temporary: String,multi: bool) -> void:
         _message("Reconstructed mesh could not be loaded.")
         return
     var imported=_find(id)
+    # Keep the original visual identity of the object separate from its GLB.
+    # The existing snapshot, asset manifest and backup map retain this path.
+    imported.reference=reference
+    imported.photo_views=views.duplicate(true)
     imported.node.scale=Vector3.ONE*.5
     _ground_prop(imported)
     _select(id)
