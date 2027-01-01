@@ -1673,11 +1673,13 @@ func _apply_fields(component: String,axis: int=-1):
             if not marker.is_empty():
                 q.grip.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
                 if q.get("interaction",{}).get("region")=="hand":q.interaction.rotation=q.grip.rotation.duplicate()
+                elif q.has("interaction"):q.interaction.hand_rotation=q.grip.rotation.duplicate()
     elif q.has("wearable"):
         var w=q.wearable
         var marker=ContactPose.body_marker(_rig(_find(w.actor_id)),w.region)
         if not marker.is_empty():
             w.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
+            if q.get("interaction",{}).get("region")==w.region:q.interaction.rotation=w.rotation.duplicate()
             w.scale_ratio=q.node.scale.x/_find(w.actor_id).node.scale.x
     elif ContactPose.locked_support(support):
         var prop=_find(support.id)
@@ -2377,7 +2379,7 @@ func _try_drop_hand_grip(prop_id: String,screen: Variant=null) -> bool:
     var prop=_find(prop_id)
     if prop.get("kind")!="prop" or prop.preset not in ContactPose.HANDHELD or ContactPose.bound(prop):return false
     if _support_marker_in_use(prop_id) or _has_world_pin_dependency(prop):return false
-    var setup=_object_interaction(prop)
+    var setup=_hand_setup(prop)
     var anchor=ContactPose.point(setup.anchor)
     var best=1.0
     var best_actor=""
@@ -2396,7 +2398,7 @@ func _try_drop_hand_grip(prop_id: String,screen: Variant=null) -> bool:
                 distance=minf(distance,camera.unproject_position(hand.transform.origin).distance_to(screen)/26.0)
             if distance<best:best=distance;best_actor=actor.id;best_side=side
     if best_actor.is_empty():return false
-    if not attach_hand_grip(best_actor,prop_id,best_side,setup.anchor,setup.rotation if prop.has("interaction") and setup.region=="hand" else []):return false
+    if not attach_hand_grip(best_actor,prop_id,best_side,setup.anchor,setup.rotation if prop.has("interaction") else []):return false
     _message("Object attached to "+best_side+" hand. Use Release hand grip to detach.")
     return true
 
@@ -4486,12 +4488,18 @@ func _object_interaction(prop: Dictionary) -> Dictionary:
     var anchor=Vector3.ZERO if region!="hand" else ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node))
     return {"region":region,"anchor":ContactPose.point_array(anchor),"rotation":[0,0,0,1]}
 
+func _hand_setup(prop: Dictionary) -> Dictionary:
+    var setup=_object_interaction(prop)
+    if setup.region=="hand":return setup
+    return {"anchor":setup.get("hand_anchor",ContactPose.point_array(ContactPose.default_grip(prop.preset,_mesh_bounds(prop.node)))),"rotation":setup.get("hand_rotation",[0,0,0,1])}
+
 func set_object_interaction(id: String,label: String,setup: Dictionary) -> bool:
     var prop=_find(id)
     if prop.get("kind")!="prop" or label.strip_edges().is_empty() or not ContactPose.valid_interaction(setup):return false
     if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(setup.anchor)):return false
     if prop.get("grip",{}).has("secondary") and (setup.get("anchor")!=prop.interaction.get("anchor") or setup.get("rotation")!=prop.interaction.get("rotation")):return false
     if setup.has("second_anchor") and not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(setup.second_anchor)):return false
+    if setup.has("hand_anchor") and not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(setup.hand_anchor)):return false
     prop.label=label.strip_edges()
     prop.interaction=setup.duplicate(true)
     _refresh_items()
@@ -4582,6 +4590,15 @@ func attach_wearable(actor_id: String,id: String,region: String,anchor: Array,of
     if not _mesh_bounds(prop.node).grow(.03).has_point(ContactPose.point(anchor)) or _support_marker_in_use(id) or _has_world_pin_dependency(prop):return false
     var marker=ContactPose.body_marker(_rig(actor),region)
     if marker.is_empty():return false
+    var setup=_object_interaction(prop).duplicate(true)
+    if setup.region=="hand":
+        setup.hand_anchor=setup.anchor.duplicate()
+        setup.hand_rotation=setup.rotation.duplicate()
+    setup.region=region
+    setup.anchor=anchor.duplicate()
+    setup.rotation=rotation.duplicate()
+    setup.fit_offset=offset.duplicate()
+    prop.interaction=setup
     _detach_prop(prop)
     prop.wearable={"actor_id":actor_id,"region":region,"anchor":anchor.duplicate(),"offset":offset.duplicate(),"rotation":rotation.duplicate(),"scale_ratio":prop.node.scale.x/actor.node.scale.x}
     _refresh_context_controls()
@@ -4614,7 +4631,7 @@ func _try_drop_wearable(id: String,screen: Vector2) -> bool:
         var distance=camera.unproject_position(marker.transform.origin).distance_to(screen)
         if distance<best:best=distance;actor_id=actor.id
     if actor_id.is_empty():return false
-    if not attach_wearable(actor_id,id,setup.region,setup.anchor,[0,0,0],setup.rotation):return false
+    if not attach_wearable(actor_id,id,setup.region,setup.anchor,setup.get("fit_offset",[0,0,0]),setup.rotation):return false
     _message(prop.label+" attached to "+setup.region+".")
     return true
 
@@ -4651,7 +4668,7 @@ func _edit_object_contact() -> void:
     for i in range(3):
         var field=_spin(layout,"Relative rotation "+["X","Y","Z"][i],-180,180,1)
         field.value=angles[i];rotation_fields.append(field)
-    var offset=ContactPose.point(prop.get("wearable",{}).get("offset",[0,0,0]))
+    var offset=ContactPose.point(prop.get("wearable",{}).get("offset",setup.get("fit_offset",[0,0,0])))
     for i in range(3):
         var field=_spin(layout,"Wearable fit offset "+["X","Y","Z"][i],-2,2,.005)
         field.value=offset[i];offset_fields.append(field)
@@ -4673,7 +4690,9 @@ func _edit_object_contact() -> void:
         if item.is_empty():error.text="This object is no longer in the current scene.";return false
         var q=Basis.from_euler(Vector3(rotation_fields[0].value,rotation_fields[1].value,rotation_fields[2].value)*PI/180.0).get_rotation_quaternion()
         var spec={"region":regions[role.selected],"anchor":[anchor_fields[0].value,anchor_fields[1].value,anchor_fields[2].value],"rotation":[q.x,q.y,q.z,q.w]}
-        if item.get("interaction",{}).has("second_anchor"):spec.second_anchor=item.interaction.second_anchor.duplicate()
+        for field in ["second_anchor","hand_anchor","hand_rotation"]:
+            if item.get("interaction",{}).has(field):spec[field]=item.interaction[field].duplicate()
+        if spec.region!="hand":spec.fit_offset=[offset_fields[0].value,offset_fields[1].value,offset_fields[2].value]
         if not visible.button_pressed and _support_marker_in_use(id):error.text="Release the actor's support before hiding it.";return false
         if not set_object_interaction(id,title.text,spec):error.text="Enter a name and a marker inside the object.";return false
         var revised={"color":tint.color.to_html(false),"roughness":roughness.value,"visible":visible.button_pressed}
@@ -4705,16 +4724,21 @@ func _edit_object_contact() -> void:
         var side=OptionButton.new()
         side.add_item("Right hand");side.add_item("Left hand")
         layout.add_child(side)
-        _button(layout,"Pick up / hand off / wear",func():
+        _button(layout,"Pick up / hand off",func():
             if actors.selected<0 or not apply.call():return
             var actor_id=str(actors.get_item_metadata(actors.selected))
+            var spec=_hand_setup(_find(id))
+            if not attach_hand_grip(actor_id,id,"right" if side.selected==0 else "left",spec.anchor,spec.rotation,true):
+                error.text="Grip blocked: check hand availability, rig or existing support.";return
+            save_scene();dialog.queue_free()
+        )
+        _button(layout,"Wear on selected actor",func():
+            if actors.selected<0 or not apply.call():return
             var spec=_object_interaction(_find(id))
-            var ok=false
-            if spec.region=="hand":
-                ok=attach_hand_grip(actor_id,id,"right" if side.selected==0 else "left",spec.anchor,spec.rotation,true)
-            else:
-                ok=attach_wearable(actor_id,id,spec.region,spec.anchor,[offset_fields[0].value,offset_fields[1].value,offset_fields[2].value],spec.rotation)
-            if not ok:error.text="Contact blocked: check hand availability, rig or existing support.";return
+            if spec.region=="hand":error.text="Select a body attachment region first.";return
+            var actor_id=str(actors.get_item_metadata(actors.selected))
+            if not attach_wearable(actor_id,id,spec.region,spec.anchor,spec.get("fit_offset",[0,0,0]),spec.rotation):
+                error.text="Attachment blocked: check body landmark and existing support.";return
             save_scene();dialog.queue_free()
         )
         if prop.has("grip"):
@@ -4819,7 +4843,12 @@ func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Arra
     setup.rotation=grip_rotation.duplicate(true)
     # A wearable keeps its authored body anchor/orientation while being
     # briefly held; changing ownership must not overwrite its fit settings.
-    if setup.region=="hand":prop.interaction=setup
+    if setup.region!="hand":
+        # Keep the body marker and fit, recording a separate handheld grip.
+        setup=_object_interaction(prop).duplicate(true)
+        setup.hand_anchor=anchor.duplicate(true)
+        setup.hand_rotation=grip_rotation.duplicate(true)
+    prop.interaction=setup
     var original_fingers=ContactPose.close_fingers(_rig(actor),side)
     prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":grip_rotation}
     if not original_fingers.is_empty():prop.grip["finger_rest"]=original_fingers
@@ -4950,12 +4979,12 @@ func _edit_grip() -> void:
         var side=ContactPose.HANDS[hand.selected]
         var marker=ContactPose.hand_marker(_rig(_find(actor_id)),side)
         if marker.is_empty():return
-        var relative=prop.grip.rotation if prop.has("grip") and prop.grip.hand==side else (_object_interaction(prop).rotation if prop.has("interaction") else ContactPose.relative_rotation(marker.transform.basis,prop.node.global_basis))
+        var relative=prop.grip.rotation if prop.has("grip") and prop.grip.hand==side else (_hand_setup(prop).rotation if prop.has("interaction") else ContactPose.relative_rotation(marker.transform.basis,prop.node.global_basis))
         var euler=Basis(ContactPose.rotation(relative)).get_euler()*180.0/PI
         for i in range(3):angles[i].value=euler[i]
     var refresh=func(index: int):
         var prop=choices[index]
-        var anchor=ContactPose.point(prop.grip.anchor) if prop.has("grip") else ContactPose.point(_object_interaction(prop).anchor)
+        var anchor=ContactPose.point(prop.grip.anchor) if prop.has("grip") else ContactPose.point(_hand_setup(prop).anchor)
         if prop.has("grip"):hand.select(ContactPose.HANDS.find(prop.grip.hand))
         fields[0].value=anchor.x
         fields[1].value=anchor.y
@@ -5366,7 +5395,7 @@ func _reach_prop(actor: Dictionary,prop: Dictionary,side: String,hold: bool) -> 
     if side not in ContactPose.HANDS:return false
     for other in items:
         if other.has("grip") and ContactPose.hand_used(other.grip,actor.id,side):return false
-    var anchor=ContactPose.point(_object_interaction(prop).anchor)
+    var anchor=ContactPose.point(_hand_setup(prop).anchor)
     var before=_bone_snapshot(actor)
     if not _reach_target(actor,side,prop.node.to_global(anchor)):return false
     if hold and not attach_hand_grip(actor.id,prop.id,side,ContactPose.point_array(anchor)):

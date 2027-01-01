@@ -78,7 +78,7 @@ static func bound(prop: Dictionary) -> bool:
     return prop.has("grip") or prop.has("wearable") or prop.has("drawer_binding")
 
 static func valid_interaction(v: Variant) -> bool:
-    return v is Dictionary and v.get("region") in ["hand"]+REGIONS and valid_point(v.get("anchor")) and valid_rotation(v.get("rotation")) and (not v.has("second_anchor") or valid_point(v.second_anchor))
+    return v is Dictionary and v.get("region") in ["hand"]+REGIONS and valid_point(v.get("anchor")) and valid_rotation(v.get("rotation")) and (not v.has("second_anchor") or valid_point(v.second_anchor)) and (not v.has("fit_offset") or valid_point(v.fit_offset)) and (not v.has("hand_anchor") or valid_point(v.hand_anchor)) and (not v.has("hand_rotation") or valid_rotation(v.hand_rotation))
 
 static func valid_style(v: Variant) -> bool:
     return v is Dictionary and v.get("visible") is bool and v.get("color") is String and Color.html_is_valid(v.color) and _number(v.get("roughness"),1.0) and float(v.roughness)>=0
