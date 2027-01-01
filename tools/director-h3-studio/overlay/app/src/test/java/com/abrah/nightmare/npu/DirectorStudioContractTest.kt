@@ -110,11 +110,14 @@ class DirectorStudioContractTest {
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class H3DirectorStudioPixelsTest {
     private fun png(rgb: Int): String {
-        val image=java.awt.image.BufferedImage(256,256,java.awt.image.BufferedImage.TYPE_INT_RGB)
-        val pixels=IntArray(256*256) { rgb }
-        image.setRGB(0,0,256,256,pixels,0,256)
+        val bitmap=android.graphics.Bitmap.createBitmap(256,256,android.graphics.Bitmap.Config.ARGB_8888)
         val out=java.io.ByteArrayOutputStream()
-        check(javax.imageio.ImageIO.write(image,"png",out))
+        try {
+            bitmap.eraseColor(rgb or 0xff000000.toInt())
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out))
+        } finally {
+            bitmap.recycle()
+        }
         return java.util.Base64.getEncoder().encodeToString(out.toByteArray())
     }
 
