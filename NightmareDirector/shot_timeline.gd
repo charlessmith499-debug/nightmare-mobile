@@ -29,7 +29,7 @@ static func valid_shot_camera(scene: Variant) -> bool:
         if not shot.track is Array or shot.track.is_empty() or not scene.get("items") is Array:return false
         var actors={}
         for item in scene.items:
-            if item is Dictionary and item.get("kind")=="actor":actors[item.get("id")]=true
+            if item is Dictionary and item.get("kind") in ["actor","prop"]:actors[item.get("id")]=true
         for id in shot.track:
             if not id is String or not actors.has(id):return false
             actors.erase(id)
@@ -103,6 +103,44 @@ func get_keyframe(i: int,frame: int) -> Dictionary:
     for k in shots[i].keyframes:
         if int(k.frame)==frame:return k
     return {}
+# Only fill untouched draft captures; a manually saved end (even identical
+# to the start), keyframe, guide or prior generated plan is protected.
+func can_generate_movement(i: int) -> bool:
+    if i<0 or i>=shots.size():return false
+    var shot=shots[i]
+    return shot.keyframes.is_empty() and shot.end_guide.is_empty() and shot.start==shot.end and not shot.get("end_authored",false) and not shot.has("movement_plan")
+
+func plan_generated_movement(i: int,samples: Array,skipped: Array=[]) -> Dictionary:
+    if not can_generate_movement(i):return {"error":"Existing authored poses are protected."}
+    if samples.is_empty() or samples.size()>3:return {"error":"A shot supports at most three new timed poses including the ending pose."}
+    var replacement=shots.duplicate(true)
+    var shot=replacement[i]
+    var last=0
+    for sample in samples:
+        if not sample is Dictionary or not sample.get("frame") is int or sample.frame<=last or sample.frame>55 or not sample.get("scene") is Dictionary or not valid_capture(sample.scene) or not sample.get("note") is String:return {"error":"Invalid generated pose."}
+        last=sample.frame
+        if sample.frame==55:
+            shot.end=sample.scene.duplicate(true)
+            shot.end_guide=""
+        else:shot.keyframes.append({"frame":sample.frame,"scene":sample.scene.duplicate(true),"guide":"","note":sample.note})
+    if last!=55:return {"error":"Generated poses must include the ending state."}
+    shot.movement_plan={"render_only":skipped.duplicate(),"end_note":str(samples.back().note)}
+    var affected: Array[int]=[i]
+    # Inherit only through untouched drafts. At the first edited continuous
+    # shot change its required inherited start, preserving every manual end
+    # and intermediate key; explicit cuts are independent.
+    for j in range(i+1,replacement.size()):
+        var next=replacement[j]
+        if next.transition=="cut":break
+        var pristine=can_generate_movement(j)
+        next.start=replacement[j-1].end.duplicate(true)
+        next.start_guide=""
+        affected.append(j)
+        if not pristine:break
+        next.end=next.start.duplicate(true)
+        next.end_guide=""
+    return {"shots":replacement,"affected":affected}
+
 func to_dict() -> Dictionary:
     var saved={"schema":1,"shots":shots.duplicate(true),"music":music,"original_pasted_text":original_pasted_text,"prompt_sections":prompt_sections.duplicate(true),"summary":summary,"ambience":ambience}
     if not actor_order.is_empty():saved.actor_order=actor_order.duplicate()
@@ -134,6 +172,12 @@ func from_dict(data: Dictionary) -> bool:
         if copy.has("dialogue_lines"):
             if not _dialogue_shape_valid(copy.dialogue_lines):return false
             if copy.dialogue_lines.is_empty():copy.erase("dialogue_lines")
+        if copy.has("end_authored") and not copy.end_authored is bool:return false
+        if copy.has("movement_plan"):
+            if not copy.movement_plan is Dictionary or not copy.movement_plan.get("render_only") is Array:return false
+            for entry in copy.movement_plan.render_only:
+                if not entry is String:return false
+            if copy.movement_plan.has("end_note") and not copy.movement_plan.end_note is String:return false
         copy["transition"]=copy.get("transition","continuous")
         copy["keyframes"]=copy.get("keyframes",[])
         if copy.transition not in ["continuous","cut"] or not copy.keyframes is Array:return false
@@ -482,7 +526,8 @@ func contact_notes_for_shot(index: int,actor_list: Variant=null) -> String:
                 var w=item.wearable
                 var actor=str(labels.get(w.actor_id,w.actor_id))
                 var prop=str(props.get(item.id,item.id))
-                current["wear:"+item.id]={"id":[w.actor_id,w.region],"hold":actor+" wears "+prop+" attached to the "+w.region+"; retain its fit","release":actor+" removes "+prop+" from the "+w.region}
+                var region=ContactPose.region_label(w.region)
+                current["wear:"+item.id]={"id":[w.actor_id,w.region],"hold":actor+" wears "+prop+" attached to the "+region+"; retain its fit","release":actor+" removes "+prop+" from the "+region}
             elif item.has("drawer_binding"):
                 var parent=str(props.get(item.drawer_binding.parent_id,item.drawer_binding.parent_id))
                 var prop=str(props.get(item.id,item.id))
@@ -507,16 +552,69 @@ func contact_notes_for_shot(index: int,actor_list: Variant=null) -> String:
         prior=current
     return "\n".join(notes)
 
+# Translate saved, editable states to the existing action string. H3 owns
+# interpolation, gait, contact transitions and rendering, not the editor.
+func movement_notes_for_shot(index: int,actor_list: Variant=null) -> String:
+    if index<0 or index>=shots.size():return ""
+    var shot=shots[index]
+    if not shot.has("movement_plan"):return ""
+    var labels={}
+    for actor in shot_speakers(index,actor_list):labels[actor.actor_id]=actor.code+" ("+actor.name+")"
+    var states=[]
+    for key in shot.keyframes:states.append({"scene":key.scene,"at":"Guide frame %d of 55" % int(key.frame),"note":key.note})
+    states.append({"scene":shot.end,"at":"Ending pose","note":shot.movement_plan.get("end_note","")})
+    var previous=shot.start
+    var notes: Array[String]=[]
+    for state in states:
+        if not state.note.strip_edges().is_empty():notes.append(state.at+": "+state.note+".")
+        var prior={}
+        for item in previous.items:prior[item.id]=item
+        for item in state.scene.items:
+            if not prior.has(item.id):continue
+            var before=prior[item.id]
+            # Attached objects follow the already-authored contact, not a
+            # second independent travel command.
+            if item.kind=="prop" and ContactPose.bound(item):continue
+            if not ContactPose.valid_point(item.get("position")) or not ContactPose.valid_point(before.get("position")):continue
+            var delta=ContactPose.point(item.position)-ContactPose.point(before.position)
+            var label=str(labels.get(item.id,item.get("label",item.id)))
+            if delta.length()>.025:
+                var parts: Array[String]=[]
+                var camera_basis=Basis.from_euler(ContactPose.point(previous.get("shot_camera",{}).get("rotation",[0,0,0]))*PI/180.0)
+                var right=Vector3(camera_basis.x.x,0,camera_basis.x.z).normalized()
+                var toward=Vector3(-right.z,0,right.x)
+                var horizontal=delta.dot(right)
+                var depth=delta.dot(toward)
+                if absf(horizontal)>.025:parts.append("%.2f m toward frame %s" % [absf(horizontal),"right" if horizontal>0 else "left"])
+                if absf(delta.y)>.025:parts.append("%.2f m %s" % [absf(delta.y),"up" if delta.y>0 else "down"])
+                if absf(depth)>.025:parts.append("%.2f m %s the preceding camera" % [absf(depth),"toward" if depth>0 else "away from"])
+                notes.append(state.at+": "+label+" reaches the authored position ("+", ".join(parts)+" from the previous pose).")
+            if item.kind=="actor" and item.has("rotation") and before.has("rotation"):
+                var turn=wrapf(float(item.rotation[1])-float(before.rotation[1]),-180,180)
+                if absf(turn)>3:notes.append(state.at+": "+label+" turns %.0f° %s to the authored facing." % [absf(turn),"right" if turn>0 else "left"])
+        var cam=state.scene.get("shot_camera",{})
+        var old=previous.get("shot_camera",{})
+        if not cam.is_empty() and not old.is_empty():
+            var distance=ContactPose.point(cam.position).distance_to(ContactPose.point(old.position))
+            var angle=Basis.from_euler(ContactPose.point(cam.rotation)*PI/180.0).get_rotation_quaternion().angle_to(Basis.from_euler(ContactPose.point(old.rotation)*PI/180.0).get_rotation_quaternion())
+            if distance>.025 or angle>.035 or absf(float(cam.fov)-float(old.fov))>.5 or cam.get("track",[])!=old.get("track",[]):
+                notes.append(state.at+": interpolate the authored camera position, orientation and %.0f° field of view; maintain intended framing." % float(cam.fov))
+        previous=state.scene
+    return "
+".join(notes)
+
 func action_for_shot(index: int,actor_list: Variant=null) -> String:
     if index<0 or index>=shots.size():return ""
     var face=face_notes_for_shot(index,actor_list)
     var contact=contact_notes_for_shot(index,actor_list)
     var wardrobe=wardrobe_notes_for_shot(index,actor_list)
-    if face.is_empty() and contact.is_empty() and wardrobe.is_empty():return shots[index].action
+    var movement=movement_notes_for_shot(index,actor_list)
+    if face.is_empty() and contact.is_empty() and wardrobe.is_empty() and movement.is_empty():return shots[index].action
     var action=shots[index].action.strip_edges()
     if not face.is_empty():action+="\n\nFacial movement, in order:\n"+face
     if not contact.is_empty():action+="\n\nObject contact, in order:\n"+contact
     if not wardrobe.is_empty():action+="\n\nClothing changes, in order:\n"+wardrobe
+    if not movement.is_empty():action+="\n\nAuthored movement targets (H3 renders the transitions):\n"+movement
     return action.strip_edges()
 
 # Only the render/bridge representation compiles dialogue and facial intent

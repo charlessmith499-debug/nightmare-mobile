@@ -30,6 +30,8 @@ const AnatomyDisplay=preload("res://anatomy_display.gd")
 const PoseText = preload("res://pose_text_scope.gd")
 const ShotTextParser = preload("res://shot_text_parser.gd")
 const ChoreographyPlan = preload("res://choreography_plan.gd")
+const MovementPlan = preload("res://movement_plan.gd")
+var staging_movement=false
 const H3PromptImport = preload("res://h3_prompt_import.gd")
 const PhoneWorkflow=preload("res://phone_workflow.gd")
 const ShotScheduler = preload("res://shot_scheduler.gd")
@@ -1617,6 +1619,7 @@ func _select(id: String):
         for i in range(items.size()):
             if items[i].id==id:item_menu.select(i);break
         if is_instance_valid(name_field):name_field.text=q.get("subject","") if q.kind=="actor" else q.label
+        for field in positions:field.step=.001 if q.has("wearable") else .05
         positions[0].value=q.node.position.x
         positions[1].value=q.node.position.y
         positions[2].value=q.node.position.z
@@ -1655,6 +1658,10 @@ func _apply_fields(component: String,axis: int=-1):
         var position: Vector3=q.node.position
         position[axis]=positions[axis].value
         q.node.position=position
+    elif component=="position" and q.has("wearable"):
+        var position: Vector3=q.node.position
+        position[axis]=positions[axis].value
+        q.node.position=position
     elif component=="rotation":
         var angles: Vector3=q.node.rotation_degrees
         angles[axis]=rotation_boxes[axis].value
@@ -1681,6 +1688,9 @@ func _apply_fields(component: String,axis: int=-1):
             w.rotation=ContactPose.relative_rotation(marker.transform.basis,q.node.global_basis)
             if q.get("interaction",{}).get("region")==w.region:q.interaction.rotation=w.rotation.duplicate()
             w.scale_ratio=q.node.scale.x/_find(w.actor_id).node.scale.x
+            if component=="position":
+                w.offset=ContactPose.point_array(marker.transform.affine_inverse()*q.node.to_global(ContactPose.point(w.anchor)))
+                if q.get("interaction",{}).get("region")==w.region:q.interaction.fit_offset=w.offset.duplicate()
     elif ContactPose.locked_support(support):
         var prop=_find(support.id)
         if not prop.is_empty():support.rotation=ContactPose.relative_rotation(prop.node.global_basis,q.node.global_basis)
@@ -1812,7 +1822,11 @@ func _update_tracking() -> void:
     var center=Vector3.ZERO
     var count=0
     for item in items:
-        if item.kind!="actor" or item.id not in tracked_subjects:continue
+        if item.id not in tracked_subjects:continue
+        if item.kind=="prop":
+            center+=item.node.to_global(_mesh_bounds(item.node).get_center())
+            count+=1
+            continue
         var rig=_rig(item)
         var chest=ContactPose.bone(rig,"Spine2")
         if chest>=0:
@@ -2781,6 +2795,7 @@ func restore_snapshot(data: Dictionary, restore_editor_view: bool=true) -> bool:
     return true
 
 func save_scene() -> bool:
+    if staging_movement:return true
     _commit_fields()
     var payload=JSON.stringify({"schema":3,"project_id":project_id,"scene":snapshot(),"timeline":timeline.to_dict(),"soundtrack":soundtrack_path}, "  ")
     var tmp=SAVE_FILE+".tmp"
@@ -4610,8 +4625,8 @@ func _detach_prop(prop: Dictionary) -> void:
         var grip=prop.grip
         var actor=_find(grip.actor_id)
         if actor.get("kind")=="actor":
-            ContactPose.restore_fingers(_rig(actor),grip.get("finger_rest",{}))
-            ContactPose.restore_fingers(_rig(actor),grip.get("secondary",{}).get("finger_rest",{}))
+            ContactPose.release_fingers(_rig(actor),grip,actor.get("locked_joints",{}))
+            ContactPose.release_fingers(_rig(actor),grip.get("secondary",{}),actor.get("locked_joints",{}))
         prop.erase("grip")
     prop.erase("wearable")
     prop.erase("drawer_binding")
@@ -4632,7 +4647,7 @@ func _try_drop_wearable(id: String,screen: Vector2) -> bool:
         if distance<best:best=distance;actor_id=actor.id
     if actor_id.is_empty():return false
     if not attach_wearable(actor_id,id,setup.region,setup.anchor,setup.get("fit_offset",[0,0,0]),setup.rotation):return false
-    _message(prop.label+" attached to "+setup.region+".")
+    _message(prop.label+" attached to "+ContactPose.region_label(setup.region)+".")
     return true
 
 # One object settings dialog for both imported and built-in props.
@@ -4651,11 +4666,38 @@ func _edit_object_contact() -> void:
     var title=LineEdit.new()
     title.name="ObjectName";title.text=prop.label;title.placeholder_text="Object name"
     layout.add_child(title)
+    var actors=OptionButton.new()
+    actors.name="ObjectActor"
+    var preferred=str(prop.get("wearable",prop.get("grip",{})).get("actor_id",""))
+    for item in items:
+        if item.kind=="actor":
+            actors.add_item(item.label)
+            actors.set_item_metadata(actors.item_count-1,item.id)
+            if item.id==preferred:actors.select(actors.item_count-1)
+    if prop.preset in ContactPose.HANDHELD:layout.add_child(actors)
+    else:actors.queue_free()
     var role=OptionButton.new()
     role.name="AttachmentRegion"
-    var regions=["hand"]+ContactPose.REGIONS
-    for region in regions:role.add_item(region.capitalize())
-    role.select(regions.find(setup.region))
+    role.fit_to_longest_item=false
+    role.clip_text=true
+    var populate=func(wanted: String):
+        role.clear()
+        var regions=["hand"]+ContactPose.REGIONS
+        if is_instance_valid(actors) and actors.selected>=0:
+            var actor=_find(str(actors.get_item_metadata(actors.selected)))
+            regions.append_array(ContactPose.joint_regions(_rig(actor)))
+        for region in regions:
+            role.add_item(ContactPose.region_label(region).capitalize())
+            role.set_item_metadata(role.item_count-1,region)
+        if wanted not in regions:
+            role.add_item(ContactPose.region_label(wanted).capitalize()+" (not on selected rig)")
+            role.set_item_metadata(role.item_count-1,wanted)
+            role.set_item_disabled(role.item_count-1,true)
+        for i in range(role.item_count):
+            if role.get_item_metadata(i)==wanted:role.select(i);break
+    populate.call(setup.region)
+    if prop.preset in ContactPose.HANDHELD:
+        actors.item_selected.connect(func(_index):populate.call(str(role.get_item_metadata(role.selected))))
     layout.add_child(role)
     var anchor_fields=[]
     var rotation_fields=[]
@@ -4670,7 +4712,7 @@ func _edit_object_contact() -> void:
         field.value=angles[i];rotation_fields.append(field)
     var offset=ContactPose.point(prop.get("wearable",{}).get("offset",setup.get("fit_offset",[0,0,0])))
     for i in range(3):
-        var field=_spin(layout,"Wearable fit offset "+["X","Y","Z"][i],-2,2,.005)
+        var field=_spin(layout,"Wearable fit offset "+["X","Y","Z"][i],-2,2,.001)
         field.value=offset[i];offset_fields.append(field)
     var style=prop.get("prop_style",{"color":"ffffff","roughness":.75,"visible":true})
     var tint=ColorPickerButton.new()
@@ -4689,7 +4731,7 @@ func _edit_object_contact() -> void:
         var item=current.call()
         if item.is_empty():error.text="This object is no longer in the current scene.";return false
         var q=Basis.from_euler(Vector3(rotation_fields[0].value,rotation_fields[1].value,rotation_fields[2].value)*PI/180.0).get_rotation_quaternion()
-        var spec={"region":regions[role.selected],"anchor":[anchor_fields[0].value,anchor_fields[1].value,anchor_fields[2].value],"rotation":[q.x,q.y,q.z,q.w]}
+        var spec={"region":str(role.get_item_metadata(role.selected)),"anchor":[anchor_fields[0].value,anchor_fields[1].value,anchor_fields[2].value],"rotation":[q.x,q.y,q.z,q.w]}
         for field in ["second_anchor","hand_anchor","hand_rotation"]:
             if item.get("interaction",{}).has(field):spec[field]=item.interaction[field].duplicate()
         if spec.region!="hand":spec.fit_offset=[offset_fields[0].value,offset_fields[1].value,offset_fields[2].value]
@@ -4714,13 +4756,6 @@ func _edit_object_contact() -> void:
             if not current.call().is_empty():set_drawer_opening(id,value/100.0);save_scene()
         )
     elif prop.preset in ContactPose.HANDHELD:
-        var actors=OptionButton.new()
-        actors.name="ObjectActor"
-        for item in items:
-            if item.kind=="actor":
-                actors.add_item(item.label)
-                actors.set_item_metadata(actors.item_count-1,item.id)
-        layout.add_child(actors)
         var side=OptionButton.new()
         side.add_item("Right hand");side.add_item("Left hand")
         layout.add_child(side)
@@ -4739,6 +4774,19 @@ func _edit_object_contact() -> void:
             var actor_id=str(actors.get_item_metadata(actors.selected))
             if not attach_wearable(actor_id,id,spec.region,spec.anchor,spec.get("fit_offset",[0,0,0]),spec.rotation):
                 error.text="Attachment blocked: check body landmark and existing support.";return
+            save_scene();dialog.queue_free()
+        )
+        _button(layout,"Attach at current placement",func():
+            if actors.selected<0 or not apply.call():return
+            var object=_find(id)
+            var actor_id=str(actors.get_item_metadata(actors.selected))
+            var spec=_object_interaction(object)
+            var marker=ContactPose.body_marker(_rig(_find(actor_id)),spec.region)
+            if marker.is_empty():error.text="Select a joint on the chosen actor.";return
+            var fit_at_position=ContactPose.point_array(marker.transform.affine_inverse()*object.node.to_global(ContactPose.point(spec.anchor)))
+            var rotation=ContactPose.relative_rotation(marker.transform.basis,object.node.global_basis)
+            if ContactPose.point(fit_at_position).length()>2.0:error.text="Move the object closer to the selected joint first.";return
+            if not attach_wearable(actor_id,id,spec.region,spec.anchor,fit_at_position,rotation):error.text="Cannot attach at the current placement.";return
             save_scene();dialog.queue_free()
         )
         if prop.has("grip"):
@@ -4849,9 +4897,11 @@ func attach_hand_grip(actor_id: String,prop_id: String,side: String,anchor: Arra
         setup.hand_anchor=anchor.duplicate(true)
         setup.hand_rotation=grip_rotation.duplicate(true)
     prop.interaction=setup
-    var original_fingers=ContactPose.close_fingers(_rig(actor),side)
+    var original_fingers={} if not actor.get("joint_pins",{}).is_empty() else ContactPose.close_fingers(_rig(actor),side,.65,actor.get("locked_joints",{}))
     prop.grip={"actor_id":actor_id,"hand":side,"anchor":anchor.duplicate(true),"rotation":grip_rotation}
-    if not original_fingers.is_empty():prop.grip["finger_rest"]=original_fingers
+    if not original_fingers.is_empty():
+        prop.grip["finger_rest"]=original_fingers
+        prop.grip["finger_pose"]=ContactPose.finger_pose(_rig(actor),original_fingers)
     _refresh_items()
     _sync_contacts()
     return true
@@ -4867,11 +4917,11 @@ func attach_secondary_grip(id: String,anchor: Array) -> bool:
         if other.id!=id and other.has("grip") and ContactPose.hand_used(other.grip,actor.id,side):return false
     var before=_bone_snapshot(actor)
     var rig=_rig(actor)
-    var rest=ContactPose.close_fingers(rig,side)
+    var rest=ContactPose.close_fingers(rig,side,.65,actor.get("locked_joints",{}))
     if not _reach_target(actor,side,prop.node.to_global(ContactPose.point(anchor))):
         _apply_bones(actor,before)
         return false
-    prop.grip.secondary={"hand":side,"anchor":anchor.duplicate(),"finger_rest":rest}
+    prop.grip.secondary={"hand":side,"anchor":anchor.duplicate(),"finger_rest":rest,"finger_pose":ContactPose.finger_pose(rig,rest)}
     var spec=_object_interaction(prop).duplicate(true)
     spec.second_anchor=anchor.duplicate()
     prop.interaction=spec
@@ -4882,7 +4932,7 @@ func attach_secondary_grip(id: String,anchor: Array) -> bool:
 func release_secondary_grip(id: String) -> bool:
     var prop=_find(id)
     if not prop.get("grip",{}).has("secondary"):return false
-    ContactPose.restore_fingers(_rig(_find(prop.grip.actor_id)),prop.grip.secondary.get("finger_rest",{}))
+    ContactPose.release_fingers(_rig(_find(prop.grip.actor_id)),prop.grip.secondary,_find(prop.grip.actor_id).get("locked_joints",{}))
     prop.grip.erase("secondary")
     prop.erase("_two_hand_pose")
     return true
@@ -5231,6 +5281,355 @@ func _pose_actor_scope() -> Array:
         if item.kind!="actor" or recorded.has(item.id):continue
         actors.append({"id":item.id,"code":"S"+str(actors.size()+1),"subject":item.get("subject",""),"label":item.label,"preset":item.preset})
     return actors
+
+# Movement planning uses the actual editable stage as a temporary workspace.
+# It never writes the project during preview, changes the original prompt,
+# calls the renderer, or invents movement for unsupported prose.
+func _movement_rows() -> Array:
+    var rows=_pose_actor_scope()
+    var result=[]
+    for actor in rows:
+        if _find(actor.id).get("kind")=="actor":
+            actor.kind="actor";result.append(actor)
+    for item in items:
+        if item.kind=="prop":result.append({"id":item.id,"kind":"prop","label":item.label,"preset":item.preset})
+    return result
+
+func _movement_center(item: Dictionary) -> Vector3:
+    if item.kind=="prop":return item.node.to_global(_mesh_bounds(item.node).get_center())
+    var rig=_rig(item)
+    var chest=ContactPose.bone(rig,"Spine2")
+    return rig.to_global(rig.get_bone_global_pose(chest).origin) if chest>=0 else item.node.to_global(Vector3(0,1,0))
+
+func _movement_target(text: String,kind: String="",exclude: String="") -> Dictionary:
+    var rows=_movement_rows()
+    if not kind.is_empty():rows=rows.filter(func(row):return row.kind==kind)
+    return _find(MovementPlan.target(text,rows,exclude))
+
+func _camera_movement(text: String) -> bool:
+    var target=_movement_target(text)
+    if MovementPlan.match_text("^(?:track|tracks|follow|follows)\\b",text)!=null:
+        if target.is_empty() and not (text.contains("both") or text.contains("group")):return false
+        tracked_subjects=[]
+        if not target.is_empty():tracked_subjects.append(target.id)
+        else:
+            for actor in items:
+                if actor.kind=="actor":tracked_subjects.append(actor.id)
+        _update_tracking()
+        return not tracked_subjects.is_empty()
+    if MovementPlan.match_text("^(?:look at|aim at|frame|point at)\\b",text)!=null and not target.is_empty():
+        tracked_subjects.clear()
+        if render_camera.global_position.distance_to(_movement_center(target))<.01:return false
+        render_camera.look_at(_movement_center(target),Vector3.UP)
+        return true
+    var angular=MovementPlan.match_text("^(pan|tilt|roll|orbit|zoom)(?:s)?\\s+(left|right|up|down|in|out|clockwise|counterclockwise)(?:\\s+([0-9]+(?:\\.[0-9]+)?)(?:\\s*(?:degrees?|°))?)?",text)
+    if angular!=null:
+        var op=angular.get_string(1)
+        var dir=angular.get_string(2)
+        var amount=15.0 if angular.get_string(3).is_empty() else float(angular.get_string(3))
+        if amount<=0 or amount>180:return false
+        if op=="orbit":
+            if target.is_empty() or dir not in ["left","right"]:return false
+            var center=_movement_center(target)
+            var r=render_camera.global_position-center
+            if r.length()<.05:return false
+            tracked_subjects.clear()
+            render_camera.global_position=center+r.rotated(Vector3.UP,deg_to_rad(amount*(1 if dir=="left" else -1)))
+            render_camera.look_at(center,Vector3.UP)
+            return true
+        if op=="zoom":
+            if dir not in ["in","out"]:return false
+            render_camera.fov=clampf(render_camera.fov+amount*(1 if dir=="out" else -1),10,120)
+            return true
+        var axis=Vector3.ZERO
+        var sign_value=1.0
+        if op=="pan" and dir in ["left","right"]:axis=Vector3.UP;sign_value=1 if dir=="left" else -1
+        elif op=="tilt" and dir in ["up","down"]:axis=Vector3.RIGHT;sign_value=1 if dir=="up" else -1
+        elif op=="roll" and dir in ["clockwise","counterclockwise","left","right"]:axis=Vector3.FORWARD;sign_value=1 if dir in ["clockwise","right"] else -1
+        else:return false
+        tracked_subjects.clear()
+        render_camera.rotate_object_local(axis,deg_to_rad(amount*sign_value))
+        return true
+    var linear=MovementPlan.match_text("^(dolly|crane|truck)(?:s)?\\s+(in|out|forward|back|backward|up|down|left|right)(?:\\s+([0-9]+(?:\\.[0-9]+)?)(?:\\s*(?:m|meters?))?)?",text)
+    if linear==null:return false
+    var dir=linear.get_string(2)
+    var distance=.5 if linear.get_string(3).is_empty() else float(linear.get_string(3))
+    if distance<=0 or distance>10:return false
+    var basis=render_camera.global_basis.orthonormalized()
+    var directions={"in":-basis.z,"forward":-basis.z,"out":basis.z,"back":basis.z,"backward":basis.z,"up":Vector3.UP,"down":Vector3.DOWN,"left":-basis.x,"right":basis.x}
+    render_camera.global_position+=directions[dir]*distance
+    return true
+
+func _movement_region(text: String,actor: Dictionary) -> String:
+    var words=PoseText.words(text)
+    # Prefer an explicit finger name over wrist/hand shorthand.
+    for side in ["left","right"]:
+        for finger in ["thumb","index","middle","ring","pinky"]:
+            if words.contains(" "+side+" "+finger+" finger "):
+                var segment=3 if words.contains(" tip ") else (2 if words.contains(" middle joint ") else 1)
+                var region=ContactPose.joint_region(side+"Hand"+finger+str(segment))
+                if not ContactPose.body_marker(_rig(actor),region).is_empty():return region
+    for region in ContactPose.REGIONS:
+        if words.contains(PoseText.words(region)):return region
+    for region in ContactPose.joint_regions(_rig(actor)):
+        if words.contains(PoseText.words(ContactPose.region_label(region))):return region
+    return ""
+
+func _actor_movement(actor: Dictionary,text: String) -> bool:
+    var root_locked=ContactPose.locked_support(actor.get("support",{})) or _has_world_pin_dependency(actor)
+    var words=PoseText.words(text)
+    var target=_movement_target(text,"",actor.id)
+    var walk=MovementPlan.match_text("^(?:walk|walks|move|moves|step|steps|approach|approaches|run|runs)\\b",text)
+    if walk!=null:
+        if root_locked:return false
+        var p=actor.node.global_position
+        var facing=actor.node.global_basis.orthonormalized()
+        var relative=MovementPlan.match_text("\\b(forward|backward|back|left|right)(?:\\s+([0-9]+(?:\\.[0-9]+)?)(?:\\s*(?:m|meters?))?)?\\s*$",text)
+        if not target.is_empty():
+            var d=_movement_center(target)-p;d.y=0
+            var clearance=.65
+            if target.kind=="prop":
+                var bounds=target.node.global_transform*_mesh_bounds(target.node)
+                clearance=maxf(.45,maxf(bounds.size.x,bounds.size.z)*.5+.25)
+            if d.length()<=clearance:return false
+            actor.node.global_position=p+d.normalized()*(d.length()-clearance)
+            actor.node.rotation.y=atan2(d.x,d.z)
+        elif relative!=null:
+            var dir=relative.get_string(1)
+            var distance=.5 if relative.get_string(2).is_empty() else float(relative.get_string(2))
+            if distance<=0 or distance>10:return false
+            var dirs={"forward":facing.z,"backward":-facing.z,"back":-facing.z,"left":-facing.x,"right":facing.x}
+            var d: Vector3=dirs[dir];d.y=0
+            actor.node.global_position=p+d.normalized()*distance
+        else:return false
+        return true
+    if MovementPlan.match_text("^(face|faces|turn toward|turns toward|turn to face|turns to face)\\b",text)!=null:
+        if root_locked:return false
+        var goal=render_camera.global_position if words.contains(" camera ") else (_movement_center(target) if not target.is_empty() else Vector3.INF)
+        if not goal.is_finite():return false
+        var d=goal-actor.node.global_position;d.y=0
+        if d.length()<.02:return false
+        actor.node.rotation.y=atan2(d.x,d.z)
+        return true
+    var turn=MovementPlan.match_text("^(?:turn|turns|rotate|rotates)\\s+(left|right)(?:\\s+([0-9]+(?:\\.[0-9]+)?)(?:\\s*(?:degrees?|°))?)?\\s*$",text)
+    if turn!=null:
+        if root_locked:return false
+        var amount=90.0 if turn.get_string(2).is_empty() else float(turn.get_string(2))
+        if amount<=0 or amount>180:return false # intermediate keys needed for full turns
+        actor.node.rotation.y+=deg_to_rad(amount*(1 if turn.get_string(1)=="right" else -1))
+        return true
+    var prop=_movement_target(text,"prop")
+    var hand="left" if words.contains(" left hand ") else ("right" if words.contains(" right hand ") else "")
+    if MovementPlan.match_text("^(?:reach|reaches|pick up|picks up|grab|grabs|grasp|grasps|hold|holds)\\b",text)!=null:
+        if prop.is_empty() or hand.is_empty():return false
+        if text.begins_with("hold"):
+            var spec=_hand_setup(prop)
+            return attach_hand_grip(actor.id,prop.id,hand,spec.anchor,spec.rotation)
+        if not actor.get("joint_pins",{}).is_empty():return false
+        return _reach_prop(actor,prop,hand,not text.begins_with("reach"))
+    if MovementPlan.match_text("^(?:raise|raises|lift|lifts)\\b",text)!=null and not prop.is_empty():
+        if prop.get("grip",{}).get("actor_id")!=actor.id or not actor.get("joint_pins",{}).is_empty():return false
+        var side: String=prop.grip.hand
+        var rig=_rig(actor)
+        var marker=ContactPose.hand_marker(rig,side)
+        var arm=ContactPose.bone(rig,side.capitalize()+"Arm")
+        if marker.is_empty() or arm<0:return false
+        var shoulder=rig.to_global(rig.get_bone_global_pose(arm).origin)
+        var hand_position: Vector3=marker.transform.origin
+        var goal=hand_position+Vector3.UP*.20*actor.node.scale.x
+        if words.contains(" above head "):
+            var head=ContactPose.bone(rig,"Head")
+            if head>=0:goal.y=rig.to_global(rig.get_bone_global_pose(head).origin).y+.08
+        elif words.contains(" chest ") or words.contains(" shoulder "):goal.y=shoulder.y
+        return _reach_target(actor,side,goal)
+    if MovementPlan.match_text("^(?:release|releases|drop|drops|remove|removes)\\b",text)!=null:
+        if prop.is_empty():return false
+        var owner=prop.get("grip",prop.get("wearable",{})).get("actor_id","")
+        if owner!=actor.id:return false
+        _detach_prop(prop)
+        return true
+    if MovementPlan.match_text("^(?:hand off|hands off|hand|hands|give|gives|pass|passes)\\b",text)!=null:
+        if prop.is_empty() or prop.get("grip",{}).get("actor_id")!=actor.id or hand.is_empty():return false
+        var recipient=_movement_target(text,"actor",actor.id)
+        if recipient.is_empty():return false
+        var spec=_hand_setup(prop)
+        return attach_hand_grip(recipient.id,prop.id,hand,spec.anchor,spec.rotation,true)
+    if MovementPlan.match_text("^(?:wear|wears|attach|attaches|put on|puts on)\\b",text)!=null:
+        if prop.is_empty():return false
+        var spec=_object_interaction(prop)
+        var region=_movement_region(text,actor)
+        if region.is_empty():region=spec.region
+        if region=="hand":return false
+        return attach_wearable(actor.id,prop.id,region,spec.anchor,spec.get("fit_offset",[0,0,0]),spec.rotation)
+    # Use the already-tested pose authoring controls for body and face.
+    # No guessed mechanics for e.g. a drawer, handle, appliance or vehicle.
+    if MovementPlan.match_text("^(?:raise|raises|lift|lifts|extend|extends|stretch|spread|bend|bends|flex|straighten|stand|stands|kneel|kneels|sit|sits|lie|lies|smile|smiles|open mouth|close mouth|change facial expression)\\b",text)==null:return false
+    if not FacePose.instruction(text,actor.get("face",{})).is_empty():
+        return _set_actor_face(actor,FacePose.instruction(text,actor.get("face",{})))
+    var before=_bone_snapshot(actor)
+    var before_root: Transform3D=actor.node.global_transform
+    var before_support=actor.get("support",{}).duplicate(true)
+    _apply_pose_instruction(actor,text)
+    return before!=_bone_snapshot(actor) or not before_root.is_equal_approx(actor.node.global_transform) or before_support!=actor.get("support",{})
+
+func preview_movement_poses(index: int,default_actor: String="") -> Dictionary:
+    if capturing or guide_batch_active or staging_movement or index not in _editable_guide_shots():return {"error":"Select an editable, undelivered shot."}
+    if not timeline.can_generate_movement(index):return {"error":"This shot already has authored poses. Load or edit them manually; generation never replaces them."}
+    var original=snapshot()
+    var shot=timeline.shots[index]
+    var states=[]
+    var skipped: Array[String]=[]
+    var last_prop={}
+    staging_movement=true
+    if not restore_snapshot(shot.start,false):
+        staging_movement=false
+        restore_snapshot(original)
+        return {"error":"Could not load the shot's authored start."}
+    var actor_rows=_movement_rows().filter(func(row):return row.kind=="actor")
+    for clause in MovementPlan.clauses(shot.action,shot.camera,actor_rows,default_actor):
+        if clause.has("error"):
+            skipped.append(clause.raw+" — "+clause.error);continue
+        var before=snapshot()
+        var ok=false
+        if clause.get("camera",false):ok=_camera_movement(clause.text)
+        else:
+            var actor=_find(clause.actor_id)
+            if actor.get("kind")=="actor":
+                var command: String=clause.text
+                var named=_movement_target(command,"prop")
+                if not named.is_empty():last_prop[actor.id]=named.id
+                elif last_prop.has(actor.id) and MovementPlan.match_text("\\bit\\b",command)!=null:
+                    var remembered=_find(last_prop[actor.id])
+                    if not remembered.is_empty():
+                        var pronoun=RegEx.new();pronoun.compile("\\bit\\b")
+                        if command.begins_with("pick it up") or command.begins_with("picks it up"):
+                            command=command.replace("picks it up","pick up it").replace("pick it up","pick up it")
+                        command=pronoun.sub(command,str(remembered.label).to_lower(),true)
+                ok=_actor_movement(actor,command)
+                if ok and last_prop.has(actor.id):
+                    var owned=_find(last_prop[actor.id])
+                    var owner_id=str(owned.get("grip",owned.get("wearable",{})).get("actor_id",""))
+                    if not owner_id.is_empty():last_prop[owner_id]=owned.id
+        _sync_contacts()
+        var after=snapshot()
+        if not ok or not timeline.valid_capture(after) or before.items==after.items and before.get("shot_camera")==after.get("shot_camera"):
+            if before.items!=after.items or before.get("shot_camera")!=after.get("shot_camera"):restore_snapshot(before,false)
+            skipped.append(clause.raw+" — retained for H3 or manual authoring.")
+            continue
+        states.append({"scene":after,"note":clause.raw,"framing":_movement_framing_warnings()})
+    var restored=restore_snapshot(original)
+    staging_movement=false
+    if not restored:return {"error":"Could not restore the original editor scene."}
+    if states.is_empty():return {"error":"No supported pose changes found. Original text and manual poses are unchanged.","skipped":skipped}
+    var samples=MovementPlan.sample(states)
+    var framing: Array[String]=[]
+    for state in states:
+        for issue in state.framing:
+            if issue not in framing:framing.append(issue)
+    return {"samples":samples,"skipped":skipped,"total":states.size(),"framing":framing}
+
+# User-driven in-between pose preview; does not replace any authored key.
+# Reuse the existing preview cancellation / capture path so leaving the
+# shot restores the original live editor scene.
+func _preview_movement_between(mode: String) -> void:
+    if capturing or guide_batch_active or shot_index<0 or shot_index>=timeline.shots.size():return
+    if not spin_preview_base.is_empty() and not spin_preview_context.begins_with("movement|"):
+        _message("Cancel the spin preview first.");return
+    var shot=timeline.shots[shot_index]
+    var frame=int(pose_frame.value)
+    var left={"frame":0,"scene":shot.start}
+    var right={"frame":55,"scene":shot.end}
+    for key in shot.keyframes:
+        if int(key.frame)<=frame:left=key
+        elif int(key.frame)>frame:right=key;break
+    var context="movement|"+str(shot_index)
+    if spin_preview_base.is_empty():
+        spin_preview_base=snapshot()
+        spin_preview_context=context
+    if spin_preview_context!=context:return
+    var t=float(frame-int(left.frame))/float(int(right.frame)-int(left.frame))
+    var state=MovementPlan.interpolate_scene(left.scene,right.scene,t,mode)
+    if not restore_snapshot(state,false):
+        _message("Could not preview the saved poses.");return
+    _message("In-between preview only. Save pose to author this key, or Cancel pose preview to return.")
+
+# Check actual rig landmarks at the authored camera, not invented anatomy
+# or a forced composition. Cropping is a warning, never an automatic edit.
+func _movement_framing_warnings() -> Array[String]:
+    var issues: Array[String]=[]
+    var spec=_render_viewport_spec()
+    var aspect=float(spec.size.x)/maxf(1,float(spec.size.y))
+    var half_v=tan(deg_to_rad(render_camera.fov)*.5)
+    var half_h=half_v*aspect
+    if render_camera.keep_aspect==Camera3D.KEEP_WIDTH:
+        half_h=half_v
+        half_v=half_h/aspect
+    var inverse=render_camera.global_transform.affine_inverse()
+    for actor in items:
+        if actor.kind!="actor" or (not tracked_subjects.is_empty() and actor.id not in tracked_subjects):continue
+        var rig=_rig(actor)
+        if rig==null:continue
+        var outside=false
+        for name in ["Head","LeftHand","RightHand","LeftFoot","RightFoot"]:
+            var bone=ContactPose.bone(rig,name)
+            if bone<0:continue
+            var point=inverse*rig.to_global(rig.get_bone_global_pose(bone).origin)
+            if point.z>=-.01 or absf(point.x)>-point.z*half_h or absf(point.y)>-point.z*half_v:
+                outside=true;break
+        if outside:issues.append(actor.label+" is partly outside the authored camera. Check intended framing.")
+    return issues
+
+func _open_movement_planner() -> void:
+    if not spin_preview_base.is_empty():
+        _message("Cancel or save the current spin preview first.")
+        return
+    _commit_fields()
+    var index=shot_index
+    var project=project_id
+    var original=timeline.to_dict()
+    var planned=preview_movement_poses(index,selected_id)
+    if planned.has("error"):
+        _message(planned.error)
+        return
+    var replacement=timeline.plan_generated_movement(index,planned.samples,planned.skipped)
+    if replacement.has("error"):
+        _message(replacement.error);return
+    for affected in replacement.affected:
+        if affected not in _editable_guide_shots():
+            _message("Movement would change an already delivered continuation. No poses changed.");return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Review generated movement poses"
+    dialog.ok_button_text="Save editable poses"
+    var layout=VBoxContainer.new()
+    var details=Label.new()
+    details.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    var lines: Array[String]=["Approximate pose guides only. H3 renders movement between them."]
+    for sample in planned.samples:lines.append(("End" if sample.frame==55 else "Frame "+str(sample.frame))+": "+sample.note)
+    if not planned.skipped.is_empty():
+        lines.append("Retained in the original H3 instructions (not simulated):")
+        lines.append_array(planned.skipped)
+    if not planned.framing.is_empty():
+        lines.append("Framing review:")
+        lines.append_array(planned.framing)
+    details.text="\n\n".join(lines)
+    layout.add_child(details)
+    _add_scrollable_dialog_body(dialog,layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        _commit_fields()
+        if project_id!=project or shot_index!=index or timeline.to_dict()!=original:
+            _message("Shot changed while reviewing. Generate the preview again.");dialog.queue_free();return
+        for affected in replacement.affected:
+            if affected not in _editable_guide_shots():
+                _message("Shot became immutable. Nothing changed.");dialog.queue_free();return
+        timeline.shots.assign(replacement.shots)
+        _refresh_shots()
+        _load_boundary("end")
+        _message("Saved editable movement poses. Refine any pose, capture updated guides, and keep the original H3 action." if save_scene() else "Poses applied; project save failed.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    _show_scrollable_dialog(dialog)
 
 func _paste_pose_instruction() -> void:
     var item=_find(selected_id)
@@ -5887,12 +6286,18 @@ func _build_shot_ui():
         if i>0:pose_frame.value=int(key_menu.get_item_metadata(i));_load_keyframe()
     )
     _button(pose_row,"Apply text pose",_pose_from_shot_text)
+    _button(pose_row,"Generate movement poses",_open_movement_planner)
+    var easing=OptionButton.new()
+    easing.name="PosePreviewEasing"
+    for label in ["Linear","Ease in","Ease out","Ease in/out","Hold until next pose"]:easing.add_item(label)
+    pose_row.add_child(easing)
+    _button(pose_row,"Preview between saved poses",func(): _preview_movement_between(["linear","ease_in","ease_out","ease_in_out","hold"][easing.selected]))
     spin_out_count=_spin(pose_row,"Spin out",1,8,1)
     spin_out_count.value=4
     spin_return_count=_spin(pose_row,"Spin back",1,8,1)
     spin_return_count.value=4
     _button(pose_row,"Preview spin phase",_preview_spin_phase)
-    _button(pose_row,"Cancel spin preview",_cancel_spin_preview)
+    _button(pose_row,"Cancel pose preview",_cancel_spin_preview)
     _button(pose_row,"Plan spin shots",_plan_spin_shots)
     _button(pose_row,"Check pose guides",_check_pose_guides)
     _button(pose_row,"Render missing guides",_render_missing_pose_guides)
@@ -6220,6 +6625,11 @@ func _capture_boundary(side: String):
     if not timeline.set_boundary(index,side,state,guide):
         _message("Shot boundary was not accepted.")
         return
+    spin_preview_base={}
+    spin_preview_context=""
+    if side=="end":
+        timeline.shots[index].end_authored=true
+        if timeline.shots[index].has("movement_plan"):timeline.shots[index].movement_plan.erase("end_note")
     # Save the complete editable project, not only the generated guide image:
     # a restart must recover the pose, shot order and dialogue together.
     if not save_scene():
@@ -6518,7 +6928,7 @@ func _cancel_spin_preview() -> void:
     spin_preview_base={}
     spin_preview_context=""
     if restore_snapshot(original):
-        _message("Spin preview cancelled. Original scene restored.")
+        _message("Pose preview cancelled. Original scene restored.")
     else:
         _message("Could not restore the original spin preview scene.")
 
@@ -6526,6 +6936,8 @@ func _cancel_spin_preview() -> void:
 ## This is deliberately opt-in: never overwrite existing timeline keyframes.
 ## Lead = selected actor; follower = the other actor in the current scene.
 func _preview_spin_phase() -> void:
+    if spin_preview_context.begins_with("movement|"):
+        _message("Cancel the between-poses preview first.");return
     if shot_index<0 or shot_index>=timeline.shots.size():
         _message("Select a shot before previewing choreography.")
         return
@@ -6579,6 +6991,8 @@ func _preview_spin_phase() -> void:
 ## Generate a continuous shot sequence from the currently selected lead/follower.
 ## Does not send any work to H3 or replace existing shots.
 func _plan_spin_shots() -> void:
+    if spin_preview_context.begins_with("movement|"):
+        _message("Cancel the between-poses preview first.");return
     if guide_batch_active:return
     if capturing:
         _message("Finish the current capture before planning shots.")

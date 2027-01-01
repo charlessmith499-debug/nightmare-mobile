@@ -7,6 +7,7 @@ on:
       - 'NightmareDirector/shot_text_parser.gd'
       - 'NightmareDirector/director_media_transfer.gd'
       - 'NightmareDirector/choreography_plan.gd'
+      - 'NightmareDirector/movement_plan.gd'
       - 'NightmareDirector/h3_prompt_import.gd'
       - 'NightmareDirector/shot_timeline.gd'
       - 'NightmareDirector/facial_pose.gd'
@@ -92,8 +93,16 @@ jobs:
           grep -F DIRECTOR_IMPORTED_SUPPORT_MARKER_REGRESSIONS_PASSED /tmp/director_contacts.log
           grep -F DIRECTOR_CONTACT_LOCK_REGRESSIONS_PASSED /tmp/director_contacts.log
           grep -F DIRECTOR_PRODUCTION_TWO_HAND_GRIP_PASSED /tmp/director_contacts.log
+          grep -F DIRECTOR_ARBITRARY_PRODUCTION_JOINT_ATTACHMENT_PASSED /tmp/director_contacts.log
           grep -F DIRECTOR_PRODUCTION_DRAWER_GRIP_WEARABLE_REGRESSIONS_PASSED /tmp/director_contacts.log
           if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_contacts.log; then exit 1; fi
+      - name: Verify generic movement drafting, camera targets and protected continuity
+        run: |
+          set -euo pipefail
+          timeout 90s ./Godot_v4.4.1-stable_linux.x86_64 --headless --path NightmareDirector --script res://tests/movement_plan_test.gd 2>&1 | tee /tmp/director_movement.log
+          grep -F DIRECTOR_MOVEMENT_PREVIEW_PROTECTION_PASSED /tmp/director_movement.log
+          grep -F DIRECTOR_GENERIC_MOVEMENT_AND_CONTINUITY_PASSED /tmp/director_movement.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|Assertion failed' /tmp/director_movement.log; then exit 1; fi
       - name: Verify actual touch posing, limb coordination, pinned contacts and furniture drops
         run: |
           set -euo pipefail

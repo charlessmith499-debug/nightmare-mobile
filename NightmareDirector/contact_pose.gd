@@ -78,7 +78,7 @@ static func bound(prop: Dictionary) -> bool:
     return prop.has("grip") or prop.has("wearable") or prop.has("drawer_binding")
 
 static func valid_interaction(v: Variant) -> bool:
-    return v is Dictionary and v.get("region") in ["hand"]+REGIONS and valid_point(v.get("anchor")) and valid_rotation(v.get("rotation")) and (not v.has("second_anchor") or valid_point(v.second_anchor)) and (not v.has("fit_offset") or valid_point(v.fit_offset)) and (not v.has("hand_anchor") or valid_point(v.hand_anchor)) and (not v.has("hand_rotation") or valid_rotation(v.hand_rotation))
+    return v is Dictionary and valid_region(v.get("region"),true) and valid_point(v.get("anchor")) and valid_rotation(v.get("rotation")) and (not v.has("second_anchor") or valid_point(v.second_anchor)) and (not v.has("fit_offset") or valid_point(v.fit_offset)) and (not v.has("hand_anchor") or valid_point(v.hand_anchor)) and (not v.has("hand_rotation") or valid_rotation(v.hand_rotation))
 
 static func valid_style(v: Variant) -> bool:
     return v is Dictionary and v.get("visible") is bool and v.get("color") is String and Color.html_is_valid(v.color) and _number(v.get("roughness"),1.0) and float(v.roughness)>=0
@@ -86,14 +86,56 @@ static func valid_style(v: Variant) -> bool:
 static func hand_used(g: Dictionary,actor_id: String,side: String) -> bool:
     return g.get("actor_id")==actor_id and (g.get("hand")==side or g.get("secondary",{}).get("hand")==side)
 
+# Keep the legacy anatomical shortcuts; joint references are actor-rig
+# names, canonicalized across GLTF import/sanitization (not numeric indices).
+static func valid_region(value: Variant,allow_hand: bool=false) -> bool:
+    if not value is String:return false
+    if value in REGIONS or (allow_hand and value=="hand"):return true
+    if not value.begins_with("joint:") or value.length()>166:return false
+    var name=value.trim_prefix("joint:")
+    return not name.is_empty() and name==_canonical(name) and not name.contains(":") and not name.contains("\n") and not name.contains("\r")
+
+static func joint_region(name: String) -> String:
+    return "joint:"+_canonical(name)
+
+static func joint_regions(rig: Skeleton3D) -> Array[String]:
+    var result: Array[String]=[]
+    if rig==null:return result
+    for i in range(rig.get_bone_count()):
+        var region=joint_region(rig.get_bone_name(i))
+        if valid_region(region) and bone(rig,region.trim_prefix("joint:"))==i and region not in result:result.append(region)
+    return result
+
+static func region_label(region: String) -> String:
+    if not region.begins_with("joint:"):return region
+    var name=region.trim_prefix("joint:")
+    for side in ["left","right"]:
+        for finger in ["thumb","index","middle","ring","pinky"]:
+            for segment in range(1,4):
+                if name==side+"hand"+finger+str(segment):
+                    return side+" "+finger+" finger, "+["base","middle","tip"][segment-1]+" joint"
+        var parts={"shoulder":"shoulder","arm":"upper arm","forearm":"elbow","hand":"wrist","upleg":"hip","leg":"knee","foot":"ankle","toebase":"toe"}
+        for part in parts:
+            if name==side+part:return side+" "+parts[part]
+    return {"hips":"pelvis","spine":"lower spine","spine1":"middle spine","spine2":"upper spine","neck":"neck","head":"head"}.get(name,name)
+
+static func _row_has_joint(actor: Dictionary,region: String) -> bool:
+    if not region.begins_with("joint:"):return true
+    var bones=actor.get("bones",{})
+    if not bones is Dictionary:return false
+    var count=0
+    for name in bones:
+        if name is String and joint_region(name)==region:count+=1
+    return count==1
+
 static func body_marker(rig: Skeleton3D,region: String) -> Dictionary:
-    if rig==null or region not in REGIONS:return {}
+    if rig==null or not valid_region(region):return {}
     var names={"head":"Head","neck":"Neck","chest":"Spine2","waist":"Hips","back":"Spine2","left wrist":"LeftHand","right wrist":"RightHand","left ankle":"LeftFoot","right ankle":"RightFoot"}
-    var i=bone(rig,names[region])
+    var i=bone(rig,region.trim_prefix("joint:") if region.begins_with("joint:") else names[region])
     if i<0:return {}
     rig.force_update_all_bone_transforms()
     var t=rig.global_transform*rig.get_bone_global_pose(i)
-    return {"transform":Transform3D(t.basis.orthonormalized(),t.origin)}
+    return {"transform":Transform3D(t.basis.orthonormalized(),t.origin),"bone":rig.get_bone_name(i)}
 
 static func offset_frame(frame: Transform3D,offset: Array) -> Transform3D:
     return Transform3D(frame.basis,frame*point(offset))
@@ -128,7 +170,7 @@ static func valid_scene(scene: Variant) -> bool:
         if item.has("wearable"):
             if item.get("preset") not in HANDHELD:return false
             var w=item.wearable
-            if not w is Dictionary or not w.get("actor_id") is String or w.get("region") not in REGIONS or not valid_point(w.get("anchor")) or not valid_point(w.get("offset")) or not valid_rotation(w.get("rotation")):return false
+            if not w is Dictionary or not w.get("actor_id") is String or not valid_region(w.get("region")) or not valid_point(w.get("anchor")) or not valid_point(w.get("offset")) or not valid_rotation(w.get("rotation")):return false
             if w.has("scale_ratio") and (not _number(w.scale_ratio,1000.0) or float(w.scale_ratio)<=0):return false
         if item.has("drawer_binding"):
             if item.get("preset") not in HANDHELD:return false
@@ -142,7 +184,9 @@ static func valid_scene(scene: Variant) -> bool:
                 if not h is Dictionary or h.get("hand") not in HANDS or h.hand==g.hand or not valid_point(h.get("anchor")):return false
     var hands={}
     for item in scene.items:
-        if item.has("wearable") and rows.get(item.wearable.actor_id,{}).get("kind")!="actor":return false
+        if item.has("wearable"):
+            var owner=rows.get(item.wearable.actor_id,{})
+            if owner.get("kind")!="actor" or not _row_has_joint(owner,item.wearable.region):return false
         if item.has("drawer_binding"):
             var parent=rows.get(item.drawer_binding.parent_id,{})
             if parent.get("preset")!="Nightstand" or parent.get("id")==item.get("id") or bound(parent):return false
@@ -216,14 +260,14 @@ static func hand_marker(rig: Skeleton3D,side: String) -> Dictionary:
 # Curl available finger chains toward the held object. This is an authored
 # grip pose, not a collision solver; missing finger bones remain untouched.
 # Return the original local rotations for lossless release.
-static func close_fingers(rig: Skeleton3D,side: String,angle: float=.65) -> Dictionary:
+static func close_fingers(rig: Skeleton3D,side: String,angle: float=.65,locked: Dictionary={}) -> Dictionary:
     var saved={}
     if rig==null or side not in HANDS:return saved
     var prefix=side.capitalize()+"Hand"
     for finger in ["Thumb","Index","Middle","Ring","Pinky"]:
         for segment in range(1,4):
             var index=bone(rig,prefix+finger+str(segment))
-            if index<0:continue
+            if index<0 or locked.has(rig.get_bone_name(index)):continue
             var original=rig.get_bone_pose_rotation(index)
             saved[rig.get_bone_name(index)]=[original.x,original.y,original.z,original.w]
             var amount=angle*(.65 if finger=="Thumb" else 1.0)*(1.0 if segment==1 else .75)
@@ -237,6 +281,29 @@ static func restore_fingers(rig: Skeleton3D,saved: Dictionary) -> void:
         var index=bone(rig,str(name))
         if index>=0 and valid_rotation(saved[name]):
             rig.set_bone_pose_rotation(index,rotation(saved[name]))
+    rig.force_update_all_bone_transforms()
+
+static func finger_pose(rig: Skeleton3D,saved: Dictionary) -> Dictionary:
+    var result={}
+    if rig==null:return result
+    for name in saved:
+        var index=bone(rig,str(name))
+        if index<0:continue
+        var q=rig.get_bone_pose_rotation(index)
+        result[name]=[q.x,q.y,q.z,q.w]
+    return result
+
+static func release_fingers(rig: Skeleton3D,grip: Dictionary,locked: Dictionary={}) -> void:
+    var saved=grip.get("finger_rest",{})
+    if not saved is Dictionary or rig==null:return
+    var automatic=grip.get("finger_pose",{})
+    for name in saved:
+        if locked.has(name):continue
+        var index=bone(rig,str(name))
+        if index<0 or not valid_rotation(saved[name]):continue
+        if automatic.has(name):
+            if not valid_rotation(automatic[name]) or not rig.get_bone_pose_rotation(index).is_equal_approx(rotation(automatic[name])):continue
+        rig.set_bone_pose_rotation(index,rotation(saved[name]))
     rig.force_update_all_bone_transforms()
 
 static func anchored(marker: Transform3D,offset: Array,anchor: Array,size: float) -> Transform3D:

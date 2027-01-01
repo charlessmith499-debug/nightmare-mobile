@@ -276,6 +276,7 @@ func _test_production_objects() -> void:
     dialog.find_child("ObjectName",true,false).text="Neck scarf"
     dialog.find_child("AttachmentRegion",true,false).select(2)
     dialog.confirmed.emit()
+    await process_frame
     assert(editor._find(wearable).label=="Neck scarf")
     assert(Contact.valid_interaction(editor._find(wearable).interaction))
     setup=editor._find(wearable).interaction.duplicate(true)
@@ -325,6 +326,52 @@ func _test_production_objects() -> void:
     assert(editor._try_drop_hand_grip(candle,editor.camera.unproject_position(hand.transform.origin)))
     _check_grip(editor,candle)
     assert(editor._find(candle).grip.actor_id==woman)
+    # Same imported mesh, arbitrary joint: select the actual ring-finger
+    # base in the production rig, preserve fit through release and restore.
+    var ring_rig=editor._rig(editor._find(woman))
+    var ring_index=Contact.bone(ring_rig,"RightHandRing1")
+    assert(ring_index>=0)
+    var region=Contact.joint_region(ring_rig.get_bone_name(ring_index))
+    assert(region in Contact.joint_regions(ring_rig))
+    assert(Contact.region_label(region)=="right ring finger, base joint")
+    var existing=editor._find(wearable)
+    assert(editor.attach_wearable(woman,wearable,region,existing.interaction.anchor,[0,.008,0],[0,0,0,1]))
+    _check_wearable(editor,wearable)
+    var prior: Vector3=existing.node.global_position
+    ring_rig.set_bone_pose_rotation(ring_index,ring_rig.get_bone_pose_rotation(ring_index)*Quaternion(Vector3.RIGHT,.4))
+    ring_rig.force_update_all_bone_transforms()
+    editor._sync_contacts()
+    _check_wearable(editor,wearable)
+    assert(existing.node.global_position.distance_to(prior)>.0001)
+    var ring_snapshot=editor.snapshot()
+    assert(Contact.valid_scene(ring_snapshot))
+    var ring_timeline=Timeline.new()
+    assert(ring_timeline.append_shot(ring_snapshot,true)==0)
+    assert(ring_timeline.wire_dict().shots[0].action.contains("right ring finger, base joint"))
+    var malformed_joint=ring_snapshot.duplicate(true)
+    for row in malformed_joint.items:
+        if row.id==wearable:row.wearable.region="joint:missingfinger"
+    assert(not Contact.valid_scene(malformed_joint))
+    assert(editor.restore_snapshot(ring_snapshot))
+    _check_wearable(editor,wearable)
+    editor._select(wearable)
+    editor._release_grip()
+    var fit=editor._find(wearable).interaction
+    assert(fit.region==region and fit.fit_offset==[0,.008,0])
+    assert(editor.attach_wearable(woman,wearable,fit.region,fit.anchor,fit.fit_offset,fit.rotation))
+    _check_wearable(editor,wearable)
+    # The real actor's rig, not a list of hand-coded presets, supplies the
+    # selectable joint. Verify the actual attachment settings dialog.
+    editor._select(wearable)
+    editor._edit_object_contact()
+    var ring_dialog: ConfirmationDialog
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if not candidate.is_queued_for_deletion() and candidate.title=="Object settings & attachment":ring_dialog=candidate
+    assert(ring_dialog!=null)
+    var choices=ring_dialog.find_child("AttachmentRegion",true,false)
+    assert(choices.get_item_metadata(choices.selected)==region)
+    ring_dialog.canceled.emit()
+    print("DIRECTOR_ARBITRARY_PRODUCTION_JOINT_ATTACHMENT_PASSED")
     # Two configured handle points on the production skeleton. Moving the
     # primary arm must solve the second arm or reject the conflicting edit.
     editor._select(candle)
