@@ -106,7 +106,9 @@ class DirectorStudioContractTest {
 // Production Android adapter test, using real bitmap scaling/guide packing
 // rather than replacing the native-bound Ops.AvReference records with mocks.
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(sdk = [28], manifest = org.robolectric.annotation.Config.NONE)
+// Match the signed source's targetSdk 35 (minSdk 31) and use its merged
+// resources, as the existing native-graphics Robolectric tests do.
+@org.robolectric.annotation.Config(sdk = [35])
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class H3DirectorStudioPixelsTest {
     private fun png(rgb: Int): String {
