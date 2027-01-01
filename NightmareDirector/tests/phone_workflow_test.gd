@@ -134,6 +134,8 @@ func _run():
     assert(editor.timeline.shots.size()==2)
     var candle_scene=editor.snapshot()
     assert(candle_scene.items.size()==4)
+    assert(candle_scene.studio.get("setting","studio")=="studio" and not candle_scene.background.is_empty())
+    assert(not editor.studio_room.location_set or not editor.studio_room.location_set.visible)
     assert(editor._find("prop_bed").preset=="Bed")
     var woman=editor._find("actor_s1")
     assert(woman.preset=="slim_woman" and woman.subject=="S1")
@@ -222,6 +224,64 @@ func _run():
     assert(editor.timeline.shots[0].start.shot_camera.position==[0.0,2.0,5.0])
     assert(editor.timeline.shots[1].start.items==editor.snapshot().items)
     print("DIRECTOR_DRAFT_REFERENCE_AND_CAMERA_PASSED")
+    # Multiple explicitly cut locations are constructed independently, while
+    # continuous shots inherit the precise preceding end and actor records.
+    editor._new_project()
+    editor.director_bridge.control_state.H3_SETTINGS={"width":384,"height":640,"frames":56,"fps":24.0}
+    var locations="subject_definitions:\nS1: muscular man.\nS2: woman.\nS3: man.\nS4: woman.\nsummary: Four people visit three locations.\ndetailed_description:\n[Shot 1] S1 stands in the bedroom beside the nightstand.\n[Shot 2] S1 enters the dining room.\nTransition: cut\n[Shot 3] S2 approaches S1.\n[Shot 4] Snow-covered Victorian park at night with gas streetlamps and a park bench.\nTransition: cut"
+    assert(editor._apply_master_prompt(locations))
+    assert(editor.timeline.shots.size()==4 and editor.items.size()==6)
+    var bedroom=editor.snapshot()
+    assert(bedroom.studio.setting=="bedroom" and editor.studio_room.location_set.visible)
+    assert(editor.studio_room.location_set.find_child("RoomBackWall",true,false)!=null)
+    assert(not editor.studio_room.walls.visible and not editor.studio_room.guide_floor.visible)
+    assert(editor._find("prop_table").is_empty() and not editor._find("prop_bed").is_empty())
+    # Real actor mesh bounds must lie inside the portrait opening camera.
+    var inv=editor.render_camera.global_transform.affine_inverse()
+    var tangent=tan(deg_to_rad(editor.render_camera.fov*.5))
+    assert(editor.render_camera.position!=Vector3(0,2,5))
+    for item in editor.items:
+        if item.kind!="actor":continue
+        var bounds=item.node.global_transform*editor._mesh_bounds(item.node)
+        for i in range(8):
+            var projected=inv*bounds.get_endpoint(i)
+            assert(projected.z<0 and absf(projected.x)<-projected.z*tangent*.6 and absf(projected.y)<-projected.z*tangent)
+    var dining=editor.timeline.shots[1].start
+    assert(dining.studio.setting=="dining_room" and editor.timeline.shots[1].transition=="cut")
+    assert(editor.timeline.shots[2].start==editor.timeline.shots[1].end)
+    assert(dining.items.slice(0,4)==bedroom.items.slice(0,4))
+    assert(editor.restore_snapshot(dining))
+    assert(not editor._find("prop_table").is_empty() and not editor._find("prop_chair").is_empty() and editor._find("prop_bed").is_empty())
+    var park=editor.timeline.shots[3].start
+    assert(park.studio.setting=="snowy_park_night" and park.items.slice(0,4)==bedroom.items.slice(0,4))
+    assert(editor.restore_snapshot(park))
+    assert(editor.studio_room.location_set.find_child("ParkGround",true,false)!=null)
+    var first_lamp=editor._find("prop_streetlamp_1")
+    var second_lamp=editor._find("prop_streetlamp_2")
+    assert(first_lamp.preset=="Gas streetlamp" and first_lamp.node.position.x<0)
+    assert(second_lamp.preset=="Gas streetlamp" and second_lamp.node.position.x>0)
+    assert(editor._find("prop_park_bench").preset=="Park bench")
+    assert(not editor._find("prop_park_bench").is_empty() and editor._find("prop_table").is_empty())
+    # Manual edit and a new paste cannot erase authored cut boundaries.
+    first_lamp.node.position.x=-5.5
+    var modified=editor.snapshot()
+    assert(editor.timeline.set_boundary(3,"start",modified,""))
+    assert(editor._apply_master_prompt(locations.replace("approaches","greets")))
+    assert(editor.timeline.shots[3].start==modified and editor._find("prop_streetlamp_1").node.position.x==-5.5)
+    var saved_locations=editor._read_saved_project(editor._project_save_path())
+    assert(saved_locations.timeline.shots[0].start.studio.setting=="bedroom")
+    assert(saved_locations.timeline.shots[3].start.studio.setting=="snowy_park_night")
+    var rejected=editor.snapshot()
+    rejected.studio.setting="not_a_real_setting"
+    assert(not editor.restore_snapshot(rejected))
+    assert(editor.studio_options.setting=="snowy_park_night")
+    # A scene with no cast or props can still open with a later explicit
+    # location cut, without silently adding actors.
+    editor._new_project()
+    assert(editor._apply_master_prompt("detailed_description:\n[Shot 1] Fade from darkness.\n[Shot 2] Empty snowy park at night.\nTransition: cut"))
+    assert(editor.items.is_empty() and editor.timeline.shots[0].start.studio.get("setting","studio")=="studio")
+    assert(editor.timeline.shots[1].start.studio.setting=="snowy_park_night" and editor.timeline.shots[1].start.items.is_empty())
+    print("DIRECTOR_LOCATION_CUTS_AND_PORTRAIT_FRAMING_PASSED")
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
     simple.nodes[0].params.prompt="Walk forward."

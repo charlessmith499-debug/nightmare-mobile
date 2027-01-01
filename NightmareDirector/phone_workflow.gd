@@ -3,6 +3,7 @@ extends RefCounted
 ## Graph files describe generation, not measured 3D actors or camera poses.
 const H3=preload("res://h3_prompt_import.gd")
 const ShotText=preload("res://shot_text_parser.gd")
+const Studio=preload("res://studio_environment.gd")
 const MAX_GRAPH_BYTES=2*1024*1024
 const MAX_TRANSFER_BYTES=24*1024*1024
 const MAX_PHOTOS=8
@@ -186,31 +187,81 @@ static func draft_prompt(prompt: String, scene: Dictionary, references: Dictiona
     var actor_count=draft.items.size()
     for i in range(actor_count):
         draft.items[i].position[0]=(float(i)-float(actor_count-1)*0.5)*1.2
+    var context=_opening_context(sections,prompt)
+    var location=Studio.infer_setting(context)
+    # A manually selected studio setting or supplied environment photo
+    # remains authoritative, even on a stage with no actors yet.
+    if draft.get("background","")=="" and draft.get("studio",{})==Studio.defaults(false) and location!="":
+        draft.studio.setting=location
+    _draft_furnishings(draft,context,location)
+    return draft
+
+# A new, explicitly cut scene should not drag furnishings from a later
+# location into the opening. Keep consecutive shots in the opening segment.
+static func _opening_context(sections: Dictionary,prompt: String) -> String:
+    var summary=str(sections.get("summary",""))
+    var detailed=str(sections.get("detailed_description",prompt))
+    var parsed=ShotText.parse(detailed)
+    var opening=[]
+    var has_cut=false
+    for shot in parsed.get("shots",[]):
+        if not opening.is_empty() and shot.transition=="cut":
+            has_cut=true
+            break
+        opening.append(shot.action)
+    if has_cut:
+        var first="\n".join(opening)
+        # If the first segment names its location, it overrides a summary
+        # that describes the entire multi-location story.
+        if Studio.infer_setting(first)!="":return first
+        return summary+"\n"+first
+    return summary+"\n"+detailed
+
+static func _append_prop(draft: Dictionary,preset: String,id: String,label: String="") -> void:
+    if draft.items.size()>=32:return
+    draft.items.append({"id":id,"kind":"prop","preset":preset,"label":preset if label=="" else label,"position":[0,0,-1],"rotation":[0,0,0],"scale":1.0})
+
+static func _draft_furnishings(draft: Dictionary,context: String,location: String) -> void:
     var prop_pattern=RegEx.new()
-    prop_pattern.compile("(?i)\\b(nightstand|candle|bed|chair|table|couch|baseball bat|spatula|floor lamp)\\b")
+    prop_pattern.compile("(?i)\\b(nightstand|candle|bed|chair|table|couch|baseball bat|spatula|floor lamp|park bench|(?:gas )?street[ -]?lamps?)\\b")
     var props={}
-    for match in prop_pattern.search_all((str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt)))):
+    for match in prop_pattern.search_all(context):
         var name=match.get_string().to_lower()
-        if props.has(name) or draft.items.size()>=32:continue
+        if "street" in name:
+            # A plural request has two individually editable lamps, rather
+            # than one baked-in backdrop. Repeated mentions are deduplicated.
+            var count=2 if name.ends_with("s") else 1
+            for i in range(int(props.get("streetlamp",0)),count):
+                _append_prop(draft,"Gas streetlamp","prop_streetlamp_"+str(i+1),"Gas streetlamp "+str(i+1))
+            props.streetlamp=maxi(count,int(props.get("streetlamp",0)))
+            continue
+        if props.has(name):continue
         props[name]=true
-        # These strings must match the actual editor's built-in presets.
-        var preset=name.capitalize() if name not in ["baseball bat","floor lamp"] else ("Baseball bat" if name=="baseball bat" else "Floor lamp")
-        draft.items.append({"id":"prop_"+name.replace(" ","_"),"kind":"prop","preset":preset,"label":preset,"position":[2.0+float(props.size()-1)*0.8,0,-1.0],"rotation":[0,0,0],"scale":1.0})
-    # Furnish recognized settings using editable primitives only. Never
-    # fabricate an environment photograph or overwrite imported scenery.
-    var context=str(sections.get("summary",""))+"\n"+str(sections.get("detailed_description",prompt))
-    var bedroom=RegEx.new()
-    bedroom.compile("(?i)\\bbedroom\\b")
-    if bedroom.search(context)!=null and not props.has("bed") and draft.items.size()<32:
-        draft.items.append({"id":"prop_bed","kind":"prop","preset":"Bed","label":"Bed","position":[-2.0,0,-2.0],"rotation":[0,0,0],"scale":1.0})
-    var dining=RegEx.new()
-    dining.compile("(?i)\\b(dining room|dining area)\\b")
-    if dining.search(context)!=null:
-        if not props.has("table") and draft.items.size()<32:
-            draft.items.append({"id":"prop_table","kind":"prop","preset":"Table","label":"Table","position":[0,0,-2.0],"rotation":[0,0,0],"scale":1.0})
-        if not props.has("chair") and draft.items.size()<32:
-            draft.items.append({"id":"prop_chair","kind":"prop","preset":"Chair","label":"Chair","position":[0,0,-1.2],"rotation":[0,0,0],"scale":1.0})
+        var preset=name.substr(0,1).to_upper()+name.substr(1)
+        _append_prop(draft,preset,"prop_"+name.replace(" ","_"))
+    if location=="bedroom" and not props.has("bed"):
+        _append_prop(draft,"Bed","prop_bed")
+    if location=="dining_room":
+        if not props.has("table"):_append_prop(draft,"Table","prop_table")
+        if not props.has("chair"):_append_prop(draft,"Chair","prop_chair")
+    if location=="living_room" and not props.has("couch"):
+        _append_prop(draft,"Couch","prop_couch")
     _layout_draft_props(draft,context)
+
+# Used only while constructing a brand-new timeline. A cut with a recognized
+# new location gets distinct furnishings and a set, while actor identities,
+# rigs, wardrobe and references retain their exact previously seeded values.
+static func draft_location_cut(scene: Dictionary,context: String) -> Dictionary:
+    var location=Studio.infer_setting(context)
+    if location=="" or scene.get("background","")!="" or location==scene.get("studio",{}).get("setting","studio"):return scene.duplicate(true)
+    var draft=scene.duplicate(true)
+    draft.items=[]
+    for row in scene.items:
+        if row.kind=="actor":draft.items.append(row.duplicate(true))
+    draft.studio=Studio.defaults(false)
+    draft.studio.setting=location
+    draft.selected=""
+    _draft_furnishings(draft,context,location)
     return draft
 
 # Place furnishings in an editable opening layout rather than in a line
@@ -229,12 +280,17 @@ static func _layout_draft_props(draft: Dictionary, context: String) -> void:
         "Table":[side,0,-2.0],
         "Chair":[side,0,-1.15] if lookup.has("Table") else [side,0,-0.8],
         "Couch":[0,0,-3.4],
-        "Floor lamp":[side+0.8,0,-3.0]
+        "Floor lamp":[side+0.8,0,-3.0],
+        "Park bench":[-side-0.5,0,-2.2]
     }
     var loose=0
+    var streetlamp=0
     for item in draft.items:
         if item.kind!="prop":continue
-        if positions.has(item.preset):item.position=positions[item.preset]
+        if item.preset=="Gas streetlamp":
+            item.position=[(-1.0 if streetlamp%2==0 else 1.0)*maxf(2.25,side),0,-1.8-floorf(float(streetlamp)/2.0)*2.0]
+            streetlamp+=1
+        elif positions.has(item.preset):item.position=positions[item.preset]
         else:
             item.position=[side+0.6+float(loose%3)*0.5,0,-0.3-floorf(float(loose)/3.0)*0.5]
             loose+=1

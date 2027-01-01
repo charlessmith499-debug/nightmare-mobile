@@ -1,7 +1,7 @@
 extends Node3D
 ## Isolated scene editor prototype. Keeps independent actors/props in an editable scene graph.
 const PRESETS = {"Slim woman":"slim_woman", "Slim man":"slim_man", "Muscular man":"muscular_man"}
-const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch","Nightstand","Candle"]
+const PROP_NAMES = ["Chair","Table","Box","Ball","Baseball bat","Spatula","Floor lamp","Bed","Couch","Nightstand","Candle","Gas streetlamp","Park bench"]
 const MAX_ITEMS = 32
 const MIN_PROP_SCALE = .005
 const MAX_ITEM_SCALE = 3.0
@@ -1389,6 +1389,32 @@ func add_prop(kind: String, pos = null, id = "", label = "", custom_asset = "", 
     var size = Vector3(.55,.55,.55)
     var center = Vector3(0,.275,0)
     match kind:
+        "Gas streetlamp":
+            # Traditional freestanding lantern with warm emissive glass;
+            # independently selectable, scalable and moveable like other props.
+            var black=Color("#293038")
+            cylinder(root,.08,.24,.27,Vector3(0,.04,0),black)
+            cylinder(root,.30,.085,.15,Vector3(0,.20,0),black)
+            cylinder(root,2.15,.055,.095,Vector3(0,1.38,0),black)
+            cylinder(root,.14,.19,.075,Vector3(0,2.47,0),black)
+            var glow=box(root,Vector3(.29,.38,.29),Vector3(0,2.72,0),Color("#f8bd62"))
+            var amber=material(Color("#ffcc83"))
+            amber.emission_enabled=true
+            amber.emission=Color("#ffc36a")
+            amber.emission_energy_multiplier=1.1
+            glow.material_override=amber
+            for x in [-.16,.16]:
+                for z in [-.16,.16]:
+                    box(root,Vector3(.035,.43,.035),Vector3(x,2.72,z),black)
+            cylinder(root,.20,0,.26,Vector3(0,3.01,0),black)
+            size=Vector3(.54,3.14,.54);center=Vector3(0,1.57,0)
+        "Park bench":
+            box(root,Vector3(1.45,.075,.48),Vector3(0,.465,0),wood)
+            box(root,Vector3(1.45,.35,.07),Vector3(0,.78,-.20),wood)
+            for x in [-.59,.59]:
+                for z in [-.18,.18]:
+                    box(root,Vector3(.055,.44,.055),Vector3(x,.22,z),metal)
+            size=Vector3(1.50,.97,.54);center=Vector3(0,.485,0)
         "Nightstand":
             box(root,Vector3(.48,.58,.42),Vector3(0,.32,0),wood)
             box(root,Vector3(.44,.18,.035),Vector3(0,.46,.22),wood.darkened(.15))
@@ -1748,6 +1774,66 @@ func _reset_shot_camera() -> void:
     render_camera.fov=39
     _sync_render_camera_marker()
     _refresh_shot_camera_fields()
+
+# On initial construction only, keep the default angle if it already frames
+# the entire cast. Otherwise fit the real actor mesh bounds to the phone
+# aspect, including portrait projects. Existing manual cameras are untouched.
+func _fit_draft_shot_camera(aspect: float) -> void:
+    if aspect<=0.0 or not is_finite(aspect) or not tracked_subjects.is_empty():return
+    if not render_camera.position.is_equal_approx(Vector3(0,2,5)) or not render_camera.rotation_degrees.is_equal_approx(Vector3(-rad_to_deg(atan(.2)),0,0)) or not is_equal_approx(render_camera.fov,39.0):return
+    var bounds=AABB()
+    var first=true
+    var has_actors=false
+    for item in items:
+        if item.kind=="actor":has_actors=true
+    for item in items:
+        if has_actors and item.kind!="actor":continue
+        var b: AABB=item.node.global_transform*_mesh_bounds(item.node)
+        if not b.position.is_finite() or not b.size.is_finite() or b.size.length()<.001:continue
+        bounds=b if first else bounds.merge(b)
+        first=false
+    if first:return
+    var tangent=tan(deg_to_rad(render_camera.fov*.5))
+    var horizontal=tangent*aspect if render_camera.keep_aspect==Camera3D.KEEP_HEIGHT else tangent
+    var vertical=tangent if render_camera.keep_aspect==Camera3D.KEEP_HEIGHT else tangent/aspect
+    horizontal*=.9
+    vertical*=.9
+    var inverse=render_camera.global_transform.affine_inverse()
+    var basis=render_camera.global_basis.orthonormalized()
+    var center=bounds.get_center()
+    var distance=5.0
+    var fit=true
+    for i in range(8):
+        var point=bounds.get_endpoint(i)
+        var camera_point=inverse*point
+        var depth=-camera_point.z
+        if depth<=.1 or absf(camera_point.x)>depth*horizontal or absf(camera_point.y)>depth*vertical:fit=false
+        var local=basis.inverse()*(point-center)
+        distance=maxf(distance,local.z+maxf(absf(local.x)/horizontal,absf(local.y)/vertical)+.15)
+    if fit:return
+    render_camera.global_position=center+basis.z*minf(90.0,distance)
+    _sync_render_camera_marker()
+    _refresh_shot_camera_fields()
+
+func _draft_aspect() -> float:
+    var size: Vector2i=_render_viewport_spec().size
+    return float(size.x)/float(maxi(1,size.y))
+
+# Independent location cuts are seeded only during new draft creation.
+# Continuous shots deliberately share their previous end snapshot, and
+# user-authored calendars never enter this path.
+func _seed_draft_boundaries(candidate,opening: Dictionary,allow_locations: bool) -> void:
+    var current=opening.duplicate(true)
+    for i in range(candidate.shots.size()):
+        var shot=candidate.shots[i]
+        if i>0 and shot.transition=="cut" and allow_locations:
+            var actions=[shot.action]
+            for j in range(i+1,candidate.shots.size()):
+                if candidate.shots[j].transition=="cut":break
+                actions.append(candidate.shots[j].action)
+            current=PhoneWorkflow.draft_location_cut(current,"\n".join(actions))
+        shot.start=current.duplicate(true)
+        shot.end=current.duplicate(true)
 
 func _sync_render_camera_marker() -> void:
     render_camera_marker.global_transform=render_camera.global_transform
@@ -2946,6 +3032,7 @@ func apply_studio_options(settings: Dictionary) -> bool:
     if not Studio.valid_options(settings):return false
     studio_options=settings.duplicate(true)
     studio_room.apply(studio_options,not background_path.is_empty())
+    stage_env.background_color=Studio.sky_color(str(studio_options.get("setting","studio"))) if background_path.is_empty() else Studio.sky_color("studio")
     _layout_backgrounds()
     return true
 
@@ -2993,9 +3080,16 @@ func _edit_studio() -> void:
     layout.custom_minimum_size=Vector2(310,220)
     var floor=CheckBox.new()
     floor.name="StudioFloor"
-    floor.text="Oak dance floor"
+    floor.text="Show floor"
     floor.button_pressed=initial.floor
     layout.add_child(floor)
+    var setting=OptionButton.new()
+    setting.name="SceneLocation"
+    var setting_ids=Studio.SETTINGS.keys()
+    for id in setting_ids:setting.add_item(Studio.SETTINGS[id])
+    setting.select(setting_ids.find(initial.get("setting","studio")))
+    setting.disabled=not image_path.is_empty()
+    layout.add_child(setting)
     var grid=CheckBox.new()
     grid.name="StudioGrid"
     grid.text="Meter positioning grid (editor only)"
@@ -3017,12 +3111,18 @@ func _edit_studio() -> void:
         _set_spin_editable(field,not image_path.is_empty())
         fields.append(field)
     var hint=Label.new()
-    hint.text="Imported photo framing is shared by the editor and shot camera. The grid and mirror never appear in shot guides."
+    hint.text="Location sets are visible in editor and shot guides. Imported photos take precedence. Grid and mirror are editor only."
     hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
     layout.add_child(hint)
     var preview=func():
         if project_id!=project or background_path!=image_path or capturing or guide_batch_active:return
-        apply_studio_options({"floor":floor.button_pressed,"grid":grid.button_pressed,"mirror":mirror_option.button_pressed,"offset":[fields[0].value/100.0,fields[1].value/100.0],"zoom":fields[2].value/100.0,"rotation":fields[3].value})
+        var next=initial.duplicate(true)
+        next.merge({"floor":floor.button_pressed,"grid":grid.button_pressed,"mirror":mirror_option.button_pressed,"offset":[fields[0].value/100.0,fields[1].value/100.0],"zoom":fields[2].value/100.0,"rotation":fields[3].value},true)
+        var chosen=setting_ids[setting.selected]
+        if chosen=="studio":next.erase("setting")
+        else:next.setting=chosen
+        apply_studio_options(next)
+    setting.item_selected.connect(func(_value):preview.call())
     for field in fields:field.value_changed.connect(func(_value):preview.call())
     for toggle in [floor,grid,mirror_option]:toggle.toggled.connect(func(_value):preview.call())
     _add_scrollable_dialog_body(dialog,layout)
@@ -5569,9 +5669,17 @@ func _apply_master_prompt(source: String) -> bool:
     var before=snapshot()
     var draft=before
     var sections=H3PromptImport.split_sections(source)
+    var construct_cut=false
     if timeline.shots.is_empty() and before.items.is_empty() and sections.has("detailed_description"):
         draft=PhoneWorkflow.draft_prompt(source,before)
-    if draft.items.is_empty() or draft==before:
+        # An empty opening may deliberately precede an independently cut
+        # location, so still build its calendar without inventing actors.
+        if before.get("background","")=="" and before.get("studio",{})==Studio.defaults(false):
+            for entry in H3PromptImport.numbered_shots(sections.detailed_description):
+                if entry.get("transition","")=="cut" and Studio.infer_setting(entry.get("action",""))!="":
+                    construct_cut=true
+                    break
+    if draft==before and not construct_cut:
         var result=H3PromptImport.apply(timeline,source,before)
         if not result.ok:
             _message(result.error)
@@ -5601,10 +5709,9 @@ func _apply_master_prompt(source: String) -> bool:
         _message("Could not construct the draft scene; previous project retained.")
         return false
     frame_all()
+    _fit_draft_shot_camera(_draft_aspect())
     var built=snapshot()
-    for shot in candidate.shots:
-        shot.start=built.duplicate(true)
-        shot.end=built.duplicate(true)
+    _seed_draft_boundaries(candidate,built,before.get("background","")=="" and before.get("studio",{})==Studio.defaults(false))
     timeline=candidate
     _refresh_shots()
     if not save_scene():
@@ -6187,10 +6294,12 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
     var project={"schema":3,"project_id":_new_project_id(),"scene":scene,"timeline":candidate.to_dict(),"soundtrack":""}
     if not _apply_loaded_project(project,false):return
     frame_all()
+    var width=float(str(spec.sampler.params.get("width","0")))
+    var height=float(str(spec.sampler.params.get("height","0")))
+    var aspect=width/height if width>=256 and width<=4096 and height>=256 and height<=4096 else _draft_aspect()
+    _fit_draft_shot_camera(aspect)
     var built=snapshot()
-    for shot in timeline.shots:
-        shot.start=built.duplicate(true)
-        shot.end=built.duplicate(true)
+    _seed_draft_boundaries(timeline,built,built.background=="")
     if not save_scene():
         _message("Workflow opened but recovery save failed; received file retained.")
         return

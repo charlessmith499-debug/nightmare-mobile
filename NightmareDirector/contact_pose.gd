@@ -5,7 +5,7 @@ const HANDS=["left","right"]
 const PhotoProp=preload("res://photo_prop.gd")
 const CUSTOM_SUPPORTS=["Custom",PhotoProp.PRESET]
 const HANDHELD=["Ball","Baseball bat","Spatula","Custom",PhotoProp.PRESET]
-const SUPPORTS=["Chair","Bed","Couch","Table","Box"]
+const SUPPORTS=["Chair","Bed","Couch","Table","Box","Park bench"]
 
 static func _number(v: Variant,limit: float) -> bool:
     return (v is int or v is float) and is_finite(float(v)) and absf(float(v))<=limit
@@ -59,7 +59,7 @@ static func support_surface(prop: Dictionary) -> Dictionary:
     var mode=support_mode(prop)
     if mode.is_empty():return {}
     if prop.preset in CUSTOM_SUPPORTS:return prop.support_marker.duplicate(true)
-    var heights={"Chair":.505,"Bed":.54,"Couch":.48,"Table":.795,"Box":.42}
+    var heights={"Chair":.505,"Bed":.54,"Couch":.48,"Table":.795,"Box":.42,"Park bench":.5025}
     return {"mode":mode,"surface":[0,heights[prop.preset],.12 if mode=="lying" else -.07],"rotation":[0,0,0,1],"clearance":.10}
 
 static func valid_pins(v: Variant) -> bool:

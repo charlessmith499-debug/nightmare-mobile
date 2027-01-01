@@ -219,4 +219,62 @@ func _run():
     assert(studio.oak_floor.visible and not studio.grid.visible and not editor.render_background_rect.visible)
     editor.wifi_direct=null
     print("DIRECTOR_STUDIO_BACKGROUND_TRANSFORM_AND_PERSISTENCE_PASSED")
+    # Generated location sets are part of the real shared 3D world and
+    # therefore must appear in guide PNGs, not just in the editor's UI.
+    editor._new_project()
+    editor._edit_studio()
+    dialog=null
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.title=="Background and studio":dialog=candidate
+    assert(dialog!=null)
+    var location_picker=dialog.find_child("SceneLocation",true,false)
+    assert(location_picker!=null and not location_picker.disabled)
+    var bedroom_index=Studio.SETTINGS.keys().find("bedroom")
+    location_picker.select(bedroom_index)
+    location_picker.item_selected.emit(bedroom_index)
+    assert(editor.studio_options.setting=="bedroom" and studio.location_set.visible)
+    dialog.confirmed.emit()
+    await process_frame
+    assert(not studio.oak_floor.visible and not studio.guide_floor.visible and not studio.walls.visible)
+    assert(editor.render_camera.cull_mask & Studio.SET_LAYER!=0)
+    # Aim directly into the blue window inset, off the trim crossbar.
+    editor.render_camera.position=Vector3(0,2.1,5)
+    editor.render_camera.look_at(Vector3(-2.45,2.55,-5.2))
+    editor.director_bridge.control_state.H3_SETTINGS={"width":640,"height":384,"frames":56,"fps":24.0}
+    await process_frame
+    var set_guide=await editor._capture_guide()
+    assert(not set_guide.is_empty())
+    var set_image=Image.load_from_file(set_guide)
+    var blue=func(p: Color):return p.b>p.r+.06 and p.g>p.r+.035 and p.r>.30
+    var blue_pixels=_pixels(set_image,blue)
+    print("Location window pixels: ",blue_pixels)
+    assert(blue_pixels>20)
+    var saved_set=editor.snapshot()
+    assert(editor.timeline.append_shot(saved_set)==0)
+    assert(editor.set_background(stored))
+    var hidden=editor.studio_options.duplicate(true)
+    hidden.setting="bedroom"
+    assert(editor.apply_studio_options(hidden) and not studio.location_set.visible)
+    assert(editor.restore_snapshot(saved_set) and studio.location_set.visible)
+    var winter=editor.studio_options.duplicate(true)
+    winter.setting="snowy_park_night"
+    assert(editor.apply_studio_options(winter))
+    assert(studio.location_set.find_child("ParkGround",true,false)!=null)
+    assert(editor.stage_env.background_color==Studio.sky_color("snowy_park_night"))
+    editor.render_camera.position=Vector3(0,2.4,5)
+    editor.render_camera.look_at(Vector3(0,1.0,-4.0))
+    await process_frame
+    var winter_guide=await editor._capture_guide()
+    assert(not winter_guide.is_empty())
+    var winter_image=Image.load_from_file(winter_guide)
+    assert(winter_image.get_size()==set_image.get_size())
+    var differences=0
+    for y in range(0,winter_image.get_height(),8):
+        for x in range(0,winter_image.get_width(),8):
+            var first_pixel=winter_image.get_pixel(x,y)
+            var second_pixel=set_image.get_pixel(x,y)
+            if absf(first_pixel.r-second_pixel.r)+absf(first_pixel.g-second_pixel.g)+absf(first_pixel.b-second_pixel.b)>.15:differences+=1
+    assert(differences>100)
+    assert(editor.timeline.shots[0].start.studio.setting=="bedroom")
+    print("DIRECTOR_LOCATION_SET_GUIDE_PIXELS_PASSED ",differences)
     quit(0)

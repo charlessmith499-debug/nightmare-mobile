@@ -5,6 +5,9 @@ const FLOOR_LAYER=1<<17
 const GUIDE_LAYER=1<<18
 const EDITOR_LAYER=1<<19
 const WALL_Z=-5.5
+# A real shared-world set, unlike the default editor-only studio wall.
+const SET_LAYER=1<<16
+const SETTINGS={"studio":"Dance studio","bedroom":"Bedroom","dining_room":"Dining room","living_room":"Living room","park":"Park","park_night":"Park at night","snowy_park":"Snowy park","snowy_park_night":"Snowy park at night"}
 const WOOD_SHADER=preload("res://studio_oak.gdshader")
 const MIRROR_SHADER=preload("res://studio_mirror.gdshader")
 var oak_floor: MeshInstance3D
@@ -18,6 +21,9 @@ var edit_camera: Camera3D
 var shot_camera: Camera3D
 var options: Dictionary
 var photo_active=false
+var location_set: Node3D
+var location_floor: Node3D
+var built_setting="studio"
 
 static func defaults(has_photo: bool=false) -> Dictionary:
     return {"floor":not has_photo,"grid":false,"mirror":false,"offset":[0.0,0.0],"zoom":1.0,"rotation":0.0}
@@ -29,12 +35,50 @@ static func valid_options(v: Variant) -> bool:
     if not v is Dictionary:return false
     for key in ["floor","grid","mirror"]:
         if not v.get(key) is bool:return false
+    if not v.get("setting","studio") is String or not SETTINGS.has(v.get("setting","studio")):return false
     var offset=v.get("offset")
     return offset is Array and offset.size()==2 and _number(offset[0],-1.0,1.0) and _number(offset[1],-1.0,1.0) and _number(v.get("zoom"),.25,4.0) and _number(v.get("rotation"),-180.0,180.0)
 
 static func valid_scene(scene: Variant) -> bool:
     if not scene is Dictionary or not scene.get("background","") is String:return false
     return not scene.has("studio") or valid_options(scene.studio)
+
+# Only recognized location words produce a set. Reference photographs always
+# take precedence. No invented image, arbitrary generated geometry or guessing
+# a new location from a character's name.
+static func infer_setting(text: String) -> String:
+    var location=RegEx.new()
+    location.compile("(?i)\\b(bedroom|dining room|dining area|living room|sitting room|park)\\b")
+    var negative=RegEx.new()
+    negative.compile("(?i)\\b(?:not|no|without|instead of)\\s+(?:in |at )?(?:a |the )?$")
+    for match in location.search_all(text):
+        var nearby=text.substr(maxi(0,match.get_start()-64),mini(64,match.get_start()))
+        if negative.search(nearby)!=null:continue
+        var name=match.get_string().to_lower()
+        if name=="bedroom":return "bedroom"
+        if name in ["dining room","dining area"]:return "dining_room"
+        if name in ["living room","sitting room"]:return "living_room"
+        # A park is a place, not an instruction to park a vehicle.
+        var prefix=text.substr(maxi(0,match.get_start()-48),mini(48,match.get_start())).to_lower()
+        var suffix=text.substr(match.get_end(),50).to_lower()
+        if suffix.strip_edges().begins_with("bench"):continue
+        var place=RegEx.new()
+        place.compile("(?i)(?:\\b(?:the|a|in|at|victorian|snowy|snow-covered|snow covered|city|public|garden)\\s+$|^\\s+(?:at night|in winter|path|setting|with|bench|scene)\\b)")
+        if place.search(prefix)==null and place.search(suffix)==null and text.strip_edges().to_lower()!="park":continue
+        var lower=text.to_lower()
+        var snow_pattern=RegEx.new()
+        snow_pattern.compile("(?i)\\b(snow|snowy|snowfall|snowing|snow-covered|snow covered)\\b")
+        var night_pattern=RegEx.new()
+        night_pattern.compile("(?i)\\b(night|nighttime|moonlit)\\b")
+        var snow=snow_pattern.search(lower)!=null
+        var night=night_pattern.search(lower)!=null
+        return ("snowy_" if snow else "")+"park"+("_night" if night else "")
+    return ""
+
+static func sky_color(setting: String) -> Color:
+    if setting.ends_with("_night"):return Color("#202e44")
+    if setting.begins_with("park") or setting.begins_with("snowy_park"):return Color("#9eb4bf")
+    return Color("#36383d")
 
 static func layout_photo(rect: TextureRect,viewport_size: Vector2,settings: Dictionary) -> void:
     if rect.texture==null or viewport_size.x<=0 or viewport_size.y<=0:return
@@ -75,6 +119,83 @@ func _plane(label: String,mat: Material,layer: int) -> MeshInstance3D:
     var mesh=PlaneMesh.new()
     mesh.size=Vector2(30,30)
     return _mesh(self,label,mesh,Vector3.ZERO,mat,layer)
+
+func _set_quad(parent: Node3D,label: String,size: Vector2,pos: Vector3,mat: Material) -> MeshInstance3D:
+    var mesh=QuadMesh.new()
+    mesh.size=size
+    return _mesh(parent,label,mesh,pos,mat,SET_LAYER)
+
+func _set_tree(parent: Node3D,x: float,z: float,height: float,snow: bool) -> void:
+    var bark=_mat(Color("#534846"))
+    var foliage=_mat(Color("#a7b4bc") if snow else Color("#497259"))
+    var trunk=CylinderMesh.new()
+    trunk.height=height*.78
+    trunk.top_radius=.065
+    trunk.bottom_radius=.17
+    trunk.radial_segments=8
+    _mesh(parent,"TreeTrunk",trunk,Vector3(x,height*.39,z),bark,SET_LAYER)
+    # Low-poly evergreen silhouettes: bounded geometry, visible from either
+    # camera, without costly particles or a remote asset dependency.
+    for i in range(3):
+        var leaves=CylinderMesh.new()
+        leaves.height=height*.46
+        leaves.top_radius=0
+        leaves.bottom_radius=height*(.29-float(i)*.055)
+        leaves.radial_segments=10
+        _mesh(parent,"TreeCanopy",leaves,Vector3(x,height*(.52+.17*i),z),foliage,SET_LAYER)
+
+func _rebuild_location(setting: String) -> void:
+    if setting==built_setting:return
+    if is_instance_valid(location_set):
+        remove_child(location_set)
+        location_set.queue_free()
+    location_set=Node3D.new()
+    location_set.name="LocationSet"
+    add_child(location_set)
+    location_floor=Node3D.new()
+    location_floor.name="LocationFloor"
+    location_set.add_child(location_floor)
+    built_setting=setting
+    if setting=="studio":return
+    var ground=PlaneMesh.new()
+    ground.size=Vector2(40,40)
+    if setting.begins_with("park") or setting.begins_with("snowy_park"):
+        var snow=setting.begins_with("snowy_")
+        var night=setting.ends_with("_night")
+        var ground_color=Color("#a5b5c4") if snow else Color("#687c61")
+        var path_color=Color("#8798aa") if snow else Color("#97917b")
+        if night:
+            ground_color=ground_color.darkened(.26)
+            path_color=path_color.darkened(.22)
+        _mesh(location_floor,"ParkGround",ground,Vector3.ZERO,_mat(ground_color),SET_LAYER)
+        # The path follows the full stage depth; actors remain at y=0.
+        _box(location_floor,"ParkPath",Vector3(4.2,.018,28),Vector3(0,-.006,0),_mat(path_color),SET_LAYER)
+        for row in range(3):
+            for side in [-1,1]:
+                for column in range(2):
+                    var x=side*(3.5+float(column)*2.4+float(row%2)*.5)
+                    _set_tree(location_set,x,-4.5-float(row)*3.1,3.1+float((row+column)%2)*.6,snow)
+        return
+    var palette={
+        "bedroom":[Color("#aa8a71"),Color("#b7aba5"),Color("#e0d6c7")],
+        "dining_room":[Color("#80674f"),Color("#a4b3a2"),Color("#e0d4bd")],
+        "living_room":[Color("#987e65"),Color("#afaaa1"),Color("#d2c4af")]
+    }
+    var colors=palette[setting]
+    _mesh(location_floor,"RoomFloor",ground,Vector3.ZERO,_mat(colors[0]),SET_LAYER)
+    # Open-front room avoids enclosing the editor camera. A single-sided
+    # back wall does not obstruct orbiting behind the set.
+    var back=-5.2
+    _set_quad(location_set,"RoomBackWall",Vector2(24,4.5),Vector3(0,2.25,back),_mat(colors[1]))
+    _set_quad(location_set,"RoomBaseboard",Vector2(24,.14),Vector3(0,.07,back+.014),_mat(colors[2]))
+    _set_quad(location_set,"RoomCrown",Vector2(24,.2),Vector3(0,4.38,back+.014),_mat(colors[2]))
+    # Window and trim provide real perspective cues. They are set geometry,
+    # not a generated photograph and not actor/prop identities.
+    var window_x=-2.8 if setting=="bedroom" else 2.9
+    _set_quad(location_set,"WindowFrame",Vector2(2.04,1.68),Vector3(window_x,2.26,back+.025),_mat(colors[2]))
+    _set_quad(location_set,"WindowGlass",Vector2(1.86,1.5),Vector3(window_x,2.26,back+.035),_mat(Color("#95adbf"),.7,true))
+    _set_quad(location_set,"WindowVertical",Vector2(.075,1.5),Vector3(window_x,2.26,back+.045),_mat(colors[2]))
+    _set_quad(location_set,"WindowHorizontal",Vector2(1.86,.075),Vector3(window_x,2.26,back+.045),_mat(colors[2]))
 
 func build(editor: Camera3D,shot: Camera3D,world: World3D) -> void:
     edit_camera=editor
@@ -134,8 +255,14 @@ func build(editor: Camera3D,shot: Camera3D,world: World3D) -> void:
 func apply(settings: Dictionary,with_photo: bool) -> void:
     options=settings.duplicate(true)
     photo_active=with_photo
-    oak_floor.visible=options.floor
-    guide_floor.visible=options.floor and not with_photo
+    var setting=str(options.get("setting","studio"))
+    _rebuild_location(setting)
+    var use_set=setting!="studio" and not with_photo
+    if is_instance_valid(location_set):
+        location_set.visible=use_set
+        location_floor.visible=use_set and options.floor
+    oak_floor.visible=options.floor and not use_set
+    guide_floor.visible=options.floor and not with_photo and not use_set
     grid.visible=options.grid
     # Default room is an editing aid, not a generated dance-studio
     # prompt. With an imported image + floor, the oak floor is deliberate.
@@ -149,7 +276,7 @@ func update_view() -> void:
     # The wall is a decoration, not an obstruction to editing. Hide it
     # when the orbit looks beyond it (otherwise distant items are occluded).
     var orbit_target: Vector3=edit_camera.get_meta("director_orbit_target",Vector3.ZERO)
-    walls.visible=not photo_active and in_front and orbit_target.z>WALL_Z+.12
+    walls.visible=not photo_active and options.get("setting","studio")=="studio" and in_front and orbit_target.z>WALL_Z+.12
     var show_mirror=walls.visible and options.mirror
     mirror.visible=show_mirror
     mirror_viewport.render_target_update_mode=SubViewport.UPDATE_ALWAYS if show_mirror else SubViewport.UPDATE_DISABLED
