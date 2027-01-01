@@ -147,7 +147,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: NightmareDirector-WiFiDirect-debug-apk
-          run-id: 53015683014
+          # Last signed tablet: version 5, compatible permanent signer.
+          run-id: 53022282834
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prior-tablet
       - name: Recover signer from last successful tablet APK
@@ -186,10 +187,11 @@ jobs:
           text = p.read_text()
           code = int(os.environ["NEXT_VERSION"])
           assert code > 1
-          if re.search(r"(?m)^version/code=", text):
-              text = re.sub(r"(?m)^version/code=.*$", f"version/code={code}", text)
-          else:
-              text = text.replace("[preset.0.options]\n", f"[preset.0.options]\nversion/code={code}\n", 1)
+          for key, value in (("version/code", str(code)), ("version/name", f'"1.0.{code}"')):
+              if re.search(rf"(?m)^{re.escape(key)}=", text):
+                  text = re.sub(rf"(?m)^{re.escape(key)}=.*$", f"{key}={value}", text)
+              else:
+                  text = text.replace("[preset.0.options]\n", f"[preset.0.options]\n{key}={value}\n", 1)
           p.write_text(text)
           PY
       - name: Export Android debug APK
@@ -229,7 +231,7 @@ jobs:
           report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk")"
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")"
           test "$actual" = "${EXPECTED_SIGNER,,}"
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='org.nightmare.director.rev23' versionCode='${{ steps.prior_signer.outputs.version_code }}'"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "package: name='org.nightmare.director.rev23' versionCode='${{ steps.prior_signer.outputs.version_code }}' versionName='1.0.${{ steps.prior_signer.outputs.version_code }}'"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$apk" | grep -F android.permission.BLUETOOTH_CONNECT
           python3 - "$apk" <<'PY'
           import sys, zipfile

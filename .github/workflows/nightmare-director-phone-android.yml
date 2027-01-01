@@ -261,6 +261,7 @@ jobs:
           export STUDIO_STORE_PASSWORD=duo-keystore-v1 STUDIO_KEY_PASSWORD=duo-keystore-v1
           export STUDIO_EXPECTED_CERT_SHA256=fe6acee88575b4a41a9d2eb2d5d7651eeb0a9e7d15140794657fb5c9d2348c0f
           bash tools/sign_studio_update.sh --check
+      # Last signed H3 Studio package: run 53015682921, code 714 (.37).
       - name: Set next production upgrade version
         run: |
           python3 - <<'PY'
@@ -269,7 +270,7 @@ jobs:
           s=p.read_text(encoding='utf-8-sig')
           assert s.count('versionCode = 678') == 1
           assert s.count('versionName = "1.6.370-h3studioav.1"') == 1
-          p.write_text(s.replace('versionCode = 678','versionCode = 714').replace('versionName = "1.6.370-h3studioav.1"','versionName = "1.6.405-h3studioav.37"'),encoding='utf-8-sig')
+          p.write_text(s.replace('versionCode = 678','versionCode = 715').replace('versionName = "1.6.370-h3studioav.1"','versionName = "1.6.406-h3studioav.38"'),encoding='utf-8-sig')
           PY
       - name: Assemble signed performance candidate APK
         run: bash gradlew :app:assembleDebug
@@ -289,7 +290,7 @@ jobs:
           APK="$RUNNER_TEMP/studio-signed.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee /tmp/h3-av-badging.txt
-          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='714' versionName='1.6.405-h3studioav.37'" /tmp/h3-av-badging.txt
+          grep -F "package: name='com.abrah.nightmare.h3studioav' versionCode='715' versionName='1.6.406-h3studioav.38'" /tmp/h3-av-badging.txt
           grep -F "application-label:'H3 Studio AV'" /tmp/h3-av-badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions "$APK" | grep -F android.permission.BLUETOOTH_CONNECT
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee /tmp/studio-cert.txt
@@ -340,18 +341,18 @@ jobs:
                   assert marker in dex, marker
           PY
           mkdir -p verified-package
-          cp "$APK" verified-package/H3-Studio-AV-1.6.405-h3studioav.37.apk
+          cp "$APK" verified-package/H3-Studio-AV-1.6.406-h3studioav.38.apk
           (cd verified-package && sha256sum *.apk | tee SHA256SUMS.txt)
           echo "$GITHUB_SHA" > verified-package/package-source.txt
           cp app/src/main/assets/director-studio-runtime.json verified-package/native-runtime.json
           printf '%s\n' 'dbf678834431ef13f6ac67030cf4f50473f9fc45' > verified-package/native-source.txt
           (cd app/src/main && sha256sum assets/h3-av-engine/libdit_engine.so jniLibs/arm64-v8a/libstable_diffusion_core.so assets/ditlibs/libggml-htp-v{79,81}.so jniLibs/arm64-v8a/libstudio_h3_vae{,_vk}.so jniLibs/arm64-v8a/libstudio_h3_rpc.so) > verified-package/native-checksums.txt
-          printf '%s\n' "Install over the verified version 713 after stopping generation. Keep app data and downloaded weights. Pair both Samsung devices in Bluetooth Settings; tap Connect on the Director tablet and select your phone, then select the tablet on H3 Studio’s Director panel. ABI115 continuation automatically retains native A/V checkpoints for compatible continuous shots; hard cuts and ABI114 fallback preserve the normal image opening. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
+          printf '%s\n' "Install over the verified version 714 (or an earlier compatible Studio AV version) after stopping generation. Keep app data and downloaded weights. Pair both Samsung devices once in Android Bluetooth Settings and grant Nearby devices permission. Open both apps. On H3 Studio use the sidebar Nightmare Director panel, not the legacy Studio Bridge. Tap Connect on either device and select the other once; the receiving app accepts the connection automatically. ABI115 continuation automatically retains native A/V checkpoints for compatible continuous shots; hard cuts and ABI114 fallback preserve the normal image opening. Follow the Person validation is unchanged. After a rejection, Export Diagnostics can save either of the last two full-resolution ending ZIPs to Downloads. Each ZIP contains private RGB images. Share only by choice." > verified-package/INSTALL-NOTES.txt
           echo "Verified same permanent signing identity; in-place update intended." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain verified candidate ZIP (Actions artifact only; no release or store publication)
         uses: actions/upload-artifact@v4
         with:
-          name: H3-Studio-AV-1.6.405-h3studioav.37
+          name: H3-Studio-AV-1.6.406-h3studioav.38
           path: studio/verified-package/
           retention-days: 30
           if-no-files-found: error

@@ -161,6 +161,19 @@ class StudioPackageGateTest(unittest.TestCase):
         self.approve(record_path=TABLET_APPROVAL, extra_change=True)
         self.assert_blocked(DIRECTOR_ALLOW_TABLET_ONLY="1")
 
+    def test_package_recipes_advance_last_verified_signed_versions(self):
+        phone = (ROOT / ".github/workflows/nightmare-director-phone-android.yml").read_text()
+        tablet = (ROOT / ".github/workflows/nightmare-director-android.yml").read_text()
+        # Verified previous signed jobs: phone 53015682921 (714),
+        # tablet 53022282834 (5). Do not reissue those same versions.
+        self.assertIn("versionCode = 715", phone)
+        self.assertIn("versionCode='715' versionName='1.6.406-h3studioav.38'", phone)
+        self.assertNotIn("versionCode = 714", phone)
+        self.assertIn("run-id: 53022282834", tablet)
+        self.assertIn('echo "version_code=$((old + 1))"', tablet)
+        self.assertIn('("version/name", f\'"1.0.{code}"\')', tablet)
+        self.assertNotIn("run-id: 53015683014", tablet)
+
     def test_workflows_only_trigger_pushes_on_explicit_approval_file(self):
         for name in ("nightmare-director-phone-android.yml", "nightmare-director-android.yml"):
             workflow = (ROOT / ".github/workflows" / name).read_text()

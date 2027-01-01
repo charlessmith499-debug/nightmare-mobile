@@ -124,9 +124,13 @@ executable is launched from writable app storage.
 
 Install over the existing apps without uninstalling or removing models.
 Confirm both apps start and all approved tablet controls are visible in
-portrait and landscape; confirm native gallery/file pickers. Connect Wi-Fi
-Direct, choose the H3 node, activate the matching pair, author two or more
-shots with identity photos, pose, prop, camera and dialogue; Render once.
+portrait and landscape; confirm native gallery/file pickers. Pair the devices once in Android Bluetooth Settings and grant Nearby
+devices permissions. Open both apps and tap Connect on either one, selecting
+the other device once; the receiving app accepts automatically. On the phone
+use Nightmare Director, not the separate legacy Studio Bridge. For Studio AV
+the matching native pair is bundled; no ABI113 ZIP activation is needed.
+Choose the H3 node, author two or more shots with identity photos, pose, prop,
+camera and dialogue, then transmit the prepared shots for automatic rendering.
 Confirm automatic phone rendering, returned end frames, continued next
 shot, pause/stop/revise/recovery, battery/thermal safeguards, completed MP4
 with original dialogue/sound and selected continuous soundtrack, and
@@ -177,11 +181,14 @@ Neither this document nor the preflight can authorize assembly.
 
 The phone recipe stages the exact ABI115 pair and verifies the baked runtime
 manifest plus native bytes after signing. The existing Studio AV application
-ID and permanent signing identity are unchanged; the next version is code
-714 (above verified code 713, run 52656260513). The tablet recipe obtains the
-version and signing identity from the latest signed tablet artifact, run
-52656260502 (code 3), not the older pre-Bluetooth baseline. Tablet packaging
-also verifies the photo inference plugin and ONNX runtime are included.
+ID and permanent signing identity are unchanged. Signed phone run 53015682921
+delivered code 714 (1.6.405-h3studioav.37); the next package is code 715
+(1.6.406-h3studioav.38). The tablet recipe obtains the version and signing
+identity from the latest signed tablet artifact, run 53022282834 (code 5),
+and increments it to code 6 with a visible version name of 1.0.6. It verifies
+that the photo inference plugin and ONNX runtime are included. Both recipes
+retain exact application IDs and require their existing signing keys.
+Neither recipe starts without a fresh, separately authorized approval record.
 
 A successful source-only preflight or compile is not on-device rendering
 verification. The existing physical acceptance test remains the owner's
