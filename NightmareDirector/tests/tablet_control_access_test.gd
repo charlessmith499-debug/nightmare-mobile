@@ -131,6 +131,24 @@ func _run():
             assert(slider.get_theme_icon("grabber_highlight").get_width()>=36)
             assert(slider.custom_minimum_size.x>=48 if slider is VSlider else slider.custom_minimum_size.y>=48)
             assert(slider.get_theme_stylebox("grabber_area").bg_color==editor.scale_box.get_parent().get_parent().get_node("TouchSlider").get_theme_stylebox("grabber_area").bg_color)
+    # Reproduce a later engine/theme override explicitly even on Godot
+    # versions whose ColorPicker no longer resets the handle on mode change.
+    var small_image=Image.create_empty(16,16,false,Image.FORMAT_RGBA8)
+    small_image.fill(Color.WHITE)
+    var small_handle=ImageTexture.create_from_image(small_image)
+    for late_slider in [_all_sliders(color_picker)[0],dynamic,vertical]:
+        late_slider.add_theme_icon_override("grabber",small_handle)
+        late_slider.add_theme_icon_override("grabber_highlight",small_handle)
+        var other_style=StyleBoxFlat.new()
+        other_style.bg_color=Color.RED
+        late_slider.add_theme_stylebox_override("grabber_area",other_style)
+    await _layout()
+    for slider in _all_sliders(editor):
+        assert(slider.get_theme_icon("grabber")==editor.slider_grabber,str(slider.get_path()))
+        assert(slider.get_theme_icon("grabber_highlight")==editor.slider_grabber)
+        assert(slider.get_theme_icon("grabber_disabled")==editor.slider_grabber)
+        assert(slider.get_theme_stylebox("grabber_area").bg_color==editor.scale_box.get_parent().get_parent().get_node("TouchSlider").get_theme_stylebox("grabber_area").bg_color)
+    print("DIRECTOR_LATE_SLIDER_THEME_OVERRIDE_RESTORED_PASSED")
     dynamic.queue_free()
     vertical.queue_free()
     fit_dialog.canceled.emit()

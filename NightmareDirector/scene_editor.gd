@@ -194,6 +194,7 @@ var inspector_scroll: ScrollContainer
 var inspector_toggle: Button
 var size_readout: Label
 var slider_grabber: ImageTexture
+var touch_slider_styles: Dictionary={}
 var camera_pick_body: StaticBody3D
 var selection_marker: MeshInstance3D
 var support_marker_preview: Node3D
@@ -1244,9 +1245,13 @@ func _install_touch_slider_theme() -> void:
         for icon in ["grabber","grabber_highlight","grabber_disabled"]:
             theme.set_icon(icon,type,handle)
         var vertical=type=="VSlider"
-        theme.set_stylebox("slider",type,_slider_style(Color("#545d64"),vertical))
-        theme.set_stylebox("grabber_area",type,_slider_style(Color("#9e8850"),vertical))
-        theme.set_stylebox("grabber_area_highlight",type,_slider_style(Color("#c8aa61"),vertical))
+        touch_slider_styles[type]={
+            "slider":_slider_style(Color("#545d64"),vertical),
+            "grabber_area":_slider_style(Color("#9e8850"),vertical),
+            "grabber_area_highlight":_slider_style(Color("#c8aa61"),vertical)
+        }
+        for style in touch_slider_styles[type]:
+            theme.set_stylebox(style,type,touch_slider_styles[type][style])
     # ColorPicker internally overrides some handles from its bar_arrow
     # theme item. Give those controls the same circular thumb too.
     theme.set_icon("bar_arrow","ColorPicker",handle)
@@ -1260,7 +1265,31 @@ func _touch_slider_added(node: Node) -> void:
         _style_added_slider.call_deferred(node)
 
 func _style_added_slider(node: Node) -> void:
-    if is_instance_valid(node) and node is Slider:_style_touch_slider(node)
+    if not is_instance_valid(node) or not node is Slider or not node.is_inside_tree():return
+    var slider=node as Slider
+    # Godot 4.4 ColorPicker replaces its internal slider icons when the
+    # color mode changes (not only when it creates the controls). Reapply
+    # only if the style was changed, rather than polling or resizing every
+    # frame. Use a single shared set of StyleBoxes so our own notification
+    # does not requeue the same change indefinitely.
+    var on_theme_changed=_slider_theme_changed.bind(slider)
+    if not slider.theme_changed.is_connected(on_theme_changed):
+        slider.theme_changed.connect(on_theme_changed)
+    if not _touch_slider_theme_matches(slider):_style_touch_slider(slider)
+
+func _slider_theme_changed(slider: Slider) -> void:
+    if is_instance_valid(slider) and slider.is_inside_tree() and not _touch_slider_theme_matches(slider):
+        _style_added_slider.call_deferred(slider)
+
+func _touch_slider_theme_matches(slider: Slider) -> bool:
+    var vertical=slider is VSlider
+    if (slider.custom_minimum_size.x if vertical else slider.custom_minimum_size.y)<48:return false
+    for icon in ["grabber","grabber_highlight","grabber_disabled"]:
+        if slider.get_theme_icon(icon)!=slider_grabber:return false
+    var styles: Dictionary=touch_slider_styles["VSlider" if vertical else "HSlider"]
+    for style in styles:
+        if slider.get_theme_stylebox(style)!=styles[style]:return false
+    return true
 
 func _style_touch_slider(slider: Slider) -> void:
     var vertical=slider is VSlider
@@ -1268,10 +1297,10 @@ func _style_touch_slider(slider: Slider) -> void:
     if vertical:slider.custom_minimum_size.x=maxf(slider.custom_minimum_size.x,48)
     else:slider.custom_minimum_size.y=maxf(slider.custom_minimum_size.y,48)
     for icon in ["grabber","grabber_highlight","grabber_disabled"]:
-        slider.add_theme_icon_override(icon,handle)
-    slider.add_theme_stylebox_override("slider",_slider_style(Color("#545d64"),vertical))
-    slider.add_theme_stylebox_override("grabber_area",_slider_style(Color("#9e8850"),vertical))
-    slider.add_theme_stylebox_override("grabber_area_highlight",_slider_style(Color("#c8aa61"),vertical))
+        if slider.get_theme_icon(icon)!=handle:slider.add_theme_icon_override(icon,handle)
+    var styles: Dictionary=touch_slider_styles["VSlider" if vertical else "HSlider"]
+    for style in styles:
+        if slider.get_theme_stylebox(style)!=styles[style]:slider.add_theme_stylebox_override(style,styles[style])
 
 func _touch_slider() -> HSlider:
     var slider=HSlider.new()
