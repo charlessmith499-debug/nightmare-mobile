@@ -16,5 +16,6 @@ dependencies {
     compileOnly("org.godotengine:godot:$godotVersion")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.29.0")
     implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
     testImplementation("junit:junit:4.13.2")
 }
