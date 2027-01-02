@@ -219,6 +219,8 @@ func _run():
     assert(editor.items.size()==2 and editor.snapshot().background=="")
     assert(editor._find("actor_s1").reference.is_empty())
     assert(editor._find("actor_s2").reference.is_empty())
+    assert(not editor.imported_pose_overlay.visible and editor.imported_pose_node.is_empty())
+    assert(editor._show_imported_pose_guide("ref"))
     assert(editor.imported_pose_overlay.visible and editor.imported_pose_node=="ref")
     assert(editor.imported_pose_overlay.mouse_filter==Control.MOUSE_FILTER_IGNORE)
     var pose_before=editor.snapshot()
