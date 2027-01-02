@@ -292,6 +292,8 @@ func _run():
     assert(editor._find("actor_s1").reference.is_empty())
     assert(editor._find("actor_s2").reference.is_empty())
     assert(editor.timeline.source_workflow.get("photos",[]).size()==2)
+    assert(editor.imported_pose_node.is_empty())
+    assert(not editor.imported_pose_overlay.visible)
     assert(editor._find("actor_s1").wardrobe.top=="blue shirt")
     assert(editor._find("actor_s2").wardrobe.top=="white hoodie")
     var original_pose=editor.timeline.shots[0].start.duplicate(true)
