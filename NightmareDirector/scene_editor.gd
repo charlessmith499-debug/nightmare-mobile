@@ -3982,13 +3982,15 @@ func _preview_detected_poses(result: Dictionary) -> void:
         for joint in candidate.joints:
             if joint is Dictionary and joint.has("type") and joint.has("x") and joint.has("y"):
                 points[int(joint.type)]=Vector2(float(joint.x)*float(result.get("width",1))/maxf(1.0,float(result.get("height",1))),float(joint.y))
-        if points.size()<12:continue
+                if joint.get("z")!=null and float(joint.get("confidence",0))>=0.8 and is_finite(float(joint.z)):
+                    points["depth_"+str(int(joint.type))]=float(joint.z)
+        if points.keys().filter(func(key):return key is int).size()<12:continue
         var duplicate=false
         for previous in candidates:
             var distance=0.0
             var shared=0
             for key in points:
-                if previous.has(key):
+                if key is int and previous.has(key):
                     distance+=points[key].distance_to(previous[key])
                     shared+=1
             if shared>=10 and distance/float(shared)<0.035:
@@ -4159,6 +4161,13 @@ func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
         var delta: Vector2=points[segment[1]]-points[segment[0]]
         if delta.length()<0.005:continue
         var world_direction=render_camera.global_basis.x*delta.x-render_camera.global_basis.y*delta.y
+        var depth_a="depth_"+str(segment[0])
+        var depth_b="depth_"+str(segment[1])
+        if points.has(depth_a) and points.has(depth_b):
+            # ML Kit relative z increases away from the camera. Limit its
+            # influence because monocular depth is not metric ground truth.
+            var depth_delta=clampf(float(points[depth_b])-float(points[depth_a]),-delta.length()*2.0,delta.length()*2.0)
+            world_direction-=render_camera.global_basis.z*depth_delta
         var direction=rig.global_basis.inverse()*world_direction
         _aim_segment(rig,segment[2],segment[3],direction)
     return _bone_snapshot(actor)!=before
