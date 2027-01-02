@@ -259,6 +259,14 @@ func _run():
     assert(editor._assign_actor_reference(id,""))
     assert(not actor.has("photo_views") and not actor.has("photo_points"))
     DirAccess.remove_absolute(backup)
+    # Malformed native analysis must release the busy state so character
+    # and object photograph imports can be retried without restarting.
+    editor.photo_analysis_job={"id":"malformed-photo-ticket","role":"character","project":editor.project_id}
+    editor._photo_analysis_complete("older-photo-ticket","not-json")
+    assert(editor.photo_analysis_job.get("id","")=="malformed-photo-ticket")
+    editor._photo_analysis_complete("malformed-photo-ticket","not-json")
+    assert(editor.photo_analysis_job.is_empty())
+    print("DIRECTOR_MALFORMED_PHOTO_CALLBACK_RECOVERY_PASSED")
     # Real phone-workflow receiver: the two already-bound identity photos
     # enter the same native analysis pipeline sequentially, without a
     # second picker or identity reassignment. The original prompt wardrobe
