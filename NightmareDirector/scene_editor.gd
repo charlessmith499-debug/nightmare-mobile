@@ -3995,7 +3995,74 @@ func _preview_detected_poses(result: Dictionary) -> void:
                 duplicate=true
                 break
         if not duplicate:candidates.append(points)
-    _message(str(candidates.size())+" distinct body pose candidates detected. No actor or shot has been changed.")
+    if candidates.is_empty():
+        _message("No reliable body pose found.")
+        return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Assign reference pose"
+    dialog.ok_button_text="Apply pose"
+    var layout=VBoxContainer.new()
+    var pose_choice=OptionButton.new()
+    for i in range(candidates.size()):pose_choice.add_item("Detected pose "+str(i+1),i)
+    layout.add_child(pose_choice)
+    var actor_choice=OptionButton.new()
+    var actor_ids: Array[String]=[]
+    for item in items:
+        if item.kind=="actor":
+            actor_ids.append(item.id)
+            actor_choice.add_item(item.label)
+    if actor_ids.is_empty():
+        dialog.free()
+        _message("No actor available for reference pose.")
+        return
+    layout.add_child(actor_choice)
+    var boundary=OptionButton.new()
+    boundary.add_item("Opening pose")
+    boundary.add_item("Ending pose")
+    layout.add_child(boundary)
+    var project=project_id
+    var index=shot_index
+    _add_scrollable_dialog_body(dialog,layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        if project==project_id and index==shot_index:
+            var side="start" if boundary.selected==0 else "end"
+            _load_boundary(side)
+            var actor=_find(actor_ids[actor_choice.selected])
+            if _retarget_reference_pose(actor,candidates[pose_choice.selected]):
+                _capture_boundary(side)
+                _message("Reference limb pose applied to "+actor.label+". Refine depth and body orientation manually.")
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    _show_scrollable_dialog(dialog)
+
+# ML Kit image-space limb directions are projected into the current camera
+# plane. This is a 2D pose fit, not a recovered metric 3D skeleton.
+func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
+    if actor.is_empty() or not actor.get("joint_pins",{}).is_empty() or not actor.get("support",{}).is_empty():
+        _message("Release support or pinned joints before applying a reference pose.")
+        return false
+    var rig=_rig(actor)
+    if rig==null:return false
+    var locks: Dictionary=actor.get("locked_joints",{})
+    if not locks.is_empty():
+        _message("Release joint locks before applying a reference pose.")
+        return false
+    var segments=[
+        [11,13,"LeftArm","LeftForeArm"],[13,15,"LeftForeArm","LeftHand"],
+        [12,14,"RightArm","RightForeArm"],[14,16,"RightForeArm","RightHand"],
+        [23,25,"LeftUpLeg","LeftLeg"],[25,27,"LeftLeg","LeftFoot"],
+        [24,26,"RightUpLeg","RightLeg"],[26,28,"RightLeg","RightFoot"]]
+    var before=_bone_snapshot(actor)
+    for segment in segments:
+        if not points.has(segment[0]) or not points.has(segment[1]):continue
+        var delta: Vector2=points[segment[1]]-points[segment[0]]
+        if delta.length()<0.005:continue
+        var direction=Vector3(delta.x,-delta.y,0)
+        _aim_segment(rig,segment[2],segment[3],direction)
+    return _bone_snapshot(actor)!=before
+
 
 func _cleanup_photo_analysis(result: Dictionary) -> void:
     # All native temporary images are consumed before the worker starts.
