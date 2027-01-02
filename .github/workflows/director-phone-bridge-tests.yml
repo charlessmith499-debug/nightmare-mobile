@@ -107,3 +107,4 @@ jobs:
           DIRECTOR_CLIP: /tmp/fixture.mp4
           DIRECTOR_PROJECT: ${{ github.workspace }}/NightmareDirector
         run: bash ./gradlew -p tools/director-bridge-verification testDebugUnitTest --no-daemon --stacktrace
+# Reverify unchanged Director bridge inputs against approved tablet source 87aa5109049281a4e422ff22b89a22ad48765de7.
