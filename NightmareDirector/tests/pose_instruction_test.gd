@@ -259,6 +259,15 @@ func _run():
     kneeling.erase(28)
     assert(not editor._reference_pose_matches("kneeling",kneeling))
     print("DIRECTOR_REFERENCE_TEXT_MATCH_PASSED")
+    var flat_pose=editor._bone_snapshot(reference_actor)
+    var depth_landmarks=landmarks.duplicate()
+    depth_landmarks["depth_11"]=0.0
+    depth_landmarks["depth_13"]=0.15
+    depth_landmarks["depth_15"]=0.25
+    assert(editor._retarget_reference_pose(reference_actor,depth_landmarks))
+    assert(editor._bone_snapshot(reference_actor)!=flat_pose)
+    assert(editor._bone_snapshot(editor._find("actor_s2"))==other_before)
+    print("DIRECTOR_REFERENCE_DEPTH_RETARGET_PASSED")
     print("DIRECTOR_REFERENCE_RIG_RETARGET_PASSED")
 
     editor._commit_fields()
