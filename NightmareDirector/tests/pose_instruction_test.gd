@@ -258,6 +258,12 @@ func _run():
     assert(not editor._reference_pose_matches("sitting",kneeling))
     kneeling.erase(28)
     assert(not editor._reference_pose_matches("kneeling",kneeling))
+    var reference_cast=[{"id":"actor_s1","code":"S1","subject":"man","label":"Man"},{"id":"actor_s2","code":"S2","subject":"woman","label":"Woman"}]
+    var reference_shots=[{"action":"At the start, S1 raises right arm.","transition":"cut"},{"action":"At the end, S2 raises left arm.","transition":"continuous"}]
+    var calendar_matches=editor._reference_calendar_matches(reference_shots,reference_cast,[landmarks])
+    assert(calendar_matches.size()==1)
+    assert(calendar_matches[0]=={"actor":"actor_s2","pose":0,"ending":true,"shot":1})
+    print("DIRECTOR_REFERENCE_CALENDAR_MATCH_PASSED")
     print("DIRECTOR_REFERENCE_TEXT_MATCH_PASSED")
     var flat_pose=editor._bone_snapshot(reference_actor)
     var depth_landmarks=landmarks.duplicate()
