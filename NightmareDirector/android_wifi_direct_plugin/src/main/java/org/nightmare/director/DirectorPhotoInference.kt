@@ -18,6 +18,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
+import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -80,7 +82,7 @@ internal class DirectorPhotoInference(
             startViews(id, JSONObject().put("front", path).toString())
             return
         }
-        if (!id.matches(Regex("[0-9]{1,24}")) || role !in setOf("object_3d", "object_mask")) return
+        if (!id.matches(Regex("[0-9]{1,24}")) || role !in setOf("object_3d", "object_mask", "pose_reference")) return
         if (closed.get() || !busy.compareAndSet(false,true)) {
             finish(id,JSONObject().put("error","Another photo is being analysed"))
             return
@@ -93,7 +95,7 @@ internal class DirectorPhotoInference(
                 try {
                     checkActive()
                     val photo=decodePrivate(app,path)
-                    val result=try { reconstruct(app,id,photo,outputs,role=="object_3d") } finally { photo.recycle() }
+                    val result=try { if (role=="pose_reference") skeletalPoses(id,photo) else reconstruct(app,id,photo,outputs,role=="object_3d") } finally { photo.recycle() }
                     checkActive()
                     finish(id,result)
                 } catch (e: Exception) {
@@ -107,6 +109,43 @@ internal class DirectorPhotoInference(
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             busy.set(false);finish(id,JSONObject().put("error","Photo analysis unavailable"))
         }
+    }
+
+    // Detect the whole image and candidate grid panels independently. Return
+    // source-space landmarks and crop bounds, never infer actor identities.
+    private fun skeletalPoses(id: String, photo: Bitmap): JSONObject {
+        announce(id,"Detecting body joints locally")
+        val detector=PoseDetection.getClient(PoseDetectorOptions.Builder()
+            .setDetectorMode(PoseDetectorOptions.SINGLE_IMAGE_MODE).build())
+        val candidates=JSONArray()
+        try {
+            for (grid in listOf(1 to 1, 2 to 1, 1 to 2, 2 to 2)) {
+                for (row in 0 until grid.second) for (col in 0 until grid.first) {
+                    checkActive()
+                    val x=col*photo.width/grid.first
+                    val y=row*photo.height/grid.second
+                    val w=(col+1)*photo.width/grid.first-x
+                    val h=(row+1)*photo.height/grid.second-y
+                    if (w<64 || h<64) continue
+                    val crop=Bitmap.createBitmap(photo,x,y,w,h)
+                    try {
+                        val pose=Tasks.await(detector.process(InputImage.fromBitmap(crop,0)),30,TimeUnit.SECONDS)
+                        val joints=JSONArray()
+                        for (joint in pose.allPoseLandmarks) {
+                            val p=joint.position
+                            if (!p.x.isFinite() || !p.y.isFinite() || joint.inFrameLikelihood<0.5f) continue
+                            joints.put(JSONObject().put("type",joint.landmarkType)
+                                .put("x",(p.x+x)/photo.width).put("y",(p.y+y)/photo.height)
+                                .put("confidence",joint.inFrameLikelihood))
+                        }
+                        if (joints.length()>=12) candidates.put(JSONObject()
+                            .put("crop",JSONArray(listOf(x,y,w,h))).put("joints",joints))
+                    } finally { if(crop!==photo)crop.recycle() }
+                }
+            }
+        } finally { detector.close() }
+        require(candidates.length()>0) { "No reliable body pose detected" }
+        return JSONObject().put("pose_candidates",candidates).put("width",photo.width).put("height",photo.height)
     }
 
     private fun digest(file: File): String {
