@@ -4022,15 +4022,22 @@ func _preview_detected_poses(result: Dictionary) -> void:
     layout.add_child(boundary)
     # Suggest only a unique actor/boundary/candidate match from explicit
     # workflow boundary instructions. Confirmation protects authored poses.
-    if shot_index>=0 and shot_index<timeline.shots.size():
+    var shot_choice=OptionButton.new()
+    for i in range(timeline.shots.size()):shot_choice.add_item("Shot "+str(i+1),i)
+    if shot_index>=0:shot_choice.select(shot_index)
+    layout.add_child(shot_choice)
+    if not timeline.shots.is_empty():
         var matches=[]
         var cast=_pose_actor_scope()
-        for ending in [false,true]:
-            for state in MovementPlan.boundary_states(timeline.shots[shot_index].action,cast,ending):
-                for i in range(candidates.size()):
-                    if _reference_pose_matches(state.text,candidates[i]):
-                        matches.append({"actor":state.actor_id,"pose":i,"ending":ending})
+        for index in range(timeline.shots.size()):
+            for ending in [false,true]:
+                if not ending and index>0 and timeline.shots[index].transition=="continuous":continue
+                for state in MovementPlan.boundary_states(timeline.shots[index].action,cast,ending):
+                    for i in range(candidates.size()):
+                        if _reference_pose_matches(state.text,candidates[i]):
+                            matches.append({"actor":state.actor_id,"pose":i,"ending":ending,"shot":index})
         if matches.size()==1 and actor_ids.has(matches[0].actor):
+            shot_choice.select(matches[0].shot)
             pose_choice.select(matches[0].pose)
             actor_choice.select(actor_ids.find(matches[0].actor))
             boundary.select(1 if matches[0].ending else 0)
@@ -4039,11 +4046,13 @@ func _preview_detected_poses(result: Dictionary) -> void:
             suggestion.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
             layout.add_child(suggestion)
     var project=project_id
-    var index=shot_index
+    var original_shots=timeline.shots.duplicate(true)
+    var original_scene=snapshot()
     _add_scrollable_dialog_body(dialog,layout)
     add_child(dialog)
     dialog.confirmed.connect(func():
-        if project==project_id and index==shot_index and index>=0 and index<timeline.shots.size():
+        var index=shot_choice.selected
+        if project==project_id and original_shots==timeline.shots and original_scene==snapshot() and index>=0 and index<timeline.shots.size():
             var side="start" if boundary.selected==0 else "end"
             if side=="start" and index>0 and timeline.shots[index].transition=="continuous":
                 _message("Edit the previous shot ending pose for a continuous boundary.")
@@ -4055,8 +4064,14 @@ func _preview_detected_poses(result: Dictionary) -> void:
                 return
             var actor=_find(actor_ids[actor_choice.selected])
             if _retarget_reference_pose(actor,candidates[pose_choice.selected]):
+                shot_index=index
+                _refresh_shots()
                 _capture_boundary(side)
                 _message("Reference limb pose applied to "+actor.label+". Refine depth and body orientation manually.")
+            else:
+                restore_snapshot(original_scene,false)
+        else:
+            _message("Project changed during reference assignment. Analyse again.")
         dialog.queue_free()
     )
     dialog.canceled.connect(dialog.queue_free)
