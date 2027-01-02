@@ -3389,6 +3389,10 @@ func _workflow_photos_menu() -> void:
             if project_id==project:_show_imported_pose_guide(node)
             dialog.queue_free()
         )
+        _button(row,"Detect body poses",func():
+            if project_id==project:_start_photo_analysis("pose_reference",photo.asset,"",0)
+            dialog.queue_free()
+        )
         _button(row,"Replace imported photo",func():
             if project_id==project:_pick_workflow_photo(node)
             dialog.queue_free()
@@ -3965,7 +3969,33 @@ func _photo_analysis_complete(ticket: String,encoded: String) -> void:
         elif job.role=="character":_finish_character_analysis(job,result)
         elif job.role=="object_3d":_finish_object_analysis(job,result)
         elif job.role=="object_views":_object_view_complete(job,result)
+        elif job.role=="pose_reference":_preview_detected_poses(result)
     _cleanup_photo_analysis(result)
+
+# Keep detections separate from character assets and never mutate a shot
+# merely because a native analysis completed.
+func _preview_detected_poses(result: Dictionary) -> void:
+    var candidates: Array=[]
+    for candidate in result.get("pose_candidates",[]):
+        if not candidate is Dictionary or not candidate.get("joints",[]) is Array:continue
+        var points={}
+        for joint in candidate.joints:
+            if joint is Dictionary and joint.has("type") and joint.has("x") and joint.has("y"):
+                points[int(joint.type)]=Vector2(float(joint.x),float(joint.y))
+        if points.size()<12:continue
+        var duplicate=false
+        for previous in candidates:
+            var distance=0.0
+            var shared=0
+            for key in points:
+                if previous.has(key):
+                    distance+=points[key].distance_to(previous[key])
+                    shared+=1
+            if shared>=10 and distance/float(shared)<0.035:
+                duplicate=true
+                break
+        if not duplicate:candidates.append(points)
+    _message(str(candidates.size())+" distinct body pose candidates detected. No actor or shot has been changed.")
 
 func _cleanup_photo_analysis(result: Dictionary) -> void:
     # All native temporary images are consumed before the worker starts.
