@@ -3984,12 +3984,49 @@ func _preview_opening_scene_detection(job: Dictionary,result: Dictionary) -> voi
         _message("Scene edited during opening photo analysis; existing edits retained.")
         return
     timeline.source_workflow["opening_scene_detection"]=result.duplicate(true)
+    var candidates=_reference_candidates(result)
+    var assignments=_opening_subject_assignments(_pose_actor_scope(),candidates)
+    if not assignments.is_empty():
+        var original=snapshot()
+        var applied=true
+        for entry in assignments:
+            var actor=_find(entry.actor)
+            if actor.is_empty():
+                applied=false
+                break
+            _retarget_reference_pose(actor,candidates[entry.pose])
+        if applied:
+            _seed_draft_boundaries(timeline,snapshot(),false)
+        else:
+            restore_snapshot(original,false)
     save_scene()
     _start_workflow_reference_job(job.get("reference_queue",[]))
 
+# Spatial labels are explicit evidence, not identity recognition. Never
+# assign an unlabelled multi-person photograph by arbitrary actor order.
+func _opening_subject_assignments(cast: Array,candidates: Array) -> Array:
+    if cast.size()!=candidates.size() or cast.is_empty():return []
+    if cast.size()==1:return [{"actor":cast[0].id,"pose":0}]
+    if cast.size()!=2:return []
+    var centers=[]
+    for points in candidates:
+        if not points.has(23) or not points.has(24):return []
+        centers.append((points[23].x+points[24].x)*0.5)
+    if absf(centers[0]-centers[1])<0.08:return []
+    var left=0 if centers[0]<centers[1] else 1
+    var assignments=[]
+    for actor in cast:
+        var label=(str(actor.get("subject",""))+" "+str(actor.get("label",""))).to_lower()
+        var is_left=label.contains("left")
+        var is_right=label.contains("right")
+        if is_left==is_right:return []
+        assignments.append({"actor":actor.id,"pose":left if is_left else 1-left})
+    if assignments[0].pose==assignments[1].pose:return []
+    return assignments
+
 # Keep detections separate from character assets and never mutate a shot
 # merely because a native analysis completed.
-func _preview_detected_poses(result: Dictionary) -> void:
+func _reference_candidates(result: Dictionary) -> Array:
     var candidates: Array=[]
     for candidate in result.get("pose_candidates",[]):
         if not candidate is Dictionary or not candidate.get("joints",[]) is Array:continue
@@ -4012,6 +4049,10 @@ func _preview_detected_poses(result: Dictionary) -> void:
                 duplicate=true
                 break
         if not duplicate:candidates.append(points)
+    return candidates
+
+func _preview_detected_poses(result: Dictionary) -> void:
+    var candidates=_reference_candidates(result)
     if candidates.is_empty():
         _message("No reliable body pose found.")
         return
