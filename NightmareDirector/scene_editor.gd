@@ -7802,6 +7802,17 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
     # Workflow photos without assigning identity, background or geometry.
     _hide_imported_pose_guide()
     _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots. Workflow photos are optional; assign character identities independently."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
+    _analyse_imported_pose_reference(photos,spec.roles)
+
+# Automatically analyse the dedicated pose input, or the opening image
+# when no dedicated pose reference exists. Never analyse identity-only ports.
+func _analyse_imported_pose_reference(photos: Array,roles: Dictionary) -> void:
+    if not is_instance_valid(wifi_direct) or not wifi_direct.has_signal("photo_analysis_complete"):return
+    for role in ["reference_pose","image"]:
+        for photo in photos:
+            if role in roles.get(photo.node,[]):
+                _start_photo_analysis("pose_reference",photo.asset,"",0)
+                return
 
 func _queue_imported_actor_photos() -> void:
     imported_actor_photo_queue.clear()
