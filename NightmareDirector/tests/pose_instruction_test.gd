@@ -376,6 +376,13 @@ func _run():
     editor._photo_analysis_complete(native.calls[-1].ticket,JSON.stringify({"width":1000,"height":1000,"pose_candidates":[_native_pose(right_pose)]}))
     assert(editor.photo_analysis_job.is_empty() and editor.snapshot()==edited)
     assert(editor.timeline.source_workflow.pose_library.size()==2 and editor.timeline.source_workflow.has("opening_scene_detection"))
+    assert(editor.timeline.source_workflow.opening_scene_node=="opening")
+    assert(editor.timeline.source_workflow.pose_library[0].node=="sheet_a" and not editor.timeline.source_workflow.pose_library[0].has("path"))
+    var recovered_library=editor._read_saved_project(editor._project_save_path())
+    assert(recovered_library.timeline.source_workflow.pose_library.size()==2)
+    assert(editor._remove_workflow_photo("sheet_a"))
+    assert(editor.timeline.source_workflow.pose_library.size()==1 and editor.timeline.source_workflow.pose_library[0].node=="sheet_b")
+    assert(editor.snapshot()==edited)
     editor.wifi_direct=null
     print("DIRECTOR_MULTI_SHEET_NATIVE_CALLBACK_AND_MANUAL_EDIT_PASSED")
     print("DIRECTOR_OPENING_COMPOSITION_AND_REUSABLE_LIBRARY_PASSED")

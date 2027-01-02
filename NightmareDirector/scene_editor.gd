@@ -3340,21 +3340,20 @@ func _show_imported_pose_guide(node: String) -> bool:
         return true
     return false
 
-func _forget_reference_detection(path: String) -> void:
-    if timeline.source_workflow.get("opening_scene_path","")==path:
+func _forget_reference_detection(node: String) -> void:
+    if timeline.source_workflow.get("opening_scene_node","")==node:
         timeline.source_workflow.erase("opening_scene_detection")
-        timeline.source_workflow.erase("opening_scene_path")
+        timeline.source_workflow.erase("opening_scene_node")
     if timeline.source_workflow.has("pose_library"):
-        timeline.source_workflow.pose_library=timeline.source_workflow.pose_library.filter(func(sheet):return sheet.path!=path)
+        timeline.source_workflow.pose_library=timeline.source_workflow.pose_library.filter(func(sheet):return sheet.get("node","")!=node)
 
 func _remove_workflow_photo(node: String) -> bool:
     var photos: Array=timeline.source_workflow.get("photos",[])
     var index=photos.find_custom(func(photo):return photo.node==node)
     if index<0:return false
     var old=timeline.source_workflow.duplicate(true)
-    var removed_path: String=photos[index].asset
     photos.remove_at(index)
-    _forget_reference_detection(removed_path)
+    _forget_reference_detection(node)
     if not save_scene():
         timeline.source_workflow=old
         _message("Could not save imported photo removal; nothing changed.")
@@ -3398,6 +3397,12 @@ func _workflow_photos_menu() -> void:
             if project_id==project:_show_imported_pose_guide(node)
             dialog.queue_free()
         )
+        var saved_poses=timeline.source_workflow.get("pose_library",[]).filter(func(sheet):return sheet.get("node","")==node)
+        if not saved_poses.is_empty():
+            _button(row,"Use saved library poses",func():
+                if project_id==project:_preview_detected_poses(saved_poses[0].detection)
+                dialog.queue_free()
+            )
         _button(row,"Detect body poses",func():
             if project_id==project:_start_photo_analysis("pose_reference",photo.asset,"",0)
             dialog.queue_free()
@@ -3443,9 +3448,8 @@ func _replace_workflow_photo(node: String,path: String) -> bool:
     var asset=import_photo(path)
     if asset.is_empty():return false
     var old=timeline.source_workflow.duplicate(true)
-    var old_path: String=photos[index].asset
     photos[index].asset=asset
-    _forget_reference_detection(old_path)
+    _forget_reference_detection(node)
     if not save_scene():
         timeline.source_workflow=old
         return false
@@ -4000,12 +4004,13 @@ func _complete_workflow_reference(job: Dictionary,result: Dictionary) -> void:
     var pristine=job.get("reference_pristine",true)
     var library: Array=job.get("reference_library",[])
     var pending: Dictionary=job.get("opening_pending",{})
-    library=library.filter(func(sheet):return timeline.source_workflow.get("photos",[]).any(func(photo):return photo.asset==sheet.path))
-    var still_present=timeline.source_workflow.get("photos",[]).any(func(photo):return photo.asset==job.path)
+    library=library.filter(func(sheet):return timeline.source_workflow.get("photos",[]).any(func(photo):return photo.node==sheet.node and photo.asset==sheet.path))
+    var source_node: String=job.get("reference_node","")
+    var still_present=timeline.source_workflow.get("photos",[]).any(func(photo):return photo.node==source_node and photo.asset==job.path)
     if not result.has("error") and still_present:
         if job.get("reference_kind","")=="opening_scene":
             timeline.source_workflow["opening_scene_detection"]=result.duplicate(true)
-            timeline.source_workflow["opening_scene_path"]=job.path
+            timeline.source_workflow["opening_scene_node"]=source_node
             if pristine:
                 var candidates=_reference_candidates(result)
                 var cast=_pose_actor_scope()
@@ -4019,8 +4024,11 @@ func _complete_workflow_reference(job: Dictionary,result: Dictionary) -> void:
                     pending={"path":job.path,"result":result.duplicate(true)}
                     _message("Opening subjects require identification; identities have not been swapped.")
         else:
-            library.append({"path":job.path,"detection":result.duplicate(true)})
-    if not library.is_empty():timeline.source_workflow["pose_library"]=library.duplicate(true)
+            library.append({"node":source_node,"path":job.path,"detection":result.duplicate(true)})
+    # Stable graph node IDs survive a portable ZIP backup. Private tablet
+    # paths are used only by the transient inference queue, never metadata.
+    if not library.is_empty():
+        timeline.source_workflow["pose_library"]=library.map(func(sheet):return {"node":sheet.node,"detection":sheet.detection.duplicate(true)})
     if not job.get("reference_queue",[]).is_empty():
         save_scene()
         _start_workflow_reference_job(job.reference_queue,library,pristine,pending)
@@ -8290,7 +8298,7 @@ func _workflow_reference_inputs(photos: Array,roles: Dictionary) -> Array:
         for photo in photos:
             if role=="reference_pose" and "image" in roles.get(photo.node,[]):continue
             if role in roles.get(photo.node,[]):
-                queue.append({"role":"opening_scene" if role=="image" else "pose_reference","path":photo.asset})
+                queue.append({"role":"opening_scene" if role=="image" else "pose_reference","path":photo.asset,"node":photo.node})
     return queue
 
 func _analyse_imported_pose_reference(photos: Array,roles: Dictionary) -> void:
@@ -8305,6 +8313,7 @@ func _start_workflow_reference_job(queue: Array,library: Array=[],pristine: bool
     _start_photo_analysis("pose_reference",entry.path,"",0)
     if not photo_analysis_job.is_empty():
         photo_analysis_job.reference_kind=entry.role
+        photo_analysis_job.reference_node=entry.node
         photo_analysis_job.reference_library=library
         photo_analysis_job.opening_pending=pending
         photo_analysis_job.reference_pristine=pristine
