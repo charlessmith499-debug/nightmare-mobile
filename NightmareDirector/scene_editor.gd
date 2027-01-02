@@ -4020,6 +4020,24 @@ func _preview_detected_poses(result: Dictionary) -> void:
     boundary.add_item("Opening pose")
     boundary.add_item("Ending pose")
     layout.add_child(boundary)
+    # Suggest only a unique actor/boundary/candidate match from explicit
+    # workflow boundary instructions. Confirmation protects authored poses.
+    if shot_index>=0 and shot_index<timeline.shots.size():
+        var matches=[]
+        var cast=_pose_actor_scope()
+        for ending in [false,true]:
+            for state in MovementPlan.boundary_states(timeline.shots[shot_index].action,cast,ending):
+                for i in range(candidates.size()):
+                    if _reference_pose_matches(state.text,candidates[i]):
+                        matches.append({"actor":state.actor_id,"pose":i,"ending":ending})
+        if matches.size()==1 and actor_ids.has(matches[0].actor):
+            pose_choice.select(matches[0].pose)
+            actor_choice.select(actor_ids.find(matches[0].actor))
+            boundary.select(1 if matches[0].ending else 0)
+            var suggestion=Label.new()
+            suggestion.text="Suggested from shot instructions. Confirm before replacing this boundary."
+            suggestion.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+            layout.add_child(suggestion)
     var project=project_id
     var index=shot_index
     _add_scrollable_dialog_body(dialog,layout)
@@ -4046,6 +4064,32 @@ func _preview_detected_poses(result: Dictionary) -> void:
 
 # ML Kit image-space limb directions are projected into the current camera
 # plane. This is a 2D pose fit, not a recovered metric 3D skeleton.
+# Match explicit raised-arm and bent-knee states using measured joint
+# geometry. Unsupported or ambiguous descriptions are not guessed.
+func _reference_pose_matches(instruction: String,points: Dictionary) -> bool:
+    var words=instruction.to_lower()
+    var side=-1
+    if words.contains("left"):side=0
+    if words.contains("right"):
+        if side==0:return false
+        side=1
+    if side<0:return false
+    if words.contains("arm") and (words.contains("rais") or words.contains("lift")):
+        var shoulder=11+side
+        var wrist=15+side
+        if not points.has(shoulder) or not points.has(wrist):return false
+        return points[wrist].y<points[shoulder].y-0.04
+    if words.contains("knee") and (words.contains("bend") or words.contains("bent") or words.contains("flex")):
+        var hip=23+side
+        var knee=25+side
+        var ankle=27+side
+        if not points.has(hip) or not points.has(knee) or not points.has(ankle):return false
+        var upper: Vector2=points[hip]-points[knee]
+        var lower: Vector2=points[ankle]-points[knee]
+        if upper.length()<0.01 or lower.length()<0.01:return false
+        return absf(upper.angle_to(lower))<deg_to_rad(140.0)
+    return false
+
 func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
     if actor.is_empty() or not actor.get("joint_pins",{}).is_empty() or not actor.get("support",{}).is_empty():
         _message("Release support or pinned joints before applying a reference pose.")
