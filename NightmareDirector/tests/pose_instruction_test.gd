@@ -232,6 +232,17 @@ func _run():
     editor._pose_from_shot_text()
     assert(editor._bone_snapshot(editor._find("actor_s1"))!=actual_first)
     assert(editor._bone_snapshot(editor._find("actor_s2"))!=actual_second)
+    # Reference retargeting changes actual selected rig, not the other actor.
+    var reference_actor=editor._find("actor_s1")
+    var reference_before=editor._bone_snapshot(reference_actor)
+    var other_before=editor._bone_snapshot(editor._find("actor_s2"))
+    var landmarks={11:Vector2(.4,.3),13:Vector2(.25,.3),15:Vector2(.15,.2),23:Vector2(.4,.55),25:Vector2(.35,.7),27:Vector2(.45,.85)}
+    assert(editor._retarget_reference_pose(reference_actor,landmarks))
+    assert(editor._bone_snapshot(reference_actor)!=reference_before)
+    assert(editor._bone_snapshot(editor._find("actor_s2"))==other_before)
+    assert(reference_actor.reference.is_empty())
+    print("DIRECTOR_REFERENCE_RIG_RETARGET_PASSED")
+
     editor._commit_fields()
     assert(editor._find("actor_s1").reference.is_empty() and editor._find("actor_s2").reference.is_empty())
     assert(not editor.imported_pose_overlay.visible and editor.imported_pose_node.is_empty())
