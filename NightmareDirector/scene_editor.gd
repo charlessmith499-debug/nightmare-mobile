@@ -4068,6 +4068,32 @@ func _preview_detected_poses(result: Dictionary) -> void:
 # geometry. Unsupported or ambiguous descriptions are not guessed.
 func _reference_pose_matches(instruction: String,points: Dictionary) -> bool:
     var words=instruction.to_lower()
+    # Whole-body states require both sides of the torso and legs. Reject
+    # incomplete detections rather than classify an occluded body.
+    var whole_body=words.contains("kneel") or words.contains("sit") or words.contains("seated") or words.contains("lying") or words.contains("lies") or words.contains("lie down") or words.contains("reclin") or words.contains("stand")
+    if whole_body:
+        for key in [11,12,23,24,25,26,27,28]:
+            if not points.has(key):return false
+        var shoulders: Vector2=(points[11]+points[12])*0.5
+        var hips: Vector2=(points[23]+points[24])*0.5
+        var torso=hips-shoulders
+        if torso.length()<0.025:return false
+        var knees: Vector2=(points[25]+points[26])*0.5
+        var ankles: Vector2=(points[27]+points[28])*0.5
+        var thighs=knees-hips
+        var shins=ankles-knees
+        if thighs.length()<0.015 or shins.length()<0.015:return false
+        var horizontal=absf(torso.x)>absf(torso.y)*1.7
+        var upright=torso.y>absf(torso.x)*1.7
+        var thigh_down=thighs.y>absf(thighs.x)*1.3
+        var thigh_level=absf(thighs.x)>absf(thighs.y)*1.3
+        var shin_down=shins.y>absf(shins.x)*1.3
+        var shin_level=absf(shins.x)>absf(shins.y)*1.3
+        if words.contains("lying") or words.contains("lies") or words.contains("lie down") or words.contains("reclin"):
+            return horizontal
+        if words.contains("kneel"):return upright and thigh_down and shin_level
+        if words.contains("sit") or words.contains("seated"):return upright and thigh_level and shin_down
+        if words.contains("stand"):return upright and thigh_down and shin_down
     var side=-1
     if words.contains("left"):side=0
     if words.contains("right"):
