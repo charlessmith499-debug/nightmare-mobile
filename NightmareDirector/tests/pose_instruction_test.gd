@@ -234,7 +234,7 @@ func _run():
     assert(editor._bone_snapshot(editor._find("actor_s2"))!=actual_second)
     editor._commit_fields()
     assert(editor._find("actor_s1").reference.is_empty() and editor._find("actor_s2").reference.is_empty())
-    assert(editor.imported_pose_overlay.visible and editor.imported_pose_node=="opening")
+    assert(not editor.imported_pose_overlay.visible and editor.imported_pose_node.is_empty())
     assert(not editor.render_viewport.is_ancestor_of(editor.imported_pose_overlay))
     var saved_start=editor.snapshot()
     var saved_shots=editor.timeline.shots.duplicate(true)
