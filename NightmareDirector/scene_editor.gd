@@ -4147,6 +4147,13 @@ func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
         [23,25,"LeftUpLeg","LeftLeg"],[25,27,"LeftLeg","LeftFoot"],
         [24,26,"RightUpLeg","RightLeg"],[26,28,"RightLeg","RightFoot"]]
     var before=_bone_snapshot(actor)
+    # Orient the torso before fitting its child limbs. Image-plane tilt is
+    # observable; depth rotation is not reliably determined from 2D points.
+    if points.has(11) and points.has(12) and points.has(23) and points.has(24):
+        var torso: Vector2=(points[11]+points[12]-points[23]-points[24])*0.5
+        if torso.length()>0.025:
+            var torso_world=render_camera.global_basis.x*torso.x-render_camera.global_basis.y*torso.y
+            _aim_segment(rig,"Spine","Neck",rig.global_basis.inverse()*torso_world)
     for segment in segments:
         if not points.has(segment[0]) or not points.has(segment[1]):continue
         var delta: Vector2=points[segment[1]]-points[segment[0]]
