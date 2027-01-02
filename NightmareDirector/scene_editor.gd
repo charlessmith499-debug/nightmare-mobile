@@ -3948,7 +3948,13 @@ func _photo_analysis_progress(ticket: String,message: String) -> void:
 
 func _photo_analysis_complete(ticket: String,encoded: String) -> void:
     var result=JSON.parse_string(encoded)
-    if not result is Dictionary:return
+    if not result is Dictionary:
+        # A malformed native reply must not permanently lock character and
+        # object imports behind an active analysis job. Ignore stale tickets.
+        if photo_analysis_job.get("id","")==ticket:
+            photo_analysis_job={}
+            _message("Photo analysis returned an invalid result. Retry the import.")
+        return
     if photo_analysis_job.get("id","")!=ticket:
         _cleanup_photo_analysis(result)
         return
