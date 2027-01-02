@@ -3981,7 +3981,7 @@ func _preview_detected_poses(result: Dictionary) -> void:
         var points={}
         for joint in candidate.joints:
             if joint is Dictionary and joint.has("type") and joint.has("x") and joint.has("y"):
-                points[int(joint.type)]=Vector2(float(joint.x),float(joint.y))
+                points[int(joint.type)]=Vector2(float(joint.x)*float(result.get("width",1))/maxf(1.0,float(result.get("height",1))),float(joint.y))
         if points.size()<12:continue
         var duplicate=false
         for previous in candidates:
@@ -4025,9 +4025,16 @@ func _preview_detected_poses(result: Dictionary) -> void:
     _add_scrollable_dialog_body(dialog,layout)
     add_child(dialog)
     dialog.confirmed.connect(func():
-        if project==project_id and index==shot_index:
+        if project==project_id and index==shot_index and index>=0 and index<timeline.shots.size():
             var side="start" if boundary.selected==0 else "end"
-            _load_boundary(side)
+            if side=="start" and index>0 and timeline.shots[index].transition=="continuous":
+                _message("Edit the previous shot ending pose for a continuous boundary.")
+                dialog.queue_free()
+                return
+            if not restore_snapshot(timeline.shots[index][side],false):
+                _message("Could not restore shot boundary.")
+                dialog.queue_free()
+                return
             var actor=_find(actor_ids[actor_choice.selected])
             if _retarget_reference_pose(actor,candidates[pose_choice.selected]):
                 _capture_boundary(side)
@@ -4059,7 +4066,8 @@ func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
         if not points.has(segment[0]) or not points.has(segment[1]):continue
         var delta: Vector2=points[segment[1]]-points[segment[0]]
         if delta.length()<0.005:continue
-        var direction=Vector3(delta.x,-delta.y,0)
+        var world_direction=render_camera.global_basis.x*delta.x-render_camera.global_basis.y*delta.y
+        var direction=rig.global_basis.inverse()*world_direction
         _aim_segment(rig,segment[2],segment[3],direction)
     return _bone_snapshot(actor)!=before
 
