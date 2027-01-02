@@ -152,6 +152,21 @@ func _run():
     editor._apply_pose_instruction(woman,"S1 raises right arm. S2 raises left arm.")
     assert(editor._bone_snapshot(man)==man_before)
     assert(editor._bone_snapshot(woman)!=woman_before)
+    # Real editor path: compound instructions and collective instructions
+    # must change both rigs rather than counting two attempted operations.
+    var pair_before_man=editor._bone_snapshot(man)
+    var pair_before_woman=editor._bone_snapshot(woman)
+    assert(editor._apply_actor_pose_text("S1 bends left knee to 43 degrees while S2 bends right knee to 72 degrees",woman.id)==2)
+    assert(editor._bone_snapshot(man)!=pair_before_man)
+    assert(editor._bone_snapshot(woman)!=pair_before_woman)
+    assert(editor._apply_actor_pose_text("S1 and S2 bend both elbows to 81 degrees",woman.id)==2)
+    var second_before=woman.node.position
+    var first_before=man.node.position
+    assert(editor._apply_actor_pose_text("S1 walks left 0.3 m and S2 walks right 0.4 m",woman.id)==2)
+    assert(man.node.position!=first_before and woman.node.position!=second_before)
+    assert(editor._apply_actor_pose_text("He bends left knee to 28 degrees and she bends right knee to 39 degrees",woman.id)==2)
+    # Preserve single-actor regression baselines for the following tests.
+    man_before=editor._bone_snapshot(man)
     var arms_before=editor._bone_snapshot(woman)
     var previous=woman.node.global_transform
     var rig=editor._rig(woman)
@@ -196,5 +211,51 @@ func _run():
     assert(not editor._pose_on_one_foot(woman,"left"))
     assert(not editor._ground_pose(woman,true))
     assert(editor._find(woman.id).support.id==bed)
+    # Exercise the actual importer with two fixture rigs and an opening
+    # image: it is never assigned to an identity or baked into a shot guide.
+    var guide=Image.create_empty(72,48,false,Image.FORMAT_RGB8)
+    guide.fill(Color.BLUE)
+    var blue_bytes=guide.save_png_to_buffer()
+    var workflow={"format":2,"nodes":[
+        {"id":"prompt","type":"core.prompt","params":{"prompt":"subject_definitions:\nS1: adult man.\nS2: adult woman.\ndetailed_description:\n[Shot 1] S1 raises left arm while S2 bends right knee."},"inputs":{}},
+        {"id":"opening","type":"core.image","params":{"uri":"phone.png"},"inputs":{}},
+        {"id":"sample","type":"h3.sample","params":{"width":"640","height":"384","seconds":"2.3","parts":"1","seed":"99"},"inputs":{"prompt":"prompt:prompt","image":"opening:image","reference":"opening:image"}}
+    ]}
+    editor._open_phone_workflow({"name":"Optional source guide","graph":workflow,"images":[{"node":"opening","base64":Marshalls.raw_to_base64(blue_bytes)}]})
+    print("WORKFLOW TEST: ",editor.items.size()," / ",editor.timeline.shots.size()," ",editor.status.text)
+    assert(editor.items.size()==2 and editor.timeline.shots.size()==1)
+    editor.shot_index=0
+    editor._refresh_shots()
+    editor.action_field.text="S1 bends left knee to 53 degrees while S2 bends right knee to 62 degrees"
+    var actual_first=editor._bone_snapshot(editor._find("actor_s1"))
+    var actual_second=editor._bone_snapshot(editor._find("actor_s2"))
+    editor._pose_from_shot_text()
+    assert(editor._bone_snapshot(editor._find("actor_s1"))!=actual_first)
+    assert(editor._bone_snapshot(editor._find("actor_s2"))!=actual_second)
+    editor._commit_fields()
+    assert(editor._find("actor_s1").reference.is_empty() and editor._find("actor_s2").reference.is_empty())
+    assert(editor.imported_pose_overlay.visible and editor.imported_pose_node=="opening")
+    assert(not editor.render_viewport.is_ancestor_of(editor.imported_pose_overlay))
+    var saved_start=editor.snapshot()
+    var saved_shots=editor.timeline.shots.duplicate(true)
+    guide.fill(Color.RED)
+    var new_path=editor._store_asset(guide.save_png_to_buffer(),"png")
+    assert(editor._replace_workflow_photo("opening",new_path))
+    assert(editor.snapshot()==saved_start and editor.timeline.shots==saved_shots)
+    editor._workflow_photos_menu()
+    var photos_dialog: ConfirmationDialog
+    for candidate in editor.find_children("*","ConfirmationDialog",true,false):
+        if candidate.title=="Workflow photos":photos_dialog=candidate
+    assert(photos_dialog!=null)
+    photos_dialog.confirmed.emit()
+    await process_frame
+    assert(editor._remove_workflow_photo("opening"))
+    assert(not editor.imported_pose_overlay.visible and editor.timeline.source_workflow.photos.is_empty())
+    assert(editor.snapshot()==saved_start and editor.timeline.shots==saved_shots)
+    var recovered=editor._read_saved_project(editor._project_save_path())
+    assert(not recovered.is_empty() and recovered.timeline.source_workflow.photos.is_empty())
+    assert(editor._assign_actor_reference("actor_s2",new_path))
+    assert(editor._find("actor_s1").reference.is_empty() and editor._find("actor_s2").reference==new_path)
+    print("DIRECTOR_OPTIONAL_WORKFLOW_PHOTO_REGRESSIONS_PASSED")
     print("DIRECTOR_POSE_INSTRUCTION_REGRESSIONS_PASSED")
     quit(0)

@@ -99,15 +99,12 @@ static func sections_of(source: String) -> Dictionary:
 
 # Draft only explicitly described actors and supported props. Unknown body
 # types remain unassigned rather than guessing from a name or photograph.
-static func draft_scene(graph: Dictionary, scene: Dictionary, photos: Array) -> Dictionary:
+static func draft_scene(graph: Dictionary, scene: Dictionary, _photos: Array) -> Dictionary:
     var spec=describe(graph)
     if spec.is_empty():return scene
-    var references={}
-    for photo in photos:
-        for role in spec.roles.get(photo.node,[]):
-            if role=="reference":references["S1"]=photo.asset
-            elif role=="reference_character_2":references["S2"]=photo.asset
-    return draft_prompt(spec.prompt,scene,references)
+    # The source graph's image ports are provenance, not consent to use a
+    # photograph as a character identity. Retain imported media separately.
+    return draft_prompt(spec.prompt,scene,{})
 
 # Shared scene construction for the phone importer and the tablet's own
 # master-prompt editor. Reference assignments are explicit subject IDs, never

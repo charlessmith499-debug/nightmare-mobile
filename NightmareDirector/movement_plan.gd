@@ -33,18 +33,31 @@ static func _prefix(text: String,actors: Array) -> Dictionary:
                 elif prefix.length()==best and str(actor.id) not in ids:ids.append(str(actor.id))
     if ids.size()>1:return {"error":"Ambiguous actor name."}
     if ids.size()==1:return {"id":ids[0],"text":text.substr(best).strip_edges()}
+    # A gendered pronoun can independently address the only matching actor.
+    if lower.begins_with("he ") or lower.begins_with("she "):
+        var id=PoseText.leading_actor(text,actors)
+        if not id.is_empty():return {"id":id,"text":text.substr(text.find(" ")+1).strip_edges()}
     return {}
 
 static func clauses(action: String,camera: String,actors: Array,selected: String="") -> Array[Dictionary]:
     var result: Array[Dictionary]=[]
     var current=selected if actors.any(func(a):return a.id==selected) else (str(actors[0].id) if actors.size()==1 else "")
-    for part in _parts(action):
+    for part in _parts(PoseText.actor_parts(action,actors)):
         var line=part.to_lower()
         if PoseText.words(line).contains(" do not ") or PoseText.words(line).contains(" never ") or PoseText.words(line).contains(" must not "):
             result.append({"raw":part,"error":"Negative instruction retained for H3."});continue
         if line.begins_with("camera ") or line.begins_with("the camera "):
             result.append({"raw":part,"camera":true,"text":line.trim_prefix("the ").trim_prefix("camera ").strip_edges()});continue
-        var prefix=_prefix(part,actors)
+        var shared=PoseText.shared_command(part,actors)
+        if not shared.is_empty():
+            for id in shared.ids:
+                result.append({"raw":part,"actor_id":id,"text":str(shared.command).to_lower().strip_edges()})
+            current=""
+            continue
+        var addressed=part
+        var colon=match_text("(?i)^s[0-9]+:",addressed)
+        if colon!=null:addressed=addressed.left(colon.get_end()-1)+" "+addressed.substr(colon.get_end()).strip_edges()
+        var prefix=_prefix(addressed,actors)
         if prefix.has("error"):result.append({"raw":part,"error":prefix.error});continue
         var command=part
         if prefix.has("id"):current=prefix.id;command=prefix.text
@@ -92,9 +105,7 @@ static func match_text(pattern: String,text: String) -> RegExMatch:
 # takes precedence over a pronoun or an unscoped single-actor statement.
 static func boundary_states(text: String,actors: Array,ending: bool=false) -> Array[Dictionary]:
     var output: Array[Dictionary]=[]
-    var split=RegEx.new()
-    split.compile("(?i)\\s+(?:and|while)\\s+(?=(?:s[0-9]+|the (?:man|woman))\\b)")
-    text=split.sub(text,"; ",true)
+    text=PoseText.actor_parts(text,actors)
     var phase=RegEx.new()
     phase.compile("(?i)(?:,?\\s+)(and then|then|finally|at the end(?: of (?:the )?shot)?|by the end(?: of (?:the )?shot)?)\\b")
     text=phase.sub(text,"; $1",true)

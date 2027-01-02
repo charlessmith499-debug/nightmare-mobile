@@ -81,6 +81,8 @@ func _project_save_path() -> String:
 var timeline=Timeline.new()
 var background_path=""
 var soundtrack_path=""
+var imported_pose_overlay: TextureRect
+var imported_pose_node=""
 var background_rect: TextureRect
 var background_backing: ColorRect
 var render_background_backing: ColorRect
@@ -551,6 +553,17 @@ func _create_ui():
     layer.add_child(ui)
     ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    # Editor-only translucent source guide, deliberately outside the shot
+    # capture viewport. Touch passes through for mannequin positioning.
+    imported_pose_overlay=TextureRect.new()
+    imported_pose_overlay.name="ImportedPoseGuide"
+    ui.add_child(imported_pose_overlay)
+    imported_pose_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    imported_pose_overlay.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+    imported_pose_overlay.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    imported_pose_overlay.mouse_filter=Control.MOUSE_FILTER_IGNORE
+    imported_pose_overlay.modulate.a=.32
+    imported_pose_overlay.hide()
     top_panel = PanelContainer.new()
     ui.add_child(top_panel)
     top_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
@@ -608,6 +621,7 @@ func _create_ui():
     _button(extra_tools,"H3 prompts",_open_prompt_workspace)
     _button(extra_tools,"Soundtrack",func(): _pick_file("soundtrack"))
     _button(extra_tools,"Background",_background_menu)
+    _button(extra_tools,"Workflow photos",_workflow_photos_menu)
     quick_shot_menu=OptionButton.new()
     quick_shot_menu.custom_minimum_size=Vector2(0,44)
     quick_shot_menu.fit_to_longest_item=false
@@ -1067,6 +1081,7 @@ func _new_project() -> void:
     selected_id = ""
     next_id = 1
     timeline = Timeline.new()
+    _hide_imported_pose_guide()
     project_id=_new_project_id()
     # Never keep a prior project's active exchange manifest in memory.
     # Durable render records remain on disk for explicit recovery.
@@ -3187,6 +3202,7 @@ func _apply_loaded_project(data: Dictionary,recovered: bool) -> bool:
         _message("Saved project scene invalid")
         return false
     imported_actor_photo_queue.clear()
+    _hide_imported_pose_guide()
     timeline=candidate
     soundtrack_path=str(data.get("soundtrack",""))
     # Legacy saves did not have a project identity; allocate a fresh one rather
@@ -3303,6 +3319,123 @@ func _layout_backgrounds() -> void:
 func _shot_dispatch_references(index: int) -> Dictionary:
     var shot=timeline.shots[index]
     return {"characters":timeline.characters(),"background":shot.start.get("background",""),"soundtrack":soundtrack_path}
+
+# Optional imported media remain independent of shot transforms, identities
+# and generated guide captures. Removing an entry never deletes shared assets.
+func _hide_imported_pose_guide() -> void:
+    imported_pose_node=""
+    if is_instance_valid(imported_pose_overlay):
+        imported_pose_overlay.texture=null
+        imported_pose_overlay.hide()
+
+func _show_imported_pose_guide(node: String) -> bool:
+    if not is_instance_valid(imported_pose_overlay):return false
+    for photo in timeline.source_workflow.get("photos",[]):
+        if photo.node!=node:continue
+        var image=Image.load_from_file(photo.asset)
+        if image==null or image.is_empty():return false
+        imported_pose_overlay.texture=ImageTexture.create_from_image(image)
+        imported_pose_node=node
+        imported_pose_overlay.show()
+        return true
+    return false
+
+func _remove_workflow_photo(node: String) -> bool:
+    var photos: Array=timeline.source_workflow.get("photos",[])
+    var index=photos.find_custom(func(photo):return photo.node==node)
+    if index<0:return false
+    var old=photos.duplicate(true)
+    photos.remove_at(index)
+    if not save_scene():
+        timeline.source_workflow.photos=old
+        _message("Could not save imported photo removal; nothing changed.")
+        return false
+    if imported_pose_node==node:_hide_imported_pose_guide()
+    return true
+
+func _workflow_photos_menu() -> void:
+    var photos: Array=timeline.source_workflow.get("photos",[]).duplicate(true)
+    if photos.is_empty():
+        _message("No imported workflow photos. Assign character photos independently from Gallery.")
+        return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Workflow photos"
+    dialog.ok_button_text="Close"
+    dialog.get_cancel_button().hide()
+    var layout=VBoxContainer.new()
+    var hint=Label.new()
+    hint.text="Show a translucent positioning guide over the editor, or remove a source photo. Character identities and saved poses are independent. To replace an identity use Character photo; to clear one open Character wardrobe and select Clear identity reference."
+    hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(hint)
+    var project=project_id
+    _button(layout,"Hide positioning guide",func():_hide_imported_pose_guide();dialog.queue_free())
+    for photo in photos:
+        var row=VBoxContainer.new()
+        layout.add_child(row)
+        var heading=Label.new()
+        heading.text=PhoneWorkflow.photo_label(timeline.source_workflow.graph,photo.node)
+        heading.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+        row.add_child(heading)
+        var thumb=_actor_reference_thumbnail(photo.asset)
+        if thumb!=null:
+            var preview=TextureRect.new()
+            preview.texture=thumb
+            preview.custom_minimum_size=Vector2(80,80)
+            preview.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+            preview.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+            row.add_child(preview)
+        var node: String=photo.node
+        _button(row,"Show as positioning guide",func():
+            if project_id==project:_show_imported_pose_guide(node)
+            dialog.queue_free()
+        )
+        _button(row,"Replace imported photo",func():
+            if project_id==project:_pick_workflow_photo(node)
+            dialog.queue_free()
+        )
+        _button(row,"Remove imported photo",func():
+            if project_id==project and _remove_workflow_photo(node):_message("Imported photo removed. Existing mannequin poses and explicit assignments preserved.")
+            dialog.queue_free()
+        )
+    _add_scrollable_dialog_body(dialog,layout)
+    add_child(dialog)
+    dialog.confirmed.connect(dialog.queue_free)
+    dialog.canceled.connect(dialog.queue_free)
+    _show_scrollable_dialog(dialog)
+
+func _pick_workflow_photo(node: String) -> void:
+    var project=project_id
+    if OS.get_name()=="Android":
+        # Reuse the single-image native Gallery request; the editor dispatch
+        # role remains workflow_photo, never character or background.
+        _launch_native_pick("workflow_photo",node,project,0)
+        return
+    var picker=FileDialog.new()
+    picker.access=FileDialog.ACCESS_FILESYSTEM
+    picker.file_mode=FileDialog.FILE_MODE_OPEN_FILE
+    picker.filters=PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Images"])
+    picker.title="Replace positioning reference"
+    add_child(picker)
+    picker.canceled.connect(picker.queue_free)
+    picker.file_selected.connect(func(path):
+        _accept_picked_file("workflow_photo",node,path,project)
+        picker.queue_free()
+    )
+    picker.popup_centered_ratio(.9)
+
+func _replace_workflow_photo(node: String,path: String) -> bool:
+    var photos: Array=timeline.source_workflow.get("photos",[])
+    var index=photos.find_custom(func(photo):return photo.node==node)
+    if index<0:return false
+    var asset=import_photo(path)
+    if asset.is_empty():return false
+    var old=photos[index].asset
+    photos[index].asset=asset
+    if not save_scene():
+        photos[index].asset=old
+        return false
+    if imported_pose_node==node:_show_imported_pose_guide(node)
+    return true
 
 func _background_menu() -> void:
     if capturing or guide_batch_active:
@@ -3473,7 +3606,7 @@ func _launch_native_pick(role: String,target: String,requested_project: String,t
     android_pick_target=target
     android_pick_project=requested_project
     android_pick_actor_instance=target_instance
-    wifi_direct.pick_android_file(role)
+    wifi_direct.pick_android_file("background" if role=="workflow_photo" else role)
     return true
 
 func _clear_android_file_request() -> void:
@@ -4478,6 +4611,8 @@ func _accept_picked_file(role: String,target: String,path: String,requested_proj
                 else:_message("Background imported, but project autosave failed.")
                 _edit_studio()
             else:_message("Invalid background image.")
+        "workflow_photo":
+            _message("Imported positioning reference replaced; mannequin identities and poses unchanged." if _replace_workflow_photo(target,path) else "Could not replace imported positioning reference.")
         "character":
             _character_photos_chosen([path],target,requested_project,target_instance)
         "object_image", "object_3d":
@@ -5834,7 +5969,7 @@ func _paste_pose_instruction() -> void:
             _message("Actor or project changed; pose not applied.")
         else:
             _select(id)
-            _apply_pose_instruction(current,field.text)
+            _apply_actor_pose_text(field.text,id)
         dialog.queue_free()
     )
     dialog.canceled.connect(dialog.queue_free)
@@ -5929,43 +6064,41 @@ func _pose_from_shot_text() -> void:
     if shot_index<0 or shot_index>=timeline.shots.size():
         _message("Select a shot containing pose instructions.")
         return
-    # Apply a numbered multi-character shot to each explicitly addressed
-    # mannequin. The selected-actor path remains available for unscoped text.
     var instruction=action_field.text if action_field!=null else str(timeline.shots[shot_index].action)
+    _apply_actor_pose_text(instruction,selected_id)
+
+# Route each independently addressed actor, including coordinated clauses in
+# one sentence. Count actual changes instead of counting attempted actors.
+func _apply_actor_pose_text(instruction: String,default_actor: String) -> int:
     var actors=_pose_actor_scope()
-    var addressed=[]
-    # Reuse the same actor/subject/label parser that guards individual poses.
-    # An S1/S2 mention alone is not enough: only independently scoped
-    # instructions may change an actor, and an unknown S-number blocks all.
     var mentioned=PoseText.mentions(instruction,actors)
     if mentioned.any(func(id):return str(id).begins_with("unknown:")):
         _message("Shot refers to an unknown subject. Correct S-number assignments first.")
-        return
+        return 0
+    var changed=0
     for actor in actors:
-        var scoped=PoseText.selected(instruction,actors,str(actor.id))
-        if str(actor.id) in mentioned and not str(scoped.text).strip_edges().is_empty():
-            addressed.append(actor)
-    if addressed.size()>1:
-        var applied=0
-        for actor in addressed:
-            var item=_find(str(actor.id))
-            if item.is_empty() or item.kind!="actor":continue
-            _apply_pose_instruction(item,instruction)
-            applied+=1
-        _message("Processed separately scoped pose instructions for "+str(applied)+" actors. Refine manually.")
-        return
-    # A single explicitly named subject must not silently target whichever
-    # different mannequin happens to be selected in the editor.
-    if addressed.size()==1:
-        var named=_find(str(addressed[0].id))
-        if not named.is_empty() and named.kind=="actor":
-            _apply_pose_instruction(named,instruction)
-        return
-    var item=_find(selected_id)
-    if item.is_empty() or item.kind!="actor":
-        _message("Select an actor to pose, or address actors as S1 and S2.")
-        return
-    _apply_pose_instruction(item,instruction)
+        var scoped=PoseText.selected(instruction,actors,str(actor.id),true)
+        if not scoped.explicit and str(actor.id)!=default_actor:continue
+        if str(scoped.text).strip_edges().is_empty():continue
+        var item=_find(str(actor.id))
+        if item.get("kind")!="actor":continue
+        var before=_bone_snapshot(item)
+        var transform_before: Transform3D=item.node.global_transform
+        var face_before=item.get("face",{}).duplicate(true)
+        var support_before=item.get("support",{}).duplicate(true)
+        for raw in str(scoped.text).split(";",false):
+            var command=raw.strip_edges()
+            var colon=MovementPlan.match_text("(?i)^s[0-9]+:",command)
+            if colon!=null:command=command.left(colon.get_end()-1)+" "+command.substr(colon.get_end()).strip_edges()
+            var prefix=MovementPlan._prefix(command,actors)
+            if prefix.get("id","")==actor.id:command=prefix.text
+            # Body/root movement is scoped to this actor, never UI selection.
+            if not _actor_movement(item,command.to_lower()):
+                _apply_pose_instruction(item,command)
+        if before!=_bone_snapshot(item) or not transform_before.is_equal_approx(item.node.global_transform) or face_before!=item.get("face",{}) or support_before!=item.get("support",{}):changed+=1
+    _sync_contacts()
+    _message("Changed poses for "+str(changed)+" actor(s). Review and save the pose." if changed>0 else "No supported pose changed. Review the instructions and joint locks.")
+    return changed
 
 # A two-link arm solve in skeleton space. The second link ends at the
 # measured palm, so bent wrists and each model's hand length are retained.
@@ -7553,8 +7686,12 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         if DirAccess.rename_absolute(inbox,archived)!=OK:
             _message("Workflow opened; receipt retained for recovery.")
             return
-    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots, "+str(photos.size())+" photos. Refine draft actors and props; use Character photo to assign additional photos."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
-    _queue_imported_actor_photos()
+    # Start with an editor-only opening/pose guide, never actor identity.
+    for role in ["image","reference_pose","reference"]:
+        for photo in photos:
+            if role in spec.roles.get(photo.node,[]) and _show_imported_pose_guide(photo.node):break
+        if not imported_pose_node.is_empty():break
+    _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots. Workflow photos are optional; assign character identities independently."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
 
 func _queue_imported_actor_photos() -> void:
     imported_actor_photo_queue.clear()
