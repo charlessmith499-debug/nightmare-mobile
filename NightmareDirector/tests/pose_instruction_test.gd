@@ -241,6 +241,11 @@ func _run():
     assert(editor._bone_snapshot(reference_actor)!=reference_before)
     assert(editor._bone_snapshot(editor._find("actor_s2"))==other_before)
     assert(reference_actor.reference.is_empty())
+    assert(editor._reference_pose_matches("raises left arm",landmarks))
+    assert(not editor._reference_pose_matches("raises right arm",landmarks))
+    assert(not editor._reference_pose_matches("raises both arms",landmarks))
+    assert(not editor._reference_pose_matches("lies on bed",landmarks))
+    print("DIRECTOR_REFERENCE_TEXT_MATCH_PASSED")
     print("DIRECTOR_REFERENCE_RIG_RETARGET_PASSED")
 
     editor._commit_fields()
