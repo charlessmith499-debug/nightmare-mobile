@@ -380,6 +380,26 @@ func _run():
     assert(editor._find("actor_s1").get("support",{}).get("mode","")=="lying")
     assert(editor.timeline.shots[0].start.items[1].bones!=editor.timeline.shots[0].end.items[1].bones)
     print("DIRECTOR_IMPORTED_REAL_OPENING_AND_END_POSES_PASSED")
+
+    # Explicit limb boundaries must affect both real rigs independently.
+    var timed_graph=graph.duplicate(true)
+    timed_graph.nodes[0].params.prompt="subject_definitions:\nS1: man.\nS2: woman.\ndetailed_description:\n[Shot 1] At the start, S1 bends left knee to 35 degrees. At the start, S2 bends right knee to 45 degrees. S1 raises right arm. At the end, S1 bends left knee to 65 degrees. At the end, S2 bends right knee to 75 degrees.\n[Shot 2] S1 remains still."
+    editor._open_phone_workflow({"graph":timed_graph,"name":"Two timed actors","images":[]})
+    var timed=editor.timeline.shots[0]
+    assert(timed.start.items[0].bones!=timed.end.items[0].bones)
+    assert(timed.start.items[1].bones!=timed.end.items[1].bones)
+    assert(editor.timeline.shots[1].start==timed.end)
+    assert(timed.action.contains("S1 raises right arm"))
+    var movement=preload("res://movement_plan.gd")
+    var cast=timed.start.items.filter(func(row):return row.kind=="actor")
+    var starts=movement.boundary_states(timed.action,cast)
+    var ends=movement.boundary_states(timed.action,cast,true)
+    assert(starts.size()==2 and ends.size()==2)
+    assert(starts[0].actor_id=="actor_s1" and starts[1].actor_id=="actor_s2")
+    assert(ends[0].actor_id=="actor_s1" and ends[1].actor_id=="actor_s2")
+    assert(not starts.any(func(state):return state.text.contains("raises right arm")))
+    print("DIRECTOR_TWO_ACTOR_TIMED_BOUNDARIES_PASSED")
+
     # Native Parts repeat previous when blank, and preserve explicit override.
     var simple=graph.duplicate(true)
     simple.nodes[0].params.prompt="Walk forward."
