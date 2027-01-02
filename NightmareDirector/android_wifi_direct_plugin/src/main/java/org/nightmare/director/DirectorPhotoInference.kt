@@ -136,7 +136,8 @@ internal class DirectorPhotoInference(
                             if (!p.x.isFinite() || !p.y.isFinite() || joint.inFrameLikelihood<0.5f) continue
                             joints.put(JSONObject().put("type",joint.landmarkType)
                                 .put("x",(p.x+x)/photo.width).put("y",(p.y+y)/photo.height)
-                                .put("confidence",joint.inFrameLikelihood))
+                                .put("confidence",joint.inFrameLikelihood)
+                                .put("z",joint.position3D.z.toDouble().takeIf { it.isFinite() }?.div(photo.height) ?: JSONObject.NULL))
                         }
                         if (joints.length()>=12) candidates.put(JSONObject()
                             .put("crop",JSONArray(listOf(x,y,w,h))).put("joints",joints))
