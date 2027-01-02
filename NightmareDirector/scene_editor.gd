@@ -7692,11 +7692,10 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
         if DirAccess.rename_absolute(inbox,archived)!=OK:
             _message("Workflow opened; receipt retained for recovery.")
             return
-    # Start with an editor-only opening/pose guide, never actor identity.
-    for role in ["image","reference_pose","reference"]:
-        for photo in photos:
-            if role in spec.roles.get(photo.node,[]) and _show_imported_pose_guide(photo.node):break
-        if not imported_pose_node.is_empty():break
+    # Phone workflow images are source-only pose guidance. Never automatically
+    # paint them over the 3D stage; the artist may preview one explicitly via
+    # Workflow photos without assigning identity, background or geometry.
+    _hide_imported_pose_guide()
     _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots. Workflow photos are optional; assign character identities independently."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
 
 func _queue_imported_actor_photos() -> void:
