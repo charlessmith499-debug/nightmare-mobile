@@ -4007,21 +4007,31 @@ func _preview_opening_scene_detection(job: Dictionary,result: Dictionary) -> voi
 func _opening_subject_assignments(cast: Array,candidates: Array) -> Array:
     if cast.size()!=candidates.size() or cast.is_empty():return []
     if cast.size()==1:return [{"actor":cast[0].id,"pose":0}]
-    if cast.size()!=2:return []
-    var centers=[]
-    for points in candidates:
+    var ranked=[]
+    for i in range(candidates.size()):
+        var points=candidates[i]
         if not points.has(23) or not points.has(24):return []
-        centers.append((points[23].x+points[24].x)*0.5)
-    if absf(centers[0]-centers[1])<0.08:return []
-    var left=0 if centers[0]<centers[1] else 1
+        ranked.append({"pose":i,"x":(points[23].x+points[24].x)*0.5})
+    ranked.sort_custom(func(a,b):return a.x<b.x)
+    for i in range(1,ranked.size()):
+        if ranked[i].x-ranked[i-1].x<0.035:return []
     var assignments=[]
+    var used={}
+    var ordinal=RegEx.new()
+    ordinal.compile("\\b([1-9][0-9]*)(?:st|nd|rd|th)?\\s+from\\s+(?:the\\s+)?(left|right)\\b")
     for actor in cast:
         var label=(str(actor.get("subject",""))+" "+str(actor.get("label",""))).to_lower()
-        var is_left=label.contains("left")
-        var is_right=label.contains("right")
-        if is_left==is_right:return []
-        assignments.append({"actor":actor.id,"pose":left if is_left else 1-left})
-    if assignments[0].pose==assignments[1].pose:return []
+        var rank=-1
+        var match_order=ordinal.search(label)
+        if match_order!=null:
+            rank=int(match_order.get_string(1))-1
+            if match_order.get_string(2)=="right":rank=ranked.size()-1-rank
+        elif label.contains("left") and not label.contains("right"):rank=0
+        elif label.contains("right") and not label.contains("left"):rank=ranked.size()-1
+        elif (label.contains("center") or label.contains("middle")) and ranked.size()%2==1:rank=ranked.size()/2
+        if rank<0 or rank>=ranked.size() or used.has(rank):return []
+        used[rank]=true
+        assignments.append({"actor":actor.id,"pose":ranked[rank].pose})
     return assignments
 
 # Keep detections separate from character assets and never mutate a shot
