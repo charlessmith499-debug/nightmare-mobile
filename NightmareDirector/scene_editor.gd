@@ -3969,8 +3969,23 @@ func _photo_analysis_complete(ticket: String,encoded: String) -> void:
         elif job.role=="character":_finish_character_analysis(job,result)
         elif job.role=="object_3d":_finish_object_analysis(job,result)
         elif job.role=="object_views":_object_view_complete(job,result)
-        elif job.role=="pose_reference":_preview_detected_poses(result)
+        elif job.role=="pose_reference":
+            if job.get("reference_kind","")=="opening_scene":
+                _preview_opening_scene_detection(job,result)
+            else:
+                _preview_detected_poses(result)
     _cleanup_photo_analysis(result)
+
+func _preview_opening_scene_detection(job: Dictionary,result: Dictionary) -> void:
+    # Opening-scene landmarks are not interchangeable library poses.
+    # Until scene registration is available, retain the detections without
+    # replacing the text-authored scene or assigning identities.
+    if job.reference_baseline!=snapshot() or job.reference_shots!=timeline.shots:
+        _message("Scene edited during opening photo analysis; existing edits retained.")
+        return
+    timeline.source_workflow["opening_scene_detection"]=result.duplicate(true)
+    save_scene()
+    _start_workflow_reference_job(job.get("reference_queue",[]))
 
 # Keep detections separate from character assets and never mutate a shot
 # merely because a native analysis completed.
@@ -7909,15 +7924,31 @@ func _open_phone_workflow(payload: Dictionary,inbox: String="") -> void:
     _message("Opened "+candidate.source_workflow.name+": "+str(candidate.shots.size())+" editable shots. Workflow photos are optional; assign character identities independently."+( " Some source photos were unavailable." if photos.size()<spec.photos.size() else ""))
     _analyse_imported_pose_reference(photos,spec.roles)
 
-# Automatically analyse the dedicated pose input, or the opening image
-# when no dedicated pose reference exists. Never analyse identity-only ports.
-func _analyse_imported_pose_reference(photos: Array,roles: Dictionary) -> void:
-    if not is_instance_valid(wifi_direct) or not wifi_direct.has_signal("photo_analysis_complete"):return
-    for role in ["reference_pose","image"]:
+# Opening composition and reusable pose inputs are independent.
+# Never analyse identity-only ports.
+func _workflow_reference_inputs(photos: Array,roles: Dictionary) -> Array:
+    var queue=[]
+    for role in ["image","reference_pose"]:
         for photo in photos:
             if role in roles.get(photo.node,[]):
-                _start_photo_analysis("pose_reference",photo.asset,"",0)
-                return
+                queue.append({"role":"opening_scene" if role=="image" else "pose_reference","path":photo.asset})
+    return queue
+
+func _analyse_imported_pose_reference(photos: Array,roles: Dictionary) -> void:
+    if not is_instance_valid(wifi_direct) or not wifi_direct.has_signal("photo_analysis_complete"):return
+    var queue=_workflow_reference_inputs(photos,roles)
+    if queue.is_empty():return
+    _start_workflow_reference_job(queue)
+
+func _start_workflow_reference_job(queue: Array) -> void:
+    if queue.is_empty():return
+    var entry=queue.pop_front()
+    _start_photo_analysis("pose_reference",entry.path,"",0)
+    if not photo_analysis_job.is_empty():
+        photo_analysis_job.reference_kind=entry.role
+        photo_analysis_job.reference_queue=queue
+        photo_analysis_job.reference_baseline=snapshot()
+        photo_analysis_job.reference_shots=timeline.shots.duplicate(true)
 
 func _queue_imported_actor_photos() -> void:
     imported_actor_photo_queue.clear()
