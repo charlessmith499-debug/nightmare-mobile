@@ -119,13 +119,18 @@ internal class DirectorPhotoInference(
             .setDetectorMode(PoseDetectorOptions.SINGLE_IMAGE_MODE).build())
         val candidates=JSONArray()
         try {
-            for (grid in listOf(1 to 1, 2 to 1, 1 to 2, 2 to 2)) {
+            // Use additional overlapping strips and panels. A single ML Kit
+            // invocation finds only one body; source-space de-duplication in
+            // the editor merges overlapping detections without a fixed cast.
+            for (grid in listOf(1 to 1, 2 to 1, 1 to 2, 2 to 2, 3 to 1, 4 to 1, 1 to 3, 3 to 2, 2 to 3)) {
                 for (row in 0 until grid.second) for (col in 0 until grid.first) {
                     checkActive()
-                    val x=col*photo.width/grid.first
-                    val y=row*photo.height/grid.second
-                    val w=(col+1)*photo.width/grid.first-x
-                    val h=(row+1)*photo.height/grid.second-y
+                    val padX=if(grid.first>1) photo.width/grid.first/8 else 0
+                    val padY=if(grid.second>1) photo.height/grid.second/8 else 0
+                    val x=(col*photo.width/grid.first-padX).coerceAtLeast(0)
+                    val y=(row*photo.height/grid.second-padY).coerceAtLeast(0)
+                    val w=((col+1)*photo.width/grid.first+padX).coerceAtMost(photo.width)-x
+                    val h=((row+1)*photo.height/grid.second+padY).coerceAtMost(photo.height)-y
                     if (w<64 || h<64) continue
                     val crop=Bitmap.createBitmap(photo,x,y,w,h)
                     try {

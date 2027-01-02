@@ -683,6 +683,30 @@ func _run() -> void:
     editor._disconnect_bridge()
     assert(bluetooth.stopped and not editor.director_bridge.server.is_listening() and editor.bridge_token.is_empty())
     editor.wifi_direct=null
+    # Opening registration must move actual imported rig roots and camera,
+    # not merely store inferred metadata. Preserve real furniture contact.
+    editor._new_project()
+    var left_id=editor.add_actor("slim_man",Vector3(-1,0,0),"scene_left","Left subject")
+    var right_id=editor.add_actor("slim_woman",Vector3(1,0,0),"scene_right","Right subject")
+    var opening_bed_id=editor.add_prop("Bed",Vector3(0,0,0),"opening_bed","Bed")
+    assert(editor.pose_on_support(right_id,opening_bed_id))
+    var original_bed=editor._find(opening_bed_id).node.global_position
+    var original_view=editor.render_camera.global_position
+    var left_points={11:Vector2(.21,.23),12:Vector2(.29,.23),13:Vector2(.17,.30),14:Vector2(.31,.32),15:Vector2(.15,.16),16:Vector2(.33,.43),23:Vector2(.22,.46),24:Vector2(.28,.46),25:Vector2(.22,.65),26:Vector2(.28,.65),27:Vector2(.22,.82),28:Vector2(.28,.82)}
+    var right_points={11:Vector2(.52,.42),12:Vector2(.52,.49),13:Vector2(.55,.37),14:Vector2(.55,.53),15:Vector2(.62,.35),16:Vector2(.63,.55),23:Vector2(.71,.42),24:Vector2(.71,.49),25:Vector2(.79,.42),26:Vector2(.79,.49),27:Vector2(.91,.42),28:Vector2(.91,.49)}
+    var assignments=editor._opening_subject_assignments(editor._pose_actor_scope(),[right_points,left_points])
+    assert(assignments.size()==2)
+    assert(editor._register_opening_composition(assignments,[right_points,left_points],{"width":1024,"height":1024}))
+    var opening_right=editor._find(right_id)
+    var opening_bed=editor._find(opening_bed_id)
+    assert(opening_right.support.id==opening_bed_id and opening_right.support.mode=="lying")
+    var opening_rig=editor._rig(opening_right)
+    var opening_pelvis=opening_rig.to_global(opening_rig.get_bone_global_pose(ContactPose.pelvis(opening_rig)).origin)
+    assert(opening_pelvis.distance_to(opening_bed.node.to_global(ContactPose.point(opening_right.support.anchor)))<.003)
+    assert(opening_bed.node.global_position!=original_bed and editor.render_camera.global_position!=original_view)
+    assert(editor._find(left_id).get("reference","").is_empty() and opening_right.get("reference","").is_empty())
+    assert(editor.timeline.valid_capture(editor.snapshot()))
+    print("DIRECTOR_ACTUAL_RIG_OPENING_FURNITURE_AND_CAMERA_PASSED")
     print("DIRECTOR_BLUETOOTH_EDITOR_CONNECT_PASSED")
     print("DIRECTOR_EDITOR_INTEGRATION_PASSED")
     editor.queue_free()

@@ -3340,14 +3340,23 @@ func _show_imported_pose_guide(node: String) -> bool:
         return true
     return false
 
+func _forget_reference_detection(path: String) -> void:
+    if timeline.source_workflow.get("opening_scene_path","")==path:
+        timeline.source_workflow.erase("opening_scene_detection")
+        timeline.source_workflow.erase("opening_scene_path")
+    if timeline.source_workflow.has("pose_library"):
+        timeline.source_workflow.pose_library=timeline.source_workflow.pose_library.filter(func(sheet):return sheet.path!=path)
+
 func _remove_workflow_photo(node: String) -> bool:
     var photos: Array=timeline.source_workflow.get("photos",[])
     var index=photos.find_custom(func(photo):return photo.node==node)
     if index<0:return false
-    var old=photos.duplicate(true)
+    var old=timeline.source_workflow.duplicate(true)
+    var removed_path: String=photos[index].asset
     photos.remove_at(index)
+    _forget_reference_detection(removed_path)
     if not save_scene():
-        timeline.source_workflow.photos=old
+        timeline.source_workflow=old
         _message("Could not save imported photo removal; nothing changed.")
         return false
     if imported_pose_node==node:_hide_imported_pose_guide()
@@ -3433,10 +3442,12 @@ func _replace_workflow_photo(node: String,path: String) -> bool:
     if index<0:return false
     var asset=import_photo(path)
     if asset.is_empty():return false
-    var old=photos[index].asset
+    var old=timeline.source_workflow.duplicate(true)
+    var old_path: String=photos[index].asset
     photos[index].asset=asset
+    _forget_reference_detection(old_path)
     if not save_scene():
-        photos[index].asset=old
+        timeline.source_workflow=old
         return false
     if imported_pose_node==node:_show_imported_pose_guide(node)
     return true
@@ -3956,8 +3967,11 @@ func _photo_analysis_complete(ticket: String,encoded: String) -> void:
         # A malformed native reply must not permanently lock character and
         # object imports behind an active analysis job. Ignore stale tickets.
         if photo_analysis_job.get("id","")==ticket:
+            var failed_job=photo_analysis_job
             photo_analysis_job={}
-            _message("Photo analysis returned an invalid result. Retry the import.")
+            if failed_job.get("role","")=="pose_reference" and failed_job.has("reference_kind") and failed_job.get("project","")==project_id:
+                _complete_workflow_reference(failed_job,{"error":"Invalid native result"})
+            else:_message("Photo analysis returned an invalid result. Retry the import.")
         return
     if photo_analysis_job.get("id","")!=ticket:
         _cleanup_photo_analysis(result)
@@ -3965,46 +3979,248 @@ func _photo_analysis_complete(ticket: String,encoded: String) -> void:
     var job=photo_analysis_job
     photo_analysis_job={}
     if job.project==project_id:
-        if result.has("error"):_message(str(result.error))
+        if job.role=="pose_reference" and job.has("reference_kind"):
+            _complete_workflow_reference(job,result)
+        elif result.has("error"):_message(str(result.error))
         elif job.role=="character":_finish_character_analysis(job,result)
         elif job.role=="object_3d":_finish_object_analysis(job,result)
         elif job.role=="object_views":_object_view_complete(job,result)
-        elif job.role=="pose_reference":
-            if job.get("reference_kind","")=="opening_scene":
-                _preview_opening_scene_detection(job,result)
-            else:
-                _preview_detected_poses(result)
+        elif job.role=="pose_reference":_preview_detected_poses(result)
     _cleanup_photo_analysis(result)
 
 func _preview_opening_scene_detection(job: Dictionary,result: Dictionary) -> void:
-    # Opening-scene landmarks are not interchangeable library poses.
-    # Until scene registration is available, retain the detections without
-    # replacing the text-authored scene or assigning identities.
-    if job.reference_baseline!=snapshot() or job.reference_shots!=timeline.shots:
-        _message("Scene edited during opening photo analysis; existing edits retained.")
-        return
-    timeline.source_workflow["opening_scene_detection"]=result.duplicate(true)
-    var candidates=_reference_candidates(result)
-    var assignments=_opening_subject_assignments(_pose_actor_scope(),candidates)
-    if not assignments.is_empty():
-        var original=snapshot()
-        var applied=true
-        for entry in assignments:
-            var actor=_find(entry.actor)
-            if actor.is_empty():
-                applied=false
-                break
-            _retarget_reference_pose(actor,candidates[entry.pose])
-        if applied:
-            _seed_draft_boundaries(timeline,snapshot(),false)
-        else:
-            restore_snapshot(original,false)
-    save_scene()
-    _start_workflow_reference_job(job.get("reference_queue",[]))
+    _complete_workflow_reference(job,result)
 
-# Spatial labels are explicit evidence, not identity recognition. Never
-# assign an unlabelled multi-person photograph by arbitrary actor order.
-func _opening_subject_assignments(cast: Array,candidates: Array) -> Array:
+# Process every distinct sheet. Detections are stored as source-only data;
+# automatic fitting is permitted only for the untouched newly imported draft.
+func _complete_workflow_reference(job: Dictionary,result: Dictionary) -> void:
+    _commit_fields()
+    if job.reference_baseline!=snapshot() or job.reference_shots!=timeline.shots:
+        job.reference_pristine=false
+    var pristine=job.get("reference_pristine",true)
+    var library: Array=job.get("reference_library",[])
+    var pending: Dictionary=job.get("opening_pending",{})
+    library=library.filter(func(sheet):return timeline.source_workflow.get("photos",[]).any(func(photo):return photo.asset==sheet.path))
+    var still_present=timeline.source_workflow.get("photos",[]).any(func(photo):return photo.asset==job.path)
+    if not result.has("error") and still_present:
+        if job.get("reference_kind","")=="opening_scene":
+            timeline.source_workflow["opening_scene_detection"]=result.duplicate(true)
+            timeline.source_workflow["opening_scene_path"]=job.path
+            if pristine:
+                var candidates=_reference_candidates(result)
+                var cast=_pose_actor_scope()
+                var assignments=_opening_subject_assignments(cast,candidates,timeline.summary+"; "+timeline.shots[0].action if not timeline.shots.is_empty() else timeline.summary)
+                if not assignments.is_empty():
+                    if _register_opening_composition(assignments,candidates,result):
+                        _seed_draft_boundaries(timeline,snapshot(),true)
+                        _refresh_shots()
+                    else:_message("Opening composition could not be positioned reliably; draft retained.")
+                elif not candidates.is_empty():
+                    pending={"path":job.path,"result":result.duplicate(true)}
+                    _message("Opening subjects require identification; identities have not been swapped.")
+        else:
+            library.append({"path":job.path,"detection":result.duplicate(true)})
+    if not library.is_empty():timeline.source_workflow["pose_library"]=library.duplicate(true)
+    if not job.get("reference_queue",[]).is_empty():
+        save_scene()
+        _start_workflow_reference_job(job.reference_queue,library,pristine,pending)
+        return
+    if pristine and not pending.is_empty() and timeline.source_workflow.get("photos",[]).any(func(photo):return photo.asset==pending.path):
+        save_scene()
+        _show_opening_assignment(pending,library)
+        return
+    if pristine and not library.is_empty():
+        var poses: Array=[]
+        for sheet in library:
+            for points in _reference_candidates(sheet.detection):
+                poses.append(points)
+        var changed=_apply_reference_library(poses)
+        _message("Opening and pose references analysed. "+str(changed)+" unambiguous shot pose assignments; ambiguous poses left editable.")
+    elif not pristine:
+        _message("Reference analysis saved. Your scene and shot edits were retained.")
+    save_scene()
+
+# Only ask for help if two detections cannot be tied to named subjects
+# from written evidence. The user assigns each detected person once.
+func _show_opening_assignment(pending: Dictionary,library: Array) -> void:
+    var candidates=_reference_candidates(pending.result)
+    var cast=_pose_actor_scope()
+    if candidates.is_empty() or cast.is_empty():return
+    var dialog=ConfirmationDialog.new()
+    dialog.title="Match opening photo subjects"
+    dialog.ok_button_text="Reconstruct opening"
+    var layout=VBoxContainer.new()
+    var hint=Label.new()
+    hint.text="Choose which detected person corresponds to each actor. A person may be used only once. Skip an actor if their body is hidden."
+    hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+    layout.add_child(hint)
+    var photo=Image.load_from_file(pending.path)
+    var width=float(pending.result.get("width",1))
+    var height=maxf(1.0,float(pending.result.get("height",1)))
+    var choices=[]
+    for actor in cast:
+        var label=Label.new()
+        label.text=actor.label
+        layout.add_child(label)
+        var choice=OptionButton.new()
+        choice.add_item("Skip (keep draft)",-1)
+        for i in range(candidates.size()):
+            var center: Vector2=(candidates[i][23]+candidates[i][24])*.5
+            var caption="Person "+str(i+1)+" · "+str(roundi(center.x*height/width*100))+"% across photo"
+            if photo!=null and not photo.is_empty():
+                var lo=Vector2(1,1)
+                var hi=Vector2.ZERO
+                for key in candidates[i]:
+                    if key is not int:continue
+                    var point: Vector2=candidates[i][key]
+                    point.x*=height/width
+                    lo=lo.min(point)
+                    hi=hi.max(point)
+                var origin=Vector2i((lo-Vector2(.04,.04)).clamp(Vector2.ZERO,Vector2.ONE)*Vector2(photo.get_size()))
+                var end=Vector2i((hi+Vector2(.04,.04)).clamp(Vector2.ZERO,Vector2.ONE)*Vector2(photo.get_size()))
+                if end.x-origin.x>1 and end.y-origin.y>1:
+                    var thumbnail=photo.get_region(Rect2i(origin,end-origin))
+                    thumbnail.resize(maxi(1,roundi(float(thumbnail.get_width())*72.0/thumbnail.get_height())),72)
+                    choice.add_icon_item(ImageTexture.create_from_image(thumbnail),caption,i)
+                    continue
+            choice.add_item(caption,i)
+        choice.select(0)
+        layout.add_child(choice)
+        choices.append(choice)
+    var original=snapshot()
+    var original_shots=timeline.shots.duplicate(true)
+    var project=project_id
+    _add_scrollable_dialog_body(dialog,layout)
+    add_child(dialog)
+    dialog.confirmed.connect(func():
+        _commit_fields()
+        if project_id!=project or snapshot()!=original or timeline.shots!=original_shots or not timeline.source_workflow.get("photos",[]).any(func(photo_entry):return photo_entry.asset==pending.path):
+            _message("Project edited while matching subjects; your changes were retained.")
+            dialog.queue_free()
+            return
+        var assignments=[]
+        var used={}
+        for i in range(choices.size()):
+            # Option index zero is Skip; each other index maps to a candidate.
+            var pose=choices[i].selected-1
+            if pose<0:continue
+            if used.has(pose):
+                _message("Each detected person can be assigned only once. Reopen the project photo analysis to try again.")
+                dialog.queue_free()
+                return
+            used[pose]=true
+            assignments.append({"actor":cast[i].id,"pose":pose})
+        if not assignments.is_empty() and _register_opening_composition(assignments,candidates,pending.result):
+            _seed_draft_boundaries(timeline,snapshot(),true)
+            _refresh_shots()
+        var poses=[]
+        for sheet in library:poses.append_array(_reference_candidates(sheet.detection))
+        _apply_reference_library(poses)
+        save_scene()
+        dialog.queue_free()
+    )
+    dialog.canceled.connect(dialog.queue_free)
+    _show_scrollable_dialog(dialog)
+
+# Metric scale and camera calibration are unknown from one photograph.
+# Estimate framing using each known mannequin's shoulder-to-pelvis length,
+# then place its pelvis along the corresponding image ray. Ground and
+# explicitly authored furniture constraints determine the vertical anchor.
+func _register_opening_composition(assignments: Array,candidates: Array,result: Dictionary) -> bool:
+    if assignments.is_empty():return false
+    var original=snapshot()
+    var aspect=float(result.get("width",1))/maxf(1.0,float(result.get("height",1)))
+    if not is_finite(aspect) or aspect<0.15 or aspect>6.0:return false
+    var tangent=tan(deg_to_rad(render_camera.fov*.5))
+    var basis=render_camera.global_basis.orthonormalized()
+    var placements=[]
+    var depths=[]
+    var camera_heights=[]
+    for entry in assignments:
+        var actor=_find(entry.actor)
+        if actor.is_empty() or not actor.get("locked_joints",{}).is_empty() or not actor.get("joint_pins",{}).is_empty():
+            restore_snapshot(original,false)
+            return false
+        var points: Dictionary=candidates[entry.pose]
+        for joint in [11,12,23,24]:
+            if not points.has(joint):
+                restore_snapshot(original,false)
+                return false
+        var rig=_rig(actor)
+        var hip=ContactPose.pelvis(rig) if rig!=null else -1
+        var left=ContactPose.bone(rig,"LeftArm") if rig!=null else -1
+        var right=ContactPose.bone(rig,"RightArm") if rig!=null else -1
+        if min(hip,left,right)<0:
+            restore_snapshot(original,false)
+            return false
+        var pelvis: Vector2=(points[23]+points[24])*.5
+        var shoulder: Vector2=(points[11]+points[12])*.5
+        var visible_torso=pelvis.distance_to(shoulder)
+        if visible_torso<.025:
+            restore_snapshot(original,false)
+            return false
+        _retarget_reference_pose(actor,points,true)
+        rig.force_update_all_bone_transforms()
+        var hip_world=rig.to_global(rig.get_bone_global_pose(hip).origin)
+        var shoulder_world=(rig.to_global(rig.get_bone_global_pose(left).origin)+rig.to_global(rig.get_bone_global_pose(right).origin))*.5
+        var real_torso=hip_world.distance_to(shoulder_world)
+        if real_torso<.05:
+            restore_snapshot(original,false)
+            return false
+        var support: Dictionary=actor.get("support",{})
+        if not ContactPose.locked_support(support):
+            var low=INF
+            for part in ["LeftLeg","RightLeg","LeftFoot","RightFoot","LeftToeBase","RightToeBase"]:
+                var bone=ContactPose.bone(rig,part)
+                if bone>=0:low=minf(low,rig.to_global(rig.get_bone_global_pose(bone).origin).y)
+            if is_finite(low):
+                actor.node.global_position.y+=.025-low
+                hip_world=rig.to_global(rig.get_bone_global_pose(hip).origin)
+        var depth=clampf(real_torso/(2.0*tangent*visible_torso),1.2,25.0)
+        var ray=basis*Vector3((pelvis.x*2.0-aspect)*tangent,(1.0-pelvis.y*2.0)*tangent,-1.0)
+        depths.append(depth)
+        camera_heights.append(hip_world.y-ray.y*depth)
+        placements.append({"actor":actor.id,"ray":ray,"depth":depth,"hip":hip_world,"support":support.duplicate(true)})
+    depths.sort()
+    camera_heights.sort()
+    var distance=float(depths[depths.size()/2])
+    var camera_y=clampf(float(camera_heights[camera_heights.size()/2]),.25,12.0)
+    render_camera.global_position=Vector3(0,camera_y,distance)
+    var prop_offsets={}
+    for entry in placements:
+        var actor=_find(entry.actor)
+        var depth=float(entry.depth)
+        if absf(entry.ray.y)>.02:
+            var plane_depth=(entry.hip.y-camera_y)/entry.ray.y
+            if plane_depth>depth*.55 and plane_depth<depth*1.8:depth=plane_depth
+        var target: Vector3=render_camera.global_position+entry.ray*depth
+        var shift=Vector3(target.x-entry.hip.x,0,target.z-entry.hip.z)
+        if ContactPose.locked_support(entry.support):
+            var id=entry.support.id
+            if not prop_offsets.has(id):prop_offsets[id]=[]
+            prop_offsets[id].append(shift)
+        else:actor.node.global_position+=shift
+    # Move each supporting object as a unit. Several people on one bed
+    # retain their distinct validated surface anchors, rather than tearing
+    # the furniture apart to satisfy conflicting monocular estimates.
+    for id in prop_offsets:
+        var prop=_find(id)
+        if prop.is_empty():
+            restore_snapshot(original,false)
+            return false
+        var offset=Vector3.ZERO
+        for delta in prop_offsets[id]:offset+=delta
+        prop.node.global_position+=offset/float(prop_offsets[id].size())
+    _sync_contacts()
+    _sync_render_camera_marker()
+    _refresh_shot_camera_fields()
+    _select(original.selected)
+    if not timeline.valid_capture(snapshot()):
+        restore_snapshot(original,true)
+        return false
+    return true
+
+func _opening_subject_assignments(cast: Array,candidates: Array,instruction: String="") -> Array:
     if cast.size()!=candidates.size() or cast.is_empty():return []
     if cast.size()==1:return [{"actor":cast[0].id,"pose":0}]
     var ranked=[]
@@ -4013,12 +4229,13 @@ func _opening_subject_assignments(cast: Array,candidates: Array) -> Array:
         if not points.has(23) or not points.has(24):return []
         ranked.append({"pose":i,"x":(points[23].x+points[24].x)*0.5})
     ranked.sort_custom(func(a,b):return a.x<b.x)
+    var distinguishable=true
     for i in range(1,ranked.size()):
-        if ranked[i].x-ranked[i-1].x<0.035:return []
-    var assignments=[]
-    var used={}
+        if ranked[i].x-ranked[i-1].x<0.035:distinguishable=false
+    var options={}
     var ordinal=RegEx.new()
     ordinal.compile("\\b([1-9][0-9]*)(?:st|nd|rd|th)?\\s+from\\s+(?:the\\s+)?(left|right)\\b")
+    var states=MovementPlan.boundary_states(instruction,cast)
     for actor in cast:
         var label=(str(actor.get("subject",""))+" "+str(actor.get("label",""))).to_lower()
         var rank=-1
@@ -4029,24 +4246,108 @@ func _opening_subject_assignments(cast: Array,candidates: Array) -> Array:
         elif label.contains("left") and not label.contains("right"):rank=0
         elif label.contains("right") and not label.contains("left"):rank=ranked.size()-1
         elif (label.contains("center") or label.contains("middle")) and ranked.size()%2==1:rank=ranked.size()/2
-        if rank<0 or rank>=ranked.size() or used.has(rank):return []
-        used[rank]=true
-        assignments.append({"actor":actor.id,"pose":ranked[rank].pose})
+        if rank>=0 and rank<ranked.size() and distinguishable:
+            options[actor.id]=[ranked[rank].pose]
+            continue
+        var matches=[]
+        for state in states:
+            if state.actor_id!=actor.id:continue
+            for i in range(candidates.size()):
+                if _reference_pose_matches(state.text,candidates[i]) and i not in matches:matches.append(i)
+        if matches.is_empty():
+            for i in range(candidates.size()):matches.append(i)
+        options[actor.id]=matches
+    # Constraint propagation: a uniquely identified pose may disambiguate
+    # the remaining actors, but an arbitrary detection order never may.
+    var assignments=[]
+    var used={}
+    while assignments.size()<cast.size():
+        var progress=false
+        for actor in cast:
+            if assignments.any(func(a):return a.actor==actor.id):continue
+            var remaining=options[actor.id].filter(func(x):return not used.has(x))
+            if remaining.is_empty():return []
+            if remaining.size()==1:
+                used[remaining[0]]=true
+                assignments.append({"actor":actor.id,"pose":remaining[0]})
+                progress=true
+        if not progress:return []
     return assignments
 
-# Keep detections separate from character assets and never mutate a shot
-# merely because a native analysis completed.
+# Reusable library poses can match different actors and many shots. Do not
+# apply when more than one candidate fits a given actor/boundary. Preserve
+# inherited poses across continuous boundaries and skip any manual captures.
+func _apply_reference_library(candidates: Array) -> int:
+    if candidates.is_empty() or timeline.shots.is_empty():return 0
+    var cast=_pose_actor_scope()
+    var matches=_reference_calendar_matches(timeline.shots,cast,candidates)
+    var original=snapshot()
+    var before=timeline.shots.duplicate(true)
+    var staging_before=staging_movement
+    staging_movement=true
+    var changed=0
+    for i in range(timeline.shots.size()):
+        var shot=timeline.shots[i]
+        if shot.get("end_authored",false) or not shot.keyframes.is_empty() or not shot.start_guide.is_empty() or not shot.end_guide.is_empty() or shot.has("movement_plan"):
+            continue
+        # A preceding generated boundary remains the next continuous start.
+        # Where text-authored end rows did not change, inherit the actual
+        # actor pose from the updated start, not the original draft pose.
+        for side in ["start","end"]:
+            if side=="start" and i>0 and shot.transition=="continuous":continue
+            var state: Dictionary=shot[side].duplicate(true)
+            if side=="end":
+                for j in range(state.items.size()):
+                    var row=state.items[j]
+                    if row.kind!="actor":continue
+                    var previous=before[i].start.items.filter(func(r):return r.id==row.id)
+                    var current=shot.start.items.filter(func(r):return r.id==row.id)
+                    if previous.size()==1 and current.size()==1 and row==previous[0]:
+                        state.items[j]=current[0].duplicate(true)
+            if not restore_snapshot(state,false):continue
+            for actor_row in cast:
+                var choices=matches.filter(func(m):return m.shot==i and m.ending==(side=="end") and m.actor==actor_row.id)
+                if choices.size()!=1:continue
+                var actor=_find(actor_row.id)
+                if _retarget_reference_pose(actor,candidates[choices[0].pose],true):changed+=1
+            _sync_contacts()
+            var updated=snapshot()
+            # Navigation state isn't authored by pose fitting.
+            updated.camera=state.camera
+            updated.selected=state.selected
+            if updated!=shot[side]:
+                if side=="end" and i+1<timeline.shots.size() and timeline.shots[i+1].transition=="continuous":
+                    var next=timeline.shots[i+1]
+                    if next.get("end_authored",false) or not next.keyframes.is_empty() or not next.start_guide.is_empty() or not next.end_guide.is_empty() or next.has("movement_plan"):continue
+                if not timeline.set_boundary(i,side,updated):
+                    timeline.shots.assign(before)
+                    restore_snapshot(original,true)
+                    staging_movement=staging_before
+                    return 0
+    var visible=timeline.shots[0].start
+    restore_snapshot(visible,true)
+    staging_movement=staging_before
+    _refresh_shots()
+    return changed
+
 func _reference_candidates(result: Dictionary) -> Array:
     var candidates: Array=[]
-    for candidate in result.get("pose_candidates",[]):
-        if not candidate is Dictionary or not candidate.get("joints",[]) is Array:continue
+    var raw: Array=result.get("pose_candidates",[]).duplicate()
+    raw=raw.filter(func(c):return c is Dictionary and c.get("joints",[]) is Array)
+    raw.sort_custom(func(a,b):return a.joints.size()>b.joints.size())
+    for candidate in raw:
         var points={}
         for joint in candidate.joints:
             if joint is Dictionary and joint.has("type") and joint.has("x") and joint.has("y"):
+                if not is_finite(float(joint.x)) or not is_finite(float(joint.y)) or float(joint.x)<0 or float(joint.x)>1 or float(joint.y)<0 or float(joint.y)>1:continue
                 points[int(joint.type)]=Vector2(float(joint.x)*float(result.get("width",1))/maxf(1.0,float(result.get("height",1))),float(joint.y))
                 if joint.get("z")!=null and float(joint.get("confidence",0))>=0.8 and is_finite(float(joint.z)):
                     points["depth_"+str(int(joint.type))]=float(joint.z)
         if points.keys().filter(func(key):return key is int).size()<12:continue
+        if not [11,12,23,24].all(func(k):return points.has(k)):continue
+        var center: Vector2=(points[23]+points[24])*.5
+        var torso: float=center.distance_to((points[11]+points[12])*.5)
+        if torso<.02:continue
         var duplicate=false
         for previous in candidates:
             var distance=0.0
@@ -4055,7 +4356,9 @@ func _reference_candidates(result: Dictionary) -> Array:
                 if key is int and previous.has(key):
                     distance+=points[key].distance_to(previous[key])
                     shared+=1
-            if shared>=10 and distance/float(shared)<0.035:
+            var other_center: Vector2=(previous[23]+previous[24])*.5
+            var other_torso: float=other_center.distance_to((previous[11]+previous[12])*.5)
+            if (shared>=10 and distance/float(shared)<0.035) or (center.distance_to(other_center)<minf(torso,other_torso)*.28 and absf(torso-other_torso)<maxf(torso,other_torso)*.35):
                 duplicate=true
                 break
         if not duplicate:candidates.append(points)
@@ -4145,11 +4448,15 @@ func _reference_calendar_matches(shots: Array,cast: Array,candidates: Array) -> 
     var matches=[]
     for index in range(shots.size()):
         for ending in [false,true]:
-            if not ending and index>0 and shots[index].transition=="continuous":continue
+            var boundary_index=index
+            var boundary_ending=ending
+            if not ending and index>0 and shots[index].transition=="continuous":
+                boundary_index=index-1
+                boundary_ending=true
             for state in MovementPlan.boundary_states(shots[index].action,cast,ending):
                 for i in range(candidates.size()):
                     if _reference_pose_matches(state.text,candidates[i]):
-                        var match_row={"actor":state.actor_id,"pose":i,"ending":ending,"shot":index}
+                        var match_row={"actor":state.actor_id,"pose":i,"ending":boundary_ending,"shot":boundary_index}
                         if not matches.has(match_row):matches.append(match_row)
     return matches
 
@@ -4203,8 +4510,8 @@ func _reference_pose_matches(instruction: String,points: Dictionary) -> bool:
         return absf(upper.angle_to(lower))<deg_to_rad(140.0)
     return false
 
-func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
-    if actor.is_empty() or not actor.get("joint_pins",{}).is_empty() or not actor.get("support",{}).is_empty():
+func _retarget_reference_pose(actor: Dictionary,points: Dictionary,allow_support: bool=false) -> bool:
+    if actor.is_empty() or not actor.get("joint_pins",{}).is_empty() or (not allow_support and not actor.get("support",{}).is_empty()):
         _message("Release support or pinned joints before applying a reference pose.")
         return false
     var rig=_rig(actor)
@@ -4221,7 +4528,7 @@ func _retarget_reference_pose(actor: Dictionary,points: Dictionary) -> bool:
     var before=_bone_snapshot(actor)
     # Orient the torso before fitting its child limbs. Image-plane tilt is
     # observable; depth rotation is not reliably determined from 2D points.
-    if points.has(11) and points.has(12) and points.has(23) and points.has(24):
+    if not ContactPose.locked_support(actor.get("support",{})) and points.has(11) and points.has(12) and points.has(23) and points.has(24):
         var torso: Vector2=(points[11]+points[12]-points[23]-points[24])*0.5
         if torso.length()>0.025:
             var torso_world=render_camera.global_basis.x*torso.x-render_camera.global_basis.y*torso.y
@@ -7981,6 +8288,7 @@ func _workflow_reference_inputs(photos: Array,roles: Dictionary) -> Array:
     var queue=[]
     for role in ["image","reference_pose"]:
         for photo in photos:
+            if role=="reference_pose" and "image" in roles.get(photo.node,[]):continue
             if role in roles.get(photo.node,[]):
                 queue.append({"role":"opening_scene" if role=="image" else "pose_reference","path":photo.asset})
     return queue
@@ -7991,12 +8299,15 @@ func _analyse_imported_pose_reference(photos: Array,roles: Dictionary) -> void:
     if queue.is_empty():return
     _start_workflow_reference_job(queue)
 
-func _start_workflow_reference_job(queue: Array) -> void:
+func _start_workflow_reference_job(queue: Array,library: Array=[],pristine: bool=true,pending: Dictionary={}) -> void:
     if queue.is_empty():return
     var entry=queue.pop_front()
     _start_photo_analysis("pose_reference",entry.path,"",0)
     if not photo_analysis_job.is_empty():
         photo_analysis_job.reference_kind=entry.role
+        photo_analysis_job.reference_library=library
+        photo_analysis_job.opening_pending=pending
+        photo_analysis_job.reference_pristine=pristine
         photo_analysis_job.reference_queue=queue
         photo_analysis_job.reference_baseline=snapshot()
         photo_analysis_job.reference_shots=timeline.shots.duplicate(true)

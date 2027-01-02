@@ -2,6 +2,18 @@ extends SceneTree
 const Contact=preload("res://contact_pose.gd")
 const PoseText=preload("res://pose_text_scope.gd")
 const FacePose=preload("res://facial_pose.gd")
+class PhotoNativeDouble extends RefCounted:
+    signal photo_analysis_complete(ticket: String,result: String)
+    var calls: Array=[]
+    func analyse_director_photo(ticket: String,role: String,path: String) -> void:
+        calls.append({"ticket":ticket,"role":role,"path":path})
+
+func _native_pose(points: Dictionary) -> Dictionary:
+    var joints=[]
+    for key in points:
+        joints.append({"type":key,"x":points[key].x,"y":points[key].y,"confidence":.95})
+    return {"joints":joints}
+
 func _initialize():
     call_deferred("_run")
 
@@ -300,6 +312,73 @@ func _run():
     assert(not recovered.is_empty() and recovered.timeline.source_workflow.photos.is_empty())
     assert(editor._assign_actor_reference("actor_s2",new_path))
     assert(editor._find("actor_s1").reference.is_empty() and editor._find("actor_s2").reference==new_path)
+    # Opening photo registration uses spatial evidence, independent of
+    # native detection ordering and unrelated identity/saved appearance.
+    var left_pose={11:Vector2(.21,.23),12:Vector2(.29,.23),13:Vector2(.17,.30),14:Vector2(.31,.32),15:Vector2(.15,.16),16:Vector2(.33,.43),23:Vector2(.22,.46),24:Vector2(.28,.46),25:Vector2(.22,.65),26:Vector2(.28,.65),27:Vector2(.22,.82),28:Vector2(.28,.82)}
+    var right_pose={}
+    for joint in left_pose:right_pose[joint]=left_pose[joint]+Vector2(.47,0)
+    right_pose[15]=Vector2(.67,.43)
+    right_pose[16]=Vector2(.81,.15)
+    var third={}
+    for joint in left_pose:third[joint]=left_pose[joint]+Vector2(.23,0)
+    var ranked_cast=[{"id":"left","label":"left","subject":"S1"},{"id":"mid","label":"2nd from left","subject":"S2"},{"id":"right","label":"right","subject":"S3"}]
+    assert(editor._opening_subject_assignments(ranked_cast,[right_pose,left_pose,third])==[{"actor":"left","pose":1},{"actor":"mid","pose":2},{"actor":"right","pose":0}])
+    assert(editor._opening_subject_assignments([{"id":"a"},{"id":"b"}],[left_pose,right_pose]).is_empty())
+    var ranked=[{"id":"actor_s1","label":"left"},{"id":"actor_s2","label":"right"}]
+    var assignments=editor._opening_subject_assignments(ranked,[right_pose,left_pose])
+    var camera_before=editor.render_camera.global_position
+    assert(editor._register_opening_composition(assignments,[right_pose,left_pose],{"width":1000,"height":1000}))
+    assert(editor._find("actor_s1").node.global_position.x<editor._find("actor_s2").node.global_position.x)
+    assert(editor.render_camera.global_position!=camera_before)
+    assert(editor._find("actor_s1").reference.is_empty() and editor._find("actor_s2").reference==new_path)
+    var opening=editor.snapshot()
+    editor.timeline.shots.clear()
+    assert(editor.timeline.append_shot(opening)==0)
+    assert(editor.timeline.append_shot(opening)==1)
+    assert(editor.timeline.append_shot(opening)==2)
+    editor.timeline.shots[0].action="At the end, S1 raises left arm."
+    editor.timeline.shots[1].action="At the end, S2 raises right arm."
+    editor.timeline.shots[2].action="At the end, S1 raises right arm."
+    editor.shot_index=0
+    editor._refresh_shots()
+    var changed=editor._apply_reference_library([left_pose,right_pose])
+    assert(changed>0)
+    for i in range(1,editor.timeline.shots.size()):
+        assert(editor.timeline.shots[i].start==editor.timeline.shots[i-1].end)
+    assert(editor.timeline.shots[1].end.items[1].reference==new_path)
+    assert(editor.timeline.shots[2].end.items[0].reference.is_empty())
+    # Library analysis never overwrites a manually captured boundary.
+    editor.timeline.shots[2].end_authored=true
+    var manual=editor.timeline.shots[2].duplicate(true)
+    editor._apply_reference_library([right_pose,left_pose])
+    assert(editor.timeline.shots[2]==manual)
+    # Drive the same asynchronous native callback used on Android, with
+    # multiple independent pose sheets and a manual edit during analysis.
+    var native=PhotoNativeDouble.new()
+    editor.wifi_direct=native
+    guide.fill(Color.GREEN)
+    var sheet_a=editor._store_asset(guide.save_png_to_buffer(),"png")
+    guide.fill(Color.ORANGE)
+    var sheet_b=editor._store_asset(guide.save_png_to_buffer(),"png")
+    editor.timeline.source_workflow.graph.nodes.append({"id":"sheet_a","type":"core.image","params":{"uri":"a.png"},"inputs":{}})
+    editor.timeline.source_workflow.graph.nodes.append({"id":"sheet_b","type":"core.image","params":{"uri":"b.png"},"inputs":{}})
+    editor.timeline.source_workflow.photos=[{"node":"opening","asset":new_path},{"node":"sheet_a","asset":sheet_a},{"node":"sheet_b","asset":sheet_b}]
+    var queue=editor._workflow_reference_inputs(editor.timeline.source_workflow.photos,{"opening":["image"],"sheet_a":["reference_pose"],"sheet_b":["reference_pose"]})
+    assert(queue.size()==3 and queue[0].role=="opening_scene" and queue[1].role=="pose_reference")
+    editor._start_workflow_reference_job(queue)
+    assert(native.calls.size()==1)
+    editor._find("actor_s1").node.position.x+=.123
+    var edited=editor.snapshot()
+    editor._photo_analysis_complete(native.calls[-1].ticket,JSON.stringify({"width":1000,"height":1000,"pose_candidates":[_native_pose(left_pose),_native_pose(right_pose)]}))
+    assert(native.calls.size()==2)
+    editor._photo_analysis_complete(native.calls[-1].ticket,JSON.stringify({"width":1000,"height":1000,"pose_candidates":[_native_pose(left_pose)]}))
+    assert(native.calls.size()==3)
+    editor._photo_analysis_complete(native.calls[-1].ticket,JSON.stringify({"width":1000,"height":1000,"pose_candidates":[_native_pose(right_pose)]}))
+    assert(editor.photo_analysis_job.is_empty() and editor.snapshot()==edited)
+    assert(editor.timeline.source_workflow.pose_library.size()==2 and editor.timeline.source_workflow.has("opening_scene_detection"))
+    editor.wifi_direct=null
+    print("DIRECTOR_MULTI_SHEET_NATIVE_CALLBACK_AND_MANUAL_EDIT_PASSED")
+    print("DIRECTOR_OPENING_COMPOSITION_AND_REUSABLE_LIBRARY_PASSED")
     print("DIRECTOR_OPTIONAL_WORKFLOW_PHOTO_REGRESSIONS_PASSED")
     print("DIRECTOR_POSE_INSTRUCTION_REGRESSIONS_PASSED")
     quit(0)
