@@ -4029,15 +4029,7 @@ func _preview_detected_poses(result: Dictionary) -> void:
     if shot_index>=0:shot_choice.select(shot_index)
     layout.add_child(shot_choice)
     if not timeline.shots.is_empty():
-        var matches=[]
-        var cast=_pose_actor_scope()
-        for index in range(timeline.shots.size()):
-            for ending in [false,true]:
-                if not ending and index>0 and timeline.shots[index].transition=="continuous":continue
-                for state in MovementPlan.boundary_states(timeline.shots[index].action,cast,ending):
-                    for i in range(candidates.size()):
-                        if _reference_pose_matches(state.text,candidates[i]):
-                            matches.append({"actor":state.actor_id,"pose":i,"ending":ending,"shot":index})
+        var matches=_reference_calendar_matches(timeline.shots,_pose_actor_scope(),candidates)
         if matches.size()==1 and actor_ids.has(matches[0].actor):
             shot_choice.select(matches[0].shot)
             pose_choice.select(matches[0].pose)
@@ -4083,6 +4075,18 @@ func _preview_detected_poses(result: Dictionary) -> void:
 # plane. This is a 2D pose fit, not a recovered metric 3D skeleton.
 # Match explicit raised-arm and bent-knee states using measured joint
 # geometry. Unsupported or ambiguous descriptions are not guessed.
+func _reference_calendar_matches(shots: Array,cast: Array,candidates: Array) -> Array:
+    var matches=[]
+    for index in range(shots.size()):
+        for ending in [false,true]:
+            if not ending and index>0 and shots[index].transition=="continuous":continue
+            for state in MovementPlan.boundary_states(shots[index].action,cast,ending):
+                for i in range(candidates.size()):
+                    if _reference_pose_matches(state.text,candidates[i]):
+                        var match_row={"actor":state.actor_id,"pose":i,"ending":ending,"shot":index}
+                        if not matches.has(match_row):matches.append(match_row)
+    return matches
+
 func _reference_pose_matches(instruction: String,points: Dictionary) -> bool:
     var words=instruction.to_lower()
     # Whole-body states require both sides of the torso and legs. Reject
