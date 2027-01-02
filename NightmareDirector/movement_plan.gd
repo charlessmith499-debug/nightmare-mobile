@@ -158,7 +158,10 @@ static func boundary_states(text: String,actors: Array,ending: bool=false) -> Ar
         var state=match_text("^(?:sit(?:s|ting)?|lie(?:s)?|lying|lay(?:s|ing)?|reclin(?:e|es|ing)|kneel(?:s|ing)?|stand(?:s|ing)?|face(?:s)?|facing|rest(?:s|ing)?|(?:both |left |right )?(?:arms?|legs?|elbows?|knees?) (?:are |is )?(?:raised|lifted|extended|bent|spread|straight)|hold(?:s|ing)?)\\b",command)
         # Actions that clearly belong after the start close that actor's
         # implicit boundary. Later clauses need an explicit time marker.
-        if state==null:
+        # Explicit opening/end markers may describe a limb using an active
+        # verb. Do not promote the same unmarked action into an opening pose.
+        var explicit_limb=explicit and match_text("^(?:rais(?:e|es|ing)|lift(?:s|ing)?|bend(?:s|ing)?|extend(?:s|ing)?|straighten(?:s|ing)?|flex(?:es|ing)?)\\b",command)!=null
+        if state==null and not explicit_limb:
             if not late:finished[current]=true
             continue
         if ending:
